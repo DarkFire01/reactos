@@ -1,0 +1,2190 @@
+# 1 "C:/Users/darkfire/Desktop/ReactOSDev/ReactOS-Wddm/reactos-kb/sdk/include/reactos/idl/wlansvc.idl" 1
+
+
+
+
+
+# 1 "C:/Users/darkfire/Desktop/ReactOSDev/ReactOS-Wddm/reactos-kb/sdk/include/reactos/idl/ms-dtyp.idl" 1 3
+cpp_quote("#ifndef _DTYP_IDL")
+cpp_quote("#define _DTYP_IDL")
+
+
+cpp_quote("#ifndef _WINDEF_H")
+typedef int BOOL, *PBOOL, *LPBOOL;
+typedef unsigned char BYTE, *PBYTE, *LPBYTE;
+typedef unsigned long DWORD, *PDWORD, *LPDWORD;
+cpp_quote("#endif")
+cpp_quote("#ifndef _BASETSD_H_")
+typedef unsigned int DWORD32;
+typedef unsigned __int64 DWORD64;
+cpp_quote("#endif")
+
+cpp_quote("#ifndef _WINDEF_H")
+typedef int INT, *LPINT;
+cpp_quote("#endif")
+cpp_quote("#ifndef _BASETSD_H_")
+typedef signed char INT8;
+typedef signed short INT16;
+typedef signed int INT32;
+typedef signed __int64 INT64;
+cpp_quote("#endif")
+cpp_quote("#ifndef _BASETSD_H_")
+typedef signed int LONG32;
+typedef signed __int64 LONG64;
+cpp_quote("#endif")
+typedef unsigned __int64 QWORD;
+cpp_quote("#ifndef _WINNT_")
+typedef short SHORT;
+cpp_quote("#endif")
+typedef __int64 TIME;
+cpp_quote("#ifndef _WINNT_")
+typedef char CHAR, *PCHAR;
+typedef unsigned char UCHAR, *PUCHAR;
+cpp_quote("#endif")
+cpp_quote("#ifndef _WINDEF_H")
+typedef unsigned int UINT;
+cpp_quote("#endif")
+cpp_quote("#ifndef _BASETSD_H_")
+typedef unsigned char UINT8;
+typedef unsigned short UINT16;
+typedef unsigned int UINT32;
+typedef unsigned __int64 UINT64;
+cpp_quote("#endif")
+cpp_quote("#ifndef _WINNT_")
+typedef unsigned long ULONG, *PULONG;
+cpp_quote("#endif")
+cpp_quote("#ifndef _BASETSD_H_")
+typedef unsigned int ULONG32;
+typedef unsigned __int64 ULONG64;
+cpp_quote("#endif")
+cpp_quote("#ifndef _WINNT_")
+typedef unsigned __int64 ULONGLONG;
+typedef unsigned short USHORT;
+cpp_quote("#endif")
+cpp_quote("#ifndef _WINDEF_H")
+typedef unsigned short WORD, *PWORD, *LPWORD;
+cpp_quote("#endif")
+cpp_quote("#ifndef _WINNT_")
+typedef long LONG, *PLONG;
+cpp_quote("#endif")
+cpp_quote("#ifndef _WINDEF_H")
+typedef long *LPLONG;
+cpp_quote("#endif")
+cpp_quote("#ifndef _WINNT_")
+typedef signed __int64 LONGLONG;
+cpp_quote("#endif")
+
+cpp_quote("#ifndef _WINDEF_H")
+typedef float FLOAT;
+cpp_quote("#endif")
+cpp_quote("#ifndef __wtypes_h__")
+typedef double DOUBLE;
+cpp_quote("#endif")
+
+cpp_quote("#ifndef _WINNT_")
+typedef BYTE BOOLEAN, *PBOOLEAN;
+cpp_quote("#endif")
+cpp_quote("#ifndef _BASETSD_H_")
+
+
+
+
+typedef LONG LONG_PTR;
+typedef ULONG ULONG_PTR;
+
+typedef ULONG_PTR SIZE_T;
+typedef ULONG_PTR DWORD_PTR;
+cpp_quote("#endif")
+typedef DWORD NET_API_STATUS;
+cpp_quote("#ifndef _WINNT_")
+typedef ULONGLONG DWORDLONG, *PDWORDLONG;
+cpp_quote("#endif")
+typedef DWORD HCALL;
+
+
+cpp_quote("#ifndef _WINNT_")
+typedef void *HANDLE;
+typedef void  *PVOID;
+cpp_quote("#endif")
+cpp_quote("#ifndef __WINE_RPCDCE_H")
+typedef void *RPC_BINDING_HANDLE;
+cpp_quote("#endif")
+typedef [context_handle] void *PCONTEXT_HANDLE;
+typedef PCONTEXT_HANDLE *PPCONTEXT_HANDLE;
+
+cpp_quote("#ifndef _WINNT_")
+typedef wchar_t WCHAR, *PWCHAR;
+cpp_quote("#if 0")
+typedef wchar_t UNICODE;
+cpp_quote("#endif")
+typedef const char *LPCSTR;
+typedef const wchar_t *LPCWSTR;
+typedef char *PSTR, *LPSTR;
+typedef wchar_t *LPWSTR, *PWSTR;
+cpp_quote("#endif")
+typedef const wchar_t *LMCSTR;
+typedef WCHAR *LMSTR;
+cpp_quote("#ifndef __wtypes_h__")
+typedef WCHAR *BSTR;
+cpp_quote("#endif")
+
+cpp_quote("#if 0")
+
+
+
+
+
+typedef LPCSTR LPCTSTR;
+typedef LPSTR LPTSTR;
+typedef CHAR TCHAR;
+
+cpp_quote("#endif")
+
+
+
+cpp_quote("#if 0")
+
+typedef struct _FILETIME {
+    DWORD dwLowDateTime;
+    DWORD dwHighDateTime;
+} FILETIME, *PFILETIME, *LPFILETIME;
+
+typedef struct _GUID {
+    DWORD Data1;
+    WORD Data2;
+    WORD Data3;
+    BYTE Data4[8];
+} GUID, UUID, *PGUID;
+
+typedef struct _LARGE_INTEGER {
+    LONGLONG QuadPart;
+} LARGE_INTEGER, *PLARGE_INTEGER;
+
+typedef DWORD LCID;
+
+cpp_quote("#endif")
+
+typedef struct _RPC_UNICODE_STRING {
+    USHORT Length;
+    USHORT MaximumLength;
+    [size_is(MaximumLength/2), length_is(Length/2)] LPWSTR Buffer;
+} RPC_UNICODE_STRING, *PRPC_UNICODE_STRING;
+
+cpp_quote("#if 0")
+
+typedef struct _SYSTEMTIME {
+    WORD wYear;
+    WORD wMonth;
+    WORD wDayOfWeek;
+    WORD wDay;
+    WORD wHour;
+    WORD wMinute;
+    WORD wSecond;
+    WORD wMilliseconds;
+} SYSTEMTIME, *PSYSTEMTIME;
+
+typedef struct _UINT128 {
+    UINT64 lower;
+    UINT64 upper;
+} UINT128, *PUINT128;
+
+typedef struct _ULARGE_INTEGER {
+    ULONGLONG QuadPart;
+} ULARGE_INTEGER, *PULARGE_INTEGER;
+
+cpp_quote("#endif")
+
+
+
+cpp_quote("#if 0")
+
+typedef struct _SID_IDENTIFIER_AUTHORITY {
+    BYTE Value[6];
+} SID_IDENTIFIER_AUTHORITY;
+
+typedef struct _SID {
+    BYTE Revision;
+    BYTE SubAuthorityCount;
+    SID_IDENTIFIER_AUTHORITY IdentifierAuthority;
+    [size_is(SubAuthorityCount)] DWORD SubAuthority[*];
+} SID, *PSID;
+
+typedef struct _ACCESS_MASK {
+    DWORD ACCESS_MASK;
+} ACCESS_MASK, *PACCESS_MASK;
+
+typedef struct _ACE_HEADER {
+    UCHAR AceType;
+    UCHAR AceFlags;
+    USHORT AceSize;
+} ACE_HEADER, *PACE_HEADER;
+
+typedef struct _ACCESS_ALLOWED_ACE {
+    ACE_HEADER Header;
+    ACCESS_MASK Mask;
+    DWORD SidStart;
+} ACCESS_ALLOWED_ACE, *PACCESS_ALLOWED_ACE;
+
+typedef struct _ACCESS_ALLOWED_OBJECT_ACE {
+    ACE_HEADER Header;
+    ACCESS_MASK Mask;
+    DWORD Flags;
+    GUID ObjectType;
+    GUID InheritedObjectType;
+    DWORD SidStart;
+} ACCESS_ALLOWED_OBJECT_ACE, *PACCESS_ALLOWED_OBJECT_ACE;
+
+typedef struct _ACCESS_DENIED_ACE {
+    ACE_HEADER Header;
+    ACCESS_MASK Mask;
+    DWORD SidStart;
+} ACCESS_DENIED_ACE, *PACCESS_DENIED_ACE;
+
+typedef struct _ACCESS_ALLOWED_CALLBACK_ACE {
+    ACE_HEADER Header;
+    ACCESS_MASK Mask;
+    DWORD SidStart;
+} ACCESS_ALLOWED_CALLBACK_ACE, *PACCESS_ALLOWED_CALLBACK_ACE;
+
+typedef struct _ACCESS_DENIED_CALLBACK_ACE {
+    ACE_HEADER Header;
+    ACCESS_MASK Mask;
+    DWORD SidStart;
+} ACCESS_DENIED_CALLBACK_ACE, *PACCESS_DENIED_CALLBACK_ACE;
+
+typedef struct _ACCESS_ALLOWED_CALLBACK_OBJECT_ACE {
+    ACE_HEADER Header;
+    ACCESS_MASK Mask;
+    DWORD Flags;
+    GUID ObjectType;
+    GUID InheritedObjectType;
+    DWORD SidStart;
+} ACCESS_ALLOWED_CALLBACK_OBJECT_ACE, *PACCESS_ALLOWED_CALLBACK_OBJECT_ACE;
+
+typedef struct _ACCESS_DENIED_CALLBACK_OBJECT_ACE {
+    ACE_HEADER Header;
+    ACCESS_MASK Mask;
+    DWORD Flags;
+    GUID ObjectType;
+    GUID InheritedObjectType;
+    DWORD SidStart;
+} ACCESS_DENIED_CALLBACK_OBJECT_ACE, *PACCESS_DENIED_CALLBACK_OBJECT_ACE;
+
+typedef struct _SYSTEM_AUDIT_ACE {
+    ACE_HEADER Header;
+    ACCESS_MASK Mask;
+    DWORD SidStart;
+} SYSTEM_AUDIT_ACE, *PSYSTEM_AUDIT_ACE;
+
+typedef struct _SYSTEM_AUDIT_CALLBACK_ACE {
+    ACE_HEADER Header;
+    ACCESS_MASK Mask;
+    DWORD SidStart;
+} SYSTEM_AUDIT_CALLBACK_ACE, *PSYSTEM_AUDIT_CALLBACK_ACE;
+
+typedef struct _SYSTEM_MANDATORY_LABEL_ACE {
+    ACE_HEADER Header;
+    ACCESS_MASK Mask;
+    DWORD SidStart;
+} SYSTEM_MANDATORY_LABEL_ACE, *PSYSTEM_MANDATORY_LABEL_ACE;
+
+typedef struct _SYSTEM_AUDIT_CALLBACK_OBJECT_ACE {
+    ACE_HEADER Header;
+    ACCESS_MASK Mask;
+    DWORD Flags;
+    GUID ObjectType;
+    GUID InheritedObjectType;
+    DWORD SidStart;
+} SYSTEM_AUDIT_CALLBACK_OBJECT_ACE, *PSYSTEM_AUDIT_CALLBACK_OBJECT_ACE;
+
+typedef struct _ACL {
+    UCHAR AclRevision;
+    UCHAR Sbz1;
+    USHORT AclSize;
+    USHORT AceCount;
+    USHORT Sbz2;
+} ACL, *PACL;
+
+typedef struct _SECURITY_DESCRIPTOR {
+    UCHAR Revision;
+    UCHAR Sbz1;
+    USHORT Control;
+    ULONG Owner;
+    ULONG Group;
+    ULONG Sacl;
+    ULONG Dacl;
+} SECURITY_DESCRIPTOR, *PSECURITY_DESCRIPTOR;
+
+typedef DWORD SECURITY_INFORMATION, *PSECURITY_INFORMATION;
+
+cpp_quote("#endif")
+
+typedef struct _RPC_SID {
+    UCHAR Revision;
+    UCHAR SubAuthorityCount;
+    SID_IDENTIFIER_AUTHORITY IdentifierAuthority;
+    [size_is(SubAuthorityCount)] DWORD SubAuthority[];
+} RPC_SID, *PRPC_SID;
+
+cpp_quote("#endif /* _DTYP_IDL */")
+# 6 "C:/Users/darkfire/Desktop/ReactOSDev/ReactOS-Wddm/reactos-kb/sdk/include/reactos/idl/wlansvc.idl" 2
+
+# 1 "C:/Users/darkfire/Desktop/ReactOSDev/ReactOS-Wddm/reactos-kb/sdk/include/psdk/wlanapi.h" 1 3
+
+
+
+
+# 1 "C:/Users/darkfire/Desktop/ReactOSDev/ReactOS-Wddm/reactos-kb/sdk/include/psdk/l2cmn.h" 1 3
+
+
+
+typedef struct _L2_NOTIFICATION_DATA {
+    DWORD NotificationSource;
+    DWORD NotificationCode;
+    GUID InterfaceGuid;
+    DWORD dwDataSize;
+
+    [unique, size_is(dwDataSize)] PBYTE pData;
+
+
+
+} L2_NOTIFICATION_DATA, *PL2_NOTIFICATION_DATA;
+
+
+# 5 "C:/Users/darkfire/Desktop/ReactOSDev/ReactOS-Wddm/reactos-kb/sdk/include/psdk/wlanapi.h" 2
+
+# 1 "C:/Users/darkfire/Desktop/ReactOSDev/ReactOS-Wddm/reactos-kb/sdk/include/psdk/windot11.h" 1 3
+
+
+
+
+
+# 1 "C:/Users/darkfire/Desktop/ReactOSDev/ReactOS-Wddm/reactos-kb/sdk/include/psdk/ntddndis.h" 1 3
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+typedef enum _NDIS_WAN_QUALITY {
+	NdisWanRaw,
+	NdisWanErrorControl,
+	NdisWanReliable
+} NDIS_WAN_QUALITY, *PNDIS_WAN_QUALITY;
+
+typedef enum _NDIS_DEVICE_POWER_STATE {
+  NdisDeviceStateUnspecified = 0,
+  NdisDeviceStateD0,
+  NdisDeviceStateD1,
+  NdisDeviceStateD2,
+  NdisDeviceStateD3,
+  NdisDeviceStateMaximum
+} NDIS_DEVICE_POWER_STATE, *PNDIS_DEVICE_POWER_STATE;
+
+typedef enum _NDIS_802_11_WEP_STATUS
+{
+    Ndis802_11WEPEnabled,
+    Ndis802_11Encryption1Enabled = Ndis802_11WEPEnabled,
+    Ndis802_11WEPDisabled,
+    Ndis802_11EncryptionDisabled = Ndis802_11WEPDisabled,
+    Ndis802_11WEPKeyAbsent,
+    Ndis802_11Encryption1KeyAbsent = Ndis802_11WEPKeyAbsent,
+    Ndis802_11WEPNotSupported,
+    Ndis802_11EncryptionNotSupported = Ndis802_11WEPNotSupported,
+    Ndis802_11Encryption2Enabled,
+    Ndis802_11Encryption2KeyAbsent,
+    Ndis802_11Encryption3Enabled,
+    Ndis802_11Encryption3KeyAbsent
+} NDIS_802_11_WEP_STATUS, *PNDIS_802_11_WEP_STATUS,
+  NDIS_802_11_ENCRYPTION_STATUS, *PNDIS_802_11_ENCRYPTION_STATUS;
+
+typedef enum _NDIS_802_11_AUTHENTICATION_MODE
+{
+    Ndis802_11AuthModeOpen,
+    Ndis802_11AuthModeShared,
+    Ndis802_11AuthModeAutoSwitch,
+    Ndis802_11AuthModeWPA,
+    Ndis802_11AuthModeWPAPSK,
+    Ndis802_11AuthModeWPANone,
+    Ndis802_11AuthModeWPA2,
+    Ndis802_11AuthModeWPA2PSK,
+    Ndis802_11AuthModeMax
+} NDIS_802_11_AUTHENTICATION_MODE, *PNDIS_802_11_AUTHENTICATION_MODE;
+
+typedef enum _NDIS_802_11_NETWORK_INFRASTRUCTURE
+{
+    Ndis802_11IBSS,
+    Ndis802_11Infrastructure,
+    Ndis802_11AutoUnknown,
+    Ndis802_11InfrastructureMax
+} NDIS_802_11_NETWORK_INFRASTRUCTURE, *PNDIS_802_11_NETWORK_INFRASTRUCTURE;
+
+typedef enum _NDIS_802_11_NETWORK_TYPE
+{
+    Ndis802_11FH,
+    Ndis802_11DS,
+    Ndis802_11OFDM5,
+    Ndis802_11OFDM24,
+    Ndis802_11Automode,
+    Ndis802_11NetworkTypeMax
+} NDIS_802_11_NETWORK_TYPE, *PNDIS_802_11_NETWORK_TYPE;
+
+typedef struct _NDIS_OBJECT_HEADER
+{
+    UCHAR Type;
+    UCHAR Revision;
+    USHORT Size;
+} NDIS_OBJECT_HEADER, *PNDIS_OBJECT_HEADER;
+
+
+
+
+typedef UCHAR NDIS_802_11_MAC_ADDRESS[6];
+typedef LONG NDIS_802_11_RSSI;
+typedef UCHAR NDIS_802_11_RATES[8];
+
+typedef struct _NDIS_802_11_SSID
+{
+    ULONG SsidLength;
+    UCHAR Ssid[32];
+} NDIS_802_11_SSID, *PNDIS_802_11_SSID;
+
+typedef struct _NDIS_802_11_CONFIGURATION_FH
+{
+    ULONG Length;
+    ULONG HopPattern;
+    ULONG HopSet;
+    ULONG DwellTime;
+} NDIS_802_11_CONFIGURATION_FH, *PNDIS_802_11_CONFIGURATION_FH;
+
+typedef struct _NDIS_802_11_CONFIGURATION
+{
+    ULONG Length;
+    ULONG BeaconPeriod;
+    ULONG ATIMWindow;
+    ULONG DSConfig;
+    NDIS_802_11_CONFIGURATION_FH FHConfig;
+} NDIS_802_11_CONFIGURATION, *PNDIS_802_11_CONFIGURATION;
+
+typedef struct _NDIS_WLAN_BSSID
+{
+    ULONG Length;
+    NDIS_802_11_MAC_ADDRESS MacAddress;
+    UCHAR Reserved[2];
+    NDIS_802_11_SSID Ssid;
+    ULONG Privacy;
+    NDIS_802_11_RSSI Rssi;
+    NDIS_802_11_NETWORK_TYPE NetworkTypeInUse;
+    NDIS_802_11_CONFIGURATION Configuration;
+    NDIS_802_11_NETWORK_INFRASTRUCTURE InfrastructureMode;
+    NDIS_802_11_RATES SupportedRates;
+} NDIS_WLAN_BSSID, *PNDIS_WLAN_BSSID;
+
+typedef struct _NDIS_802_11_BSSID_LIST
+{
+    ULONG NumberOfItems;
+    NDIS_WLAN_BSSID Bssid[1];
+} NDIS_802_11_BSSID_LIST, *PNDIS_802_11_BSSID_LIST;
+
+typedef struct _NDIS_802_11_WEP
+{
+    ULONG Length;
+    ULONG KeyIndex;
+    ULONG KeyLength;
+    UCHAR KeyMaterial[1];
+} NDIS_802_11_WEP, *PNDIS_802_11_WEP;
+
+typedef ULONGLONG NDIS_802_11_KEY_RSC;
+
+typedef struct _NDIS_802_11_KEY
+{
+    ULONG Length;
+    ULONG KeyIndex;
+    ULONG KeyLength;
+    NDIS_802_11_MAC_ADDRESS BSSID;
+    NDIS_802_11_KEY_RSC KeyRSC;
+    UCHAR KeyMaterial[1];
+} NDIS_802_11_KEY, *PNDIS_802_11_KEY;
+
+typedef struct _NDIS_PM_WAKE_UP_CAPABILITIES {
+  NDIS_DEVICE_POWER_STATE  MinMagicPacketWakeUp;
+  NDIS_DEVICE_POWER_STATE  MinPatternWakeUp;
+  NDIS_DEVICE_POWER_STATE  MinLinkChangeWakeUp;
+} NDIS_PM_WAKE_UP_CAPABILITIES, *PNDIS_PM_WAKE_UP_CAPABILITIES;
+
+
+
+
+
+
+typedef struct _NDIS_PNP_CAPABILITIES {
+  ULONG  Flags;
+  NDIS_PM_WAKE_UP_CAPABILITIES  WakeUpCapabilities;
+} NDIS_PNP_CAPABILITIES, *PNDIS_PNP_CAPABILITIES;
+
+
+typedef ULONG NDIS_VLAN_ID;
+
+
+typedef enum _NDIS_MEDIUM {
+    NdisMedium802_3,
+    NdisMedium802_5,
+    NdisMediumFddi,
+    NdisMediumWan,
+    NdisMediumLocalTalk,
+    NdisMediumDix,          
+    NdisMediumArcnetRaw,
+    NdisMediumArcnet878_2,
+    NdisMediumAtm,
+    NdisMediumWirelessWan,
+    NdisMediumIrda,
+    NdisMediumBpc,
+    NdisMediumCoWan,
+    NdisMedium1394,
+    NdisMediumInfiniBand,
+
+    NdisMediumTunnel,
+    NdisMediumNative802_11,
+    NdisMediumLoopback,
+
+
+    NdisMediumWiMAX,
+    NdisMediumIP,
+
+    NdisMediumMax           
+} NDIS_MEDIUM, *PNDIS_MEDIUM;
+
+
+typedef enum _NDIS_PHYSICAL_MEDIUM
+{
+    
+    NdisPhysicalMediumUnspecified,
+    NdisPhysicalMediumWirelessLan,
+    NdisPhysicalMediumCableModem,
+    NdisPhysicalMediumPhoneLine,
+    NdisPhysicalMediumPowerLine,
+    NdisPhysicalMediumDSL,
+    NdisPhysicalMediumFibreChannel,
+    NdisPhysicalMedium1394,
+    NdisPhysicalMediumWirelessWan,
+    NdisPhysicalMediumNative802_11,
+    NdisPhysicalMediumBluetooth,
+    
+    NdisPhysicalMediumInfiniband,
+    NdisPhysicalMediumWiMax,
+    NdisPhysicalMediumUWB,
+    NdisPhysicalMedium802_3,
+    NdisPhysicalMedium802_5,
+    NdisPhysicalMediumIrda,
+    NdisPhysicalMediumWiredWAN,
+    NdisPhysicalMediumWiredCoWan,
+    NdisPhysicalMediumOther,
+    
+    NdisPhysicalMediumNative802_15_4,
+    
+    NdisPhysicalMediumMax               
+} NDIS_PHYSICAL_MEDIUM, *PNDIS_PHYSICAL_MEDIUM;
+
+typedef ULONG NDIS_OID, *PNDIS_OID;
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+typedef enum _NDIS_HARDWARE_STATUS {
+  NdisHardwareStatusReady,
+  NdisHardwareStatusInitializing,
+  NdisHardwareStatusReset,
+  NdisHardwareStatusClosing,
+  NdisHardwareStatusNotReady
+} NDIS_HARDWARE_STATUS, *PNDIS_HARDWARE_STATUS;
+
+
+typedef struct _GEN_GET_TIME_CAPS {
+  ULONG Flags;
+  ULONG ClockPrecision;
+} GEN_GET_TIME_CAPS, *PGEN_GET_TIME_CAPS;
+
+
+typedef struct _GEN_GET_NETCARD_TIME {
+  ULONGLONG ReadTime;
+} GEN_GET_NETCARD_TIME, *PGEN_GET_NETCARD_TIME;
+
+
+typedef enum _NDIS_MEDIA_STATE {
+  NdisMediaStateConnected,
+  NdisMediaStateDisconnected
+} NDIS_MEDIA_STATE, *PNDIS_MEDIA_STATE;
+
+
+typedef int NDIS_STATUS, *PNDIS_STATUS;
+
+
+
+typedef struct _NDIS_GUID {
+  GUID Guid;
+  union {
+    NDIS_OID Oid;
+    NDIS_STATUS Status;
+  } DUMMYUNIONNAME;
+  ULONG Size;
+  ULONG Flags;
+} NDIS_GUID, *PNDIS_GUID;
+
+
+
+
+
+
+
+
+
+
+
+
+typedef struct _NDIS_PM_PACKET_PATTERN {
+  ULONG Priority;
+  ULONG Reserved;
+  ULONG MaskSize;
+  ULONG PatternOffset;
+  ULONG PatternSize;
+  ULONG PatternFlags;
+} NDIS_PM_PACKET_PATTERN, *PNDIS_PM_PACKET_PATTERN;
+
+
+typedef struct _NETWORK_ADDRESS {
+  USHORT AddressLength;
+  USHORT AddressType;
+  UCHAR Address[1];
+} NETWORK_ADDRESS, *PNETWORK_ADDRESS;
+
+typedef struct _NETWORK_ADDRESS_LIST {
+  LONG AddressCount;
+  USHORT AddressType;
+  NETWORK_ADDRESS Address[1];
+} NETWORK_ADDRESS_LIST, *PNETWORK_ADDRESS_LIST;
+
+
+typedef struct _TRANSPORT_HEADER_OFFSET {
+  USHORT ProtocolType;
+  USHORT HeaderOffset;
+} TRANSPORT_HEADER_OFFSET, *PTRANSPORT_HEADER_OFFSET;
+
+
+typedef struct _NDIS_CO_LINK_SPEED {
+  ULONG Outbound;
+  ULONG Inbound;
+} NDIS_CO_LINK_SPEED, *PNDIS_CO_LINK_SPEED;
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+# 6 "C:/Users/darkfire/Desktop/ReactOSDev/ReactOS-Wddm/reactos-kb/sdk/include/psdk/windot11.h" 2
+
+
+# 1 "C:/Users/darkfire/Desktop/ReactOSDev/ReactOS-Wddm/reactos-kb/sdk/include/psdk/wlantypes.h" 1 3
+
+
+
+typedef enum _DOT11_BSS_TYPE {
+    dot11_BSS_type_infrastructure = 1,
+    dot11_BSS_type_independent,
+    dot11_BSS_type_any
+} DOT11_BSS_TYPE;
+
+
+
+
+
+# 8 "C:/Users/darkfire/Desktop/ReactOSDev/ReactOS-Wddm/reactos-kb/sdk/include/psdk/windot11.h" 2
+
+
+
+
+
+
+
+
+
+typedef [v1_enum] enum _DOT11_PHY_TYPE {
+    dot11_phy_type_unknown,
+    dot11_phy_type_any,
+    dot11_phy_type_fhss,
+    dot11_phy_type_dsss,
+    dot11_phy_type_irbaseband,
+    dot11_phy_type_ofdm,
+    dot11_phy_type_hrdsss,
+    dot11_phy_type_erp,
+    dot11_phy_type_ht,
+    dot11_phy_type_IHV_start,
+    dot11_phy_type_IHV_end
+} DOT11_PHY_TYPE ;
+
+typedef [v1_enum] enum _DOT11_AUTH_ALGORITHM {
+    DOT11_AUTH_ALGO_80211_OPEN         = 1,
+    DOT11_AUTH_ALGO_80211_SHARED_KEY,
+    DOT11_AUTH_ALGO_WPA,
+    DOT11_AUTH_ALGO_WPA_PSK,
+    DOT11_AUTH_ALGO_WPA_NONE,
+    DOT11_AUTH_ALGO_RSNA,
+    DOT11_AUTH_ALGO_RSNA_PSK,
+    DOT11_AUTH_ALGO_WPA3,
+
+    DOT11_AUTH_ALGO_WPA3_ENT_192       = DOT11_AUTH_ALGO_WPA3,
+
+    DOT11_AUTH_ALGO_WPA3_SAE,
+
+    DOT11_AUTH_ALGO_OWE,
+
+
+    DOT11_AUTH_ALGO_WPA3_ENT,
+
+    DOT11_AUTH_ALGO_IHV_START          = 0x80000000,
+    DOT11_AUTH_ALGO_IHV_END            = 0xffffffff
+} DOT11_AUTH_ALGORITHM ;
+
+typedef [v1_enum] enum _DOT11_CIPHER_ALGORITHM {
+    DOT11_CIPHER_ALGO_NONE            = 0x00,
+    DOT11_CIPHER_ALGO_WEP40           = 0x01,
+    DOT11_CIPHER_ALGO_TKIP            = 0x02,
+    DOT11_CIPHER_ALGO_CCMP            = 0x04,
+    DOT11_CIPHER_ALGO_WEP104          = 0x05,
+    DOT11_CIPHER_ALGO_BIP             = 0x06,
+    DOT11_CIPHER_ALGO_GCMP            = 0x08,
+    DOT11_CIPHER_ALGO_GCMP_256        = 0x09,
+    DOT11_CIPHER_ALGO_CCMP_256        = 0x0a,
+    DOT11_CIPHER_ALGO_BIP_GMAC_128    = 0x0b,
+    DOT11_CIPHER_ALGO_BIP_GMAC_256    = 0x0c,
+    DOT11_CIPHER_ALGO_BIP_CMAC_256    = 0x0d,
+    DOT11_CIPHER_ALGO_WPA_USE_GROUP   = 0x100,
+    DOT11_CIPHER_ALGO_RSN_USE_GROUP   = 0x100,
+    DOT11_CIPHER_ALGO_WEP             = 0x101,
+    DOT11_CIPHER_ALGO_IHV_START       = 0x80000000,
+    DOT11_CIPHER_ALGO_IHV_END         = 0xffffffff
+} DOT11_CIPHER_ALGORITHM ;
+
+
+
+
+
+typedef [v1_enum] enum {
+    rsna_akm_none                   = ((_prefix) + ((_akm) << 24)) ,
+    rsna_akm_1x                     = ((_prefix) + ((_akm) << 24)) ,
+    rsna_akm_psk                    = ((_prefix) + ((_akm) << 24)) ,
+    rsna_akm_ft_1x_sha256           = ((_prefix) + ((_akm) << 24)) ,
+    rsna_akm_ft_psk_sha256          = ((_prefix) + ((_akm) << 24)) ,
+    rsna_akm_1x_sha256              = ((_prefix) + ((_akm) << 24)) ,
+    rsna_akm_psk_sha256             = ((_prefix) + ((_akm) << 24)) ,
+    rsna_akm_tdls_sha256            = ((_prefix) + ((_akm) << 24)) ,
+    rsna_akm_sae_pmk256             = ((_prefix) + ((_akm) << 24)) ,
+    rsna_akm_ft_sae_pmk256          = ((_prefix) + ((_akm) << 24)) ,
+    rsna_akm_peerkey_sha256         = ((_prefix) + ((_akm) << 24)) ,
+    rsna_akm_1x_suite_b_sha256      = ((_prefix) + ((_akm) << 24)) ,
+    rsna_akm_1x_suite_b_sha384      = ((_prefix) + ((_akm) << 24)) ,
+    rsna_akm_ft_1x_sha384_cmp_256   = ((_prefix) + ((_akm) << 24)) ,
+    rsna_akm_fils_1x_sha256         = ((_prefix) + ((_akm) << 24)) ,
+    rsna_akm_fils_1x_sha384         = ((_prefix) + ((_akm) << 24)) ,
+    rsna_akm_ft_fils_1x_sha256      = ((_prefix) + ((_akm) << 24)) ,
+    rsna_akm_ft_fils_sha384         = ((_prefix) + ((_akm) << 24)) ,
+    rsna_akm_owe                    = ((_prefix) + ((_akm) << 24)) ,
+    rsna_akm_ft_psk_sha384          = ((_prefix) + ((_akm) << 24)) ,
+    rsna_akm_psk_sha384             = ((_prefix) + ((_akm) << 24)) ,
+    
+    rsna_akm_ft_1x_sha384           = ((_prefix) + ((_akm) << 24)) ,
+    rsna_akm_1x_sha384              = ((_prefix) + ((_akm) << 24)) ,
+    rsna_akm_sae_pmk384             = ((_prefix) + ((_akm) << 24)) ,
+    rsna_akm_ft_sae_pmk384          = ((_prefix) + ((_akm) << 24)) ,
+    rsna_akm_max                    = rsna_akm_ft_sae_pmk384
+} RSNA_AKM_SUITE;
+
+
+
+typedef struct DOT11_AUTH_CIPHER_PAIR {
+    DOT11_AUTH_ALGORITHM AuthAlgoId;
+    DOT11_CIPHER_ALGORITHM CipherAlgoId;
+} DOT11_AUTH_CIPHER_PAIR, *PDOT11_AUTH_CIPHER_PAIR;
+
+
+typedef struct _DOT11_MAC_ADDRESS {
+    UCHAR ucDot11MacAddress[6];
+} DOT11_MAC_ADDRESS, *PDOT11_MAC_ADDRESS;
+
+
+
+
+
+typedef struct _DOT11_SSID {
+    ULONG uSSIDLength;
+    UCHAR ucSSID[32];
+} DOT11_SSID, *PDOT11_SSID;
+
+typedef struct _DOT11_BSSID_LIST {
+    NDIS_OBJECT_HEADER Header;
+    ULONG uNumOfEntries;
+    ULONG uTotalNumOfEntries;
+
+    [size_is(uTotalNumOfEntries)] DOT11_MAC_ADDRESS BSSIDs[*];
+
+
+
+} DOT11_BSSID_LIST, *PDOT11_BSSID_LIST;
+
+
+
+typedef struct _WLAN_RATE_SET {
+    ULONG uRateSetLength;
+    USHORT usRateSet[126];
+} WLAN_RATE_SET, *PWLAN_RATE_SET;
+
+
+
+typedef struct DOT11_EXTSTA_SEND_CONTEXT {
+    NDIS_OBJECT_HEADER Header;
+    USHORT usExemptionActionType;
+    ULONG uPhyId;
+    ULONG uDelayedSleepValue;
+
+    ULONG_PTR pvMediaSpecificInfo;
+
+
+
+    ULONG uSendFlags;
+} DOT11_EXTSTA_SEND_CONTEXT, *PDOT11_EXTSTA_SEND_CONTEXT;
+
+
+
+
+
+
+
+
+typedef struct DOT11_EXTSTA_RECV_CONTEXT {
+    NDIS_OBJECT_HEADER Header;
+    ULONG uReceiveFlags;
+    ULONG uPhyId;
+    ULONG uChCenterFrequency;
+    USHORT usNumberOfMPDUsReceived;
+    LONG lRSSI;
+    UCHAR ucDataRate;
+    ULONG uSizeMediaSpecificInfo;
+
+    ULONG_PTR pvMediaSpecificInfo;
+
+
+
+    ULONGLONG ullTimestamp;
+} DOT11_EXTSTA_RECV_CONTEXT, *PDOT11_EXTSTA_RECV_CONTEXT;
+
+
+typedef struct DOT11_PHY_ATTRIBUTES DOT11_PHY_ATTRIBUTES, *PDOT11_PHY_ATTRIBUTES;
+typedef struct DOT11_EXTSTA_ATTRIBUTES DOT11_EXTSTA_ATTRIBUTES, *PDOT11_EXTSTA_ATTRIBUTES;
+typedef struct DOT11_VWIFI_ATTRIBUTES DOT11_VWIFI_ATTRIBUTES, *PDOT11_VWIFI_ATTRIBUTES;
+typedef struct _DOT11_EXTAP_ATTRIBUTES DOT11_EXTAP_ATTRIBUTES, *PDOT11_EXTAP_ATTRIBUTES;
+typedef struct _DOT11_WFD_ATTRIBUTES DOT11_WFD_ATTRIBUTES, *PDOT11_WFD_ATTRIBUTES;
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+typedef enum _DOT11_DIRECTION
+{
+    DOT11_DIR_INBOUND = 1,
+    DOT11_DIR_OUTBOUND = 2,
+    DOT11_DIR_BOTH = 3
+} DOT11_DIRECTION;
+
+typedef struct _DOT11_AUTH_ALGORITHM_LIST
+{
+    NDIS_OBJECT_HEADER Header;
+    ULONG uNumOfEntries;
+    ULONG uTotalNumOfEntries;
+    DOT11_AUTH_ALGORITHM AlgorithmIds[1];
+} DOT11_AUTH_ALGORITHM_LIST, *PDOT11_AUTH_ALGORITHM_LIST;
+
+typedef struct _DOT11_CIPHER_ALGORITHM_LIST
+{
+    NDIS_OBJECT_HEADER Header;
+    ULONG uNumOfEntries;
+    ULONG uTotalNumOfEntries;
+    DOT11_CIPHER_ALGORITHM AlgorithmIds[1];
+} DOT11_CIPHER_ALGORITHM_LIST, *PDOT11_CIPHER_ALGORITHM_LIST;
+
+typedef struct _DOT11_CIPHER_DEFAULT_KEY_VALUE
+{
+    NDIS_OBJECT_HEADER Header;
+    ULONG uKeyIndex;
+    DOT11_CIPHER_ALGORITHM AlgorithmId;
+    DOT11_MAC_ADDRESS MacAddr;
+    BOOLEAN bDelete;
+    BOOLEAN bStatic;
+    USHORT usKeyLength;
+    UCHAR ucKey[1];
+} DOT11_CIPHER_DEFAULT_KEY_VALUE, *PDOT11_CIPHER_DEFAULT_KEY_VALUE;
+
+typedef struct _DOT11_CIPHER_KEY_MAPPING_KEY_VALUE
+{
+    DOT11_MAC_ADDRESS PeerMacAddr;
+    DOT11_CIPHER_ALGORITHM AlgorithmId;
+    DOT11_DIRECTION Direction;
+    BOOLEAN bDelete;
+    BOOLEAN bStatic;
+    USHORT usKeyLength;
+    UCHAR ucKey[1];
+} DOT11_CIPHER_KEY_MAPPING_KEY_VALUE, *PDOT11_CIPHER_KEY_MAPPING_KEY_VALUE;
+
+
+
+
+
+
+typedef struct _DOT11_CURRENT_OPERATION_MODE
+{
+    ULONG uReserved;
+    ULONG uCurrentOpMode;
+} DOT11_CURRENT_OPERATION_MODE, *PDOT11_CURRENT_OPERATION_MODE;
+
+
+
+typedef enum _DOT11_SCAN_TYPE
+{
+    dot11_scan_type_active = 1,
+    dot11_scan_type_passive = 2,
+    dot11_scan_type_auto = 3,
+    dot11_scan_type_forced = 0x80000000
+} DOT11_SCAN_TYPE, *PDOT11_SCAN_TYPE;
+
+typedef struct _DOT11_SCAN_REQUEST_V2
+{
+    DOT11_BSS_TYPE dot11BSSType;
+    DOT11_MAC_ADDRESS dot11BSSID;
+    DOT11_SCAN_TYPE dot11ScanType;
+    BOOLEAN bRestrictedScan;
+    ULONG udot11SSIDsOffset;
+    ULONG uNumOfdot11SSIDs;
+    BOOLEAN bUseRequestIE;
+    ULONG uRequestIDsOffset;
+    ULONG uNumOfRequestIDs;
+    ULONG uPhyTypeInfosOffset;
+    ULONG uNumOfPhyTypeInfos;
+    ULONG uIEsOffset;
+    ULONG uIEsLength;
+    UCHAR ucBuffer[1];
+} DOT11_SCAN_REQUEST_V2, *PDOT11_SCAN_REQUEST_V2;
+
+
+
+typedef struct DOT11_BYTE_ARRAY
+{
+    NDIS_OBJECT_HEADER Header;
+    ULONG uNumOfBytes;
+    ULONG uTotalNumOfBytes;
+    UCHAR ucBuffer[1];
+} DOT11_BYTE_ARRAY, *PDOT11_BYTE_ARRAY;
+
+
+
+typedef union DOT11_BSS_ENTRY_PHY_SPECIFIC_INFO
+{
+    ULONG uChCenterFrequency;
+    struct
+    {
+        ULONG uHopPattern;
+        ULONG uHopSet;
+        ULONG uDwellTime;
+    } FHSS;
+} DOT11_BSS_ENTRY_PHY_SPECIFIC_INFO, *PDOT11_BSS_ENTRY_PHY_SPECIFIC_INFO;
+
+typedef struct DOT11_BSS_ENTRY
+{
+    ULONG uPhyId;
+    DOT11_BSS_ENTRY_PHY_SPECIFIC_INFO PhySpecificInfo;
+    DOT11_MAC_ADDRESS dot11BSSID;
+    DOT11_BSS_TYPE dot11BSSType;
+    LONG lRSSI;
+    ULONG uLinkQuality;
+    BOOLEAN bInRegDomain;
+    USHORT usBeaconPeriod;
+    ULONGLONG ullTimestamp;
+    ULONGLONG ullHostTimestamp;
+    USHORT usCapabilityInformation;
+    ULONG uBufferLength;
+    UCHAR ucBuffer[1];
+} DOT11_BSS_ENTRY, *PDOT11_BSS_ENTRY;
+
+
+
+
+
+typedef struct DOT11_SSID_LIST
+{
+    NDIS_OBJECT_HEADER Header;
+    ULONG uNumOfEntries;
+    ULONG uTotalNumOfEntries;
+    DOT11_SSID SSIDs[1];
+} DOT11_SSID_LIST, *PDOT11_SSID_LIST;
+
+
+
+typedef ULONG DOT11_ASSOC_STATUS;
+
+
+
+
+
+
+
+
+
+typedef enum DOT11_DS_INFO
+{
+    DOT11_DS_CHANGED,
+    DOT11_DS_UNCHANGED,
+    DOT11_DS_UNKNOWN
+} DOT11_DS_INFO, *PDOT11_DS_INFO;
+
+
+
+typedef struct DOT11_ASSOCIATION_COMPLETION_PARAMETERS
+{
+    NDIS_OBJECT_HEADER Header;
+    DOT11_MAC_ADDRESS MacAddr;
+    DOT11_ASSOC_STATUS uStatus;
+    BOOLEAN bReAssocReq;
+    BOOLEAN bReAssocResp;
+    ULONG uAssocReqOffset, uAssocReqSize;
+    ULONG uAssocRespOffset, uAssocRespSize;
+    ULONG uBeaconOffset, uBeaconSize;
+    ULONG uIHVDataOffset, uIHVDataSize;
+    DOT11_AUTH_ALGORITHM AuthAlgo;
+    DOT11_CIPHER_ALGORITHM UnicastCipher;
+    DOT11_CIPHER_ALGORITHM MulticastCipher;
+    ULONG uActivePhyListOffset, uActivePhyListSize;
+    BOOLEAN bFourAddressSupported;
+    BOOLEAN bPortAuthorized;
+    UCHAR ucActiveQoSProtocol;
+    DOT11_DS_INFO DSInfo;
+    ULONG uEncapTableOffset, uEncapTableSize;
+} DOT11_ASSOCIATION_COMPLETION_PARAMETERS, *PDOT11_ASSOCIATION_COMPLETION_PARAMETERS;
+
+
+
+typedef struct DOT11_CONNECTION_COMPLETION_PARAMETERS
+{
+    NDIS_OBJECT_HEADER Header;
+    DOT11_ASSOC_STATUS uStatus;
+} DOT11_CONNECTION_COMPLETION_PARAMETERS, *PDOT11_CONNECTION_COMPLETION_PARAMETERS;
+
+
+
+typedef struct DOT11_DISASSOCIATION_PARAMETERS
+{
+    NDIS_OBJECT_HEADER Header;
+    DOT11_MAC_ADDRESS MacAddr;
+    DOT11_ASSOC_STATUS uReason;
+    ULONG uIHVDataOffset, uIHVDataSize;
+} DOT11_DISASSOCIATION_PARAMETERS, *PDOT11_DISASSOCIATION_PARAMETERS;
+
+
+
+
+# 6 "C:/Users/darkfire/Desktop/ReactOSDev/ReactOS-Wddm/reactos-kb/sdk/include/psdk/wlanapi.h" 2
+
+# 1 "C:/Users/darkfire/Desktop/ReactOSDev/ReactOS-Wddm/reactos-kb/sdk/include/psdk/eaptypes.h" 1 3
+
+
+
+typedef struct _EAP_TYPE
+{
+    BYTE type;
+    DWORD dwVendorId;
+    DWORD dwVendorType;
+} EAP_TYPE, *PEAP_TYPE;
+
+typedef struct _EAP_METHOD_TYPE
+{
+    EAP_TYPE eapType;
+    DWORD dwAuthorId;
+} EAP_METHOD_TYPE, *PEAP_METHOD_TYPE;
+
+
+# 7 "C:/Users/darkfire/Desktop/ReactOSDev/ReactOS-Wddm/reactos-kb/sdk/include/psdk/wlanapi.h" 2
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+typedef [v1_enum] enum _DOT11_RADIO_STATE {
+    dot11_radio_state_unknown = 0,
+    dot11_radio_state_on,
+    dot11_radio_state_off
+} DOT11_RADIO_STATE ;
+
+typedef [v1_enum] enum _WLAN_OPCODE_VALUE_TYPE {
+    wlan_opcode_value_type_query_only = 0,
+    wlan_opcode_value_type_set_by_group_policy,
+    wlan_opcode_value_type_set_by_user,
+    wlan_opcode_value_type_invalid
+} WLAN_OPCODE_VALUE_TYPE ;
+
+typedef enum _WLAN_SECURABLE_OBJECT {
+    wlan_secure_permit_list = 0,
+    wlan_secure_deny_list,
+    wlan_secure_ac_enabled,
+    wlan_secure_bc_scan_enabled,
+    wlan_secure_bss_type,
+    wlan_secure_show_denied,
+    wlan_secure_interface_properties,
+    wlan_secure_ihv_control,
+    wlan_secure_all_user_profiles_order,
+    wlan_secure_add_new_all_user_profiles,
+    wlan_secure_add_new_per_user_profiles,
+    wlan_secure_media_streaming_mode_enabled,
+    wlan_secure_current_operation_mode,
+    WLAN_SECURABLE_OBJECT_COUNT
+} WLAN_SECURABLE_OBJECT, *PWLAN_SECURABLE_OBJECT;
+
+typedef enum _WLAN_CONNECTION_MODE {
+    wlan_connection_mode_profile = 0,
+    wlan_connection_mode_temporary_profile,
+    wlan_connection_mode_discovery_secure,
+    wlan_connection_mode_discovery_unsecure,
+    wlan_connection_mode_auto,
+    wlan_connection_mode_invalid
+} WLAN_CONNECTION_MODE, *PWLAN_CONNECTION_MODE;
+
+typedef [v1_enum] enum _WLAN_IHV_CONTROL_TYPE {
+    wlan_ihv_control_type_service,
+    wlan_ihv_control_type_driver
+} WLAN_IHV_CONTROL_TYPE ;
+
+typedef [v1_enum] enum _WLAN_INTF_OPCODE {
+    wlan_intf_opcode_autoconf_start                              = 0x000000000,
+    wlan_intf_opcode_autoconf_enabled,
+    wlan_intf_opcode_background_scan_enabled,
+    wlan_intf_opcode_media_streaming_mode,
+    wlan_intf_opcode_radio_state,
+    wlan_intf_opcode_bss_type,
+    wlan_intf_opcode_interface_state,
+    wlan_intf_opcode_current_connection,
+    wlan_intf_opcode_channel_number,
+    wlan_intf_opcode_supported_infrastructure_auth_cipher_pairs,
+    wlan_intf_opcode_supported_adhoc_auth_cipher_pairs,
+    wlan_intf_opcode_supported_country_or_region_string_list,
+    wlan_intf_opcode_current_operation_mode,
+    wlan_intf_opcode_supported_safe_mode,
+    wlan_intf_opcode_certified_safe_mode,
+    wlan_intf_opcode_hosted_network_capable,
+    wlan_intf_opcode_management_frame_protection_capable,
+    wlan_intf_opcode_autoconf_end                                = 0x0fffffff,
+    wlan_intf_opcode_msm_start                                   = 0x10000100,
+    wlan_intf_opcode_statistics,
+    wlan_intf_opcode_rssi,
+    wlan_intf_opcode_msm_end                                     = 0x1fffffff,
+    wlan_intf_opcode_security_start                              = 0x20010000,
+    wlan_intf_opcode_security_end                                = 0x2fffffff,
+    wlan_intf_opcode_ihv_start                                   = 0x30000000,
+    wlan_intf_opcode_ihv_end                                     = 0x3fffffff
+} WLAN_INTF_OPCODE ;
+
+typedef [v1_enum] enum _WLAN_INTERFACE_STATE {
+    wlan_interface_state_not_ready = 0,
+    wlan_interface_state_connected,
+    wlan_interface_state_ad_hoc_network_formed,
+    wlan_interface_state_disconnecting,
+    wlan_interface_state_disconnected,
+    wlan_interface_state_associating,
+    wlan_interface_state_discovering,
+    wlan_interface_state_authenticating
+} WLAN_INTERFACE_STATE;
+
+typedef enum _WLAN_INTERFACE_TYPE {
+    wlan_interface_type_emulated_802_11 = 0,
+    wlan_interface_type_native_802_11,
+    wlan_interface_type_invalid
+} WLAN_INTERFACE_TYPE, *PWLAN_INTERFACE_TYPE;
+
+typedef [v1_enum] enum _WLAN_NOTIFICATION_ACM {
+    wlan_notification_acm_start,
+    wlan_notification_acm_autoconf_enabled,
+    wlan_notification_acm_autoconf_disabled,
+    wlan_notification_acm_background_scan_enabled,
+    wlan_notification_acm_background_scan_disabled,
+    wlan_notification_acm_bss_type_change,
+    wlan_notification_acm_power_setting_change,
+    wlan_notification_acm_scan_complete,
+    wlan_notification_acm_scan_fail,
+    wlan_notification_acm_connection_start,
+    wlan_notification_acm_connection_complete,
+    wlan_notification_acm_connection_attempt_fail,
+    wlan_notification_acm_filter_list_change,
+    wlan_notification_acm_interface_arrival,
+    wlan_notification_acm_interface_removal,
+    wlan_notification_acm_profile_change,
+    wlan_notification_acm_profile_name_change,
+    wlan_notification_acm_profiles_exhausted,
+    wlan_notification_acm_network_not_available,
+    wlan_notification_acm_network_available,
+    wlan_notification_acm_disconnecting,
+    wlan_notification_acm_disconnected,
+    wlan_notification_acm_adhoc_network_state_change,
+    wlan_notification_acm_profile_unblocked,
+    wlan_notification_acm_screen_power_change,
+    wlan_notification_acm_profile_blocked,
+    wlan_notification_acm_scan_list_refresh,
+    wlan_notification_acm_operational_state_change,
+    wlan_notification_acm_end
+} WLAN_NOTIFICATION_ACM ;
+
+
+typedef [v1_enum] enum _WLAN_NOTIFICATION_MSM {
+    wlan_notification_msm_start,
+    wlan_notification_msm_associating,
+    wlan_notification_msm_associated,
+    wlan_notification_msm_authenticating,
+    wlan_notification_msm_connected,
+    wlan_notification_msm_roaming_start,
+    wlan_notification_msm_roaming_end,
+    wlan_notification_msm_radio_state_change,
+    wlan_notification_msm_signal_quality_change,
+    wlan_notification_msm_disassociating,
+    wlan_notification_msm_disconnected,
+    wlan_notification_msm_peer_join,
+    wlan_notification_msm_peer_leave,
+    wlan_notification_msm_adapter_removal,
+    wlan_notification_msm_adapter_operation_mode_change,
+    wlan_notification_msm_link_degraded,
+    wlan_notification_msm_link_improved,
+    wlan_notification_msm_end
+} WLAN_NOTIFICATION_MSM ;
+
+
+
+typedef [v1_enum] enum _WLAN_HOSTED_NETWORK_NOTIFICATION_CODE {
+    wlan_hosted_network_state_change = 0x1000,
+    wlan_hosted_network_peer_state_change,
+    wlan_hosted_network_radio_state_change
+} WLAN_HOSTED_NETWORK_NOTIFICATION_CODE ;
+
+
+
+typedef DWORD WLAN_REASON_CODE, *PWLAN_REASON_CODE;
+typedef ULONG WLAN_SIGNAL_QUALITY, *PWLAN_SIGNAL_QUALITY;
+
+typedef struct _DOT11_NETWORK {
+    DOT11_SSID dot11Ssid;
+    DOT11_BSS_TYPE dot11BssType;
+} DOT11_NETWORK, *PDOT11_NETWORK;
+
+typedef struct _DOT11_NETWORK_LIST {
+    DWORD dwNumberOfItems;
+    DWORD dwIndex;
+
+    [size_is(dwNumberOfItems)] DOT11_NETWORK Network[];
+
+
+
+} DOT11_NETWORK_LIST, *PDOT11_NETWORK_LIST;
+
+typedef struct _WLAN_INTERFACE_INFO {
+    GUID InterfaceGuid;
+    WCHAR strInterfaceDescription[256];
+    WLAN_INTERFACE_STATE isState;
+} WLAN_INTERFACE_INFO, *PWLAN_INTERFACE_INFO;
+
+typedef struct _WLAN_INTERFACE_INFO_LIST {
+    DWORD dwNumberOfItems;
+    DWORD dwIndex;
+
+    [unique, size_is(dwNumberOfItems)] WLAN_INTERFACE_INFO InterfaceInfo[*];
+
+
+
+} WLAN_INTERFACE_INFO_LIST, *PWLAN_INTERFACE_INFO_LIST;
+
+typedef struct _WLAN_INTERFACE_CAPABILITY {
+    WLAN_INTERFACE_TYPE interfaceType;
+    BOOL bDot11DSupported;
+    DWORD dwMaxDesiredSsidListSize;
+    DWORD dwMaxDesiredBssidListSize;
+    DWORD dwNumberOfSupportedPhys;
+     long dot11PhyTypes[64];
+} WLAN_INTERFACE_CAPABILITY, *PWLAN_INTERFACE_CAPABILITY;
+
+typedef struct _WLAN_PHY_RADIO_STATE {
+    DWORD dwPhyIndex;
+    DOT11_RADIO_STATE dot11SoftwareRadioState;
+    DOT11_RADIO_STATE dot11HardwareRadioState;
+} WLAN_PHY_RADIO_STATE, *PWLAN_PHY_RADIO_STATE;
+
+typedef struct _WLAN_RADIO_STATE {
+    DWORD dwNumberOfPhys;
+    WLAN_PHY_RADIO_STATE PhyRadioState[64];
+} WLAN_RADIO_STATE, *PWLAN_RADIO_STATE;
+
+typedef struct _WLAN_RAW_DATA {
+    DWORD dwDataSize;
+
+    [size_is(dwDataSize)] BYTE DataBlob[];
+
+
+
+} WLAN_RAW_DATA, *PWLAN_RAW_DATA;
+
+typedef struct _WLAN_PROFILE_INFO {
+    WCHAR strProfileName[256];
+    DWORD dwFlags;
+} WLAN_PROFILE_INFO, *PWLAN_PROFILE_INFO;
+
+typedef struct _WLAN_PROFILE_INFO_LIST {
+    DWORD dwNumberOfItems;
+    DWORD dwIndex;
+
+    [size_is(dwNumberOfItems)] WLAN_PROFILE_INFO ProfileInfo[];
+
+
+
+} WLAN_PROFILE_INFO_LIST, *PWLAN_PROFILE_INFO_LIST;
+
+typedef struct _WLAN_AVAILABLE_NETWORK {
+    WCHAR strProfileName[256];
+    DOT11_SSID dot11Ssid;
+    DOT11_BSS_TYPE dot11BssType;
+    ULONG uNumberOfBssids;
+    BOOL bNetworkConnectable;
+    WLAN_REASON_CODE wlanNotConnectableReason;
+    ULONG uNumberOfPhyTypes;
+    DOT11_PHY_TYPE dot11PhyTypes[8];
+    BOOL bMorePhyTypes;
+    WLAN_SIGNAL_QUALITY wlanSignalQuality;
+    BOOL bSecurityEnabled;
+    DOT11_AUTH_ALGORITHM dot11DefaultAuthAlgorithm;
+    DOT11_CIPHER_ALGORITHM dot11DefaultCipherAlgorithm;
+    DWORD dwFlags;
+    DWORD dwReserved;
+} WLAN_AVAILABLE_NETWORK, *PWLAN_AVAILABLE_NETWORK;
+
+typedef struct _WLAN_AVAILABLE_NETWORK_LIST {
+    DWORD dwNumberOfItems;
+    DWORD dwIndex;
+
+    [size_is(dwNumberOfItems)] WLAN_AVAILABLE_NETWORK Network[*];
+
+
+
+} WLAN_AVAILABLE_NETWORK_LIST ,*PWLAN_AVAILABLE_NETWORK_LIST;
+
+typedef struct _WLAN_BSS_ENTRY {
+    DOT11_SSID dot11Ssid;
+    ULONG uPhyId;
+    DOT11_MAC_ADDRESS dot11Bssid;
+    DOT11_BSS_TYPE dot11BssType;
+    DOT11_PHY_TYPE dot11BssPhyType;
+    LONG lRssi;
+    ULONG uLinkQuality;
+    BOOL bInRegDomain;
+    USHORT usBeaconPeriod;
+    ULONGLONG ullTimestamp;
+    ULONGLONG ullHostTimestamp;
+    USHORT usCapabilityInformation;
+    ULONG ulChCenterFrequency;
+    WLAN_RATE_SET wlanRateSet;
+    ULONG ulIeOffset;
+    ULONG ulIeSize;
+} WLAN_BSS_ENTRY, *PWLAN_BSS_ENTRY;
+
+typedef struct _WLAN_BSS_LIST {
+    DWORD dwTotalSize;
+    DWORD dwNumberOfItems;
+    WLAN_BSS_ENTRY wlanBssEntries[1];
+} WLAN_BSS_LIST, *PWLAN_BSS_LIST;
+
+typedef struct _WLAN_CONNECTION_PARAMETERS {
+    WLAN_CONNECTION_MODE wlanConnectionMode;
+
+    [string] LPCWSTR strProfile;
+
+
+
+    PDOT11_SSID pDot11Ssid;
+    PDOT11_BSSID_LIST pDesiredBssidList;
+    DOT11_BSS_TYPE dot11BssType;
+    DWORD dwFlags;
+} WLAN_CONNECTION_PARAMETERS, *PWLAN_CONNECTION_PARAMETERS;
+
+typedef struct _WLAN_ASSOCIATION_ATTRIBUTES {
+    DOT11_SSID dot11Ssid;
+    DOT11_BSS_TYPE dot11BssType;
+    DOT11_MAC_ADDRESS dot11Bssid;
+    DOT11_PHY_TYPE dot11PhyType;
+    ULONG uDot11PhyIndex;
+    WLAN_SIGNAL_QUALITY wlanSignalQuality;
+    ULONG ulRxRate;
+    ULONG ulTxRate;
+} WLAN_ASSOCIATION_ATTRIBUTES, *PWLAN_ASSOCIATION_ATTRIBUTES;
+
+typedef struct _WLAN_SECURITY_ATTRIBUTES {
+    BOOL bSecurityEnabled;
+    BOOL bOneXEnabled;
+    DOT11_AUTH_ALGORITHM dot11AuthAlgorithm;
+    DOT11_CIPHER_ALGORITHM dot11CipherAlgorithm;
+} WLAN_SECURITY_ATTRIBUTES, *PWLAN_SECURITY_ATTRIBUTES;
+
+typedef struct _WLAN_CONNECTION_ATTRIBUTES {
+    WLAN_INTERFACE_STATE isState;
+    WLAN_CONNECTION_MODE wlanConnectionMode;
+    WCHAR strProfileName[256];
+    WLAN_ASSOCIATION_ATTRIBUTES wlanAssociationAttributes;
+    WLAN_SECURITY_ATTRIBUTES wlanSecurityAttributes;
+} WLAN_CONNECTION_ATTRIBUTES, *PWLAN_CONNECTION_ATTRIBUTES;
+
+typedef L2_NOTIFICATION_DATA WLAN_NOTIFICATION_DATA, *PWLAN_NOTIFICATION_DATA;
+
+typedef void (__stdcall *WLAN_NOTIFICATION_CALLBACK) (PWLAN_NOTIFICATION_DATA, PVOID);
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+# 7 "C:/Users/darkfire/Desktop/ReactOSDev/ReactOS-Wddm/reactos-kb/sdk/include/reactos/idl/wlansvc.idl" 2
+
+typedef [context_handle] PVOID WLANSVC_RPC_HANDLE;
+typedef WLANSVC_RPC_HANDLE *LPWLANSVC_RPC_HANDLE;
+typedef [handle, string] LPWSTR WLANSVC_HANDLE;
+
+
+typedef struct struct_C {
+    ULONGLONG elem_1;
+    ULONGLONG elem_2;
+    GUID elem_3;
+    GUID elem_4;
+    DWORD elem_5;
+    GUID elem_6;
+    DWORD elem_7;
+    DWORD elem_8;
+    ULONGLONG elem_9;
+    [size_is(elem_7)] BYTE elem_10[];
+} struct_C ;
+
+typedef struct struct_D {
+    GUID elem_1;
+    GUID elem_2;
+    DWORD elem_3;
+    ULONGLONG elem_4;
+    [size_is(elem_3)] BYTE elem_5[];
+} struct_D ;
+
+typedef struct struct_E {
+     short elem_1;
+    DWORD elem_2;
+    WCHAR elem_3[256];
+    WCHAR elem_4[1024];
+} struct_E ;
+
+[
+    uuid(266f33b4-c7c1-4bd1-8f52-ddb8f2214ea9),
+    version(1.0),
+    pointer_default(unique)
+
+    ,explicit_handle
+
+]
+
+interface wlansvc_interface
+{
+    
+    DWORD _RpcOpenHandle(
+        [in] WLANSVC_HANDLE szMachineName,
+        [in] DWORD dwClientVersion,
+        [out] DWORD* pdwNegotiatedVersion,
+        [out] WLANSVC_RPC_HANDLE *phClientHandle);
+
+    
+    DWORD _RpcCloseHandle(
+        [in, out] WLANSVC_RPC_HANDLE *phClientHandle);
+
+    
+    DWORD _RpcEnumInterfaces(
+        [in] WLANSVC_RPC_HANDLE hClientHandle,
+        [out, ref] PWLAN_INTERFACE_INFO_LIST *ppInterfaceList);
+
+    
+    DWORD _RpcSetAutoConfigParameter(
+        [in] WLANSVC_RPC_HANDLE hClientHandle,
+        [in]  long OpCode,
+        [in] DWORD dwDataSize,
+        [in][size_is(dwDataSize)] LPBYTE pData);
+
+    
+    DWORD _RpcQueryAutoConfigParameter(
+        [in] WLANSVC_RPC_HANDLE hClientHandle,
+        [in]  DWORD OpCode,
+        [in, out] LPDWORD pdwDataSize,
+        [out][ref][size_is(*pdwDataSize)] char ** ppData,
+        [out]  DWORD * pWlanOpcodeValueType);
+
+    
+    DWORD _RpcGetInterfaceCapability(
+        [in] WLANSVC_RPC_HANDLE hClientHandle,
+        [in] const GUID* pInterfaceGuid,
+        [out, ref] PWLAN_INTERFACE_CAPABILITY *ppCapability);
+
+    
+     DWORD _RpcSetInterface(
+        [in] WLANSVC_RPC_HANDLE hClientHandle,
+        [in] const GUID* pInterfaceGuid,
+        [in]  DWORD OpCode,
+        [in] DWORD dwDataSize,
+        [in, size_is(dwDataSize)] LPBYTE pData);
+
+     
+     DWORD _RpcQueryInterface(
+        [in] WLANSVC_RPC_HANDLE hClientHandle,
+        [in] const GUID* pInterfaceGuid,
+        [in]  long OpCode,
+        [in, out] LPDWORD pdwDataSize,
+        [out][ref][size_is(, *pdwDataSize)] LPBYTE* ppData,
+        [out]  LPDWORD pWlanOpcodeValueType);
+
+    
+    DWORD _RpcIhvControl(
+        [in] WLANSVC_RPC_HANDLE hClientHandle,
+        [in] const GUID* pInterfaceGuid,
+        [in]  DWORD Type,
+        [in] DWORD dwInBufferSize,
+        [in][size_is(dwInBufferSize)] LPBYTE pInBuffer,
+        [in] DWORD dwOutBufferSize,
+        [out][size_is(dwOutBufferSize), length_is(*pdwBytesReturned)] LPBYTE pOutBuffer,
+        [out] LPDWORD pdwBytesReturned);
+
+    
+    DWORD _RpcScan(
+        [in] WLANSVC_RPC_HANDLE hClientHandle,
+        [in] const GUID* pInterfaceGuid,
+        [in][unique] PDOT11_SSID pDot11Ssid,
+        [in][unique] PWLAN_RAW_DATA pIeData);
+
+    
+    DWORD _RpcGetAvailableNetworkList(
+        [in] WLANSVC_RPC_HANDLE hClientHandle,
+        [in] const GUID* pInterfaceGuid,
+        [in] DWORD dwFlags,
+        [out][ref] WLAN_AVAILABLE_NETWORK_LIST **ppAvailableNetworkList);
+
+    
+    DWORD _RpcGetNetworkBssList(
+        [in] WLANSVC_RPC_HANDLE hClientHandle,
+        [in] const GUID* pInterfaceGuid,
+        [in][unique] PDOT11_SSID pDot11Ssid,
+        [in]  short dot11BssType,
+        [in] DWORD bSecurityEnabled,
+        [in, out] LPDWORD dwBssListSize,
+        [out][ref][size_is(*dwBssListSize)] LPBYTE *ppWlanBssList);
+
+    
+    DWORD _RpcConnect(
+        [in] WLANSVC_RPC_HANDLE hClientHandle,
+        [in] const GUID* pInterfaceGuid,
+        [in] const PWLAN_CONNECTION_PARAMETERS* pConnectionParameters);
+
+    
+    DWORD _RpcDisconnect(
+        [in] WLANSVC_RPC_HANDLE hClientHandle,
+        [in] const GUID* pInterfaceGUID);
+
+    
+    DWORD _RpcRegisterNotification(
+        [in] WLANSVC_RPC_HANDLE hClientHandle,
+        [in] DWORD arg_2,
+        [out] LPDWORD pdwPrevNotifSource);
+
+    
+    DWORD _RpcAsyncGetNotification(
+        [in] WLANSVC_RPC_HANDLE hClientHandle,
+        [out][ref] PWLAN_NOTIFICATION_DATA *NotificationData);
+
+    
+    DWORD _RpcSetProfileEapUserData(
+        [in] WLANSVC_RPC_HANDLE hClientHandle,
+        [in] const GUID* pInterfaceGuid,
+        [in][string] wchar_t * strProfileName,
+        [in] EAP_METHOD_TYPE MethodType,
+        [in] DWORD dwFlags,
+        [in] DWORD dwEapUserDataSize,
+        [in][size_is(dwEapUserDataSize)] LPBYTE pbEapUserData);
+
+    
+    DWORD _RpcSetProfile(
+        [in] WLANSVC_RPC_HANDLE hClientHandle,
+        [in] const GUID* pInterfaceGuid,
+        [in] DWORD dwFlags,
+        [in][string] wchar_t * strProfileXml,
+        [in][unique][string] wchar_t * strAllUserProfileSecurity,
+        [in] BOOL bOverwrite,
+        [out] LPDWORD pdwReasonCode);
+
+    
+    DWORD _RpcGetProfile(
+        [in] WLANSVC_RPC_HANDLE hClientHandle,
+        [in] const GUID* pInterfaceGuid,
+        [in][string] wchar_t * strProfileName,
+        [out][ref][string] wchar_t ** pstrProfileXml,
+        [out] LPDWORD pdwFlags,
+        [in, out][unique] LPDWORD pdwGrantedAccess);
+
+    
+    DWORD _RpcDeleteProfile(
+        [in] WLANSVC_RPC_HANDLE hClientHandle,
+        [in] const GUID* pInterfaceGuid,
+        [in][string] const wchar_t * strProfileName);
+
+    
+    DWORD _RpcRenameProfile(
+        [in] WLANSVC_RPC_HANDLE hClientHandle,
+        [in] const GUID* pInterfaceGuid,
+        [in][string] const wchar_t * strOldProfileName,
+        [in][string] const wchar_t * strNewProfileName);
+
+    
+    DWORD _RpcSetProfileList(
+        [in] WLANSVC_RPC_HANDLE hClientHandle,
+        [in] const GUID* pInterfaceGuid,
+        [in] DWORD dwItems,
+        [in]  [size_is(dwItems)]  BYTE ** strProfileNames); 
+
+    
+    DWORD _RpcGetProfileList(
+        [in] WLANSVC_RPC_HANDLE hClientHandle,
+        [in] const GUID* pInterfaceGuid,
+        [out][ref] PWLAN_PROFILE_INFO_LIST *ppProfileList);
+
+    
+    DWORD _RpcSetProfilePosition(
+        [in] WLANSVC_RPC_HANDLE hClientHandle,
+        [in] const GUID* pInterfaceGuid,
+        [in][string] wchar_t * strProfileName,
+        [in] DWORD dwPosition);
+
+    
+    DWORD _RpcSetProfileCustomUserData(
+        [in] WLANSVC_RPC_HANDLE hClientHandle,
+        [in] const GUID* pInterfaceGuid,
+        [in][string] wchar_t * strProfileName,
+        [in] DWORD dwDataSize,
+        [in][unique][size_is(dwDataSize)] LPBYTE pData);
+
+    
+    DWORD _RpcGetProfileCustomUserData(
+        [in] WLANSVC_RPC_HANDLE hClientHandle,
+        [in] const GUID* pInterfaceGuid,
+        [in][string] wchar_t * strProfileName,
+        [in, out] LPDWORD dwDataSize,
+        [out][ref][size_is(*dwDataSize)] LPBYTE *pData);
+
+    
+    DWORD _RpcSetFilterList(
+        [in] WLANSVC_RPC_HANDLE hClientHandle,
+        [in]  short wlanFilterListType,
+        [in][unique] PDOT11_NETWORK_LIST pNetworkList);
+
+    
+    DWORD _RpcGetFilterList(
+        [in] WLANSVC_RPC_HANDLE hClientHandle,
+        [in]  short wlanFilterListType,
+        [out][ref] PDOT11_NETWORK_LIST *pNetworkList);
+
+    
+    DWORD _RpcSetPsdIEDataList(
+        [in] WLANSVC_RPC_HANDLE hClientHandle,
+        [in][unique][string] wchar_t * strFormat,
+        [in] DWORD dwDataListSize,
+        [in][unique][size_is(dwDataListSize)] LPBYTE pPsdIEDataList);
+
+    
+    DWORD _RpcSaveTemporaryProfile(
+        [in] WLANSVC_RPC_HANDLE hClientHandle,
+        [in] const GUID* pInterfaceGuid,
+        [in][string] wchar_t * strProfileName,
+        [in][unique][string] wchar_t * strAllUserProfileSecurity,
+        [in] DWORD dwFlags,
+        [in] BOOL bOverWrite);
+
+    
+    DWORD _RpcIsUIRequestPending(
+        [in] WLANSVC_HANDLE arg_1,
+        [in] const GUID* pInterfaceGuid,
+        [in] struct_C * arg_3,
+        [out] LPDWORD arg_4);
+
+    
+    DWORD _RpcSetUIForwardingNetworkList(
+        [in] WLANSVC_HANDLE arg_1,
+        [in][size_is(dwSize)] GUID* arg_2,
+        [in] DWORD dwSize,
+        [out] GUID* arg_4);
+
+    
+    DWORD _RpcIsNetworkSuppressed(
+        [in] WLANSVC_HANDLE arg_1,
+        [in] DWORD arg_2,
+        [in] const GUID* pInterfaceGuid,
+        [out] LPDWORD arg_4);
+
+    
+    DWORD _RpcRemoveUIForwardingNetworkList(
+        [in] WLANSVC_HANDLE arg_1,
+        [in] const GUID* pInterfaceGuid);
+
+    
+    DWORD _RpcQueryExtUIRequest(
+        [in] WLANSVC_HANDLE arg_1,
+        [in] GUID* arg_2,
+        [in] GUID* arg_3,
+        [in]  short arg_4,
+        [out] GUID* pInterfaceGuid,
+        [out][ref] struct_C ** arg_6);
+
+    
+    DWORD _RpcUIResponse(
+        [in] WLANSVC_HANDLE arg_1,
+        [in] struct_C * arg_2,
+        [in] struct_D * arg_3);
+
+    
+    DWORD _RpcGetProfileKeyInfo(
+        [in] WLANSVC_HANDLE arg_1,
+        [in] DWORD arg_2,
+        [in] const GUID* pInterfaceGuid,
+        [in][string] wchar_t * arg_4,
+        [in] DWORD arg_5,
+        [out] LPDWORD arg_6,
+        [in, out][unique][size_is(arg_5)] char * arg_7,
+        [out] LPDWORD arg_8);
+
+    
+    DWORD _RpcAsyncDoPlap(
+        [in] WLANSVC_HANDLE arg_1,
+        [in] const GUID* pInterfaceGuid,
+        [in][string] wchar_t * arg_3,
+        [in] DWORD dwSize,
+        [in][size_is(dwSize)] struct_E arg_5[]);
+
+    
+    DWORD _RpcQueryPlapCredentials(
+        [in] WLANSVC_HANDLE arg_1,
+        [in, out] LPDWORD dwSize,
+        [out][ref][size_is(*dwSize)] struct_E ** arg_3,
+        [out][ref][string] wchar_t ** arg_4,
+        [out] GUID* pInterfaceGuid,
+        [out] LPDWORD arg_6,
+        [out] LPDWORD arg_7,
+        [out] LPDWORD arg_8,
+        [out] LPDWORD arg_9);
+
+    
+    DWORD _RpcCancelPlap(
+        [in] WLANSVC_HANDLE arg_1,
+        [in] const GUID* pInterfaceGuid);
+
+    
+    DWORD _RpcSetSecuritySettings(
+        [in] WLANSVC_RPC_HANDLE hClientHandle,
+        [in] WLAN_SECURABLE_OBJECT SecurableObject,
+        [in][string] const wchar_t * strModifiedSDDL);
+
+    
+    DWORD _RpcGetSecuritySettings(
+        [in] WLANSVC_RPC_HANDLE hClientHandle,
+        [in] WLAN_SECURABLE_OBJECT SecurableObject,
+        [out] WLAN_OPCODE_VALUE_TYPE *pValueType,
+        [out][ref][string] wchar_t ** pstrCurrentSDDL,
+        [out] LPDWORD pdwGrantedAccess);
+
+}
