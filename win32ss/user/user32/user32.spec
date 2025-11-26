@@ -235,7 +235,6 @@
 @ stdcall EnumWindowStationsW(ptr long)
 @ stdcall EnumWindows(ptr long)
 @ stdcall EqualRect(ptr ptr)
-@ stdcall -stub -version=0x602+ EvaluateProximityToPolygon(long ptr ptr ptr)
 @ stdcall -version=0x602+ EvaluateProximityToRect(ptr ptr ptr)
 @ stdcall ExcludeUpdateRgn(long long) NtUserExcludeUpdateRgn
 @ stdcall ExitWindowsEx(long long)
@@ -297,7 +296,6 @@
 @ stdcall GetDlgItemTextA(long long ptr long)
 @ stdcall GetDlgItemTextW(long long ptr long)
 @ stdcall GetDoubleClickTime() NtUserGetDoubleClickTime
-@ stdcall -stub -version=0xA00+ GetDpiAwarenessContextForProcess(ptr)
 @ stdcall -version=0x601+ GetDpiForMonitorInternal(ptr long ptr ptr)
 @ stdcall -version=0xA00+ GetDpiForSystem()
 @ stdcall -version=0xA00+ GetDpiForWindow(ptr)
@@ -353,11 +351,8 @@
 @ stdcall GetOpenClipboardWindow() NtUserGetOpenClipboardWindow
 @ stdcall GetParent(long)
 @ stdcall -stub -version=0x602+ GetPointerCursorId(long ptr)
-@ stdcall -stub -version=0x602+ GetPointerDevice(ptr ptr)
-@ stdcall -stub -version=0x602+ GetPointerFrameTouchInfo(long ptr ptr)
 @ stdcall -stub -version=0x602+ GetPointerFrameTouchInfoHistory(long ptr ptr ptr)
 @ stdcall -version=0x602+ GetPointerInfo(long ptr)
-@ stdcall -stub -version=0x602+ GetPointerPenInfo(long ptr)
 @ stdcall -stub -version=0x602+ GetPointerPenInfoHistory(long ptr ptr)
 @ stdcall -version=0x602+ GetPointerTouchInfo(long ptr)
 @ stdcall -version=0x602+ GetPointerTouchInfoHistory(long ptr ptr)
@@ -389,12 +384,10 @@
 @ stdcall GetSysColorBrush(long)
 @ stdcall GetSystemMenu(long long) ; NtUserGetSystemMenu
 @ stdcall GetSystemMetrics(long)
-@ stdcall -version=0xA00+ GetSystemMetricsForDpi(long long)
 @ stdcall GetTabbedTextExtentA(long str long long ptr)
 @ stdcall GetTabbedTextExtentW(long wstr long long ptr)
 @ stdcall GetTaskmanWindow ()
 @ stdcall GetThreadDesktop(long)
-@ stdcall -version=0xA00+ -stub GetThreadDpiHostingBehavior()
 @ stdcall GetTitleBarInfo(long ptr) NtUserGetTitleBarInfo
 @ stdcall GetTopWindow(long)
 @ stdcall -version=0x601+ GetTouchInputInfo(long long ptr long)
@@ -408,8 +401,6 @@
 @ stdcall GetWindowContextHelpId(long)
 @ stdcall GetWindowDC(long) NtUserGetWindowDC
 @ stdcall -version=0x601+ GetWindowDisplayAffinity(long ptr)
-@ stdcall -version=0xA00+ -stub GetWindowDpiAwarenessContext(ptr)
-@ stdcall -version=0xA00+ -stub GetWindowDpiHostingBehavior(ptr)
 @ stdcall GetWindowInfo(long ptr)
 @ stdcall GetWindowLongA(long long)
 @ stdcall -arch=x86_64,arm64 GetWindowLongPtrA(ptr long)
@@ -445,7 +436,6 @@
 @ stdcall InitializeLpkHooks(ptr)
 @ stdcall -stub -version=0x602+ InitializeTouchInjection(long long)
 @ stdcall InitializeWin32EntryTable(ptr)
-@ stdcall -stub -version=0xA00+ InjectSyntheticPointerInput(ptr ptr long)
 @ stdcall InsertMenuA(long long long long ptr)
 @ stdcall InsertMenuItemA(long long long ptr)
 @ stdcall InsertMenuItemW(long long long ptr)
@@ -713,8 +703,6 @@
 @ stdcall SetSystemTimer(long long long ptr) NtUserSetSystemTimer
 @ stdcall SetTaskmanWindow (long)
 @ stdcall SetThreadDesktop(long) NtUserSetThreadDesktop
-@ stdcall -stub  -version=0xA00+ SetThreadDpiAwarenessContext(ptr)
-@ stdcall -stub -version=0xA00+ SetThreadDpiHostingBehavior(ptr)
 @ stdcall SetTimer(long long long ptr) NtUserSetTimer
 @ stdcall SetUserObjectInformationA(long long ptr long) NtUserSetObjectInformation
 @ stdcall SetUserObjectInformationW(long long ptr long) NtUserSetObjectInformation
@@ -825,3 +813,19 @@
 @ varargs wsprintfW(ptr wstr)
 @ stdcall wvsprintfA(ptr str ptr)
 @ stdcall wvsprintfW(ptr wstr ptr)
+
+
+; TODO, Handle Theses
+@ stdcall -stub GetPointerFrameTouchInfo(long ptr ptr)
+@ stdcall -stub InjectSyntheticPointerInput(ptr ptr long)
+@ stdcall -stub EvaluateProximityToPolygon(long ptr ptr ptr)
+@ stdcall -stub GetPointerDevice(ptr ptr)
+@ stdcall -stub GetPointerPenInfo(long ptr)
+@ stdcall -stub GetSystemMetricsForDpi(long long)
+@ stdcall -stub GetWindowDpiAwarenessContext(ptr)
+@ stdcall -stub GetDpiAwarenessContextForProcess(ptr)
+@ stdcall -stub GetWindowDpiHostingBehavior(ptr)
+@ stdcall -stub SetThreadDpiAwarenessContext(ptr)
+@ stdcall -stub SetThreadDpiHostingBehavior(ptr)
+@ stdcall -stub GetThreadDpiHostingBehavior()
+2557 stub OrdinalUnknown
