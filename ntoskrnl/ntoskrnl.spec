@@ -601,7 +601,7 @@
 @ stdcall KeBugCheck(long)
 @ stdcall KeBugCheckEx(long ptr ptr ptr ptr)
 @ stdcall KeCancelTimer(ptr)
-@ stdcall KeCapturePersistentThreadState(ptr long long long long long ptr)
+@ stdcall KeCapturePersistentThreadState(ptr ptr long ptr ptr ptr ptr ptr)
 @ stdcall KeClearEvent(ptr)
 @ stdcall KeConnectInterrupt(ptr)
 @ stdcall -arch=i386,x86_64 KeDispatchSecondaryInterrupt(long long)
