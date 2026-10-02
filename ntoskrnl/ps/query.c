@@ -2502,7 +2502,7 @@ NtSetInformationThread(
                 break;
 
             /* Get the process */
-            Process = Thread->ThreadsProcess;
+            Process = PspGetThreadProcess(Thread);
 
             /* Try to acquire rundown */
             if (ExAcquireRundownProtection(&Process->RundownProtect))
@@ -2778,7 +2778,7 @@ NtSetInformationThread(
             }
 
             /* Get the process */
-            Process = Thread->ThreadsProcess;
+            Process = PspGetThreadProcess(Thread);
 
             /* Loop the threads */
             ProcThread = PsGetNextProcessThread(Process, NULL);
