@@ -463,6 +463,7 @@
 @ stdcall IsGUIThread(long)
 @ stdcall IsHungAppWindow(long)
 @ stdcall IsIconic(long)
+@ stdcall -version=0x602+ IsImmersiveProcess(ptr)
 @ stdcall IsMenu(long)
 @ stdcall -version=0x602+ IsMouseInPointerEnabled()
 @ stdcall -stub IsProcess16Bit()
