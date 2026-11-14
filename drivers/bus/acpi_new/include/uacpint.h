@@ -215,6 +215,15 @@ typedef struct _UACPINT_EC
  */
 #define UACPINT_MAX_DEPENDS 16
 
+/* What _CCA says about a device's DMA */
+typedef enum _UACPINT_CCA_STATE
+{
+    UacpiNtCcaUnknown = 0,
+    UacpiNtCcaAbsent,
+    UacpiNtCcaCoherent,
+    UacpiNtCcaNotCoherent
+} UACPINT_CCA_STATE;
+
 typedef struct _UACPINT_PDO
 {
     UACPINT_SHARED          Shared;
@@ -238,6 +247,7 @@ typedef struct _UACPINT_PDO
     uacpi_namespace_node   *Depends[UACPINT_MAX_DEPENDS]; ///< _DEP and GPIO controllers, started first
     ULONG                   DependCount;
     BOOLEAN                 HeldBack;          ///< left out of relations until those start
+    UACPINT_CCA_STATE       CacheCoherency;    ///< from _CCA, read once at creation
 
     /* PCI roots only */
     struct
@@ -639,6 +649,11 @@ UacpiNtReleaseDependents(
     _In_ PUACPINT_FDO Fdo);
 
 /* interfaces.c */
+
+VOID
+NTAPI
+UacpiNtPdoReadCacheCoherency(
+    _In_ PUACPINT_PDO Pdo);
 
 NTSTATUS
 NTAPI
