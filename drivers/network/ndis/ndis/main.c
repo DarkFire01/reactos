@@ -106,6 +106,8 @@ DriverEntry(
 
   NdisReadRegistryEntries();
 
+  CoreHookInitialize();
+
   return STATUS_SUCCESS;
 }
 
