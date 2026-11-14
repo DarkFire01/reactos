@@ -423,6 +423,19 @@ IopGetVectorTarget(
 #endif
 }
 
+/* A secondary controller line runs inside another ISR, so it must not fire before its own is connected */
+static
+BOOLEAN
+NTAPI
+IopIsSecondaryVector(
+    _In_ PINTERRUPT_VECTOR_DATA VectorData)
+{
+    if (!HalIsInterruptTypeSecondary || VectorData->Type != InterruptTypeControllerInput)
+        return FALSE;
+
+    return HalIsInterruptTypeSecondary(VectorData->Type, VectorData->ControllerInput.Gsiv);
+}
+
 /**
  * @brief
  * Enables the interrupt of one connection data element in the HAL, then
@@ -452,6 +465,7 @@ IopConnectVector(
 {
     PULONG UseCount;
     BOOLEAN FirstUse;
+    BOOLEAN Secondary;
     NTSTATUS Status;
 
     PAGED_CODE();
@@ -466,12 +480,14 @@ IopConnectVector(
         return STATUS_NOT_SUPPORTED;
     }
 
+    Secondary = IopIsSecondaryVector(VectorData);
+
     ExAcquireFastMutex(&IopVectorUseLock);
 
     UseCount = IopGetVectorUseCount(VectorData->Vector);
     FirstUse = (!UseCount || *UseCount == 0);
 
-    if (FirstUse)
+    if (FirstUse && !Secondary)
     {
         Status = HalEnableInterrupt(&Connection->Vector);
         if (!NT_SUCCESS(Status))
@@ -489,15 +505,25 @@ IopConnectVector(
                                         ShareVector,
                                         IopGetVectorTarget(VectorData),
                                         FloatingSave);
-    if (NT_SUCCESS(Status))
+    if (!NT_SUCCESS(Status))
     {
-        if (UseCount)
-            (*UseCount)++;
+        if (FirstUse && !Secondary)
+            HalDisableInterrupt(&Connection->Vector);
+        goto Exit;
     }
-    else if (FirstUse)
+
+    if (FirstUse && Secondary)
     {
-        HalDisableInterrupt(&Connection->Vector);
+        Status = HalEnableInterrupt(&Connection->Vector);
+        if (!NT_SUCCESS(Status))
+        {
+            IopDisconnectInterruptObjects(Connection->Interrupt);
+            goto Exit;
+        }
     }
+
+    if (UseCount)
+        (*UseCount)++;
 
 Exit:
     ExReleaseFastMutex(&IopVectorUseLock);
@@ -512,16 +538,26 @@ IopDisconnectVector(
     _In_ PIOP_VECTOR_CONNECTION Connection)
 {
     PULONG UseCount;
+    BOOLEAN LastUse;
+    BOOLEAN Secondary;
+
+    Secondary = IopIsSecondaryVector(&Connection->Vector.Vectors[0]);
 
     ExAcquireFastMutex(&IopVectorUseLock);
 
     UseCount = IopGetVectorUseCount(Connection->Vector.Vectors[0].Vector);
+    LastUse = (!UseCount || *UseCount <= 1);
+
+    /* A secondary line goes quiet first, nothing else would drop it once its ISR is gone */
+    if (LastUse && Secondary)
+        HalDisableInterrupt(&Connection->Vector);
+
     IopDisconnectInterruptObjects(Connection->Interrupt);
 
     if (UseCount && *UseCount)
         (*UseCount)--;
 
-    if (!UseCount || *UseCount == 0)
+    if (LastUse && !Secondary)
         HalDisableInterrupt(&Connection->Vector);
 
     ExReleaseFastMutex(&IopVectorUseLock);
