@@ -264,8 +264,11 @@ PciFdoIrpStartDevice(IN PIRP Irp,
         PciClearInaccessibleMarking(IoStackLocation->Parameters.StartDevice.AllocatedResourcesTranslated);
     }
 
+    DPRINT1("PCIX - Starting the bus %02x FDO, arbiters next\n", DeviceExtension->BaseBus);
+
     /* Initialize the arbiter for this FDO */
     Status = PciInitializeArbiterRanges(DeviceExtension, Resources);
+    DPRINT1("PCIX - Bus %02x arbiters -> 0x%lx\n", DeviceExtension->BaseBus, Status);
     if (!NT_SUCCESS(Status))
     {
         /* Cancel the transition if this failed */
