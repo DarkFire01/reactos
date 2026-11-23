@@ -578,6 +578,7 @@
 @ stdcall KeCapturePersistentThreadState(ptr long long long long long ptr)
 @ stdcall KeClearEvent(ptr)
 @ stdcall KeConnectInterrupt(ptr)
+@ stdcall -arch=i386,x86_64 KeDispatchSecondaryInterrupt(long long)
 @ stdcall KeDelayExecutionThread(long long ptr)
 @ stdcall KeDeregisterBugCheckCallback(ptr)
 @ stdcall KeDeregisterBugCheckReasonCallback(ptr)
@@ -617,6 +618,7 @@
 @ stdcall KeInitializeMutant(ptr long)
 @ stdcall KeInitializeMutex(ptr long)
 @ stdcall KeInitializeQueue(ptr long)
+@ stdcall -arch=i386,x86_64 KeInitializeSecondaryInterruptServices(ptr)
 @ stdcall KeInitializeSemaphore(ptr long long)
 @ stdcall -arch=i386,arm KeInitializeSpinLock(ptr) _KeInitializeSpinLock
 @ stdcall KeInitializeThreadedDpc(ptr ptr ptr)
