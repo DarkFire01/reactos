@@ -601,8 +601,6 @@ KspCreateFilterFactory(
 
     /* return result */
     DPRINT("KsCreateFilterFactory %x\n", Status);
-    /* sanity check */
-    ASSERT(Status == STATUS_SUCCESS);
 
     return Status;
 }
