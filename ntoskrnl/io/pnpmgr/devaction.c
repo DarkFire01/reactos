@@ -2243,6 +2243,20 @@ IopPrepareDeviceForRemoval(IN PDEVICE_OBJECT DeviceObject, BOOLEAN Force)
     return STATUS_SUCCESS;
 }
 
+/**
+ * @brief
+ * A veto from below leaves the top device with a query remove it accepted, so it gets the cancel.
+ * A device that vetoed itself was either never queried or already cancelled.
+ */
+static
+VOID
+PiCancelVetoedRemoval(
+    _In_ PDEVICE_NODE DeviceNode)
+{
+    if (PiRemovalVetoNode != NULL && PiRemovalVetoNode != DeviceNode)
+        IopCancelRemoveDevice(DeviceNode->PhysicalDeviceObject);
+}
+
 static
 NTSTATUS
 IopRemoveDevice(PDEVICE_NODE DeviceNode)
@@ -2279,6 +2293,9 @@ IopRemoveDevice(PDEVICE_NODE DeviceNode)
         return STATUS_SUCCESS;
     }
 
+    if (!surpriseRemoval)
+        PiCancelVetoedRemoval(DeviceNode);
+
     return Status;
 }
 
@@ -2308,6 +2325,8 @@ PiQueryRemoveDevNode(
     Status = IopPrepareDeviceForRemoval(DeviceNode->PhysicalDeviceObject, FALSE);
     if (!NT_SUCCESS(Status))
     {
+        PiCancelVetoedRemoval(DeviceNode);
+
         Result->VetoType = PiRemovalVetoType;
         if (PiRemovalVetoNode != NULL)
         {
