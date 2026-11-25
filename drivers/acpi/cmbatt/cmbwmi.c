@@ -10,6 +10,8 @@
 
 #include "cmbatt.h"
 
+#include <wmistr.h>
+
 #include <debug.h>
 
 /* GLOBALS ********************************************************************/
@@ -52,59 +54,181 @@ WMIMinorFunctionString(IN UCHAR MinorFunction)
     }
 }
 
+/**
+ * @brief
+ * Keeps the wake setting where CmBattCreateFdo reads it back from.
+ */
+static
+VOID
+NTAPI
+CmBattSaveWaitWake(
+    _In_ PCMBATT_DEVICE_EXTENSION DeviceExtension)
+{
+    UNICODE_STRING ValueName = RTL_CONSTANT_STRING(L"WaitWakeEnabled");
+    HANDLE KeyHandle;
+    ULONG Value;
+    NTSTATUS Status;
+
+    Status = IoOpenDeviceRegistryKey(DeviceExtension->PdoDeviceObject,
+                                     PLUGPLAY_REGKEY_DEVICE,
+                                     KEY_SET_VALUE,
+                                     &KeyHandle);
+    if (!NT_SUCCESS(Status))
+        return;
+
+    Value = DeviceExtension->WaitWakeEnable ? 1 : 0;
+    ZwSetValueKey(KeyHandle, &ValueName, 0, REG_DWORD, &Value, sizeof(Value));
+    ZwClose(KeyHandle);
+}
+
+/**
+ * @brief
+ * Turns device wake on or off, arming or cancelling the wait wake IRP to match.
+ */
+static
 NTSTATUS
 NTAPI
-CmBattQueryWmiRegInfo(PDEVICE_OBJECT DeviceObject,
-                      PULONG RegFlags,
-                      PUNICODE_STRING InstanceName,
-                      PUNICODE_STRING *RegistryPath,
-                      PUNICODE_STRING MofResourceName,
-                      PDEVICE_OBJECT *Pdo)
+CmBattSetWaitWake(
+    _In_ PCMBATT_DEVICE_EXTENSION DeviceExtension,
+    _In_ BOOLEAN Enable)
 {
-    UNIMPLEMENTED;
-    return STATUS_NOT_IMPLEMENTED;
+    if (Enable && DeviceExtension->PowerState.SystemState == PowerSystemUnspecified)
+        return STATUS_NOT_SUPPORTED;
+
+    DeviceExtension->WaitWakeEnable = Enable;
+    CmBattSaveWaitWake(DeviceExtension);
+
+    if (Enable && !DeviceExtension->PowerIrp)
+    {
+        PoRequestPowerIrp(DeviceExtension->DeviceObject,
+                          IRP_MN_WAIT_WAKE,
+                          DeviceExtension->PowerState,
+                          CmBattWaitWakeLoop,
+                          NULL,
+                          &DeviceExtension->PowerIrp);
+    }
+    else if (!Enable && DeviceExtension->PowerIrp)
+    {
+        IoCancelIrp(DeviceExtension->PowerIrp);
+        DeviceExtension->PowerIrp = NULL;
+    }
+
+    return STATUS_SUCCESS;
 }
 
 NTSTATUS
 NTAPI
-CmBattQueryWmiDataBlock(PDEVICE_OBJECT DeviceObject,
-                        PIRP Irp,
-                        ULONG GuidIndex,
-                        ULONG InstanceIndex,
-                        ULONG InstanceCount,
-                        PULONG InstanceLengthArray,
-                        ULONG BufferAvail,
-                        PUCHAR Buffer)
+CmBattQueryWmiRegInfo(
+    _In_ PDEVICE_OBJECT DeviceObject,
+    _Out_ PULONG RegFlags,
+    _Out_ PUNICODE_STRING InstanceName,
+    _Out_ PUNICODE_STRING *RegistryPath,
+    _Out_ PUNICODE_STRING MofResourceName,
+    _Out_ PDEVICE_OBJECT *Pdo)
 {
-    UNIMPLEMENTED;
-    return STATUS_NOT_IMPLEMENTED;
+    PCMBATT_DEVICE_EXTENSION DeviceExtension = DeviceObject->DeviceExtension;
+
+    UNREFERENCED_PARAMETER(InstanceName);
+    UNREFERENCED_PARAMETER(MofResourceName);
+    PAGED_CODE();
+
+    /* Instances are named after the PDO, and the wake block is a standard one with no MOF */
+    *RegFlags = WMIREG_FLAG_INSTANCE_PDO;
+    *RegistryPath = &GlobalRegistryPath;
+    *Pdo = DeviceExtension->PdoDeviceObject;
+    return STATUS_SUCCESS;
 }
 
 NTSTATUS
 NTAPI
-CmBattSetWmiDataBlock(PDEVICE_OBJECT DeviceObject,
-                      PIRP Irp,
-                      ULONG GuidIndex,
-                      ULONG InstanceIndex,
-                      ULONG BufferSize,
-                      PUCHAR Buffer)
+CmBattQueryWmiDataBlock(
+    _In_ PDEVICE_OBJECT DeviceObject,
+    _In_ PIRP Irp,
+    _In_ ULONG GuidIndex,
+    _In_ ULONG InstanceIndex,
+    _In_ ULONG InstanceCount,
+    _Inout_ PULONG InstanceLengthArray,
+    _In_ ULONG BufferAvail,
+    _Out_ PUCHAR Buffer)
 {
-    UNIMPLEMENTED;
-    return STATUS_NOT_IMPLEMENTED;
+    PCMBATT_DEVICE_EXTENSION DeviceExtension = DeviceObject->DeviceExtension;
+    ULONG Size = 0;
+    NTSTATUS Status;
+
+    UNREFERENCED_PARAMETER(InstanceIndex);
+    UNREFERENCED_PARAMETER(InstanceCount);
+    PAGED_CODE();
+
+    if (GuidIndex != 0)
+    {
+        Status = STATUS_WMI_GUID_NOT_FOUND;
+    }
+    else if (BufferAvail < sizeof(BOOLEAN))
+    {
+        Size = sizeof(BOOLEAN);
+        Status = STATUS_BUFFER_TOO_SMALL;
+    }
+    else
+    {
+        *(PBOOLEAN)Buffer = DeviceExtension->WaitWakeEnable;
+        InstanceLengthArray[0] = sizeof(BOOLEAN);
+        Size = sizeof(BOOLEAN);
+        Status = STATUS_SUCCESS;
+    }
+
+    return WmiCompleteRequest(DeviceObject, Irp, Status, Size, IO_NO_INCREMENT);
 }
 
 NTSTATUS
 NTAPI
-CmBattSetWmiDataItem(PDEVICE_OBJECT DeviceObject,
-                     PIRP Irp,
-                     ULONG GuidIndex,
-                     ULONG InstanceIndex,
-                     ULONG DataItemId,
-                     ULONG BufferSize,
-                     PUCHAR Buffer)
+CmBattSetWmiDataBlock(
+    _In_ PDEVICE_OBJECT DeviceObject,
+    _In_ PIRP Irp,
+    _In_ ULONG GuidIndex,
+    _In_ ULONG InstanceIndex,
+    _In_ ULONG BufferSize,
+    _In_reads_bytes_(BufferSize) PUCHAR Buffer)
 {
-    UNIMPLEMENTED;
-    return STATUS_NOT_IMPLEMENTED;
+    NTSTATUS Status;
+
+    UNREFERENCED_PARAMETER(InstanceIndex);
+    PAGED_CODE();
+
+    if (GuidIndex != 0)
+        Status = STATUS_WMI_GUID_NOT_FOUND;
+    else if (BufferSize < sizeof(BOOLEAN))
+        Status = STATUS_INFO_LENGTH_MISMATCH;
+    else
+        Status = CmBattSetWaitWake(DeviceObject->DeviceExtension, *(PBOOLEAN)Buffer != FALSE);
+
+    return WmiCompleteRequest(DeviceObject, Irp, Status, 0, IO_NO_INCREMENT);
+}
+
+NTSTATUS
+NTAPI
+CmBattSetWmiDataItem(
+    _In_ PDEVICE_OBJECT DeviceObject,
+    _In_ PIRP Irp,
+    _In_ ULONG GuidIndex,
+    _In_ ULONG InstanceIndex,
+    _In_ ULONG DataItemId,
+    _In_ ULONG BufferSize,
+    _In_reads_bytes_(BufferSize) PUCHAR Buffer)
+{
+    NTSTATUS Status;
+
+    UNREFERENCED_PARAMETER(InstanceIndex);
+    PAGED_CODE();
+
+    /* The wake block has the one item, the enable flag */
+    if (GuidIndex != 0 || DataItemId != 1)
+        Status = STATUS_WMI_GUID_NOT_FOUND;
+    else if (BufferSize < sizeof(BOOLEAN))
+        Status = STATUS_INFO_LENGTH_MISMATCH;
+    else
+        Status = CmBattSetWaitWake(DeviceObject->DeviceExtension, *(PBOOLEAN)Buffer != FALSE);
+
+    return WmiCompleteRequest(DeviceObject, Irp, Status, 0, IO_NO_INCREMENT);
 }
 
 NTSTATUS

@@ -273,6 +273,16 @@ CmBattNotifyHandler(
     IN ULONG NotifyValue
 );
 
+VOID
+NTAPI
+CmBattWaitWakeLoop(
+    _In_ PDEVICE_OBJECT DeviceObject,
+    _In_ UCHAR MinorFunction,
+    _In_ POWER_STATE PowerState,
+    _In_opt_ PVOID Context,
+    _In_ PIO_STATUS_BLOCK IoStatusBlock
+);
+
 NTSTATUS
 NTAPI
 CmBattWmiDeRegistration(
@@ -334,6 +344,7 @@ CmBattQueryTag(
 );
 
 extern PDEVICE_OBJECT AcAdapterPdo;
+extern UNICODE_STRING GlobalRegistryPath;
 extern ULONG CmBattDebug;
 
 #endif /* _CMBATT_PCH_ */
