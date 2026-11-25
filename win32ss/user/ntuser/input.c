@@ -17,6 +17,12 @@ DBG_DEFAULT_CHANNEL(UserInput);
 #define LAST_RIT_EVENT_UPDATE_INTERVAL 1000UL
 #endif
 
+/* Digitizer device configuration collection and the input mode feature it carries */
+#define DIGITIZER_USAGE_PAGE            0x0D
+#define DIGITIZER_DEVICE_CONFIGURATION  0x0E
+#define DIGITIZER_INPUT_MODE            0x52
+#define DIGITIZER_MODE_MULTI_INPUT      2
+
 static
 VOID NTAPI
 RITReadApc(
@@ -471,6 +477,71 @@ HidFreeDevice(
 }
 
 /**
+ * @brief Puts a digitizer into multi-input mode through its device configuration collection.
+ */
+static
+VOID
+HidSetDigitizerInputMode(
+    _In_ PUNICODE_STRING Name,
+    _In_ PHID_DEVICE_INFO Hid)
+{
+    OBJECT_ATTRIBUTES ObjectAttributes;
+    HIDP_VALUE_CAPS ValueCaps;
+    IO_STATUS_BLOCK Iosb;
+    USHORT CapsCount = 1;
+    PCHAR Report;
+    ULONG Length;
+    HANDLE Handle;
+    NTSTATUS Status;
+
+    if (HidP_GetSpecificValueCaps(HidP_Feature, DIGITIZER_USAGE_PAGE, 0, DIGITIZER_INPUT_MODE,
+                                  &ValueCaps, &CapsCount, Hid->PreparsedData) != HIDP_STATUS_SUCCESS ||
+        CapsCount == 0)
+    {
+        return;
+    }
+
+    Length = Hid->Caps.FeatureReportByteLength;
+    if (Length == 0)
+        return;
+
+    Report = ExAllocatePoolWithTag(PagedPool, Length, USERTAG_PNP);
+    if (!Report)
+        return;
+
+    if (HidP_InitializeReportForID(HidP_Feature, ValueCaps.ReportID, Hid->PreparsedData,
+                                   Report, Length) != HIDP_STATUS_SUCCESS ||
+        HidP_SetUsageValue(HidP_Feature, DIGITIZER_USAGE_PAGE, ValueCaps.LinkCollection,
+                           DIGITIZER_INPUT_MODE, DIGITIZER_MODE_MULTI_INPUT, Hid->PreparsedData,
+                           Report, Length) != HIDP_STATUS_SUCCESS)
+    {
+        goto Exit;
+    }
+
+    InitializeObjectAttributes(&ObjectAttributes, Name, OBJ_KERNEL_HANDLE, NULL, NULL);
+    Status = ZwOpenFile(&Handle,
+                        FILE_READ_ATTRIBUTES | SYNCHRONIZE,
+                        &ObjectAttributes,
+                        &Iosb,
+                        FILE_SHARE_READ | FILE_SHARE_WRITE,
+                        FILE_SYNCHRONOUS_IO_NONALERT);
+    if (NT_SUCCESS(Status))
+    {
+        Status = ZwDeviceIoControlFile(Handle, NULL, NULL, NULL, &Iosb,
+                                       IOCTL_HID_SET_FEATURE,
+                                       Report, Length,
+                                       NULL, 0);
+        ObCloseHandle(Handle, KernelMode);
+    }
+
+    ERR("Digitizer configuration %wZ, input mode report %u, status 0x%08lx\n",
+        Name, ValueCaps.ReportID, Status);
+
+Exit:
+    ExFreePoolWithTag(Report, USERTAG_PNP);
+}
+
+/**
  * @brief Opens a touch screen collection and starts reading it.
  */
 static
@@ -491,6 +562,15 @@ HidAddTouchDevice(
     if (!NT_SUCCESS(Status))
     {
         ERR("HID collection %wZ not queried, 0x%08lx\n", Name, Status);
+        HidSkipDevice(Name);
+        return;
+    }
+
+    /* The configuration collection never reports, it only takes the mode the digitizer works in */
+    if (Hid.Caps.UsagePage == DIGITIZER_USAGE_PAGE && Hid.Caps.Usage == DIGITIZER_DEVICE_CONFIGURATION)
+    {
+        HidSetDigitizerInputMode(Name, &Hid);
+        ExFreePoolWithTag(Hid.PreparsedData, USERTAG_PNP);
         HidSkipDevice(Name);
         return;
     }
