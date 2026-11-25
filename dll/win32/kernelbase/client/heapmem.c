@@ -24,6 +24,33 @@ ULONG_PTR SystemRangeStart;
 
 /* PUBLIC FUNCTIONS ***********************************************************/
 
+/**
+ * @brief Creates a private heap. A zero maximum size makes it growable, RtlCreateHeap does not assume that.
+ */
+HANDLE
+WINAPI
+HeapCreate(
+    _In_ DWORD flOptions,
+    _In_ SIZE_T dwInitialSize,
+    _In_ SIZE_T dwMaximumSize)
+{
+    HANDLE Heap;
+    ULONG Flags;
+
+    Flags = (flOptions & (HEAP_GENERATE_EXCEPTIONS | HEAP_NO_SERIALIZE)) | HEAP_CLASS_1;
+
+    if (dwMaximumSize == 0)
+        Flags |= HEAP_GROWABLE;
+    else if (dwMaximumSize < BaseStaticServerData->SysInfo.PageSize && dwInitialSize > dwMaximumSize)
+        dwMaximumSize = dwInitialSize;
+
+    Heap = RtlCreateHeap(Flags, NULL, dwMaximumSize, dwInitialSize, NULL, NULL);
+    if (Heap == NULL)
+        SetLastError(ERROR_NOT_ENOUGH_MEMORY);
+
+    return Heap;
+}
+
 /*
  * @implemented
  */

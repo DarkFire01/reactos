@@ -735,6 +735,7 @@ SIZE_T WINAPI DECLSPEC_HOTPATCH HeapCompact( HANDLE heap, DWORD flags )
 }
 
 
+#ifndef __REACTOS__ /* ReactOS has its own in client/ */
 /***********************************************************************
  *           HeapCreate   (kernelbase.@)
  */
@@ -744,6 +745,7 @@ HANDLE WINAPI DECLSPEC_HOTPATCH HeapCreate( DWORD flags, SIZE_T init_size, SIZE_
     if (!ret) SetLastError( ERROR_NOT_ENOUGH_MEMORY );
     return ret;
 }
+#endif
 
 
 /***********************************************************************

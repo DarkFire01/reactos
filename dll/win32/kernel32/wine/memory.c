@@ -47,6 +47,7 @@ WINE_DEFAULT_DEBUG_CHANNEL(globalmem);
 #endif
 
 
+#ifndef __REACTOS__ /* kernelbase has these */
 /***********************************************************************
  *           HeapCreate   (KERNEL32.@)
  *
@@ -84,6 +85,7 @@ BOOL WINAPI HeapDestroy( HANDLE heap /* [in] Handle of heap */ )
     SetLastError( ERROR_INVALID_HANDLE );
     return FALSE;
 }
+#endif
 
 
 /***********************************************************************
