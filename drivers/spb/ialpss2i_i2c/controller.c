@@ -49,6 +49,54 @@ Li2cMaskEverything(
 
 /**
  * @brief
+ * Moves the controller between D0 and D3 through the power state in its config space mirror.
+ */
+static
+VOID
+NTAPI
+Li2cSetConfigPowerState(
+    _In_ PLI2C_DEVICE Device,
+    _In_ BOOLEAN PowerOff)
+{
+    PULONG Pmcsr;
+    ULONG Value;
+
+    if (Device->Config == NULL || Device->ConfigLength < LI2C_CONFIG_PMCSR + sizeof(ULONG))
+        return;
+
+    Pmcsr = (PULONG)(Device->Config + LI2C_CONFIG_PMCSR);
+    Value = READ_REGISTER_ULONG(Pmcsr);
+    if (PowerOff)
+        Value |= LI2C_PMCSR_D3;
+    else
+        Value &= ~LI2C_PMCSR_D3;
+
+    WRITE_REGISTER_ULONG(Pmcsr, Value);
+    (VOID)READ_REGISTER_ULONG(Pmcsr);
+}
+
+/**
+ * @brief
+ * Powers a Cherry Trail controller up, pulses its resets and turns its clock on.
+ */
+static
+VOID
+NTAPI
+Li2cCherryTrailInitialize(
+    _In_ PLI2C_DEVICE Device)
+{
+    Li2cMaskEverything(Device);
+    Li2cSetConfigPowerState(Device, FALSE);
+    KeStallExecutionProcessor(50);
+
+    Li2cWritePrivate(Device, LPSS_RESETS, ~0x3UL);
+    Li2cWritePrivate(Device, LPSS_RESETS, 0x3);
+    Li2cWritePrivate(Device, LPSS_CLOCK, LPSS_CLOCK_ENABLE);
+    Li2cWrite(Device, DW_DMA_CR, 0);
+}
+
+/**
+ * @brief
  * Takes the LPSS block out of reset and sets up clocks, remap and idle LTR.
  *
  * The core reads back zero while the block holds it in reset.
@@ -60,6 +108,12 @@ Li2cHardwareInitialize(
 {
     ULONG Capabilities;
     ULONG Resets;
+
+    if (Device->CherryTrail)
+    {
+        Li2cCherryTrailInitialize(Device);
+        return;
+    }
 
     Resets = Li2cReadPrivate(Device, LPSS_RESETS);
     Li2cWritePrivate(Device, LPSS_RESETS, Resets & ~0x3UL);
@@ -95,6 +149,13 @@ Li2cHardwareQuiesce(
     _In_ PLI2C_DEVICE Device)
 {
     Li2cMaskEverything(Device);
+
+    if (Device->CherryTrail)
+    {
+        Li2cSetConfigPowerState(Device, TRUE);
+        return;
+    }
+
     Li2cWritePrivate(Device, LPSS_ACTIVE_LTR, 0x800);
 
     if (Device->IdleLtr < LPSS_LTR_UNUSED)
@@ -103,6 +164,25 @@ Li2cHardwareQuiesce(
                          LPSS_IDLE_LTR,
                          Li2cReadPrivate(Device, LPSS_IDLE_LTR) & ~0x8000UL);
     }
+}
+
+/**
+ * @brief
+ * Stops a Cherry Trail controller's clock and holds it in reset before its registers are unmapped.
+ */
+VOID
+NTAPI
+Li2cHardwareRelease(
+    _In_ PLI2C_DEVICE Device)
+{
+    if (!Device->CherryTrail || Device->Core == NULL)
+        return;
+
+    Li2cSetConfigPowerState(Device, TRUE);
+    Li2cWritePrivate(Device, LPSS_CLOCK, 0);
+    Li2cWritePrivate(Device, LPSS_RESETS, Li2cReadPrivate(Device, LPSS_RESETS) & ~0x3UL);
+    Li2cSetConfigPowerState(Device, TRUE);
+    Li2cMaskEverything(Device);
 }
 
 /**
@@ -159,7 +239,30 @@ Li2cLoadCounts(
     Li2cWrite(Device, HighRegister, Timing->HighCount);
     Li2cWrite(Device, HighRegister + 4, Timing->LowCount);
     Li2cWrite(Device, DW_SDA_HOLD, Timing->TxHold | (Timing->RxHold << 16));
+
+    /* Cherry Trail programs the setup time and leaves the spike filters at their defaults */
+    if (Device->CherryTrail)
+        Li2cWrite(Device, DW_SDA_SETUP, Timing->Setup);
 }
+
+/**
+ * @brief
+ * Writes a spike filter length, which only the newer LPSS parts get.
+ */
+static
+VOID
+NTAPI
+Li2cLoadSpike(
+    _In_ PLI2C_DEVICE Device,
+    _In_ ULONG Register,
+    _In_ ULONG Spike)
+{
+    if (!Device->CherryTrail)
+        Li2cWrite(Device, Register, Spike);
+}
+
+/* Cherry Trail's 1.7 MHz high speed counts, which have no firmware or table override */
+static const LI2C_TIMING Li2cCherryTrailHigh17 = { 0x0F, 0x33, 6, 0, 0, 0 };
 
 /**
  * @brief
@@ -191,10 +294,11 @@ Li2cConfigureForTarget(
     switch (Target->Speed)
     {
         case 100000:
+Standard:
             Timing = &Device->Timing[Li2cStandard];
             Li2cWrite(Device, DW_CON, DW_CON_STANDARD);
             Li2cLoadCounts(Device, Timing, DW_SS_SCL_HCNT);
-            Li2cWrite(Device, DW_FS_SPKLEN, Timing->Spike);
+            Li2cLoadSpike(Device, DW_FS_SPKLEN, Timing->Spike);
             Ltr = Device->ActiveLtr[Li2cStandard];
             break;
 
@@ -202,7 +306,7 @@ Li2cConfigureForTarget(
             Timing = &Device->Timing[Li2cFast];
             Li2cWrite(Device, DW_CON, DW_CON_FAST);
             Li2cLoadCounts(Device, Timing, DW_FS_SCL_HCNT);
-            Li2cWrite(Device, DW_FS_SPKLEN, Timing->Spike);
+            Li2cLoadSpike(Device, DW_FS_SPKLEN, Timing->Spike);
             Ltr = Device->ActiveLtr[Li2cFast];
             break;
 
@@ -210,24 +314,35 @@ Li2cConfigureForTarget(
             Timing = &Device->Timing[Li2cFastPlus];
             Li2cWrite(Device, DW_CON, DW_CON_FAST);
             Li2cLoadCounts(Device, Timing, DW_FS_SCL_HCNT);
-            Li2cWrite(Device, DW_FS_SPKLEN, Timing->Spike);
+            Li2cLoadSpike(Device, DW_FS_SPKLEN, Timing->Spike);
             Ltr = Device->ActiveLtr[Li2cFastPlus];
             break;
 
         case 1400000:
+        case 1700000:
         case 3400000:
-            /* The master code phase runs at fast speed */
+            /* Cherry Trail only has counts for 1.7 and 3.4 MHz */
             Timing = &Device->Timing[Li2cHigh];
+            if (Device->CherryTrail && Target->Speed == 1700000)
+                Timing = &Li2cCherryTrailHigh17;
+            else if (Device->CherryTrail && Target->Speed != 3400000)
+                goto Standard;
+
+            /* The master code phase runs at fast speed */
             Li2cWrite(Device, DW_HS_MADDR, 1);
             Li2cWrite(Device, DW_CON, DW_CON_HIGH);
             Li2cWrite(Device, DW_FS_SCL_HCNT, Device->Timing[Li2cFast].HighCount);
             Li2cWrite(Device, DW_FS_SCL_LCNT, Device->Timing[Li2cFast].LowCount);
             Li2cLoadCounts(Device, Timing, DW_HS_SCL_HCNT);
-            Li2cWrite(Device, DW_HS_SPKLEN, Timing->Spike);
+            Li2cLoadSpike(Device, DW_HS_SPKLEN, Timing->Spike);
             Ltr = Device->ActiveLtr[Li2cHigh];
             break;
 
         default:
+            /* Cherry Trail runs any speed it has no counts for at standard speed */
+            if (Device->CherryTrail)
+                goto Standard;
+
             DPRINT1("iaLPSS2 I2C: no timing for %lu Hz\n", Target->Speed);
             break;
     }

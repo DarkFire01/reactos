@@ -40,6 +40,15 @@ static const LI2C_TIMING Li2cProfileTiming[Li2cProfileCount][Li2cSpeedCount] =
     { { 409, 576, 16, 32, 4 }, { 63, 179, 16, 32, 6 }, { 28, 65, 32, 0, 1 }, { 16, 34, 16, 0, 3 } },
 };
 
+/* Cherry Trail counts for its fixed 133 MHz clock, the hold time is the whole SDA_HOLD value */
+static const LI2C_TIMING Li2cCherryTrailTiming[Li2cSpeedCount] =
+{
+    { 0x28F, 0x2BA, 6, 0, 0, 0 },
+    { 0x71, 0xCE, 6, 0, 0, 0 },
+    { 0x24, 0x53, 6, 0, 0, 0 },
+    { 0x06, 0x30, 6, 0, 0, 0 },
+};
+
 /* Active LTR per speed, then the idle LTR */
 static const ULONG Li2cDefaultActiveLtr[Li2cSpeedCount] = { 2560, 640, 256, 76 };
 #define LI2C_DEFAULT_IDLE_LTR LPSS_LTR_UNUSED
@@ -138,6 +147,18 @@ Li2cLoadPlatformDefaults(
     ULONG Index;
 
     PAGED_CODE();
+
+    /* No LTR, remap or clock gating registers to program on Cherry Trail */
+    if (Device->CherryTrail)
+    {
+        RtlCopyMemory(Device->Timing, Li2cCherryTrailTiming, sizeof(Device->Timing));
+        for (Index = 0; Index < Li2cSpeedCount; Index++)
+            Device->ActiveLtr[Index] = LPSS_LTR_UNUSED;
+
+        Device->IdleLtr = LPSS_LTR_UNUSED;
+        Device->DynamicClockGating = TRUE;
+        return;
+    }
 
     for (Index = 0; Index < RTL_NUMBER_OF(Li2cIdRuns); Index++)
     {
@@ -271,7 +292,59 @@ Exit:
 
 /**
  * @brief
- * Applies the firmware's SSCN, FMCN, FPCN and HSCN overrides.
+ * Evaluates an ACPI method on the controller that takes no arguments and returns an integer.
+ */
+_IRQL_requires_(PASSIVE_LEVEL)
+BOOLEAN
+NTAPI
+Li2cEvaluateInteger(
+    _In_ PLI2C_DEVICE Device,
+    _In_ ULONG MethodName,
+    _Out_ PULONG Value)
+{
+    WDF_MEMORY_DESCRIPTOR InputMemory;
+    WDF_MEMORY_DESCRIPTOR OutputMemory;
+    ACPI_EVAL_INPUT_BUFFER Input;
+    ACPI_EVAL_OUTPUT_BUFFER Output;
+    ULONG_PTR Returned = 0;
+    NTSTATUS Status;
+
+    PAGED_CODE();
+
+    *Value = 0;
+
+    RtlZeroMemory(&Input, sizeof(Input));
+    RtlZeroMemory(&Output, sizeof(Output));
+    Input.Signature = ACPI_EVAL_INPUT_BUFFER_SIGNATURE;
+    Input.MethodNameAsUlong = MethodName;
+
+    WDF_MEMORY_DESCRIPTOR_INIT_BUFFER(&InputMemory, &Input, sizeof(Input));
+    WDF_MEMORY_DESCRIPTOR_INIT_BUFFER(&OutputMemory, &Output, sizeof(Output));
+
+    Status = WdfIoTargetSendIoctlSynchronously(WdfDeviceGetIoTarget(Device->Device),
+                                               NULL,
+                                               IOCTL_ACPI_EVAL_METHOD,
+                                               &InputMemory,
+                                               &OutputMemory,
+                                               NULL,
+                                               &Returned);
+    if (!NT_SUCCESS(Status) || Returned < sizeof(Output))
+        return FALSE;
+
+    if (Output.Signature != ACPI_EVAL_OUTPUT_BUFFER_SIGNATURE ||
+        Output.Count != 1 ||
+        Output.Argument[0].Type != ACPI_METHOD_ARGUMENT_INTEGER)
+    {
+        return FALSE;
+    }
+
+    *Value = Output.Argument[0].Argument;
+    return TRUE;
+}
+
+/**
+ * @brief
+ * Applies the firmware's timing overrides: SSCN, FMCN, FPCN and HSCN, or _SHT on Cherry Trail.
  */
 _IRQL_requires_(PASSIVE_LEVEL)
 VOID
@@ -279,7 +352,25 @@ NTAPI
 Li2cLoadAcpiTiming(
     _Inout_ PLI2C_DEVICE Device)
 {
+    ULONG Hold;
+    ULONG Index;
+
     PAGED_CODE();
+
+    /* _SHT replaces the SDA hold time of every speed */
+    if (Device->CherryTrail)
+    {
+        if (Li2cEvaluateInteger(Device, (ULONG)'THS_', &Hold))
+        {
+            for (Index = 0; Index < Li2cSpeedCount; Index++)
+            {
+                Device->Timing[Index].TxHold = Hold;
+                Device->Timing[Index].RxHold = 0;
+            }
+        }
+
+        return;
+    }
 
     Li2cEvaluateTimingMethod(Device, (ULONG)'NCSS', &Device->Timing[Li2cStandard]);
     Li2cEvaluateTimingMethod(Device, (ULONG)'NCMF', &Device->Timing[Li2cFast]);

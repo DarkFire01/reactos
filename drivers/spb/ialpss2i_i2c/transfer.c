@@ -272,6 +272,8 @@ Li2cAbortStatus(
     _In_ ULONG Source,
     _Out_ PSIZE_T Information)
 {
+    ULONG Count;
+
     *Information = 0;
 
     if ((Source & DW_ABRT_ADDRESS_NACK) != 0)
@@ -279,7 +281,14 @@ Li2cAbortStatus(
 
     if ((Source & DW_ABRT_DATA_NACK) != 0)
     {
-        *Information = Li2cReadPrivate(Device, LPSS_TX_COUNT) & 0xFFFFFF;
+        Count = Li2cReadPrivate(Device, LPSS_TX_COUNT);
+
+        /* Cherry Trail counts in 16 bits with bit 16 as the carry */
+        if (Device->CherryTrail)
+            *Information = (Count & 0xFFFF) + (Count & 0x10000);
+        else
+            *Information = Count & 0xFFFFFF;
+
         return STATUS_SUCCESS;
     }
 

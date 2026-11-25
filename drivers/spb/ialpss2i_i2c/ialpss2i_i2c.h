@@ -47,6 +47,8 @@
 #define DW_ENABLE_STATUS    0x9C
 #define DW_FS_SPKLEN        0xA0
 #define DW_HS_SPKLEN        0xA4
+#define DW_DMA_CR           0x88
+#define DW_SDA_SETUP        0x94
 
 #define DW_CON_STANDARD     0x63
 #define DW_CON_FAST         0x65
@@ -85,6 +87,15 @@
 #define LPSS_REMAP_HIGH     0x44
 #define LPSS_CAPABILITIES   0xFC
 
+/* Cherry Trail keeps its private block further in and has no divider, only a clock enable */
+#define LPSS_PRIVATE_CHT    0x800
+#define LPSS_CLOCK          0x00
+#define LPSS_CLOCK_ENABLE   0x01
+
+/* Power state field of the PCI config space mirror in the second memory range */
+#define LI2C_CONFIG_PMCSR   0x84
+#define LI2C_PMCSR_D3       0x03
+
 /* An LTR at or above this is not programmed */
 #define LPSS_LTR_UNUSED     0x7FE1
 
@@ -96,6 +107,7 @@ typedef struct _LI2C_TIMING
     ULONG TxHold;
     ULONG RxHold;
     ULONG Spike;
+    ULONG Setup;
 } LI2C_TIMING, *PLI2C_TIMING;
 
 typedef enum _LI2C_SPEED
@@ -135,6 +147,11 @@ typedef struct _LI2C_DEVICE
     PUCHAR Private;
     SIZE_T CoreLength;
     PHYSICAL_ADDRESS CorePhysical;
+    PUCHAR Config;
+    SIZE_T ConfigLength;
+
+    /* ACPI enumerated Cherry Trail controller rather than a PCI one */
+    BOOLEAN CherryTrail;
 
     USHORT PciDeviceId;
     UCHAR Revision;
@@ -214,6 +231,14 @@ NTAPI
 Li2cLoadAcpiTiming(
     _Inout_ PLI2C_DEVICE Device);
 
+_IRQL_requires_(PASSIVE_LEVEL)
+BOOLEAN
+NTAPI
+Li2cEvaluateInteger(
+    _In_ PLI2C_DEVICE Device,
+    _In_ ULONG MethodName,
+    _Out_ PULONG Value);
+
 /* controller.c */
 VOID
 NTAPI
@@ -223,6 +248,11 @@ Li2cHardwareInitialize(
 VOID
 NTAPI
 Li2cHardwareQuiesce(
+    _In_ PLI2C_DEVICE Device);
+
+VOID
+NTAPI
+Li2cHardwareRelease(
     _In_ PLI2C_DEVICE Device);
 
 NTSTATUS

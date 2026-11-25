@@ -20,6 +20,7 @@ DefaultDestDir = 12
 %IntelMfg%=Intel
 
 [Intel]
+%IntelI2c.DeviceDesc%=IntelI2c_Inst,ACPI\808622C1
 %IntelI2c.DeviceDesc%=IntelI2c_Inst,PCI\VEN_8086&DEV_9D60
 %IntelI2c.DeviceDesc%=IntelI2c_Inst,PCI\VEN_8086&DEV_9D61
 %IntelI2c.DeviceDesc%=IntelI2c_Inst,PCI\VEN_8086&DEV_9D62

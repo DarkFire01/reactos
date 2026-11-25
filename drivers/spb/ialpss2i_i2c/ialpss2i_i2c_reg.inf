@@ -7,6 +7,8 @@ HKLM,"SYSTEM\CurrentControlSet\Services\ialpss2i_i2c","Start",0x00010001,0x00000
 HKLM,"SYSTEM\CurrentControlSet\Services\ialpss2i_i2c","Type",0x00010001,0x00000001
 
 ; Critical devices, so the controller starts at boot without an INF install
+HKLM,"SYSTEM\CurrentControlSet\Control\CriticalDeviceDatabase\ACPI#808622C1","Service",0x00000000,"ialpss2i_i2c"
+HKLM,"SYSTEM\CurrentControlSet\Control\CriticalDeviceDatabase\ACPI#808622C1","ClassGUID",0x00000000,"{4D36E97D-E325-11CE-BFC1-08002BE10318}"
 HKLM,"SYSTEM\CurrentControlSet\Control\CriticalDeviceDatabase\PCI#VEN_8086&DEV_9D60","Service",0x00000000,"ialpss2i_i2c"
 HKLM,"SYSTEM\CurrentControlSet\Control\CriticalDeviceDatabase\PCI#VEN_8086&DEV_9D60","ClassGUID",0x00000000,"{4D36E97D-E325-11CE-BFC1-08002BE10318}"
 HKLM,"SYSTEM\CurrentControlSet\Control\CriticalDeviceDatabase\PCI#VEN_8086&DEV_9D61","Service",0x00000000,"ialpss2i_i2c"

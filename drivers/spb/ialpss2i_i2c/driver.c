@@ -142,6 +142,57 @@ Li2cQueryPciIdentity(
 
 /**
  * @brief
+ * Tells whether the controller is the ACPI enumerated Cherry Trail one, from its hardware ids.
+ */
+static
+BOOLEAN
+NTAPI
+Li2cIsCherryTrail(
+    _In_ WDFDEVICE Device)
+{
+    static const PCWSTR CherryTrailIds[] =
+    {
+        L"ACPI\\808622C1",
+        L"ACPI\\VEN_8086&DEV_22C1",
+    };
+    PDEVICE_OBJECT Pdo;
+    PWSTR Ids;
+    PWSTR Id;
+    ULONG Length = 0;
+    ULONG Index;
+    BOOLEAN Found = FALSE;
+    NTSTATUS Status;
+
+    PAGED_CODE();
+
+    Pdo = WdfDeviceWdmGetPhysicalDevice(Device);
+    Status = IoGetDeviceProperty(Pdo, DevicePropertyHardwareID, 0, NULL, &Length);
+    if (Status != STATUS_BUFFER_TOO_SMALL || Length == 0)
+        return FALSE;
+
+    Ids = ExAllocatePoolZero(PagedPool, Length + 2 * sizeof(WCHAR), LI2C_POOL_TAG);
+    if (Ids == NULL)
+        return FALSE;
+
+    Status = IoGetDeviceProperty(Pdo, DevicePropertyHardwareID, Length, Ids, &Length);
+    if (NT_SUCCESS(Status))
+    {
+        for (Id = Ids; *Id != UNICODE_NULL && !Found; Id += wcslen(Id) + 1)
+        {
+            for (Index = 0; Index < RTL_NUMBER_OF(CherryTrailIds); Index++)
+            {
+                if (_wcsicmp(Id, CherryTrailIds[Index]) == 0)
+                    Found = TRUE;
+            }
+        }
+    }
+
+    ExFreePoolWithTag(Ids, LI2C_POOL_TAG);
+    return Found;
+}
+
+/**
+ * @brief
  * Maps the controller BAR; one or two memory resources and one interrupt are expected.
  */
 static
@@ -154,14 +205,25 @@ Li2cEvtPrepareHardware(
 {
     PLI2C_DEVICE Context = Li2cGetDevice(Device);
     PCM_PARTIAL_RESOURCE_DESCRIPTOR Descriptor;
+    ULONG PrivateOffset;
     ULONG Interrupts = 0;
     ULONG Memories = 0;
+    ULONG Shared;
     ULONG Count;
     ULONG Index;
 
     UNREFERENCED_PARAMETER(ResourcesRaw);
 
     PAGED_CODE();
+
+    /* A bus shared with the PUNIT needs its hardware semaphore, which is not implemented */
+    if (Context->CherryTrail && Li2cEvaluateInteger(Context, (ULONG)'MES_', &Shared) && Shared == 1)
+    {
+        DPRINT1("iaLPSS2 I2C: controller is shared with the PUNIT, not starting it\n");
+        return STATUS_NOT_SUPPORTED;
+    }
+
+    PrivateOffset = Context->CherryTrail ? LPSS_PRIVATE_CHT : LPSS_PRIVATE;
 
     Count = WdfCmResourceListGetCount(ResourcesTranslated);
     for (Index = 0; Index < Count; Index++)
@@ -179,9 +241,19 @@ Li2cEvtPrepareHardware(
         if (Descriptor->Type != CmResourceTypeMemory)
             continue;
 
-        /* The second BAR mirrors PCI config space and is never touched */
+        /* The second BAR mirrors PCI config space, Cherry Trail powers the controller through it */
         if (Memories++ != 0)
+        {
+            if (Context->CherryTrail && Memories == 2)
+            {
+                Context->ConfigLength = Descriptor->u.Memory.Length;
+                Context->Config = MmMapIoSpace(Descriptor->u.Memory.Start, Context->ConfigLength, MmNonCached);
+                if (Context->Config == NULL)
+                    return STATUS_INSUFFICIENT_RESOURCES;
+            }
+
             continue;
+        }
 
         Context->CoreLength = Descriptor->u.Memory.Length;
         Context->CorePhysical = Descriptor->u.Memory.Start;
@@ -189,16 +261,18 @@ Li2cEvtPrepareHardware(
         if (Context->Core == NULL)
             return STATUS_INSUFFICIENT_RESOURCES;
 
-        Context->Private = Context->Core + LPSS_PRIVATE;
+        Context->Private = Context->Core + PrivateOffset;
     }
 
-    if (Memories < 1 || Memories > 2 || Interrupts != 1 || Context->CoreLength < LPSS_PRIVATE + 0x100)
+    if (Memories < 1 || Memories > 2 || Interrupts != 1 || Context->CoreLength < PrivateOffset + 0x100)
     {
         DPRINT1("iaLPSS2 I2C: %lu memory and %lu interrupt resources\n", Memories, Interrupts);
         return STATUS_INSUFFICIENT_RESOURCES;
     }
 
-    Li2cQueryPciIdentity(Context);
+    if (!Context->CherryTrail)
+        Li2cQueryPciIdentity(Context);
+
     Li2cLoadPlatformDefaults(Context);
     Li2cLoadAcpiTiming(Context);
     return STATUS_SUCCESS;
@@ -216,6 +290,14 @@ Li2cEvtReleaseHardware(
     UNREFERENCED_PARAMETER(ResourcesTranslated);
 
     PAGED_CODE();
+
+    Li2cHardwareRelease(Context);
+
+    if (Context->Config != NULL)
+    {
+        MmUnmapIoSpace(Context->Config, Context->ConfigLength);
+        Context->Config = NULL;
+    }
 
     if (Context->Core != NULL)
     {
@@ -301,6 +383,7 @@ Li2cEvtDeviceAdd(
 
     Context = Li2cGetDevice(Device);
     Context->Device = Device;
+    Context->CherryTrail = Li2cIsCherryTrail(Device);
 
     SPB_CONTROLLER_CONFIG_INIT(&ControllerConfig);
     ControllerConfig.PowerManaged = WdfTrue;
