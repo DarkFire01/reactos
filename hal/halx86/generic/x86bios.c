@@ -20,6 +20,9 @@
 PFN_NUMBER x86BiosFallbackPfn;
 
 BOOLEAN x86BiosIsInitialized;
+
+/* Display drivers may set modes through the video BIOS, see HalDisplayBiosInformation */
+BOOLEAN HalpVideoBiosPresent;
 LONG x86BiosBufferIsAllocated = 0;
 PUCHAR x86BiosMemoryMapping;
 
@@ -146,6 +149,21 @@ HalInitializeBios(
         //DbgDumpPage(x86BiosMemoryMapping, 0xc351);
 
         x86BiosIsInitialized = TRUE;
+
+        /* NOVGA keeps display drivers away from the video BIOS */
+        HalpVideoBiosPresent = TRUE;
+        if (LoaderBlock->LoadOptions != NULL)
+        {
+            CHAR Options[256];
+            ULONG i;
+
+            for (i = 0; i < sizeof(Options) - 1 && LoaderBlock->LoadOptions[i] != ANSI_NULL; i++)
+                Options[i] = RtlUpperChar(LoaderBlock->LoadOptions[i]);
+            Options[i] = ANSI_NULL;
+
+            if (strstr(Options, "NOVGA") != NULL)
+                HalpVideoBiosPresent = FALSE;
+        }
     }
 }
 
