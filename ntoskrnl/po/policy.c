@@ -127,6 +127,14 @@ PopRemovePolicyDevice(
     /* The power policy lock must be owned */
     POP_ASSERT_POWER_POLICY_LOCK_OWNERSHIP();
 
+    /* Arrival never connects these, so there is nothing to disconnect */
+    if (PolicyDeviceType == PolicyDeviceThermalZone ||
+        PolicyDeviceType == PolicyDeviceMemory ||
+        PolicyDeviceType == PolicyDeviceFan)
+    {
+        return STATUS_NOT_IMPLEMENTED;
+    }
+
     /*
      * We received notification of the removal of the composite battery. There is
      * no need to reference the object twice as the battery device driver is always
@@ -192,26 +200,11 @@ PopRemovePolicyDevice(
         ObDereferenceObject(PolicyDeviceObject);
         return STATUS_SUCCESS;
     }
-    else if (PolicyDeviceType == PolicyDeviceMemory)
-    {
-        DPRINT1("Policy memory device not currently implemented yet\n");
-        ASSERT(FALSE);
-    }
     else if (PolicyDeviceType == PolicyDeviceBattery)
     {
         PopBattery->Flags |= POP_CB_REMOVE_BATTERY;
         PolicyData = NULL;
         PolicyWorkerRoutine = PopCompositeBatteryHandler;
-    }
-    else if (PolicyDeviceType == PolicyDeviceThermalZone)
-    {
-        DPRINT1("Policy thermal zone device not currently implemented yet\n");
-        ASSERT(FALSE);
-    }
-    else if (PolicyDeviceType == PolicyDeviceFan)
-    {
-        DPRINT1("Policy fan device not currently implemented yet\n");
-        ASSERT(FALSE);
     }
     else
     {
