@@ -1,0 +1,52 @@
+; Multi-touch device configuration collections
+
+[Version]
+Signature="$Windows NT$"
+Class=HIDClass
+ClassGUID={745A17A0-74D3-11D0-B6FE-00A0C90F57DA}
+Provider=%ReactOS%
+DriverVer=11/25/2026,1.0
+
+[SourceDisksFiles]
+mtconfig.sys = 3426
+
+[ControlFlags]
+ExcludeFromSelect = *
+
+[DestinationDirs]
+DefaultDestDir = 12
+
+[Manufacturer]
+%GenericMfg%=Generic
+
+[Generic]
+%MtConfig.DeviceDesc%=MtConfig_Inst,HID_DEVICE_UP:000D_U:000E
+
+[MtConfig_Inst.NT]
+CopyFiles=MtConfig_CopyFiles
+
+[MtConfig_CopyFiles]
+mtconfig.sys
+
+[MtConfig_Inst.NT.Services]
+AddService=MTConfig,0x00000002,MtConfig_Service,MtConfig_EventLog
+
+[MtConfig_Service]
+DisplayName    = %MtConfig.ServiceDesc%
+ServiceType    = 1
+StartType      = 3
+ErrorControl   = 1
+ServiceBinary  = %12%\mtconfig.sys
+
+[MtConfig_EventLog]
+AddReg=MtConfig_EventLog_AddReg
+
+[MtConfig_EventLog_AddReg]
+HKR,,EventMessageFile,0x00020000,"%%SystemRoot%%\System32\IoLogMsg.dll;%%SystemRoot%%\System32\drivers\mtconfig.sys"
+HKR,,TypesSupported,0x00010001,7
+
+[Strings]
+ReactOS="ReactOS Project"
+GenericMfg="(Standard system devices)"
+MtConfig.DeviceDesc="HID-compliant device"
+MtConfig.ServiceDesc="Multi-Touch HID Driver"

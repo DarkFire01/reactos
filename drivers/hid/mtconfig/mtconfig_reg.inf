@@ -1,0 +1,10 @@
+; Multi-touch configuration collection driver
+[AddReg]
+HKLM,"SYSTEM\CurrentControlSet\Services\MTConfig","ErrorControl",0x00010001,0x00000001
+HKLM,"SYSTEM\CurrentControlSet\Services\MTConfig","ImagePath",0x00020000,"system32\drivers\mtconfig.sys"
+HKLM,"SYSTEM\CurrentControlSet\Services\MTConfig","Start",0x00010001,0x00000003
+HKLM,"SYSTEM\CurrentControlSet\Services\MTConfig","Type",0x00010001,0x00000001
+
+; Critical device, so touch screens get their input mode on a live boot without an INF install
+HKLM,"SYSTEM\CurrentControlSet\Control\CriticalDeviceDatabase\HID_DEVICE_UP:000D_U:000E","Service",0x00000000,"MTConfig"
+HKLM,"SYSTEM\CurrentControlSet\Control\CriticalDeviceDatabase\HID_DEVICE_UP:000D_U:000E","ClassGUID",0x00000000,"{745A17A0-74D3-11D0-B6FE-00A0C90F57DA}"
