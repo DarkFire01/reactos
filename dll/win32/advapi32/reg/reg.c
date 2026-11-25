@@ -5225,18 +5225,12 @@ RegLoadMUIStringW(
 {
     DWORD dwValueType, cbData;
     LPWSTR pwszTempBuffer = NULL, pwszExpandedBuffer = NULL;
+    LPWSTR pwszModulePath = NULL;
     LONG result;
 
     /* Parameter sanity checks. */
     if (!hKey || !pszOutBuf)
         return ERROR_INVALID_PARAMETER;
-
-    if (pszDirectory && *pszDirectory)
-    {
-        static BOOL fixme_once;
-        if (!fixme_once++)
-            FIXME("BaseDir parameter not yet supported!\n");
-    }
 
     /* Check for value existence and correctness of it's type, allocate a buffer and load it. */
     result = RegQueryValueExW(hKey, pszValue, NULL, &dwValueType, NULL, &cbData);
@@ -5297,13 +5291,33 @@ RegLoadMUIStringW(
         uiStringId = _wtoi(pComma + 2);
         *pComma = L'\0';
 
-        hModule = LoadLibraryExW(pwszExpandedBuffer + 1, NULL, LOAD_LIBRARY_AS_DATAFILE);
+        /* A given directory is always joined in front of the module name */
+        if (pszDirectory)
+        {
+            SIZE_T cchPath = wcslen(pszDirectory) + 1 + wcslen(pwszExpandedBuffer + 1) + 1;
+
+            pwszModulePath = HeapAlloc(GetProcessHeap(), 0, cchPath * sizeof(WCHAR));
+            if (!pwszModulePath)
+            {
+                result = ERROR_NOT_ENOUGH_MEMORY;
+                goto cleanup;
+            }
+
+            wcscpy(pwszModulePath, pszDirectory);
+            wcscat(pwszModulePath, L"\\");
+            wcscat(pwszModulePath, pwszExpandedBuffer + 1);
+        }
+
+        hModule = LoadLibraryExW(pwszModulePath ? pwszModulePath : pwszExpandedBuffer + 1,
+                                 NULL,
+                                 LOAD_LIBRARY_AS_DATAFILE);
         if (!hModule || !load_string(hModule, uiStringId, pszOutBuf, cbOutBuf / sizeof(WCHAR)))
             result = ERROR_BADKEY;
         FreeLibrary(hModule);
     }
 
 cleanup:
+    HeapFree(GetProcessHeap(), 0, pwszModulePath);
     HeapFree(GetProcessHeap(), 0, pwszTempBuffer);
     HeapFree(GetProcessHeap(), 0, pwszExpandedBuffer);
     return result;
