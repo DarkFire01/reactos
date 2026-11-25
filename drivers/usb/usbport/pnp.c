@@ -487,9 +487,98 @@ USBPORT_CreateLegacySymbolicLink(IN PDEVICE_OBJECT FdoDevice)
 
 NTSTATUS
 NTAPI
-USBPORT_StopDevice(IN PDEVICE_OBJECT FdoDevice)
+USBPORT_StopDevice(
+    _In_ PDEVICE_OBJECT FdoDevice)
 {
-    DPRINT1("USBPORT_StopDevice: UNIMPLEMENTED. FIXME\n");
+    PUSBPORT_DEVICE_EXTENSION FdoExtension;
+    PUSBPORT_REGISTRATION_PACKET Packet;
+    PUSBPORT_RESOURCES Resources;
+    WCHAR DosName[32];
+    UNICODE_STRING DosSymbolicName;
+    BOOLEAN TimerQueued;
+    KIRQL OldIrql;
+
+    FdoExtension = FdoDevice->DeviceExtension;
+    Packet = &FdoExtension->MiniPortInterface->Packet;
+    Resources = &FdoExtension->UsbPortResources;
+
+    if (FdoExtension->MiniPortFlags & USBPORT_MPFLAG_INTERRUPTS_ENABLED)
+    {
+        USBPORT_MiniportInterrupts(FdoDevice, FALSE);
+
+        KeAcquireSpinLock(&FdoExtension->MiniportSpinLock, &OldIrql);
+        FdoExtension->MiniPortFlags &= ~USBPORT_MPFLAG_INTERRUPTS_ENABLED;
+        KeReleaseSpinLock(&FdoExtension->MiniportSpinLock, OldIrql);
+
+        Packet->StopController(FdoExtension->MiniPortExt, 1);
+    }
+
+    /* The timer DPC only re-arms itself while the queued flag is set */
+    KeAcquireSpinLock(&FdoExtension->TimerFlagsSpinLock, &OldIrql);
+    TimerQueued = (FdoExtension->TimerFlags & USBPORT_TMFLAG_TIMER_QUEUED) != 0;
+    FdoExtension->TimerFlags &= ~USBPORT_TMFLAG_TIMER_QUEUED;
+    KeReleaseSpinLock(&FdoExtension->TimerFlagsSpinLock, OldIrql);
+
+    if (TimerQueued)
+        KeCancelTimer(&FdoExtension->TimerObject);
+
+    if (FdoExtension->Flags & USBPORT_FLAG_INT_CONNECTED)
+    {
+        IoDisconnectInterrupt(FdoExtension->InterruptObject);
+        FdoExtension->Flags &= ~USBPORT_FLAG_INT_CONNECTED;
+    }
+
+    /* A timer DPC that was already running may have queued the timer again */
+    KeFlushQueuedDpcs();
+
+    if (TimerQueued)
+        KeCancelTimer(&FdoExtension->TimerObject);
+
+    if (FdoExtension->WorkerThreadHandle != NULL)
+    {
+        USBPORT_StopWorkerThread(FdoDevice);
+        ZwClose(FdoExtension->WorkerThreadHandle);
+        FdoExtension->WorkerThreadHandle = NULL;
+        FdoExtension->Flags &= ~USBPORT_FLAG_WORKER_THREAD_EXIT;
+    }
+
+    if (FdoExtension->MiniPortCommonBuffer)
+    {
+        USBPORT_FreeCommonBuffer(FdoDevice, FdoExtension->MiniPortCommonBuffer);
+        FdoExtension->MiniPortCommonBuffer = NULL;
+    }
+
+    if ((Resources->ResourcesTypes & USBPORT_RESOURCES_MEMORY) && Resources->ResourceBase)
+        MmUnmapIoSpace(Resources->ResourceBase, Resources->IoSpaceLength);
+
+    Resources->ResourceBase = NULL;
+    Resources->ResourcesTypes = 0;
+
+    if (FdoExtension->Flags & USBPORT_FLAG_DOS_SYMBOLIC_NAME)
+    {
+        RtlStringCbPrintfW(DosName,
+                           sizeof(DosName),
+                           L"\\DosDevices\\HCD%d",
+                           FdoExtension->FdoNameNumber);
+        RtlInitUnicodeString(&DosSymbolicName, DosName);
+
+        IoDeleteSymbolicLink(&DosSymbolicName);
+        FdoExtension->Flags &= ~USBPORT_FLAG_DOS_SYMBOLIC_NAME;
+    }
+
+    if (FdoExtension->CommonExtension.IsInterfaceEnabled)
+    {
+        USBPORT_RegisterDeviceInterface(FdoExtension->CommonExtension.LowerPdoDevice,
+                                        FdoDevice,
+                                        &GUID_DEVINTERFACE_USB_HOST_CONTROLLER,
+                                        FALSE);
+    }
+
+    if (FdoExtension->Flags & USBPORT_FLAG_REGISTERED_FDO)
+        USBPORT_RemoveUSBxFdo(FdoDevice);
+
+    FdoExtension->Flags &= ~USBPORT_FLAG_HC_STARTED;
+
     return STATUS_SUCCESS;
 }
 
@@ -804,7 +893,7 @@ USBPORT_StartDevice(IN PDEVICE_OBJECT FdoDevice,
         goto ExitWithError;
     }
 
-    FdoExtension->Flags &= ~USBPORT_FLAG_INT_CONNECTED;
+    FdoExtension->Flags |= USBPORT_FLAG_INT_CONNECTED;
 
     if (Packet->MiniPortExtensionSize)
     {
@@ -900,7 +989,6 @@ USBPORT_StartDevice(IN PDEVICE_OBJECT FdoDevice,
     return Status;
 
 ExitWithError:
-    USBPORT_StopWorkerThread(FdoDevice);
     USBPORT_StopDevice(FdoDevice);
 
     DPRINT1("USBPORT_StartDevice: ExitWithError Status - %lx\n", Status);
@@ -1223,7 +1311,7 @@ Exit:
             if (FdoCommonExtension->PnpStateFlags & USBPORT_PNP_STATE_STARTED &&
                !(FdoCommonExtension->PnpStateFlags & USBPORT_PNP_STATE_NOT_INIT))
             {
-                DPRINT1("USBPORT_FdoPnP: stop fdo FIXME\n");
+                USBPORT_StopDevice(FdoDevice);
                 FdoCommonExtension->PnpStateFlags |= USBPORT_PNP_STATE_NOT_INIT;
             }
 
@@ -1253,7 +1341,7 @@ Exit:
             DPRINT("IRP_MN_STOP_DEVICE\n");
             if (FdoCommonExtension->PnpStateFlags & USBPORT_PNP_STATE_STARTED)
             {
-                DPRINT1("USBPORT_FdoPnP: stop fdo FIXME\n");
+                USBPORT_StopDevice(FdoDevice);
 
                 FdoCommonExtension->PnpStateFlags &= ~USBPORT_PNP_STATE_STARTED;
                 FdoCommonExtension->PnpStateFlags |= USBPORT_PNP_STATE_NOT_INIT;
