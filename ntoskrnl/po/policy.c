@@ -178,18 +178,19 @@ PopRemovePolicyDevice(
     {
         /* Grab the target control switch that we are going to remove */
         ControlSwitch = PopGetControlSwitchByDevice(PolicyDeviceObject);
+        PopFreePool(PolicyWorkItemData, TAG_PO_POLICY_DEVICE_WORKITEM_DATA);
         if (!ControlSwitch)
         {
             /* The arrival never produced a switch, so there is nothing to tear down */
             DPRINT1("No control switch for removed button %wZ\n", NotificationStructure->SymbolicLinkName);
-            PopFreePool(PolicyWorkItemData, TAG_PO_POLICY_DEVICE_WORKITEM_DATA);
             ObDereferenceObject(PolicyDeviceObject);
             return STATUS_NOT_FOUND;
         }
 
-        ControlSwitch->Flags |= POP_CS_CLEANUP;
-        PolicyData = ControlSwitch;
-        PolicyWorkerRoutine = PopControlSwitchHandler;
+        /* The switch IRP may still be at the driver, so the switch code decides when it goes */
+        PopRemoveControlSwitch(ControlSwitch);
+        ObDereferenceObject(PolicyDeviceObject);
+        return STATUS_SUCCESS;
     }
     else if (PolicyDeviceType == PolicyDeviceMemory)
     {

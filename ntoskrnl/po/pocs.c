@@ -233,8 +233,10 @@ PopDisableControlSwitchCaps(
             break;
         }
 
-        /* We should not reach here */
-        DEFAULT_UNREACHABLE;
+        /* A switch that reported no button or lid has nothing to disable */
+        case SwitchNone:
+        default:
+            break;
     }
 }
 
@@ -306,11 +308,13 @@ PopControlSwitchCleanup(
     NT_ASSERT(Entry != NULL);
     RemoveEntryList(Entry);
 
-    /* If this control switch was processing an IRP, free it  */
+    /* Only a completed IRP can still be attached here, one the driver has would be cancelled first */
     Irp = ControlSwitch->Irp;
     if (Irp)
     {
+        ASSERT(ControlSwitch->Flags & POP_CS_IRP_COMPLETED);
         IoFreeIrp(Irp);
+        ControlSwitch->Irp = NULL;
     }
 
     /*
@@ -380,9 +384,10 @@ PopControlSwitchIrpCompletion(
     Status = ControlSwitch->Irp->IoStatus.Status;
     if (!NT_SUCCESS(Status))
     {
-        /* It failed, invoke the CS handler to cleanup this switch */
+        /* It failed or was cancelled for a removal, invoke the CS handler to cleanup this switch */
         DPRINT1("The control switch I/O request has failed (Status 0x%08lx)\n", Status);
-        ControlSwitch->Flags |= POP_CS_CLEANUP;
+        PopFreePool(Irp->AssociatedIrp.SystemBuffer, TAG_PO_CONTROL_SWITCH_IO_DATA);
+        InterlockedOr((PLONG)&ControlSwitch->Flags, POP_CS_CLEANUP);
         goto InvokeHandler;
     }
 
@@ -418,7 +423,7 @@ PopControlSwitchIrpCompletion(
             }
 
             /* We know the capabilities of this switch, take away the initializing flag */
-            ControlSwitch->Flags &= ~POP_CS_INITIALIZING;
+            InterlockedAnd((PLONG)&ControlSwitch->Flags, ~POP_CS_INITIALIZING);
             break;
         }
 
@@ -446,11 +451,10 @@ PopControlSwitchIrpCompletion(
         }
     }
 
-    /* Free the current IRP so that the handler can issue a new one */
-    IoFreeIrp(ControlSwitch->Irp);
-    ControlSwitch->Irp = NULL;
-
 InvokeHandler:
+    /* The handler frees the IRP, a removal running meanwhile must not cancel a freed one */
+    InterlockedOr((PLONG)&ControlSwitch->Flags, POP_CS_IRP_COMPLETED);
+
     /* Allocate a policy workitem data so that we can invoke the CS handler */
     WorkItemData = PopAllocatePool(sizeof(POP_DEVICE_POLICY_WORKITEM_DATA),
                                    FALSE,
@@ -506,6 +510,35 @@ PopGetControlSwitchByDevice(
     }
 
     return NULL;
+}
+
+/**
+ * @brief
+ * Tears down a control switch whose device went away. A switch with an IRP still
+ * at the driver is cleaned up once that IRP comes back, cancelled or failed.
+ *
+ * @param[in] ControlSwitch
+ * A pointer to the control switch of the removed device.
+ */
+VOID
+NTAPI
+PopRemoveControlSwitch(
+    _In_ PPOP_CONTROL_SWITCH ControlSwitch)
+{
+    PAGED_CODE();
+    POP_ASSERT_POWER_POLICY_LOCK_OWNERSHIP();
+
+    InterlockedOr((PLONG)&ControlSwitch->Flags, POP_CS_CLEANUP);
+
+    if (ControlSwitch->Irp == NULL)
+    {
+        PopControlSwitchCleanup(ControlSwitch);
+        return;
+    }
+
+    /* The completion routine queues the cleanup, a completed IRP has queued it already */
+    if (!(ControlSwitch->Flags & POP_CS_IRP_COMPLETED))
+        IoCancelIrp(ControlSwitch->Irp);
 }
 
 /**
@@ -638,6 +671,14 @@ PopControlSwitchHandler(
 
     /* We entered into a device policy handler, acquire the policy lock */
     PopAcquirePowerPolicyLock();
+
+    /* The completion routine is done with the IRP, so free it before issuing another */
+    if (ControlSwitch->Irp && (ControlSwitch->Flags & POP_CS_IRP_COMPLETED))
+    {
+        IoFreeIrp(ControlSwitch->Irp);
+        ControlSwitch->Irp = NULL;
+        InterlockedAnd((PLONG)&ControlSwitch->Flags, ~POP_CS_IRP_COMPLETED);
+    }
 
     /*
      * This control switch asked for cleanup. This could be caused by the ACPI

@@ -204,6 +204,7 @@ typedef VOID
 //
 #define POP_CS_INITIALIZING             0x00000001
 #define POP_CS_CLEANUP                  0x00000100
+#define POP_CS_IRP_COMPLETED            0x00000200
 
 //
 // Power control switch modes
@@ -1968,6 +1969,11 @@ PPOP_CONTROL_SWITCH
 NTAPI
 PopGetControlSwitchByDevice(
     _In_ PDEVICE_OBJECT DeviceObject);
+
+VOID
+NTAPI
+PopRemoveControlSwitch(
+    _In_ PPOP_CONTROL_SWITCH ControlSwitch);
 
 NTSTATUS
 NTAPI
