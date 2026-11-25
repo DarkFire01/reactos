@@ -24,7 +24,177 @@ typedef struct
     LIST_ENTRY SymbolicLinkList;
     KMUTEX ControlMutex;
 
+    /* Only factories that prioritize their reference guid get camera profiles */
+    PKSPDEVICE_PROFILES Profiles;
+    GUID ReferenceGuid;
+    GUID ReferenceCategory;
+
 }IKsFilterFactoryImpl;
+
+const GUID KSNAME_Filter            = {0x9B365890L, 0x165F, 0x11D0, {0xA1, 0x95, 0x00, 0x20, 0xAF, 0xD1, 0x56, 0xE4}};
+const GUID KSCATEGORY_VIDEO_CAMERA  = {0xE5323777L, 0xF976, 0x4F5B, {0x9B, 0x55, 0xB9, 0x46, 0x99, 0xC4, 0x6E, 0x44}};
+const GUID KSCATEGORY_SENSOR_CAMERA = {0x24E552D7L, 0x6523, 0x47F7, {0xA6, 0x47, 0xD3, 0x46, 0x5B, 0xF1, 0xF5, 0xCA}};
+
+static
+BOOLEAN
+KspIsCameraCategory(
+    _In_ const GUID *Category)
+{
+    return IsEqualGUIDAligned(Category, &KSCATEGORY_VIDEO_CAMERA) ||
+           IsEqualGUIDAligned(Category, &KSCATEGORY_SENSOR_CAMERA);
+}
+
+/**
+ * @brief Returns the first camera interface of the factory, the one its profiles live on.
+ */
+static
+PUNICODE_STRING
+KspGetProfileSymbolicLink(
+    _In_ IKsFilterFactoryImpl *This)
+{
+    PSYMBOLIC_LINK_ENTRY SymEntry;
+    PLIST_ENTRY Entry;
+
+    for (Entry = This->SymbolicLinkList.Flink; Entry != &This->SymbolicLinkList; Entry = Entry->Flink)
+    {
+        SymEntry = CONTAINING_RECORD(Entry, SYMBOLIC_LINK_ENTRY, Entry);
+        if (KspIsCameraCategory(&SymEntry->DeviceInterfaceClass))
+            return &SymEntry->SymbolicLink;
+    }
+
+    return NULL;
+}
+
+/**
+ * @brief Opens DeviceClasses\{category}\ReferenceGuids for the camera category the factory was stored under.
+ * @param[out] ValueName The reference guid as a string, freed with RtlFreeUnicodeString.
+ */
+static
+NTSTATUS
+KspOpenReferenceGuidsKey(
+    _In_ IKsFilterFactoryImpl *This,
+    _Out_ PHANDLE KeyHandle,
+    _Out_ PUNICODE_STRING ValueName)
+{
+    OBJECT_ATTRIBUTES ObjectAttributes;
+    UNICODE_STRING CategoryName;
+    UNICODE_STRING KeyName;
+    WCHAR KeyBuffer[128];
+    NTSTATUS Status;
+
+    *KeyHandle = NULL;
+
+    if (!KspIsCameraCategory(&This->ReferenceCategory))
+        return STATUS_NOT_SUPPORTED;
+
+    Status = RtlStringFromGUID(&This->ReferenceCategory, &CategoryName);
+    if (!NT_SUCCESS(Status))
+        return Status;
+
+    RtlInitEmptyUnicodeString(&KeyName, KeyBuffer, sizeof(KeyBuffer));
+    Status = RtlAppendUnicodeToString(&KeyName, L"\\Registry\\Machine\\SYSTEM\\CurrentControlSet\\Control\\DeviceClasses\\");
+    if (NT_SUCCESS(Status))
+        Status = RtlAppendUnicodeStringToString(&KeyName, &CategoryName);
+    if (NT_SUCCESS(Status))
+        Status = RtlAppendUnicodeToString(&KeyName, L"\\ReferenceGuids");
+
+    RtlFreeUnicodeString(&CategoryName);
+    if (!NT_SUCCESS(Status))
+        return Status;
+
+    InitializeObjectAttributes(&ObjectAttributes, &KeyName, OBJ_CASE_INSENSITIVE | OBJ_KERNEL_HANDLE, NULL, NULL);
+    Status = ZwCreateKey(KeyHandle, KEY_ALL_ACCESS, &ObjectAttributes, 0, NULL, REG_OPTION_NON_VOLATILE, NULL);
+    if (!NT_SUCCESS(Status))
+    {
+        *KeyHandle = NULL;
+        return Status;
+    }
+
+    Status = RtlStringFromGUID(&This->ReferenceGuid, ValueName);
+    if (!NT_SUCCESS(Status))
+    {
+        ZwClose(*KeyHandle);
+        *KeyHandle = NULL;
+    }
+
+    return Status;
+}
+
+/**
+ * @brief Records which camera interface the factory reference guid belongs to.
+ * A video camera interface wins over a sensor camera one.
+ */
+static
+VOID
+KspStoreReferenceGuid(
+    _Inout_ IKsFilterFactoryImpl *This)
+{
+    PUNICODE_STRING CameraLink = NULL;
+    PSYMBOLIC_LINK_ENTRY SymEntry;
+    UNICODE_STRING ValueName;
+    PLIST_ENTRY Entry;
+    HANDLE KeyHandle;
+    NTSTATUS Status;
+
+    if (IsEqualGUIDAligned(&This->ReferenceGuid, &KSNAME_Filter))
+        return;
+
+    for (Entry = This->SymbolicLinkList.Flink; Entry != &This->SymbolicLinkList; Entry = Entry->Flink)
+    {
+        SymEntry = CONTAINING_RECORD(Entry, SYMBOLIC_LINK_ENTRY, Entry);
+
+        if (IsEqualGUIDAligned(&SymEntry->DeviceInterfaceClass, &KSCATEGORY_VIDEO_CAMERA))
+        {
+            CameraLink = &SymEntry->SymbolicLink;
+            This->ReferenceCategory = KSCATEGORY_VIDEO_CAMERA;
+            break;
+        }
+
+        if (CameraLink == NULL && IsEqualGUIDAligned(&SymEntry->DeviceInterfaceClass, &KSCATEGORY_SENSOR_CAMERA))
+        {
+            CameraLink = &SymEntry->SymbolicLink;
+            This->ReferenceCategory = KSCATEGORY_SENSOR_CAMERA;
+        }
+    }
+
+    if (CameraLink == NULL)
+        return;
+
+    Status = KspOpenReferenceGuidsKey(This, &KeyHandle, &ValueName);
+    if (!NT_SUCCESS(Status))
+    {
+        DPRINT1("Failed to open the ReferenceGuids key, Status 0x%lx\n", Status);
+        return;
+    }
+
+    Status = ZwSetValueKey(KeyHandle, &ValueName, 0, REG_SZ, CameraLink->Buffer, CameraLink->Length + (ULONG)sizeof(WCHAR));
+    if (!NT_SUCCESS(Status))
+        DPRINT1("Failed to store reference guid %wZ, Status 0x%lx\n", &ValueName, Status);
+
+    ZwClose(KeyHandle);
+    RtlFreeUnicodeString(&ValueName);
+}
+
+static
+VOID
+KspRemoveReferenceGuid(
+    _In_ IKsFilterFactoryImpl *This)
+{
+    UNICODE_STRING ValueName;
+    HANDLE KeyHandle;
+    NTSTATUS Status;
+
+    if (IsEqualGUIDAligned(&This->ReferenceGuid, &KSNAME_Filter))
+        return;
+
+    Status = KspOpenReferenceGuidsKey(This, &KeyHandle, &ValueName);
+    if (!NT_SUCCESS(Status))
+        return;
+
+    ZwDeleteValueKey(KeyHandle, &ValueName);
+    ZwClose(KeyHandle);
+    RtlFreeUnicodeString(&ValueName);
+}
 
 VOID
 NTAPI
@@ -133,6 +303,12 @@ IKsFilterFactory_fnRelease(
 
     if (This->ref == 0)
     {
+        if (This->Profiles)
+        {
+            KspRemoveReferenceGuid(This);
+            KspFreeDeviceProfiles(This->Profiles);
+        }
+
         if (!IsListEmpty(&This->SymbolicLinkList))
         {
             /* disable device interfaces */
@@ -229,6 +405,7 @@ IKsFilterFactory_fnInitialize(
     KSOBJECT_CREATE_ITEM CreateItem;
     BOOL FreeString = FALSE;
     IKsDevice * KsDevice;
+    PUNICODE_STRING CameraLink;
 
     IKsFilterFactoryImpl * This = (IKsFilterFactoryImpl*)CONTAINING_RECORD(iface, IKsFilterFactoryImpl, Header.OuterUnknown);
 
@@ -262,8 +439,23 @@ IKsFilterFactory_fnInitialize(
 
     InitializeListHead(&This->SymbolicLinkList);
 
+    /* A factory publishing camera profiles is named after its reference guid */
+    This->ReferenceGuid = KSNAME_Filter;
+    if (Descriptor->Version == KSFILTER_DESCRIPTOR_VERSION &&
+        (Descriptor->Flags & KSFILTER_FLAG_PRIORITIZE_REFERENCEGUID))
+    {
+        if (!Descriptor->ReferenceGuid || IsEqualGUIDAligned(Descriptor->ReferenceGuid, &KSNAME_Filter))
+            return STATUS_DEVICE_CONFIGURATION_ERROR;
+
+        This->Profiles = KspCreateDeviceProfiles();
+        if (!This->Profiles)
+            return STATUS_INSUFFICIENT_RESOURCES;
+
+        This->ReferenceGuid = *Descriptor->ReferenceGuid;
+    }
+
     /* does the device use a reference string */
-    if (RefString || !Descriptor->ReferenceGuid)
+    if ((RefString || !Descriptor->ReferenceGuid) && !This->Profiles)
     {
         /* use device reference string */
         RtlInitUnicodeString(&ReferenceString, RefString);
@@ -338,6 +530,17 @@ IKsFilterFactory_fnInitialize(
 
     /* attach filterfactory to device header */
     IKsFilterFactory_AttachFilterFactoryToDeviceHeader(This, DeviceExtension->DeviceHeader);
+
+    if (NT_SUCCESS(Status))
+    {
+        if (This->Profiles)
+            KspStoreReferenceGuid(This);
+
+        /* Drop what an earlier start persisted, the driver publishes its profiles again */
+        CameraLink = KspGetProfileSymbolicLink(This);
+        if (CameraLink)
+            KspClearDeviceProfiles(CameraLink);
+    }
 
     /* return result */
     return Status;
@@ -750,4 +953,74 @@ KsFilterFactoryUpdateCacheData(
 
     /* done */
     return Status;
+}
+
+/**
+ * @brief Starts a new profile list on the factory's camera interface.
+ * @return STATUS_NOT_SUPPORTED unless the factory prioritizes its reference guid and has a camera interface.
+ */
+KSDDKAPI
+NTSTATUS
+NTAPI
+KsInitializeDeviceProfile(
+    _In_ PKSFILTERFACTORY FilterFactory)
+{
+    IKsFilterFactoryImpl *Factory;
+    PUNICODE_STRING SymbolicLink;
+
+    if (!FilterFactory)
+        return STATUS_INVALID_PARAMETER;
+
+    Factory = CONTAINING_RECORD(FilterFactory, IKsFilterFactoryImpl, FilterFactory);
+    if (!Factory->Profiles)
+        return STATUS_NOT_SUPPORTED;
+
+    SymbolicLink = KspGetProfileSymbolicLink(Factory);
+    if (!SymbolicLink)
+        return STATUS_NOT_SUPPORTED;
+
+    return KspResetDeviceProfiles(Factory->Profiles, SymbolicLink, &Factory->ReferenceGuid);
+}
+
+/**
+ * @brief Adds a camera profile to the list KsPersistDeviceProfile writes out.
+ */
+KSDDKAPI
+NTSTATUS
+NTAPI
+KsPublishDeviceProfile(
+    _In_ PKSFILTERFACTORY FilterFactory,
+    _In_ PKSDEVICE_PROFILE_INFO Profile)
+{
+    IKsFilterFactoryImpl *Factory;
+
+    if (!FilterFactory || !Profile)
+        return STATUS_INVALID_PARAMETER;
+
+    Factory = CONTAINING_RECORD(FilterFactory, IKsFilterFactoryImpl, FilterFactory);
+    if (!Factory->Profiles)
+        return STATUS_NOT_SUPPORTED;
+
+    return KspAddDeviceProfile(Factory->Profiles, Profile);
+}
+
+/**
+ * @brief Writes the published profiles to the camera interface for Media Foundation.
+ */
+KSDDKAPI
+NTSTATUS
+NTAPI
+KsPersistDeviceProfile(
+    _In_ PKSFILTERFACTORY FilterFactory)
+{
+    IKsFilterFactoryImpl *Factory;
+
+    if (!FilterFactory)
+        return STATUS_INVALID_PARAMETER;
+
+    Factory = CONTAINING_RECORD(FilterFactory, IKsFilterFactoryImpl, FilterFactory);
+    if (!Factory->Profiles)
+        return STATUS_NOT_SUPPORTED;
+
+    return KspWriteDeviceProfiles(Factory->Profiles);
 }

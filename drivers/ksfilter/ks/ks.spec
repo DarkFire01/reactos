@@ -123,6 +123,7 @@
 ;@ stdcall KsiDefaultClockAddMarkEvent
 @ stdcall KsIncrementCountedWorker(ptr)
 @ stdcall KsInitializeDevice(ptr ptr ptr ptr)
+@ stdcall KsInitializeDeviceProfile(ptr)
 @ stdcall KsInitializeDriver(ptr ptr ptr)
 @ stdcall KsInstallBusEnumInterface(ptr)
 ;KsiPropertyDefaultClockGetCorrelatedPhysicalTime
@@ -141,6 +142,7 @@
 @ stdcall KsMethodHandlerWithAllocator(ptr long ptr ptr long)
 @ stdcall KsMoveIrpsOnCancelableQueue(ptr ptr ptr ptr long ptr ptr)
 @ stdcall KsNullDriverUnload(ptr)
+@ stdcall KsPersistDeviceProfile(ptr)
 @ stdcall KsPinAcquireProcessingMutex(ptr)
 @ stdcall KsPinAttachAndGate(ptr ptr)
 @ stdcall KsPinAttachOrGate(ptr ptr)
@@ -172,6 +174,7 @@
 @ stdcall KsProcessPinUpdate(ptr)
 @ stdcall KsPropertyHandler(ptr long ptr)
 @ stdcall KsPropertyHandlerWithAllocator(ptr long ptr ptr long)
+@ stdcall KsPublishDeviceProfile(ptr ptr)
 @ stdcall KsQueryDevicePnpObject(ptr)
 @ stdcall KsQueryInformationFile(ptr ptr long long)
 @ stdcall KsQueryObjectAccessMask(ptr)

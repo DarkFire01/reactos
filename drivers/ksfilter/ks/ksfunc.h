@@ -190,3 +190,35 @@ KspReadMediaCategory(
     IN LPGUID Category,
     PKEY_VALUE_PARTIAL_INFORMATION *OutInformation);
 
+PKSPDEVICE_PROFILES
+NTAPI
+KspCreateDeviceProfiles(VOID);
+
+VOID
+NTAPI
+KspFreeDeviceProfiles(
+    _In_opt_ PKSPDEVICE_PROFILES Profiles);
+
+NTSTATUS
+NTAPI
+KspResetDeviceProfiles(
+    _Inout_ PKSPDEVICE_PROFILES Profiles,
+    _In_opt_ PUNICODE_STRING SymbolicLink,
+    _In_ const GUID *ReferenceGuid);
+
+NTSTATUS
+NTAPI
+KspAddDeviceProfile(
+    _Inout_ PKSPDEVICE_PROFILES Profiles,
+    _In_opt_ PKSDEVICE_PROFILE_INFO Profile);
+
+NTSTATUS
+NTAPI
+KspWriteDeviceProfiles(
+    _In_ PKSPDEVICE_PROFILES Profiles);
+
+VOID
+NTAPI
+KspClearDeviceProfiles(
+    _In_ PUNICODE_STRING SymbolicLink);
+

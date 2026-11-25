@@ -1,4 +1,6 @@
 
+remove_definitions(-D_WIN32_WINNT=0x502)
+
 spec2def(ks.sys ks.spec ADD_IMPORTLIB)
 
 add_definitions(
@@ -22,6 +24,7 @@ list(APPEND SOURCE
     methods.c
     misc.c
     pin.c
+    profiles.c
     property.c
     topology.c
     unknown.c
@@ -41,6 +44,7 @@ add_library(ks MODULE
     ${CMAKE_CURRENT_BINARY_DIR}/ks.def)
 
 set_module_type(ks kernelmodedriver ENTRYPOINT 0)
+target_compile_definitions(ks PRIVATE _WIN32_WINNT=0x0A00 NTDDI_VERSION=0x0A000000)
 
 target_link_libraries(ks ${PSEH_LIB})
 add_pch(ks precomp.h SOURCE)

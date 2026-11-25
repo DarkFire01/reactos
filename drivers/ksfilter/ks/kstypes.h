@@ -282,3 +282,57 @@ typedef struct
     ULONG dw2;
 }KSPCACHE_MEDIUM;
 
+/* Camera profiles a filter factory has published, kept until they are persisted */
+typedef struct
+{
+    LIST_ENTRY ProfileList;
+    ULONG ProfileCount;
+    ULONG ProfileType;
+    PUNICODE_STRING SymbolicLink;
+}KSPDEVICE_PROFILES, *PKSPDEVICE_PROFILES;
+
+typedef struct
+{
+    LIST_ENTRY Entry;
+    ULONG Type;
+    ULONG Size;
+    PUCHAR Data;
+}KSPDEVICE_PROFILE_ENTRY, *PKSPDEVICE_PROFILE_ENTRY;
+
+/* Records of the DEVPKEY_DeviceInterface_CameraProfiles blob, packed back to back */
+typedef struct
+{
+    ULONG ProfileType;
+    ULONG ProfileCount;
+}KSPPROFILE_BLOB_HEADER;
+
+typedef struct
+{
+    GUID ProfileId;
+    ULONG Index;
+    ULONG PinCount;
+}KSPPROFILE_RECORD;
+
+typedef struct
+{
+    ULONG SensorType;
+    ULONG PinKind;
+    ULONG PinIndex;
+    ULONG MediaInfoCount;
+}KSPPROFILE_PIN_RECORD;
+
+typedef struct
+{
+    GUID ReferenceGuid;
+    ULONG Reserved;
+    ULONG ProfileCount;
+}KSPPROFILE_CONCURRENCY_RECORD;
+
+typedef enum
+{
+    KspProfilePinPreview,
+    KspProfilePinCapture,
+    KspProfilePinImage,
+    KspProfilePinOther
+}KSPPROFILE_PIN_KIND;
+
