@@ -1,0 +1,79 @@
+/*
+ * PROJECT:     ReactOS NetAdapterCx
+ * LICENSE:     MIT (https://spdx.org/licenses/MIT)
+ * PURPOSE:     Interface between the adapter object and its datapath apps
+ * COPYRIGHT:   Copyright 2026 Justin Miller <justin.miller@reactos.org>
+ */
+
+#pragma once
+
+#include <NetClientTypes.h>
+#include <NetClientBuffer.h>
+#include <NetClientQueue.h>
+#include <NetClientAdapter.h>
+#include <NetClientDriverConfigurationConstants.h>
+
+typedef
+ULONG
+NET_CLIENT_QUERY_DRIVER_CONFIGURATION_ULONG(
+    _In_ DRIVER_CONFIG_ENUM ConfigurationEnum);
+typedef NET_CLIENT_QUERY_DRIVER_CONFIGURATION_ULONG *PFN_NET_CLIENT_QUERY_DRIVER_CONFIGURATION_ULONG;
+
+typedef
+BOOLEAN
+NET_CLIENT_QUERY_DRIVER_CONFIGURATION_BOOLEAN(
+    _In_ DRIVER_CONFIG_ENUM ConfigurationEnum);
+typedef NET_CLIENT_QUERY_DRIVER_CONFIGURATION_BOOLEAN *PFN_NET_CLIENT_QUERY_DRIVER_CONFIGURATION_BOOLEAN;
+
+/* Framework services available to every datapath app */
+typedef struct _NET_CLIENT_DISPATCH
+{
+    ULONG Size;
+    PFN_NET_CLIENT_CREATE_BUFFER_POOL NetClientCreateBufferPool;
+    PFN_NET_CLIENT_QUERY_DRIVER_CONFIGURATION_ULONG NetClientQueryDriverConfigurationUlong;
+    PFN_NET_CLIENT_QUERY_DRIVER_CONFIGURATION_BOOLEAN NetClientQueryDriverConfigurationBoolean;
+} NET_CLIENT_DISPATCH;
+
+typedef
+VOID
+NET_CLIENT_CONTROL_OPERATION(
+    _In_ PVOID ClientContext);
+typedef NET_CLIENT_CONTROL_OPERATION *PFN_NET_CLIENT_CONTROL_OPERATION;
+
+typedef
+BOOLEAN
+NET_CLIENT_CONTROL_OID_REQUEST(
+    _In_ PVOID ClientContext,
+    _In_ NDIS_OID_REQUEST *Request,
+    _Out_ NTSTATUS *Status);
+typedef NET_CLIENT_CONTROL_OID_REQUEST *PFN_NET_CLIENT_CONTROL_OID_REQUEST;
+
+typedef
+NTSTATUS
+NET_CLIENT_CONTROL_OFFLOAD_INITIALIZE(
+    _In_ PVOID ClientContext);
+typedef NET_CLIENT_CONTROL_OFFLOAD_INITIALIZE *PFN_NET_CLIENT_CONTROL_OFFLOAD_INITIALIZE;
+
+typedef
+VOID
+NET_CLIENT_CONTROL_WIFI_DESTROY_PEER_ADDRESS_DATAPATH(
+    _In_ PVOID ClientContext,
+    _In_ SIZE_T Demux);
+typedef NET_CLIENT_CONTROL_WIFI_DESTROY_PEER_ADDRESS_DATAPATH *PFN_NET_CLIENT_CONTROL_WIFI_DESTROY_PEER_ADDRESS_DATAPATH;
+
+/* Implemented by each datapath app */
+typedef struct _NET_CLIENT_CONTROL_DISPATCH
+{
+    ULONG Size;
+    PFN_NET_CLIENT_CONTROL_OPERATION CreateDatapath;
+    PFN_NET_CLIENT_CONTROL_OPERATION DestroyDatapath;
+    PFN_NET_CLIENT_CONTROL_OPERATION StartDatapath;
+    PFN_NET_CLIENT_CONTROL_OPERATION StopDatapath;
+    PFN_NET_CLIENT_CONTROL_OID_REQUEST NdisOidRequestHandler;
+    PFN_NET_CLIENT_CONTROL_OID_REQUEST NdisDirectOidRequestHandler;
+    PFN_NET_CLIENT_CONTROL_OID_REQUEST NdisSynchronousOidRequestHandler;
+    PFN_NET_CLIENT_CONTROL_OFFLOAD_INITIALIZE OffloadInitialize;
+    PFN_NET_CLIENT_CONTROL_WIFI_DESTROY_PEER_ADDRESS_DATAPATH WifiDestroyPeerAddressDatapath;
+    PFN_NET_CLIENT_CONTROL_OPERATION PauseOffloadCapabilities;
+    PFN_NET_CLIENT_CONTROL_OPERATION ResumeOffloadCapabilities;
+} NET_CLIENT_CONTROL_DISPATCH;
