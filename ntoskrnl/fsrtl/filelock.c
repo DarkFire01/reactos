@@ -1190,8 +1190,10 @@ FsRtlProcessFileLock(IN PFILE_LOCK FileLock,
                                           Irp,
                                           Context,
                                           FALSE);
-        /* FsRtlPrivateLock has _Must_inspect_result_. Just check this is consistent on debug builds */
-        NT_ASSERT(Result == NT_SUCCESS(IoStatusBlock.Status));
+        /* FsRtlPrivateLock has _Must_inspect_result_. Just check this is consistent on debug builds,
+           a lock that has to wait is queued and reported as not granted with STATUS_PENDING */
+        NT_ASSERT(Result == NT_SUCCESS(IoStatusBlock.Status) ||
+                  (!Result && IoStatusBlock.Status == STATUS_PENDING));
         (void)Result;
         return IoStatusBlock.Status;
     }
