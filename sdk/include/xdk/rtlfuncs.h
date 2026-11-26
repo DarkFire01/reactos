@@ -48,7 +48,8 @@ RtlFailFast(
 #define NO_KERNEL_LIST_ENTRY_CHECKS
 #endif
 
-#if !defined(EXTRA_KERNEL_LIST_ENTRY_CHECKS) && defined(__REACTOS__)
+/* Code written for Windows removes from empty lists, so it can opt out */
+#if !defined(EXTRA_KERNEL_LIST_ENTRY_CHECKS) && defined(__REACTOS__) && !defined(NO_EXTRA_KERNEL_LIST_ENTRY_CHECKS)
 #define EXTRA_KERNEL_LIST_ENTRY_CHECKS
 #endif
 
