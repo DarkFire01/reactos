@@ -1786,6 +1786,12 @@ UINT WINAPI SetupDefaultQueueCallbackW( PVOID context, UINT notification,
     case SPFILENOTIFY_NEEDMEDIA:
         TRACE( "need media\n" );
         return FILEOP_SKIP;
+#ifdef __REACTOS__
+    case SPFILENOTIFY_TARGETNEWER:
+        /* Keep the newer file already in place */
+        TRACE( "target newer %s\n", debugstr_w(paths->Target) );
+        return FALSE;
+#endif
     default:
         FIXME( "notification %d params %lx,%lx\n", notification, param1, param2 );
         break;
