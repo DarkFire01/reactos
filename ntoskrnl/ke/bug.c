@@ -617,9 +617,12 @@ KiDumpParameterImages(IN PCHAR Message,
 }
 
 #ifdef _M_AMD64
+/* The trap a fatal trap bug check came from, its handler runs on a stack of its own */
+static PKTRAP_FRAME KiBugCheckTrapFrame;
+
 /**
  * @brief
- * Unwinds the context captured at the bug check into return addresses.
+ * Unwinds a context into return addresses.
  *
  * Unlike RtlWalkFrameChain this follows switches to DPC and interrupt stacks,
  * and treats a NULL or unknown address as a leaf so a call through a bad
@@ -628,10 +631,11 @@ KiDumpParameterImages(IN PCHAR Message,
 static
 ULONG
 KiWalkBugCheckStack(
+    _In_ PCONTEXT StartContext,
     _Out_writes_(Count) PVOID *Frames,
     _In_ ULONG Count)
 {
-    CONTEXT Context = KeGetCurrentPrcb()->ProcessorState.ContextFrame;
+    CONTEXT Context = *StartContext;
     PRUNTIME_FUNCTION FunctionEntry;
     PLDR_DATA_TABLE_ENTRY LdrEntry;
     ULONG64 ImageBase, EstablisherFrame;
@@ -918,9 +922,36 @@ KiDisplayBugCheckBackTrace(VOID)
     PVOID Frames[18];
     CHAR Line[48];
     ULONG Count;
+    PCSTR Title = "Stack";
 
 #ifdef _M_AMD64
-    Count = KiWalkBugCheckStack(Frames, RTL_NUMBER_OF(Frames));
+    CONTEXT TrapContext;
+
+    Count = 0;
+
+    /* A double fault or other fatal trap shows the code it interrupted, not its own handler */
+    if (KiBugCheckTrapFrame != NULL)
+    {
+        TrapContext = KeGetCurrentPrcb()->ProcessorState.ContextFrame;
+        TrapContext.Rip = KiBugCheckTrapFrame->Rip;
+        TrapContext.Rsp = KiBugCheckTrapFrame->Rsp;
+        TrapContext.Rbp = KiBugCheckTrapFrame->Rbp;
+        TrapContext.Rbx = KiBugCheckTrapFrame->Rbx;
+        TrapContext.Rdi = KiBugCheckTrapFrame->Rdi;
+        TrapContext.Rsi = KiBugCheckTrapFrame->Rsi;
+
+        Count = KiWalkBugCheckStack(&TrapContext, Frames, RTL_NUMBER_OF(Frames));
+        if (Count != 0)
+        {
+            RtlStringCbPrintfA(Line, sizeof(Line), "Trap at %p, rsp %p\r\n",
+                               (PVOID)KiBugCheckTrapFrame->Rip, (PVOID)KiBugCheckTrapFrame->Rsp);
+            InbvDisplayString(Line);
+            Title = "Trapped stack";
+        }
+    }
+
+    if (Count == 0)
+        Count = KiWalkBugCheckStack(&KeGetCurrentPrcb()->ProcessorState.ContextFrame, Frames, RTL_NUMBER_OF(Frames));
 #else
     /* Skip this routine so the trace starts at the bug check itself */
     Count = RtlCaptureStackBackTrace(1, RTL_NUMBER_OF(Frames), Frames, NULL);
@@ -944,7 +975,7 @@ KiDisplayBugCheckBackTrace(VOID)
         return;
     }
 
-    RtlStringCbPrintfA(Line, sizeof(Line), "Stack (thread %p):\r\n", PsGetCurrentThreadId());
+    RtlStringCbPrintfA(Line, sizeof(Line), "%s (thread %p):\r\n", Title, PsGetCurrentThreadId());
     InbvDisplayString(Line);
     KiDisplayFrames(Frames, Count);
     InbvDisplayString("\r\n");
@@ -1398,6 +1429,15 @@ KeBugCheckWithTf(IN ULONG BugCheckCode,
     KiBugCheckData[2] = BugCheckParameter2;
     KiBugCheckData[3] = BugCheckParameter3;
     KiBugCheckData[4] = BugCheckParameter4;
+
+#ifdef _M_AMD64
+    if (BugCheckCode == UNEXPECTED_KERNEL_MODE_TRAP &&
+        TrapFrame != NULL &&
+        (TrapFrame->SegCs & MODE_MASK) == KernelMode)
+    {
+        KiBugCheckTrapFrame = TrapFrame;
+    }
+#endif
 
     /* Now check what bugcheck this is */
     switch (BugCheckCode)
