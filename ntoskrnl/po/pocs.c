@@ -42,8 +42,12 @@ PopPerformButtonAction(
 {
     WIN32_POWEREVENT_PARAMETERS Params;
 
-    /* Performing a power action from an unknown switch type is a serious bug */
-    ASSERT(ControlSwitch->SwitchType != SwitchNone);
+    /* A switch reporting no power, sleep or lid capability (a keyboard wake key) only wakes */
+    if ((ControlSwitch->SwitchType == SwitchNone) && (Event != 0) && (Event != SYS_BUTTON_WAKE))
+    {
+        DPRINT1("Ignoring event 0x%lx from a control switch without power, sleep or lid capability\n", Event);
+        return;
+    }
 
     /*
      * Do not be fooled by the event being 0 as if no actual event was being
