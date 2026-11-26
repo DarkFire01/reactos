@@ -756,6 +756,66 @@ CsrCreateThread(IN PCSR_PROCESS CsrProcess,
     return STATUS_SUCCESS;
 }
 
+/**
+ * @brief Gives a CSR thread to a client thread that talks to the server without one,
+ *        such as a thread made with RtlCreateUserThread or by the thread pool.
+ *
+ * @param[in] ClientId
+ * Client ID the message came from.
+ *
+ * @param[out] CsrThread
+ * Receives the new CSR thread, or NULL when the process is not a CSR client.
+ *
+ * @remarks Called with the process lock held.
+ */
+NTSTATUS
+NTAPI
+CsrpRegisterClientThread(
+    _In_ PCLIENT_ID ClientId,
+    _Out_ PCSR_THREAD *CsrThread)
+{
+    OBJECT_ATTRIBUTES ObjectAttributes;
+    PCSR_PROCESS CsrProcess = NULL;
+    PLIST_ENTRY Entry;
+    HANDLE ThreadHandle;
+    NTSTATUS Status;
+
+    *CsrThread = NULL;
+
+    /* The server's own threads are never registered this way */
+    for (Entry = CsrRootProcess->ListLink.Flink;
+         Entry != &CsrRootProcess->ListLink;
+         Entry = Entry->Flink)
+    {
+        PCSR_PROCESS Process = CONTAINING_RECORD(Entry, CSR_PROCESS, ListLink);
+
+        if (Process->ClientId.UniqueProcess == ClientId->UniqueProcess)
+        {
+            CsrProcess = Process;
+            break;
+        }
+    }
+
+    if (!CsrProcess)
+        return STATUS_SUCCESS;
+
+    InitializeObjectAttributes(&ObjectAttributes, NULL, 0, NULL, NULL);
+    Status = NtOpenThread(&ThreadHandle, THREAD_ALL_ACCESS, &ObjectAttributes, ClientId);
+    if (!NT_SUCCESS(Status))
+        return Status;
+
+    Status = CsrCreateThread(CsrProcess, ThreadHandle, ClientId, FALSE);
+    if (!NT_SUCCESS(Status))
+    {
+        UnProtectHandle(ThreadHandle);
+        NtClose(ThreadHandle);
+        return Status;
+    }
+
+    *CsrThread = CsrLocateThreadByClientId(NULL, ClientId);
+    return STATUS_SUCCESS;
+}
+
 /*++
  * @name CsrDereferenceThread
  * @implemented NT4

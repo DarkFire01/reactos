@@ -338,7 +338,7 @@ CsrApiRequestThread(
     PTEB Teb = NtCurrentTeb();
     LARGE_INTEGER TimeOut;
     PCSR_THREAD CurrentThread, CsrThread;
-    NTSTATUS Status;
+    NTSTATUS Status, RegisterStatus;
     CSR_REPLY_CODE ReplyCode;
     PCSR_API_MESSAGE ReplyMsg;
     CSR_API_MESSAGE ReceiveMsg;
@@ -463,6 +463,15 @@ CsrApiRequestThread(
         CsrThread = CsrLocateThreadByClientId(&CsrProcess,
                                               &ReceiveMsg.Header.ClientId);
 
+        /* A client thread CSR was never told about gets registered on its first request */
+        RegisterStatus = STATUS_SUCCESS;
+        if (!CsrThread && (MessageType == LPC_REQUEST || MessageType == LPC_ERROR_EVENT))
+        {
+            RegisterStatus = CsrpRegisterClientThread(&ReceiveMsg.Header.ClientId, &CsrThread);
+            if (CsrThread)
+                CsrProcess = CsrThread->Process;
+        }
+
         /* Did we find a thread? */
         if (!CsrThread)
         {
@@ -534,7 +543,7 @@ CsrApiRequestThread(
                 /* This is an API Message coming from a non-CSR Thread */
                 ReplyMsg = &ReceiveMsg;
                 ReplyPort = CsrApiPort;
-                ReplyMsg->Status = STATUS_ILLEGAL_FUNCTION;
+                ReplyMsg->Status = NT_SUCCESS(RegisterStatus) ? STATUS_ILLEGAL_FUNCTION : RegisterStatus;
             }
             else if (MessageType == LPC_DATAGRAM)
             {

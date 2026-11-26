@@ -168,6 +168,12 @@ CsrLocateThreadByClientId(OUT PCSR_PROCESS *Process OPTIONAL,
 
 NTSTATUS
 NTAPI
+CsrpRegisterClientThread(
+    _In_ PCLIENT_ID ClientId,
+    _Out_ PCSR_THREAD *CsrThread);
+
+NTSTATUS
+NTAPI
 CsrInitializeNtSessionList(VOID);
 
 NTSTATUS
