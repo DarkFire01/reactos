@@ -410,6 +410,12 @@ HalpBuildInterruptDestination(
     _Out_ PBOOLEAN Logical,
     _Out_ PUCHAR Destination);
 
+NTSTATUS
+NTAPI
+HalpGetProcessorForLocalApicId(
+    _In_ ULONG ApicId,
+    _Out_ PULONG ProcessorNumber);
+
 VOID
 NTAPI
 HalpInitializeMessageInterrupts(VOID);

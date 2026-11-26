@@ -1086,6 +1086,50 @@ HalpGetInputPolarity(
     return (Mode == LevelSensitive) ? InterruptActiveLow : InterruptActiveHigh;
 }
 
+/**
+ * @brief
+ * Adds the current processor to the destination of an enabled input, so a line
+ * reaches every processor that connected it. The caller holds the vector lock.
+ * Physical mode names one processor only, so the input is left alone then.
+ */
+static
+VOID
+NTAPI
+HalpJoinInputDestination(
+    _In_ UCHAR Input,
+    _In_ IOAPIC_REDIRECTION_REGISTER ReDirReg)
+{
+    KAFFINITY Targets;
+    ULONG Processor;
+    BOOLEAN Logical;
+    UCHAR Destination;
+
+    if (ReDirReg.DestinationMode == APIC_DM_Logical)
+    {
+        /* Bit N of a flat logical ID belongs to processor N */
+        Targets = ReDirReg.Destination;
+    }
+    else
+    {
+        if (!NT_SUCCESS(HalpGetProcessorForLocalApicId(ReDirReg.Destination, &Processor)))
+            return;
+
+        Targets = AFFINITY_MASK(Processor);
+    }
+
+    if (Targets & KeGetCurrentPrcb()->SetMember)
+        return;
+
+    Targets |= KeGetCurrentPrcb()->SetMember;
+    if (!NT_SUCCESS(HalpBuildInterruptDestination(Targets, &Logical, &Destination)) || !Logical)
+        return;
+
+    ReDirReg.MessageType = APIC_MT_LowestPriority;
+    ReDirReg.DestinationMode = APIC_DM_Logical;
+    ReDirReg.Destination = Destination;
+    ApicWriteIORedirectionEntry(Input, ReDirReg);
+}
+
 BOOLEAN
 NTAPI
 HalEnableSystemInterrupt(
@@ -1174,8 +1218,11 @@ HalEnableSystemInterrupt(
     /* Check if the interrupt is already enabled */
     if (ReDirReg.Mask == FALSE)
     {
-        /* If the vector matches, there is nothing more to do,
+        /* If the vector matches, this processor joins its destination,
            otherwise something is wrong. */
+        if (ReDirReg.Vector == Vector)
+            HalpJoinInputDestination(Index, ReDirReg);
+
         HalpReleaseVectorLock(OldIrql);
         if (ReDirReg.Vector != Vector)
             DPRINT1("Input %u is enabled for vector 0x%x, not 0x%lx\n", Index, ReDirReg.Vector, Vector);

@@ -88,7 +88,6 @@ HalpGetLocalApicIdForProcessor(
     return STATUS_SUCCESS;
 }
 
-static
 NTSTATUS
 NTAPI
 HalpGetProcessorForLocalApicId(
