@@ -218,18 +218,69 @@ NdisCompleteUnbindAdapter(
     IN  NDIS_HANDLE UnbindAdapterContext,
     IN  NDIS_STATUS Status)
 {
-  /* We probably need to do more here but for now we just do
-   * the opposite of what NdisCompleteBindAdapter does
-   */
+    PNDIS_UNBIND_WAIT Wait = (PNDIS_UNBIND_WAIT)UnbindAdapterContext;
 
-  PROTOCOL_BINDING *Protocol = (PROTOCOL_BINDING *)UnbindAdapterContext;
+    /* The context is the waiter NDIS handed to the protocol's unbind handler */
+    Wait->Status = Status;
+    KeSetEvent(&Wait->Event, IO_NO_INCREMENT, FALSE);
+}
 
-  if (!NT_SUCCESS(Status)) {
-      NDIS_DbgPrint(MIN_TRACE, ("Unbinding failed (%x)\n", Status));
-      return;
-  }
+/**
+ * @brief
+ * Has every protocol bound to an adapter unbind before its miniport stops.
+ *
+ * @param[in] Adapter
+ * The adapter being stopped or removed.
+ */
+VOID
+NTAPI
+ndisUnbindAdapterProtocols(
+    _In_ PLOGICAL_ADAPTER Adapter)
+{
+    PADAPTER_BINDING AdapterBinding;
+    UNBIND_HANDLER UnbindHandler;
+    NDIS_UNBIND_WAIT Wait;
+    NDIS_STATUS Status;
+    BOOLEAN StillBound;
+    KIRQL OldIrql;
 
-  ExInterlockedRemoveEntryList(&Protocol->ListEntry, &ProtocolListLock);
+    for (;;)
+    {
+        KeAcquireSpinLock(&Adapter->NdisMiniportBlock.Lock, &OldIrql);
+        if (IsListEmpty(&Adapter->ProtocolListHead))
+        {
+            KeReleaseSpinLock(&Adapter->NdisMiniportBlock.Lock, OldIrql);
+            return;
+        }
+        AdapterBinding = CONTAINING_RECORD(Adapter->ProtocolListHead.Flink, ADAPTER_BINDING, AdapterListEntry);
+        KeReleaseSpinLock(&Adapter->NdisMiniportBlock.Lock, OldIrql);
+
+        UnbindHandler = AdapterBinding->ProtocolBinding->Chars.UnbindAdapterHandler;
+        Status = NDIS_STATUS_SUCCESS;
+        if (UnbindHandler != NULL)
+        {
+            KeInitializeEvent(&Wait.Event, NotificationEvent, FALSE);
+            Wait.Status = NDIS_STATUS_SUCCESS;
+
+            UnbindHandler(&Status, AdapterBinding->NdisOpenBlock.ProtocolBindingContext, &Wait);
+            if (Status == NDIS_STATUS_PENDING)
+            {
+                KeWaitForSingleObject(&Wait.Event, Executive, KernelMode, FALSE, NULL);
+                Status = Wait.Status;
+            }
+        }
+
+        KeAcquireSpinLock(&Adapter->NdisMiniportBlock.Lock, &OldIrql);
+        StillBound = (Adapter->ProtocolListHead.Flink == &AdapterBinding->AdapterListEntry);
+        KeReleaseSpinLock(&Adapter->NdisMiniportBlock.Lock, OldIrql);
+
+        /* A protocol that kept its open loses it, the adapter is going away */
+        if (StillBound)
+        {
+            NDIS_DbgPrint(MIN_TRACE, ("Protocol kept its binding through unbind (0x%x).\n", Status));
+            NdisCloseAdapter(&Status, AdapterBinding);
+        }
+    }
 }
 
 NDIS_STATUS NTAPI

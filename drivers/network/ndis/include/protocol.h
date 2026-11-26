@@ -38,6 +38,17 @@ typedef struct _NDIS_REQUEST_MAC_BLOCK {
 
 #define GET_ADAPTER_BINDING(Handle)((PADAPTER_BINDING)Handle)
 
+/* What an unbind waits on when the protocol pends it */
+typedef struct _NDIS_UNBIND_WAIT {
+    KEVENT      Event;
+    NDIS_STATUS Status;
+} NDIS_UNBIND_WAIT, *PNDIS_UNBIND_WAIT;
+
+VOID
+NTAPI
+ndisUnbindAdapterProtocols(
+    _In_ PLOGICAL_ADAPTER Adapter);
+
 
 extern LIST_ENTRY ProtocolListHead;
 extern KSPIN_LOCK ProtocolListLock;

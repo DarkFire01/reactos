@@ -1415,6 +1415,9 @@ NdisIPnPStopDevice(
 {
   PLOGICAL_ADAPTER Adapter = (PLOGICAL_ADAPTER)DeviceObject->DeviceExtension;
 
+  /* Protocols let go first, start binds them again */
+  ndisUnbindAdapterProtocols(Adapter);
+
   /* Remove adapter from adapter list for this miniport */
   ExInterlockedRemoveEntryList(&Adapter->MiniportListEntry, &Adapter->NdisMiniportBlock.DriverHandle->Lock);
 
@@ -1565,7 +1568,10 @@ NdisIPnPRemoveDevice(
 {
     NTSTATUS Status;
     PLOGICAL_ADAPTER Adapter = DeviceObject->DeviceExtension;
-    
+
+    /* No protocol may hold on to an adapter whose device is about to be deleted */
+    ndisUnbindAdapterProtocols(Adapter);
+
     if (Adapter->NdisMiniportBlock.SymbolicLinkName.Buffer)
     {
         IoSetDeviceInterfaceState(&Adapter->NdisMiniportBlock.SymbolicLinkName, FALSE);
