@@ -165,6 +165,7 @@ wdf01000.sys = 1,,,,,,x,4,,,,1,4
 acpiex.sys   = 1,,,,,,x,4,,,,1,4
 msgpioclx.sys = 1,,,,,,x,4,,,,1,4
 spbcx.sys    = 1,,,,,,x,4,,,,1,4
+netadaptercx.sys = 1,,,,,,,4,,,,1,4
 ialpss2i_gpio.sys = 1,,,,,,,4,,,,1,4
 ialpss2i_i2c.sys = 1,,,,,,,4,,,,1,4
 mshidkmdf.sys = 1,,,,,,,4,,,,1,4
