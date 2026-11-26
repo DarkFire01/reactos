@@ -253,6 +253,8 @@ ndisUnbindAdapterProtocols(
     BOOLEAN StillBound;
     KIRQL OldIrql;
 
+    /* NDIS 6 bindings are paused, then unbound */
+    Pro6UnbindAdapterOpens(Adapter);
 
     for (;;)
     {

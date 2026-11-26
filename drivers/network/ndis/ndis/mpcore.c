@@ -266,6 +266,12 @@ CorePause(
     KEVENT Event;
     KIRQL OldIrql;
 
+    if (Core->State != CoreMiniportRunning)
+        return;
+
+    /* NDIS 6 protocols pause before the miniport under them does */
+    Pro6PauseOpens(Adapter);
+
     KeAcquireSpinLock(&Core->Lock, &OldIrql);
     if (Core->State != CoreMiniportRunning)
     {
@@ -320,7 +326,9 @@ CoreHoldPaused(
     Core->PauseReasons |= Reason;
     KeReleaseSpinLock(&Core->Lock, OldIrql);
 
+    Pro6AcquireBindLock();
     CorePause(Adapter);
+    Pro6ReleaseBindLock();
 }
 
 /**
@@ -343,6 +351,7 @@ CoreReleasePaused(
     _In_ ULONG Reason)
 {
     PMINIPORT_CORE Core = &Adapter->Core;
+    NDIS_STATUS Status;
     BOOLEAN Restart;
     KIRQL OldIrql;
 
@@ -354,7 +363,16 @@ CoreReleasePaused(
     if (!Restart)
         return NDIS_STATUS_SUCCESS;
 
-    return CoreRestart(Adapter);
+    Pro6AcquireBindLock();
+
+    Status = CoreRestart(Adapter);
+
+    /* The protocols above restart once the miniport runs */
+    if (Status == NDIS_STATUS_SUCCESS)
+        Pro6RestartOpens(Adapter);
+
+    Pro6ReleaseBindLock();
+    return Status;
 }
 
 /* Unexpected completions from 6.50 and later miniports are driver bugs */
@@ -662,7 +680,9 @@ CoreHaltAdapter(
     if (Core->State == CoreMiniportHalted)
         return;
 
+    Pro6AcquireBindLock();
     CorePause(Adapter);
+    Pro6ReleaseBindLock();
 
     Core->Dispatch->HaltHandlerEx(CORE_DISPATCH_CONTEXT(Adapter), HaltAction);
 
