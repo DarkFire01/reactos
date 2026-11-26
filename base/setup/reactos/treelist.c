@@ -6952,6 +6952,7 @@ static void TreeListMouseClick(TreeListData *pData, UINT uMsg, WPARAM wParam, LP
 	int				iAdd;
 
 	if(!pData->cIsEnabled) {								// Ist das Fenster freigegeben
+		UNLOCK(pData);
 		return;
 	}
 
@@ -7658,6 +7659,7 @@ static void TreeListKeyDown(TreeListData *pData, WPARAM wParam, LPARAM lParam) {
 	int				iSel;
 
 	if(!pData->cIsEnabled) {								// Ist das Fenster freigegeben
+		UNLOCK(pData);
 		return;
 	}
 
@@ -7668,6 +7670,7 @@ static void TreeListKeyDown(TreeListData *pData, WPARAM wParam, LPARAM lParam) {
 			LOCK(pData);
 
 			if(GetFocus() != pData->hWnd) {
+				UNLOCK(pData);
 				return;
 			}
 		} else {
