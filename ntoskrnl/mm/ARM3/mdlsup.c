@@ -1259,7 +1259,10 @@ MmProbeAndLockPages(IN PMDL Mdl,
         //
         // Fail
         //
-        DPRINT1("MDL PROBE FAILED!\n");
+        DPRINT1("MDL PROBE FAILED at %p of %p+%lx (%s, mode %d) 0x%lx in %s, caller %p\n",
+                Address, StartAddress, Mdl->ByteCount, (Operation == IoReadAccess) ? "read" : "write",
+                AccessMode, ProbeStatus, CurrentProcess ? (PCSTR)CurrentProcess->ImageFileName : "System",
+                _ReturnAddress());
         Mdl->Process = NULL;
         ExRaiseStatus(ProbeStatus);
     }
