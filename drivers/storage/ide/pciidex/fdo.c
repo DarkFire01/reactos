@@ -593,20 +593,25 @@ PciIdeXFdoRemoveDevice(
 {
     PFDO_DEVICE_EXTENSION FdoExt = ControllerContext;
     PLIST_ENTRY ListEntry;
+    PLIST_ENTRY NextEntry;
 
     PAGED_CODE();
 
     ExAcquireFastMutex(&FdoExt->PdoListSyncMutex);
 
+    /* Each PDO is unlinked and deleted, so step past it first */
     for (ListEntry = FdoExt->PdoListHead.Flink;
          ListEntry != &FdoExt->PdoListHead;
-         ListEntry = ListEntry->Flink)
+         ListEntry = NextEntry)
     {
         PPDO_DEVICE_EXTENSION PdoExt;
 
+        NextEntry = ListEntry->Flink;
         PdoExt = CONTAINING_RECORD(ListEntry, PDO_DEVICE_EXTENSION, ListEntry);
 
+        /* The final remove releases a reference it expects the caller to hold */
         PdoExt->Flags |= PDO_FLAG_REPORTED_MISSING;
+        IoAcquireRemoveLock(&PdoExt->Common.RemoveLock, NULL);
         PciIdeXPdoRemoveDevice(PdoExt, NULL, TRUE);
     }
 
