@@ -70,7 +70,7 @@ BasepMapModuleHandle(HMODULE hModule, BOOLEAN AsDataFile)
     if (!hModule) return NtCurrentPeb()->ImageBaseAddress;
 
     /* Check if it's a normal or a datafile one */
-    if (LDR_IS_DATAFILE(hModule) && !AsDataFile)
+    if (LDR_IS_RESOURCE(hModule) && !AsDataFile)
         return NULL;
 
     /* It's a normal DLL, just return its handle */
@@ -193,9 +193,79 @@ BasepPackageDirectories(VOID)
     return (BasepIsPackagedProcess() && DllPath->Length) ? DllPath->Buffer : NULL;
 }
 
+/* Flags that load a module only to read it, never to run it */
+#define BASEP_DATAFILE_FLAGS (LOAD_LIBRARY_AS_DATAFILE | \
+                              LOAD_LIBRARY_AS_DATAFILE_EXCLUSIVE | \
+                              LOAD_LIBRARY_AS_IMAGE_RESOURCE)
+
+/* A file kept open for a LOAD_LIBRARY_AS_DATAFILE_EXCLUSIVE module until it is freed */
+typedef struct _BASEP_DATAFILE_HANDLE
+{
+    LIST_ENTRY Link;
+    HMODULE Module;
+    HANDLE File;
+} BASEP_DATAFILE_HANDLE, *PBASEP_DATAFILE_HANDLE;
+
+static LIST_ENTRY BasepDataFileHandles = { &BasepDataFileHandles, &BasepDataFileHandles };
+static RTL_SRWLOCK BasepDataFileLock = RTL_SRWLOCK_INIT;
+
+static
+VOID
+WINAPI
+BasepReleaseDataFileHandle(
+    _In_ HMODULE Module)
+{
+    PBASEP_DATAFILE_HANDLE Found = NULL;
+    PLIST_ENTRY Entry;
+
+    RtlAcquireSRWLockExclusive(&BasepDataFileLock);
+    for (Entry = BasepDataFileHandles.Flink; Entry != &BasepDataFileHandles; Entry = Entry->Flink)
+    {
+        PBASEP_DATAFILE_HANDLE Item = CONTAINING_RECORD(Entry, BASEP_DATAFILE_HANDLE, Link);
+
+        if (Item->Module == Module)
+        {
+            RemoveEntryList(&Item->Link);
+            Found = Item;
+            break;
+        }
+    }
+    RtlReleaseSRWLockExclusive(&BasepDataFileLock);
+
+    if (Found)
+    {
+        NtClose(Found->File);
+        RtlFreeHeap(RtlGetProcessHeap(), 0, Found);
+    }
+}
+
+/* Unmaps a module LoadLibraryEx mapped only to be read */
 static
 NTSTATUS
-BasepLoadLibraryAsDatafile(PWSTR Path, LPCWSTR Name, HMODULE *hModule)
+WINAPI
+BasepUnloadDataFile(
+    _In_ HMODULE Module)
+{
+    PVOID Base = (PVOID)((ULONG_PTR)Module & ~(ULONG_PTR)3);
+    NTSTATUS Status;
+
+    if (!RtlImageNtHeader(Base))
+        return STATUS_INVALID_IMAGE_FORMAT;
+
+    Status = NtUnmapViewOfSection(NtCurrentProcess(), Base);
+    LdrUnloadAlternateResourceModule(Module);
+    BasepReleaseDataFileHandle(Module);
+    return Status;
+}
+
+static
+NTSTATUS
+WINAPI
+BasepLoadLibraryAsDatafile(
+    _In_ PWSTR Path,
+    _In_ LPCWSTR Name,
+    _In_ DWORD Flags,
+    _Out_ HMODULE *hModule)
 {
     WCHAR FilenameW[MAX_PATH];
     HANDLE hFile = INVALID_HANDLE_VALUE;
@@ -203,13 +273,15 @@ BasepLoadLibraryAsDatafile(PWSTR Path, LPCWSTR Name, HMODULE *hModule)
     NTSTATUS Status;
     PVOID lpBaseAddress = NULL;
     SIZE_T ViewSize = 0;
+    BOOLEAN AsImage = !!(Flags & LOAD_LIBRARY_AS_IMAGE_RESOURCE);
+    PBASEP_DATAFILE_HANDLE Tracked = NULL;
     //PUNICODE_STRING OriginalName;
     //UNICODE_STRING dotDLL = RTL_CONSTANT_STRING(L".DLL");
 
     /* Zero out handle value */
     *hModule = 0;
 
-    DPRINT("BasepLoadLibraryAsDatafile(%S %S %p)\n", Path, Name, hModule);
+    DPRINT("BasepLoadLibraryAsDatafile(%S %S %lx %p)\n", Path, Name, Flags, hModule);
 
     /*Status = RtlDosApplyFileIsolationRedirection_Ustr(TRUE,
                                                       Name,
@@ -235,9 +307,9 @@ BasepLoadLibraryAsDatafile(PWSTR Path, LPCWSTR Name, HMODULE *hModule)
         return NtCurrentTeb()->LastStatusValue;
     }
 
-    /* Open this file we found */
+    /* An image resource is mapped like an image, so it needs execute access to the file */
     hFile = CreateFileW(FilenameW,
-                        GENERIC_READ,
+                        AsImage ? (GENERIC_READ | GENERIC_EXECUTE) : GENERIC_READ,
                         FILE_SHARE_READ | FILE_SHARE_DELETE,
                         NULL,
                         OPEN_EXISTING,
@@ -247,16 +319,20 @@ BasepLoadLibraryAsDatafile(PWSTR Path, LPCWSTR Name, HMODULE *hModule)
     /* If opening failed - return last status value */
     if (hFile == INVALID_HANDLE_VALUE) return NtCurrentTeb()->LastStatusValue;
 
-    /* Create file mapping */
-    hMapping = CreateFileMappingW(hFile, NULL, PAGE_READONLY, 0, 0, NULL);
+    /* Images of any machine map this way, without running anything in them */
+    Status = NtCreateSection(&hMapping,
+                             SECTION_QUERY | SECTION_MAP_READ,
+                             NULL,
+                             NULL,
+                             PAGE_READONLY,
+                             AsImage ? SEC_IMAGE_NO_EXECUTE : SEC_COMMIT,
+                             hFile);
+    if (!NT_SUCCESS(Status))
+    {
+        NtClose(hFile);
+        return Status;
+    }
 
-    /* Close the file handle */
-    CloseHandle(hFile);
-
-    /* If creating file mapping failed - return last status value */
-    if (!hMapping) return NtCurrentTeb()->LastStatusValue;
-
-    /* Map view of section */
     Status = NtMapViewOfSection(hMapping,
                                 NtCurrentProcess(),
                                 &lpBaseAddress,
@@ -267,23 +343,47 @@ BasepLoadLibraryAsDatafile(PWSTR Path, LPCWSTR Name, HMODULE *hModule)
                                 ViewShare,
                                 0,
                                 PAGE_READONLY);
+    NtClose(hMapping);
 
-    /* Close handle to the section */
-    CloseHandle(hMapping);
-
-    /* If mapping view of section failed - return last status value */
-    if (!NT_SUCCESS(Status)) return NtCurrentTeb()->LastStatusValue;
+    if (!NT_SUCCESS(Status))
+    {
+        NtClose(hFile);
+        return Status;
+    }
 
     /* Make sure it's a valid PE file */
     if (!RtlImageNtHeader(lpBaseAddress))
     {
-        /* Unmap the view and return failure status */
-        UnmapViewOfFile(lpBaseAddress);
+        NtUnmapViewOfSection(NtCurrentProcess(), lpBaseAddress);
+        NtClose(hFile);
         return STATUS_INVALID_IMAGE_FORMAT;
     }
 
-    /* Set low bit of handle to indicate datafile module */
-    *hModule = (HMODULE)((ULONG_PTR)lpBaseAddress | 1);
+    /* Bit 1 marks an image resource, bit 0 a plain data file */
+    *hModule = (HMODULE)((ULONG_PTR)lpBaseAddress | (AsImage ? 2 : 1));
+
+    /* An exclusive data file stays open, so nobody writes it while it is mapped */
+    if (!AsImage && (Flags & LOAD_LIBRARY_AS_DATAFILE_EXCLUSIVE))
+    {
+        Tracked = RtlAllocateHeap(RtlGetProcessHeap(), 0, sizeof(*Tracked));
+        if (!Tracked)
+        {
+            NtUnmapViewOfSection(NtCurrentProcess(), lpBaseAddress);
+            NtClose(hFile);
+            *hModule = 0;
+            return STATUS_NO_MEMORY;
+        }
+
+        Tracked->Module = *hModule;
+        Tracked->File = hFile;
+        RtlAcquireSRWLockExclusive(&BasepDataFileLock);
+        InsertHeadList(&BasepDataFileHandles, &Tracked->Link);
+        RtlReleaseSRWLockExclusive(&BasepDataFileLock);
+    }
+    else
+    {
+        NtClose(hFile);
+    }
 
     /* Load alternate resource module */
     //LdrLoadAlternateResourceModule(*hModule, FilenameW);
@@ -640,7 +740,7 @@ LoadLibraryExW(LPCWSTR lpLibFileName,
         LdrEnumerateLoadedModules(0, BasepLocateExeLdrEntry, NtCurrentPeb()->ImageBaseAddress);
 
     /* Check if that module is our exe*/
-    if (BasepExeLdrEntry && !(dwFlags & LOAD_LIBRARY_AS_DATAFILE) &&
+    if (BasepExeLdrEntry && !(dwFlags & BASEP_DATAFILE_FLAGS) &&
         DllName.Length == BasepExeLdrEntry->FullDllName.Length)
     {
         /* Lengths match and it's not a datafile, so perform name comparison */
@@ -707,14 +807,14 @@ LoadLibraryExW(LPCWSTR lpLibFileName,
 
     _SEH2_TRY
     {
-        if (dwFlags & LOAD_LIBRARY_AS_DATAFILE)
+        if (dwFlags & BASEP_DATAFILE_FLAGS)
         {
             /* If the image is loaded as a datafile, try to get its handle */
             Status = LdrGetDllHandleEx(0, SearchPath, NULL, &DllName, (PVOID*)&hInst);
             if (!NT_SUCCESS(Status))
             {
                 /* It's not loaded yet - so load it up */
-                Status = BasepLoadLibraryAsDatafile(SearchPath, DllName.Buffer, &hInst);
+                Status = BasepLoadLibraryAsDatafile(SearchPath, DllName.Buffer, dwFlags, &hInst);
             }
             _SEH2_YIELD(goto done;)
         }
@@ -852,23 +952,10 @@ DECLSPEC_HOTPATCH
 FreeLibrary(HINSTANCE hLibModule)
 {
     NTSTATUS Status;
-    PIMAGE_NT_HEADERS NtHeaders;
 
-    if (LDR_IS_DATAFILE(hLibModule))
+    if (LDR_IS_RESOURCE(hLibModule))
     {
-        /* This is a LOAD_LIBRARY_AS_DATAFILE module, check if it's a valid one */
-        NtHeaders = RtlImageNtHeader((PVOID)((ULONG_PTR)hLibModule & ~1));
-
-        if (NtHeaders)
-        {
-            /* Unmap view */
-            Status = NtUnmapViewOfSection(NtCurrentProcess(), (PVOID)((ULONG_PTR)hLibModule & ~1));
-
-            /* Unload alternate resource module */
-            LdrUnloadAlternateResourceModule(hLibModule);
-        }
-        else
-            Status = STATUS_INVALID_IMAGE_FORMAT;
+        Status = BasepUnloadDataFile(hLibModule);
     }
     else
     {
@@ -900,17 +987,9 @@ FreeLibraryAndExitThread(HMODULE hLibModule,
                          DWORD dwExitCode)
 {
 
-    if (LDR_IS_DATAFILE(hLibModule))
+    if (LDR_IS_RESOURCE(hLibModule))
     {
-        /* This is a LOAD_LIBRARY_AS_DATAFILE module */
-        if (RtlImageNtHeader((PVOID)((ULONG_PTR)hLibModule & ~1)))
-        {
-            /* Unmap view */
-            NtUnmapViewOfSection(NtCurrentProcess(), (PVOID)((ULONG_PTR)hLibModule & ~1));
-
-            /* Unload alternate resource module */
-            LdrUnloadAlternateResourceModule(hLibModule);
-        }
+        BasepUnloadDataFile(hLibModule);
     }
     else
     {
