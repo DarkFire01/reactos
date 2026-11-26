@@ -304,6 +304,7 @@ CheckSectionValid(
     if (Fields[2] && *Fields[2])
     {
         DWORD MajorVersion, MinorVersion = 0, BuildNumber = 0;
+        errno = 0;
         MajorVersion = strtoulW(Fields[2], NULL, 0);
         if ((MajorVersion == 0 || MajorVersion == ULONG_MAX) &&
             (errno == ERANGE || errno == EINVAL))
@@ -313,6 +314,7 @@ CheckSectionValid(
         }
         if (Fields[3] && *Fields[3])
         {
+            errno = 0;
             MinorVersion = strtoulW(Fields[3], NULL, 0);
             if ((MinorVersion == 0 || MinorVersion == ULONG_MAX) &&
                 (errno == ERANGE || errno == EINVAL))
@@ -323,6 +325,7 @@ CheckSectionValid(
         }
         if (Fields[6] && *Fields[6])
         {
+            errno = 0;
             BuildNumber = strtoulW(Fields[6], NULL, 0);
             if ((BuildNumber == 0 || BuildNumber == ULONG_MAX) &&
                 (errno == ERANGE || errno == EINVAL))
@@ -354,6 +357,7 @@ CheckSectionValid(
     if (Fields[4] && *Fields[4])
     {
         DWORD CurrentProductType;
+        errno = 0;
         CurrentProductType = strtoulW(Fields[4], NULL, 0);
         if ((CurrentProductType == 0 || CurrentProductType == ULONG_MAX) &&
             (errno == ERANGE || errno == EINVAL))
@@ -374,6 +378,7 @@ CheckSectionValid(
     if (Fields[5] && *Fields[5])
     {
         DWORD CurrentSuiteMask;
+        errno = 0;
         CurrentSuiteMask = strtoulW(Fields[5], NULL, 0);
         if ((CurrentSuiteMask == 0 || CurrentSuiteMask == ULONG_MAX) &&
             (errno == ERANGE || errno == EINVAL))
