@@ -476,8 +476,14 @@ LONG WINAPI LZCopy( HFILE src, HFILE dest )
 	HFILE	oldsrc = src, srcfd;
 	FILETIME filetime;
 	struct	lzstate	*lzs;
+#ifdef __REACTOS__
+	/* Large chunks, setupapi copies whole driver packages through here */
+#define BUFLEN	0x10000
+	CHAR	*buf;
+#else
 #define BUFLEN	1000
 	CHAR	buf[BUFLEN];
+#endif
 	/* we need that weird typedef, for i can't seem to get function pointer
 	 * casts right. (Or they probably just do not like WINAPI in general)
 	 */
@@ -502,11 +508,23 @@ LONG WINAPI LZCopy( HFILE src, HFILE dest )
 	else
 		xread=(_readfun)LZRead;
 	len=0;
+#ifdef __REACTOS__
+	buf = HeapAlloc( GetProcessHeap(), 0, BUFLEN );
+	if (!buf)
+	{
+		if (usedlzinit)
+			LZClose(src);
+		return LZERROR_GLOBALLOC;
+	}
+#endif
 	while (1) {
 		ret=xread(src,buf,BUFLEN);
 		if (ret<=0) {
 			if (ret==0)
 				break;
+#ifdef __REACTOS__
+			HeapFree( GetProcessHeap(), 0, buf );
+#endif
 			if (ret==-1)
 				return LZERROR_READ;
 			return ret;
@@ -514,8 +532,16 @@ LONG WINAPI LZCopy( HFILE src, HFILE dest )
 		len    += ret;
 		wret	= _lwrite(dest,buf,ret);
 		if (wret!=ret)
+		{
+#ifdef __REACTOS__
+			HeapFree( GetProcessHeap(), 0, buf );
+#endif
 			return LZERROR_WRITE;
+		}
 	}
+#ifdef __REACTOS__
+	HeapFree( GetProcessHeap(), 0, buf );
+#endif
 
 	/* Maintain the timestamp of source file to destination file */
 	srcfd = (!(lzs = GET_LZ_STATE(src))) ? src : lzs->realfd;
