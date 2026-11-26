@@ -765,12 +765,35 @@ NtfsPerformIrpIoRuns(IN PDEVICE_OBJECT DeviceObject,
             (RunList->Runs[0].Lbo % SectorSize) == 0 &&
             (RunList->Runs[0].ByteCount % SectorSize) == 0)
         {
-            return NtfsForwardIrpToRun(DeviceObject,
-                                       MajorFunction,
-                                       Irp,
-                                       &RunList->Runs[0],
-                                       Override,
-                                       BytesTransferred);
+            NTSTATUS Status;
+
+            Status = NtfsForwardIrpToRun(DeviceObject,
+                                         MajorFunction,
+                                         Irp,
+                                         &RunList->Runs[0],
+                                         Override,
+                                         BytesTransferred);
+            if (NT_SUCCESS(Status) || MajorFunction != IRP_MJ_READ)
+                return Status;
+
+            /* The caller's pages may not suit the disk, so read once more through buffers of our own */
+            DPRINT1("Forwarded read of %lu bytes at %I64x into MDL %p offset %lx failed 0x%lx, retrying buffered\n",
+                    RunList->Runs[0].ByteCount,
+                    RunList->Runs[0].Lbo,
+                    Irp->MdlAddress,
+                    MmGetMdlByteOffset(Irp->MdlAddress),
+                    Status);
+
+            Status = NtfsPerformIoRunsInternal(DeviceObject,
+                                               MajorFunction,
+                                               SectorSize,
+                                               Buffer,
+                                               NULL,
+                                               RunList,
+                                               Override,
+                                               BytesTransferred);
+            DPRINT1("Buffered retry 0x%lx\n", Status);
+            return Status;
         }
     }
 

@@ -1607,13 +1607,26 @@ ReadAttributeToIrp(PDEVICE_EXTENSION Vcb,
                                       &Transferred);
     }
 
+    if (!NT_SUCCESS(Status))
+    {
+        /* Say where it went, so a run past the end of the volume stands out */
+        DPRINT1("Read failure (Status %lx): offset %I64x length %lu, %lu runs, first at %I64x for %lu, volume %I64x bytes, %s\n",
+                Status,
+                Offset,
+                Length,
+                RunList.Count,
+                RunList.Count ? RunList.Runs[0].Lbo : 0,
+                RunList.Count ? RunList.Runs[0].ByteCount : 0,
+                Vcb->NtfsInfo.ClusterCount * Vcb->NtfsInfo.BytesPerCluster,
+                Irp ? "from IRP" : "buffered");
+    }
+
     NtfsFreeIoRunList(&RunList);
 
     if (!NT_SUCCESS(Status))
     {
         /* Our callers read the return value as a byte count and treat zero as
          * failure, so we cannot report a partial transfer here. */
-        DPRINT1("Read failure (Status %lx)\n", Status);
         return 0;
     }
 
