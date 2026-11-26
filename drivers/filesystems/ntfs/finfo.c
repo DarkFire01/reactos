@@ -228,7 +228,7 @@ NtfsGetInternalInformation(PNTFS_FCB Fcb,
                            PFILE_INTERNAL_INFORMATION InternalInfo,
                            PULONG BufferLength)
 {
-    DPRINT1("NtfsGetInternalInformation(%p, %p, %p)\n", Fcb, InternalInfo, BufferLength);
+    DPRINT("NtfsGetInternalInformation(%p, %p, %p)\n", Fcb, InternalInfo, BufferLength);
 
     ASSERT(InternalInfo);
     ASSERT(Fcb);
@@ -236,7 +236,9 @@ NtfsGetInternalInformation(PNTFS_FCB Fcb,
     if (*BufferLength < sizeof(FILE_INTERNAL_INFORMATION))
         return STATUS_BUFFER_TOO_SMALL;
 
-    InternalInfo->IndexNumber.QuadPart = Fcb->MFTIndex;
+    /* The file reference: record number below, the record's sequence number in the top 16 bits */
+    InternalInfo->IndexNumber.QuadPart = (Fcb->MFTIndex & 0x0000FFFFFFFFFFFFULL) |
+                                         ((ULONGLONG)Fcb->SequenceNumber << 48);
 
     *BufferLength -= sizeof(FILE_INTERNAL_INFORMATION);
 

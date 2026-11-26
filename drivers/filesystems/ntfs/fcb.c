@@ -428,6 +428,7 @@ NtfsMakeRootFCB(PNTFS_VCB Vcb)
     Fcb->RFCB.AllocationSize.QuadPart = FileName->AllocatedSize;
     Fcb->MFTIndex = NTFS_FILE_ROOT;
     Fcb->LinkCount = MftRecord->LinkCount;
+    Fcb->SequenceNumber = MftRecord->SequenceNumber;
 
     NtfsFCBInitializeCache(Vcb, Fcb);
     NtfsAddFCBToTable(Vcb, Fcb);
@@ -522,6 +523,7 @@ NtfsMakeFCBFromDirEntry(PNTFS_VCB Vcb,
     rcFCB->RefCount = 1;
     rcFCB->MFTIndex = MFTIndex;
     rcFCB->LinkCount = Record->LinkCount;
+    rcFCB->SequenceNumber = Record->SequenceNumber;
     NtfsAddFCBToTable(Vcb, rcFCB);
     *fileFCB = rcFCB;
 

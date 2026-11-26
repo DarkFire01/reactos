@@ -626,6 +626,7 @@ typedef struct _FCB
 
     ULONGLONG MFTIndex;
     USHORT LinkCount;
+    USHORT SequenceNumber;      /* Of the file record, the top 16 bits of the file reference */
 
     FILENAME_ATTRIBUTE Entry;
 
