@@ -251,7 +251,8 @@ public:
 
     StateMachineEngine() = default;
 
-    ~StateMachineEngine();
+    /* The engine outlives its owner until the machine ends, a worker may still hold it */
+    ~StateMachineEngine() = default;
 
     StateMachineEngine(
         _In_ const StateMachineEngine& Other) = delete;

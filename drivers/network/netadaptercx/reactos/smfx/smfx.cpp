@@ -1077,12 +1077,6 @@ SMFX_RUNTIME::WorkerRoutine(
     Runtime->Drain(true);
 }
 
-StateMachineEngine::~StateMachineEngine()
-{
-    if (Runtime != nullptr)
-        Runtime->Teardown(false);
-}
-
 _Must_inspect_result_
 _IRQL_requires_max_(DISPATCH_LEVEL)
 NTSTATUS
