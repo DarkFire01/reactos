@@ -59,6 +59,14 @@ typedef struct LAN_ADAPTER {
     UINT MacOptions;                        /* MAC options for NIC driver/adapter */
     UINT Speed;                             /* Link speed */
     UINT PacketFilter;                      /* Packet filter for this adapter */
+    NDIS_HANDLE NblPool;                    /* Send lists, each with room for the media header */
+    LONG Paused;                            /* The binding is paused */
+    BOOLEAN Closing;                        /* The binding is being closed */
+    BOOLEAN LinkConnected;                  /* Link state the IP layer was last told */
+    LONG OutstandingSends;                  /* Sends NDIS has not completed */
+    KEVENT SendsDone;                       /* Set when a pause has no sends left */
+    LONG OutstandingReceives;               /* Frames queued for the IP layer */
+    KEVENT ReceivesDone;                    /* Set when a close has no frames left */
 } LAN_ADAPTER, *PLAN_ADAPTER;
 
 /* LAN adapter state constants */
@@ -81,10 +89,6 @@ typedef struct LAN_ADAPTER {
 #define LAN_PROTO_IPv6 0x0001 /* Internet Protocol version 6 */
 #define LAN_PROTO_ARP  0x0002 /* Address Resolution Protocol */
 
-
-NDIS_STATUS LANRegisterAdapter(
-    PNDIS_STRING AdapterName,
-		PNDIS_STRING RegistryPath);
 
 NDIS_STATUS LANUnregisterAdapter(
     PLAN_ADAPTER Adapter);

@@ -34,6 +34,7 @@
 #define OSK_LARGE_TAG 'LKSO'
 #define OSK_SMALL_TAG 'SKSO'
 #define LAN_ADAPTER_TAG ' NAL'
+#define LAN_NBL_POOL_TAG 'PNAL'
 #define WQ_CONTEXT_TAG 'noCW'
 #define ROUTE_ENTRY_TAG 'erCT'
 #define OUT_DATA_TAG 'doCT'

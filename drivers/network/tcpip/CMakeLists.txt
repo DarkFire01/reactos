@@ -6,11 +6,16 @@ set(LWIP_INCLUDE_DIRS
 )
 include(${LWIP_DIR}/src/Filelists.cmake)
 add_dependencies(lwipcore xdk)
-add_subdirectory(ip)
 
+# An NDIS 6 protocol. The IP layer still keeps its frames in NDIS packets.
+remove_definitions(-D_WIN32_WINNT=0x502)
 add_definitions(
-    -DNDIS40
+    -D_WIN32_WINNT=0x600
+    -DNDIS60
+    -DNDIS_LEGACY_DRIVER=1
     -D_NTDRIVER_)
+
+add_subdirectory(ip)
 
 spec2def(tcpip.sys tcpip.spec)
 

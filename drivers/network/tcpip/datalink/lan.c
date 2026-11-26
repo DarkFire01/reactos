@@ -14,18 +14,18 @@
 #include <receive.h>
 #include <wait.h>
 
-UINT TransferDataCalled = 0;
-UINT TransferDataCompleteCalled = 0;
-
 #define CCS_ROOT L"\\Registry\\Machine\\SYSTEM\\CurrentControlSet"
 #define TCPIP_GUID L"{4D36E972-E325-11CE-BFC1-08002BE10318}"
+
+/* Ethernet types the binding receives, in host order */
+#define LAN_FRAME_TYPE_IPV4 0x0800
+#define LAN_FRAME_TYPE_ARP  0x0806
+#define LAN_FRAME_TYPE_IPV6 0x86DD
 
 typedef struct _LAN_WQ_ITEM {
     LIST_ENTRY ListEntry;
     PNDIS_PACKET Packet;
     PLAN_ADAPTER Adapter;
-    UINT BytesTransferred;
-    BOOLEAN LegacyReceive;
 } LAN_WQ_ITEM, *PLAN_WQ_ITEM;
 
 typedef struct _RECONFIGURE_CONTEXT {
@@ -33,57 +33,97 @@ typedef struct _RECONFIGURE_CONTEXT {
     PLAN_ADAPTER Adapter;
 } RECONFIGURE_CONTEXT, *PRECONFIGURE_CONTEXT;
 
+/* An OID request NDISCall waits on */
+typedef struct _LAN_OID_REQUEST
+{
+    NDIS_OID_REQUEST Request;
+    KEVENT Event;
+    NDIS_STATUS Status;
+} LAN_OID_REQUEST, *PLAN_OID_REQUEST;
+
+/* What a sent NET_BUFFER_LIST carries back to its completion */
+#define LAN_NBL_PACKET(_Nbl) ((_Nbl)->ProtocolReserved[0])
+
 NDIS_HANDLE NdisProtocolHandle = (NDIS_HANDLE)NULL;
 BOOLEAN ProtocolRegistered     = FALSE;
 LIST_ENTRY AdapterListHead;
 KSPIN_LOCK AdapterListLock;
 
-NDIS_STATUS NDISCall(
-    PLAN_ADAPTER Adapter,
-    NDIS_REQUEST_TYPE Type,
-    NDIS_OID OID,
-    PVOID Buffer,
-    UINT Length)
-/*
- * FUNCTION: Send a request to NDIS
- * ARGUMENTS:
- *     Adapter     = Pointer to a LAN_ADAPTER structure
- *     Type        = Type of request (Set or Query)
- *     OID         = Value to be set/queried for
- *     Buffer      = Pointer to a buffer to use
- *     Length      = Number of bytes in Buffer
- * RETURNS:
- *     Status of operation
+VOID
+LanIndicateStatus(
+    _In_ PLAN_ADAPTER Adapter,
+    _In_ NDIS_STATUS GeneralStatus);
+
+NDIS_STATUS
+LANRegisterAdapter(
+    _In_ NDIS_HANDLE BindContext,
+    _In_ PNDIS_BIND_PARAMETERS BindParameters);
+
+/**
+ * @brief
+ * Sends an OID request down the binding and waits for it.
+ *
+ * @param[in] Adapter
+ * The adapter.
+ *
+ * @param[in] Type
+ * Query or set.
+ *
+ * @param[in] OID
+ * What to query or set.
+ *
+ * @param[in,out] Buffer
+ * The data.
+ *
+ * @param[in] Length
+ * Size of Buffer.
+ *
+ * @return
+ * The request's status.
  */
+NDIS_STATUS
+NDISCall(
+    _In_ PLAN_ADAPTER Adapter,
+    _In_ NDIS_REQUEST_TYPE Type,
+    _In_ NDIS_OID OID,
+    _Inout_updates_bytes_(Length) PVOID Buffer,
+    _In_ UINT Length)
 {
-    NDIS_REQUEST Request;
+    LAN_OID_REQUEST Request;
     NDIS_STATUS NdisStatus;
 
-    Request.RequestType = Type;
-    if (Type == NdisRequestSetInformation) {
-        Request.DATA.SET_INFORMATION.Oid                     = OID;
-        Request.DATA.SET_INFORMATION.InformationBuffer       = Buffer;
-        Request.DATA.SET_INFORMATION.InformationBufferLength = Length;
-    } else {
-        Request.DATA.QUERY_INFORMATION.Oid                     = OID;
-        Request.DATA.QUERY_INFORMATION.InformationBuffer       = Buffer;
-        Request.DATA.QUERY_INFORMATION.InformationBufferLength = Length;
+    if (Adapter->State == LAN_STATE_RESETTING)
+        return NDIS_STATUS_NOT_ACCEPTED;
+
+    RtlZeroMemory(&Request, sizeof(Request));
+    KeInitializeEvent(&Request.Event, NotificationEvent, FALSE);
+
+    Request.Request.Header.Type = NDIS_OBJECT_TYPE_OID_REQUEST;
+    Request.Request.Header.Revision = NDIS_OID_REQUEST_REVISION_1;
+    Request.Request.Header.Size = NDIS_SIZEOF_OID_REQUEST_REVISION_1;
+    Request.Request.RequestType = Type;
+    Request.Request.PortNumber = NDIS_DEFAULT_PORT_NUMBER;
+
+    if (Type == NdisRequestSetInformation)
+    {
+        Request.Request.DATA.SET_INFORMATION.Oid = OID;
+        Request.Request.DATA.SET_INFORMATION.InformationBuffer = Buffer;
+        Request.Request.DATA.SET_INFORMATION.InformationBufferLength = Length;
+    }
+    else
+    {
+        Request.Request.DATA.QUERY_INFORMATION.Oid = OID;
+        Request.Request.DATA.QUERY_INFORMATION.InformationBuffer = Buffer;
+        Request.Request.DATA.QUERY_INFORMATION.InformationBufferLength = Length;
     }
 
-    if (Adapter->State != LAN_STATE_RESETTING) {
-        NdisRequest(&NdisStatus, Adapter->NdisHandle, &Request);
-    } else {
-        NdisStatus = NDIS_STATUS_NOT_ACCEPTED;
-    }
+    NdisStatus = NdisOidRequest(Adapter->NdisHandle, &Request.Request);
 
     /* Wait for NDIS to complete the request */
-    if (NdisStatus == NDIS_STATUS_PENDING) {
-        KeWaitForSingleObject(&Adapter->Event,
-                              UserRequest,
-                              KernelMode,
-                              FALSE,
-                              NULL);
-        NdisStatus = Adapter->NdisStatus;
+    if (NdisStatus == NDIS_STATUS_PENDING)
+    {
+        KeWaitForSingleObject(&Request.Event, UserRequest, KernelMode, FALSE, NULL);
+        NdisStatus = Request.Status;
     }
 
     return NdisStatus;
@@ -203,105 +243,142 @@ NTSTATUS TcpipLanGetDwordOid
     }
 }
 
-
-VOID NTAPI ProtocolOpenAdapterComplete(
-    NDIS_HANDLE BindingContext,
-    NDIS_STATUS Status,
-    NDIS_STATUS OpenErrorStatus)
-/*
- * FUNCTION: Called by NDIS to complete opening of an adapter
- * ARGUMENTS:
- *     BindingContext  = Pointer to a device context (LAN_ADAPTER)
- *     Status          = Status of the operation
- *     OpenErrorStatus = Additional status information
+/**
+ * @brief
+ * NDIS finished opening the adapter.
+ *
+ * @param[in] ProtocolBindingContext
+ * The adapter.
+ *
+ * @param[in] Status
+ * How the open went.
  */
+VOID
+NTAPI
+ProtocolOpenAdapterCompleteEx(
+    _In_ NDIS_HANDLE ProtocolBindingContext,
+    _In_ NDIS_STATUS Status)
 {
-    PLAN_ADAPTER Adapter = (PLAN_ADAPTER)BindingContext;
+    PLAN_ADAPTER Adapter = (PLAN_ADAPTER)ProtocolBindingContext;
 
     TI_DbgPrint(DEBUG_DATALINK, ("Called.\n"));
 
     Adapter->NdisStatus = Status;
-
     KeSetEvent(&Adapter->Event, 0, FALSE);
 }
 
-
-VOID NTAPI ProtocolCloseAdapterComplete(
-    NDIS_HANDLE BindingContext,
-    NDIS_STATUS Status)
-/*
- * FUNCTION: Called by NDIS to complete closing an adapter
- * ARGUMENTS:
- *     BindingContext = Pointer to a device context (LAN_ADAPTER)
- *     Status         = Status of the operation
+/**
+ * @brief
+ * NDIS finished closing the adapter.
+ *
+ * @param[in] ProtocolBindingContext
+ * The adapter.
  */
+VOID
+NTAPI
+ProtocolCloseAdapterCompleteEx(
+    _In_ NDIS_HANDLE ProtocolBindingContext)
 {
-    PLAN_ADAPTER Adapter = (PLAN_ADAPTER)BindingContext;
+    PLAN_ADAPTER Adapter = (PLAN_ADAPTER)ProtocolBindingContext;
 
     TI_DbgPrint(DEBUG_DATALINK, ("Called.\n"));
 
-    Adapter->NdisStatus = Status;
-
+    Adapter->NdisStatus = NDIS_STATUS_SUCCESS;
     KeSetEvent(&Adapter->Event, 0, FALSE);
 }
 
-
-VOID NTAPI ProtocolResetComplete(
-    NDIS_HANDLE BindingContext,
-    NDIS_STATUS Status)
-/*
- * FUNCTION: Called by NDIS to complete resetting an adapter
- * ARGUMENTS:
- *     BindingContext = Pointer to a device context (LAN_ADAPTER)
- *     Status         = Status of the operation
+/**
+ * @brief
+ * NDIS finished an OID request NDISCall made.
+ *
+ * @param[in] ProtocolBindingContext
+ * The adapter.
+ *
+ * @param[in] OidRequest
+ * The request.
+ *
+ * @param[in] Status
+ * How it went.
  */
+VOID
+NTAPI
+ProtocolOidRequestComplete(
+    _In_ NDIS_HANDLE ProtocolBindingContext,
+    _In_ PNDIS_OID_REQUEST OidRequest,
+    _In_ NDIS_STATUS Status)
 {
-    PLAN_ADAPTER Adapter = (PLAN_ADAPTER)BindingContext;
+    PLAN_OID_REQUEST Request = CONTAINING_RECORD(OidRequest, LAN_OID_REQUEST, Request);
+
+    UNREFERENCED_PARAMETER(ProtocolBindingContext);
 
     TI_DbgPrint(DEBUG_DATALINK, ("Called.\n"));
 
-    Adapter->NdisStatus = Status;
-
-    KeSetEvent(&Adapter->Event, 0, FALSE);
+    Request->Status = Status;
+    KeSetEvent(&Request->Event, 0, FALSE);
 }
 
-
-VOID NTAPI ProtocolRequestComplete(
-    NDIS_HANDLE BindingContext,
-    PNDIS_REQUEST NdisRequest,
-    NDIS_STATUS Status)
-/*
- * FUNCTION: Called by NDIS to complete a request
- * ARGUMENTS:
- *     BindingContext = Pointer to a device context (LAN_ADAPTER)
- *     NdisRequest    = Pointer to an object describing the request
- *     Status         = Status of the operation
- */
+static
+VOID
+LanSendDone(
+    _In_ PLAN_ADAPTER Adapter)
 {
-    PLAN_ADAPTER Adapter = (PLAN_ADAPTER)BindingContext;
-
-    TI_DbgPrint(DEBUG_DATALINK, ("Called.\n"));
-
-    /* Save status of request and signal an event */
-    Adapter->NdisStatus = Status;
-
-    KeSetEvent(&Adapter->Event, 0, FALSE);
+    /* A pause waits for the last send to come back */
+    if (InterlockedDecrement(&Adapter->OutstandingSends) == 0 && Adapter->Paused)
+        KeSetEvent(&Adapter->SendsDone, 0, FALSE);
 }
 
-
-VOID NTAPI ProtocolSendComplete(
-    NDIS_HANDLE BindingContext,
-    PNDIS_PACKET Packet,
-    NDIS_STATUS Status)
-/*
- * FUNCTION: Called by NDIS to complete sending process
- * ARGUMENTS:
- *     BindingContext = Pointer to a device context (LAN_ADAPTER)
- *     Packet         = Pointer to a packet descriptor
- *     Status         = Status of the operation
- */
+static
+VOID
+LanFreeSendNetBufferList(
+    _In_ PNET_BUFFER_LIST NetBufferList)
 {
-    FreeNdisPacket(Packet);
+    /* The header MDL belongs to the pool, the rest of the chain to the IP layer */
+    NET_BUFFER_FIRST_MDL(NET_BUFFER_LIST_FIRST_NB(NetBufferList))->Next = NULL;
+    NdisFreeNetBufferList(NetBufferList);
+}
+
+/**
+ * @brief
+ * NDIS finished sending NET_BUFFER_LISTs LANTransmit built, and the IP layer
+ * gets its packets back.
+ *
+ * @param[in] ProtocolBindingContext
+ * The adapter.
+ *
+ * @param[in] NetBufferList
+ * The completed chain.
+ *
+ * @param[in] SendCompleteFlags
+ * NDIS_SEND_COMPLETE_FLAGS_*.
+ */
+VOID
+NTAPI
+ProtocolSendNetBufferListsComplete(
+    _In_ NDIS_HANDLE ProtocolBindingContext,
+    _In_ PNET_BUFFER_LIST NetBufferList,
+    _In_ ULONG SendCompleteFlags)
+{
+    PLAN_ADAPTER Adapter = (PLAN_ADAPTER)ProtocolBindingContext;
+    PNET_BUFFER_LIST Next;
+    PNDIS_PACKET Packet;
+    NDIS_STATUS Status;
+
+    UNREFERENCED_PARAMETER(SendCompleteFlags);
+
+    for (; NetBufferList != NULL; NetBufferList = Next)
+    {
+        Next = NET_BUFFER_LIST_NEXT_NBL(NetBufferList);
+        NET_BUFFER_LIST_NEXT_NBL(NetBufferList) = NULL;
+
+        Packet = LAN_NBL_PACKET(NetBufferList);
+        Status = NET_BUFFER_LIST_STATUS(NetBufferList);
+
+        LanFreeSendNetBufferList(NetBufferList);
+
+        (*PC(Packet)->DLComplete)(PC(Packet)->Context, Packet, Status);
+
+        LanSendDone(Adapter);
+    }
 }
 
 VOID LanReceiveWorker( PVOID Context ) {
@@ -309,17 +386,13 @@ VOID LanReceiveWorker( PVOID Context ) {
     PLAN_WQ_ITEM WorkItem = (PLAN_WQ_ITEM)Context;
     PNDIS_PACKET Packet;
     PLAN_ADAPTER Adapter;
-    UINT BytesTransferred;
     IP_PACKET IPPacket;
-    BOOLEAN LegacyReceive;
     PIP_INTERFACE Interface;
 
     TI_DbgPrint(DEBUG_DATALINK, ("Called.\n"));
 
     Packet = WorkItem->Packet;
     Adapter = WorkItem->Adapter;
-    BytesTransferred = WorkItem->BytesTransferred;
-    LegacyReceive = WorkItem->LegacyReceive;
 
     ExFreePoolWithTag(WorkItem, WQ_CONTEXT_TAG);
 
@@ -328,37 +401,22 @@ VOID LanReceiveWorker( PVOID Context ) {
     IPInitializePacket(&IPPacket, 0);
 
     IPPacket.NdisPacket = Packet;
-    IPPacket.ReturnPacket = !LegacyReceive;
 
-    if (LegacyReceive)
+    /* Determine packet type from media header */
+    if (GetPacketTypeFromNdisPacket(Adapter,
+                                    IPPacket.NdisPacket,
+                                    &PacketType) != NDIS_STATUS_SUCCESS)
     {
-        /* Packet type is precomputed */
-        PacketType = PC(IPPacket.NdisPacket)->PacketType;
-
-        /* Data is at position 0 */
-        IPPacket.Position = 0;
-
-        /* Packet size is determined by bytes transferred */
-        IPPacket.TotalSize = BytesTransferred;
+        /* Bad packet */
+        IPPacket.Free(&IPPacket);
+        goto Done;
     }
-    else
-    {
-        /* Determine packet type from media header */
-        if (GetPacketTypeFromNdisPacket(Adapter,
-                                        IPPacket.NdisPacket,
-                                        &PacketType) != NDIS_STATUS_SUCCESS)
-        {
-            /* Bad packet */
-            IPPacket.Free(&IPPacket);
-            return;
-        }
 
-        /* Data is at the end of the media header */
-        IPPacket.Position = Adapter->HeaderSize;
+    /* Data is at the end of the media header */
+    IPPacket.Position = Adapter->HeaderSize;
 
-        /* Calculate packet size (excluding media header) */
-        NdisQueryPacketLength(IPPacket.NdisPacket, &IPPacket.TotalSize);
-    }
+    /* Calculate packet size (excluding media header) */
+    NdisQueryPacketLength(IPPacket.NdisPacket, &IPPacket.TotalSize);
 
     TI_DbgPrint
 	(DEBUG_DATALINK,
@@ -383,186 +441,142 @@ VOID LanReceiveWorker( PVOID Context ) {
             IPPacket.Free(&IPPacket);
             break;
     }
+
+Done:
+    /* An unbind waits for queued frames to be handled */
+    if (InterlockedDecrement(&Adapter->OutstandingReceives) == 0 && Adapter->Closing)
+        KeSetEvent(&Adapter->ReceivesDone, 0, FALSE);
 }
 
 VOID LanSubmitReceiveWork(
-    NDIS_HANDLE BindingContext,
-    PNDIS_PACKET Packet,
-    UINT BytesTransferred,
-    BOOLEAN LegacyReceive) {
+    PLAN_ADAPTER Adapter,
+    PNDIS_PACKET Packet) {
     PLAN_WQ_ITEM WQItem = ExAllocatePoolWithTag(NonPagedPool, sizeof(LAN_WQ_ITEM),
                                                 WQ_CONTEXT_TAG);
-    PLAN_ADAPTER Adapter = (PLAN_ADAPTER)BindingContext;
 
     TI_DbgPrint(DEBUG_DATALINK,("called\n"));
 
-    if (!WQItem) return;
+    if (!WQItem) {
+        FreeNdisPacket(Packet);
+        return;
+    }
 
     WQItem->Packet = Packet;
     WQItem->Adapter = Adapter;
-    WQItem->BytesTransferred = BytesTransferred;
-    WQItem->LegacyReceive = LegacyReceive;
 
-    if (!ChewCreate( LanReceiveWorker, WQItem ))
+    InterlockedIncrement(&Adapter->OutstandingReceives);
+
+    if (!ChewCreate( LanReceiveWorker, WQItem )) {
+        InterlockedDecrement(&Adapter->OutstandingReceives);
         ExFreePoolWithTag(WQItem, WQ_CONTEXT_TAG);
-}
-
-VOID NTAPI ProtocolTransferDataComplete(
-    NDIS_HANDLE BindingContext,
-    PNDIS_PACKET Packet,
-    NDIS_STATUS Status,
-    UINT BytesTransferred)
-/*
- * FUNCTION: Called by NDIS to complete reception of data
- * ARGUMENTS:
- *     BindingContext   = Pointer to a device context (LAN_ADAPTER)
- *     Packet           = Pointer to a packet descriptor
- *     Status           = Status of the operation
- *     BytesTransferred = Number of bytes transferred
- * NOTES:
- *     If the packet was successfully received, determine the protocol
- *     type and pass it to the correct receive handler
- */
-{
-    ASSERT(KeGetCurrentIrql() == DISPATCH_LEVEL);
-
-    TI_DbgPrint(DEBUG_DATALINK,("called\n"));
-
-    TransferDataCompleteCalled++;
-    ASSERT(TransferDataCompleteCalled <= TransferDataCalled);
-
-    if( Status != NDIS_STATUS_SUCCESS ) return;
-
-    LanSubmitReceiveWork(BindingContext,
-                         Packet,
-                         BytesTransferred,
-                         TRUE);
-}
-
-INT NTAPI ProtocolReceivePacket(
-    NDIS_HANDLE BindingContext,
-    PNDIS_PACKET NdisPacket)
-{
-    PLAN_ADAPTER Adapter = BindingContext;
-
-    if (Adapter->State != LAN_STATE_STARTED) {
-        TI_DbgPrint(DEBUG_DATALINK, ("Adapter is stopped.\n"));
-        return 0;
+        FreeNdisPacket(Packet);
     }
-
-    LanSubmitReceiveWork(BindingContext,
-                         NdisPacket,
-                         0, /* Unused */
-                         FALSE);
-
-    /* Hold 1 reference on this packet */
-    return 1;
 }
 
-NDIS_STATUS NTAPI ProtocolReceive(
-    NDIS_HANDLE BindingContext,
-    NDIS_HANDLE MacReceiveContext,
-    PVOID HeaderBuffer,
-    UINT HeaderBufferSize,
-    PVOID LookaheadBuffer,
-    UINT LookaheadBufferSize,
-    UINT PacketSize)
-/*
- * FUNCTION: Called by NDIS when a packet has been received on the physical link
- * ARGUMENTS:
- *     BindingContext      = Pointer to a device context (LAN_ADAPTER)
- *     MacReceiveContext   = Handle used by underlying NIC driver
- *     HeaderBuffer        = Pointer to a buffer containing the packet header
- *     HeaderBufferSize    = Number of bytes in HeaderBuffer
- *     LookaheadBuffer     = Pointer to a buffer containing buffered packet data
- *     LookaheadBufferSize = Size of LookaheadBuffer. May be less than asked for
- *     PacketSize          = Overall size of the packet (not including header)
- * RETURNS:
- *     Status of operation
- */
+/* Copies one received frame into a packet of our own and queues it for the IP layer */
+static
+VOID
+LanReceiveFrame(
+    _In_ PLAN_ADAPTER Adapter,
+    _In_ PNET_BUFFER NetBuffer)
 {
-    ULONG PacketType;
-    UINT BytesTransferred;
-    PCHAR BufferData;
+    ULONG Length = NET_BUFFER_DATA_LENGTH(NetBuffer);
+    PNDIS_PACKET Packet;
     NDIS_STATUS NdisStatus;
-    PNDIS_PACKET NdisPacket;
-    PLAN_ADAPTER Adapter = (PLAN_ADAPTER)BindingContext;
+    PCHAR Data;
+    PVOID Frame;
+    UINT Size;
 
-    TI_DbgPrint(DEBUG_DATALINK, ("Called. (packetsize %d)\n",PacketSize));
-
-    if (Adapter->State != LAN_STATE_STARTED) {
-        TI_DbgPrint(DEBUG_DATALINK, ("Adapter is stopped.\n"));
-        return NDIS_STATUS_NOT_ACCEPTED;
-    }
-
-    if (HeaderBufferSize < Adapter->HeaderSize) {
-        TI_DbgPrint(DEBUG_DATALINK, ("Runt frame received.\n"));
-        return NDIS_STATUS_NOT_ACCEPTED;
-    }
-
-    NdisStatus = GetPacketTypeFromHeaderBuffer(Adapter,
-                                               HeaderBuffer,
-                                               HeaderBufferSize,
-                                               &PacketType);
-    if (NdisStatus != NDIS_STATUS_SUCCESS)
-        return NDIS_STATUS_NOT_ACCEPTED;
-
-    TI_DbgPrint(DEBUG_DATALINK, ("Adapter: %x (MTU %d)\n",
-				 Adapter, Adapter->MTU));
-
-    /* Get a transfer data packet */
-    NdisStatus = AllocatePacketWithBuffer( &NdisPacket, NULL,
-                                           PacketSize );
-    if( NdisStatus != NDIS_STATUS_SUCCESS ) {
-	return NDIS_STATUS_NOT_ACCEPTED;
-    }
-
-    PC(NdisPacket)->PacketType = PacketType;
-
-    TI_DbgPrint(DEBUG_DATALINK, ("pretransfer LookaheadBufferSize %d packsize %d\n",LookaheadBufferSize,PacketSize));
-
-    GetDataPtr( NdisPacket, 0, &BufferData, &PacketSize );
-
-    TransferDataCalled++;
-
-    if (LookaheadBufferSize == PacketSize)
+    if (Length < Adapter->HeaderSize)
     {
-        /* Optimized code path for packets that are fully contained in
-         * the lookahead buffer. */
-        NdisCopyLookaheadData(BufferData,
-                              LookaheadBuffer,
-                              LookaheadBufferSize,
-                              Adapter->MacOptions);
+        TI_DbgPrint(DEBUG_DATALINK, ("Runt frame received.\n"));
+        return;
+    }
+
+    NdisStatus = AllocatePacketWithBuffer(&Packet, NULL, Length);
+    if (NdisStatus != NDIS_STATUS_SUCCESS)
+        return;
+
+    GetDataPtr(Packet, 0, &Data, &Size);
+
+    /* Contiguous data comes back in place, anything else is gathered into Data */
+    Frame = NdisGetDataBuffer(NetBuffer, Length, Data, 1, 0);
+    if (Frame == NULL)
+    {
+        FreeNdisPacket(Packet);
+        return;
+    }
+
+    if (Frame != Data)
+        RtlCopyMemory(Data, Frame, Length);
+
+    LanSubmitReceiveWork(Adapter, Packet);
+}
+
+/**
+ * @brief
+ * Frames received on the binding. Each is copied, so the lists go back to
+ * NDIS right away unless NDIS kept them under NDIS_RECEIVE_FLAGS_RESOURCES.
+ *
+ * @param[in] ProtocolBindingContext
+ * The adapter.
+ *
+ * @param[in] NetBufferLists
+ * The received chain.
+ *
+ * @param[in] PortNumber
+ * The NDIS port.
+ *
+ * @param[in] NumberOfNetBufferLists
+ * How many lists the chain holds.
+ *
+ * @param[in] ReceiveFlags
+ * NDIS_RECEIVE_FLAGS_*.
+ */
+VOID
+NTAPI
+ProtocolReceiveNetBufferLists(
+    _In_ NDIS_HANDLE ProtocolBindingContext,
+    _In_ PNET_BUFFER_LIST NetBufferLists,
+    _In_ NDIS_PORT_NUMBER PortNumber,
+    _In_ ULONG NumberOfNetBufferLists,
+    _In_ ULONG ReceiveFlags)
+{
+    PLAN_ADAPTER Adapter = (PLAN_ADAPTER)ProtocolBindingContext;
+    PNET_BUFFER_LIST NetBufferList;
+    PNET_BUFFER NetBuffer;
+
+    UNREFERENCED_PARAMETER(PortNumber);
+    UNREFERENCED_PARAMETER(NumberOfNetBufferLists);
+
+    TI_DbgPrint(DEBUG_DATALINK, ("Called.\n"));
+
+    if (Adapter->State == LAN_STATE_STARTED && !Adapter->Paused && !Adapter->Closing)
+    {
+        for (NetBufferList = NetBufferLists;
+             NetBufferList != NULL;
+             NetBufferList = NET_BUFFER_LIST_NEXT_NBL(NetBufferList))
+        {
+            for (NetBuffer = NET_BUFFER_LIST_FIRST_NB(NetBufferList);
+                 NetBuffer != NULL;
+                 NetBuffer = NET_BUFFER_NEXT_NB(NetBuffer))
+            {
+                LanReceiveFrame(Adapter, NetBuffer);
+            }
+        }
     }
     else
     {
-        NdisTransferData(&NdisStatus, Adapter->NdisHandle,
-                         MacReceiveContext, 0, PacketSize,
-			 NdisPacket, &BytesTransferred);
+        TI_DbgPrint(DEBUG_DATALINK, ("Adapter is stopped.\n"));
     }
-    TI_DbgPrint(DEBUG_DATALINK, ("Calling complete\n"));
 
-    if (NdisStatus != NDIS_STATUS_PENDING)
-	ProtocolTransferDataComplete(BindingContext,
-				     NdisPacket,
-				     NdisStatus,
-				     PacketSize);
-
-    TI_DbgPrint(DEBUG_DATALINK, ("leaving\n"));
-
-    return NDIS_STATUS_SUCCESS;
-}
-
-
-VOID NTAPI ProtocolReceiveComplete(
-    NDIS_HANDLE BindingContext)
-/*
- * FUNCTION: Called by NDIS when we're done receiving data
- * ARGUMENTS:
- *     BindingContext = Pointer to a device context (LAN_ADAPTER)
- */
-{
-    TI_DbgPrint(DEBUG_DATALINK, ("Called.\n"));
+    if (!(ReceiveFlags & NDIS_RECEIVE_FLAGS_RESOURCES))
+    {
+        NdisReturnNetBufferLists(Adapter->NdisHandle,
+                                 NetBufferLists,
+                                 (ReceiveFlags & NDIS_RECEIVE_FLAGS_DISPATCH_LEVEL) ?
+                                 NDIS_RETURN_FLAGS_DISPATCH_LEVEL : 0);
+    }
 }
 
 BOOLEAN ReadIpConfiguration(PIP_INTERFACE Interface)
@@ -821,21 +835,17 @@ VOID ReconfigureAdapterWorker(PVOID Context)
     ExFreePool(ReconfigureContext);
 }
 
-VOID NTAPI ProtocolStatus(
-    NDIS_HANDLE BindingContext,
-    NDIS_STATUS GeneralStatus,
-    PVOID StatusBuffer,
-    UINT StatusBufferSize)
+VOID
+LanIndicateStatus(
+    _In_ PLAN_ADAPTER Adapter,
+    _In_ NDIS_STATUS GeneralStatus)
 /*
- * FUNCTION: Called by NDIS when the underlying driver has changed state
+ * FUNCTION: Reconfigures the IP layer when the underlying driver has changed state
  * ARGUMENTS:
- *     BindingContext   = Pointer to a device context (LAN_ADAPTER)
+ *     Adapter          = Pointer to a device context (LAN_ADAPTER)
  *     GeneralStatus    = A general status code
- *     StatusBuffer     = Pointer to a buffer with medium-specific data
- *     StatusBufferSize = Number of bytes in StatusBuffer
  */
 {
-    PLAN_ADAPTER Adapter = BindingContext;
     PRECONFIGURE_CONTEXT Context;
 
     TI_DbgPrint(DEBUG_DATALINK, ("Called.\n"));
@@ -899,23 +909,111 @@ VOID NTAPI ProtocolStatus(
         ExFreePoolWithTag(Context, CONTEXT_TAG);
 }
 
-VOID NTAPI ProtocolStatusComplete(NDIS_HANDLE NdisBindingContext)
-/*
- * FUNCTION: Called by NDIS when a status-change has occurred
- * ARGUMENTS:
- *     BindingContext = Pointer to a device context (LAN_ADAPTER)
+/**
+ * @brief
+ * A status indication on the binding. The link state becomes the media
+ * connect and disconnect the IP layer reconfigures on.
+ *
+ * @param[in] ProtocolBindingContext
+ * The adapter.
+ *
+ * @param[in] StatusIndication
+ * The status.
  */
+VOID
+NTAPI
+ProtocolStatusEx(
+    _In_ NDIS_HANDLE ProtocolBindingContext,
+    _In_ PNDIS_STATUS_INDICATION StatusIndication)
 {
-    TI_DbgPrint(DEBUG_DATALINK, ("Called.\n"));
+    PLAN_ADAPTER Adapter = (PLAN_ADAPTER)ProtocolBindingContext;
+    PNDIS_LINK_STATE LinkState;
+    BOOLEAN Connected;
+
+    switch (StatusIndication->StatusCode)
+    {
+        case NDIS_STATUS_LINK_STATE:
+            if (StatusIndication->StatusBuffer == NULL ||
+                StatusIndication->StatusBufferSize < NDIS_SIZEOF_LINK_STATE_REVISION_1)
+            {
+                return;
+            }
+
+            LinkState = (PNDIS_LINK_STATE)StatusIndication->StatusBuffer;
+            if (LinkState->MediaConnectState == MediaConnectStateUnknown)
+                return;
+
+            /* Only a change reaches the IP layer */
+            Connected = (LinkState->MediaConnectState == MediaConnectStateConnected);
+            if (Connected == Adapter->LinkConnected)
+                return;
+
+            Adapter->LinkConnected = Connected;
+            LanIndicateStatus(Adapter, Connected ? NDIS_STATUS_MEDIA_CONNECT : NDIS_STATUS_MEDIA_DISCONNECT);
+            break;
+
+        case NDIS_STATUS_RESET_START:
+        case NDIS_STATUS_RESET_END:
+            LanIndicateStatus(Adapter, StatusIndication->StatusCode);
+            break;
+
+        default:
+            TI_DbgPrint(DEBUG_DATALINK, ("Unhandled status: %x\n", StatusIndication->StatusCode));
+            break;
+    }
 }
 
-NDIS_STATUS NTAPI
-ProtocolPnPEvent(
-    NDIS_HANDLE NdisBindingContext,
-    PNET_PNP_EVENT PnPEvent)
+/* Stops new sends and waits for the ones already out */
+static
+VOID
+LanPause(
+    _In_ PLAN_ADAPTER Adapter)
 {
+    KeClearEvent(&Adapter->SendsDone);
+    InterlockedExchange(&Adapter->Paused, TRUE);
+
+    if (InterlockedCompareExchange(&Adapter->OutstandingSends, 0, 0) != 0)
+        KeWaitForSingleObject(&Adapter->SendsDone, Executive, KernelMode, FALSE, NULL);
+}
+
+/**
+ * @brief
+ * A PnP or power event, for the binding or, without a context, for all of
+ * them. The binding pauses and restarts here.
+ *
+ * @param[in] ProtocolBindingContext
+ * The adapter, or NULL.
+ *
+ * @param[in] NetPnPEventNotification
+ * The event.
+ *
+ * @return
+ * NDIS_STATUS_SUCCESS.
+ */
+NDIS_STATUS
+NTAPI
+ProtocolNetPnPEvent(
+    _In_ NDIS_HANDLE ProtocolBindingContext,
+    _In_ PNET_PNP_EVENT_NOTIFICATION NetPnPEventNotification)
+{
+    PLAN_ADAPTER Adapter = (PLAN_ADAPTER)ProtocolBindingContext;
+    PNET_PNP_EVENT PnPEvent = &NetPnPEventNotification->NetPnPEvent;
+
     switch(PnPEvent->NetEvent)
     {
+      case NetEventPause:
+         if (Adapter)
+             LanPause(Adapter);
+         return NDIS_STATUS_SUCCESS;
+
+      case NetEventRestart:
+         if (Adapter)
+             InterlockedExchange(&Adapter->Paused, FALSE);
+         return NDIS_STATUS_SUCCESS;
+
+      case NetEventBindsComplete:
+         return NDIS_STATUS_SUCCESS;
+
       case NetEventSetPower:
          DbgPrint("Device transitioned to power state %ld\n", PnPEvent->Buffer);
          return NDIS_STATUS_SUCCESS;
@@ -938,156 +1036,153 @@ ProtocolPnPEvent(
     }
 }
 
-VOID NTAPI ProtocolBindAdapter(
-    OUT PNDIS_STATUS   Status,
-    IN  NDIS_HANDLE    BindContext,
-    IN  PNDIS_STRING   DeviceName,
-    IN  PVOID          SystemSpecific1,
-    IN  PVOID          SystemSpecific2)
-/*
- * FUNCTION: Called by NDIS during NdisRegisterProtocol to set up initial
- *           bindings, and periodically thereafter as new adapters come online
- * ARGUMENTS:
- *     Status: Return value to NDIS
- *     BindContext: Handle provided by NDIS to track pending binding operations
- *     DeviceName: Name of the miniport device to bind to
- *     SystemSpecific1: Pointer to a registry path with protocol-specific configuration information
- *     SystemSpecific2: Unused & must not be touched
+/**
+ * @brief
+ * NDIS offers an adapter to bind to, during NdisRegisterProtocolDriver and
+ * whenever a new adapter comes online.
+ *
+ * @param[in] ProtocolDriverContext
+ * Unused.
+ *
+ * @param[in] BindContext
+ * For NdisOpenAdapterEx.
+ *
+ * @param[in] BindParameters
+ * The adapter.
+ *
+ * @return
+ * Status of the bind.
  */
+NDIS_STATUS
+NTAPI
+ProtocolBindAdapterEx(
+    _In_ NDIS_HANDLE ProtocolDriverContext,
+    _In_ NDIS_HANDLE BindContext,
+    _In_ PNDIS_BIND_PARAMETERS BindParameters)
 {
-    TI_DbgPrint(DEBUG_DATALINK, ("Called with registry path %wZ for %wZ\n", SystemSpecific1, DeviceName));
-    *Status = LANRegisterAdapter(DeviceName, SystemSpecific1);
+    UNREFERENCED_PARAMETER(ProtocolDriverContext);
+
+    TI_DbgPrint(DEBUG_DATALINK, ("Called for %wZ\n", BindParameters->AdapterName));
+    return LANRegisterAdapter(BindContext, BindParameters);
 }
 
-
-VOID LANTransmit(
-    PVOID Context,
-    PNDIS_PACKET NdisPacket,
-    UINT Offset,
-    PVOID LinkAddress,
-    USHORT Type)
-/*
- * FUNCTION: Transmits a packet
- * ARGUMENTS:
- *     Context     = Pointer to context information (LAN_ADAPTER)
- *     NdisPacket  = Pointer to NDIS packet to send
- *     Offset      = Offset in packet where data starts
- *     LinkAddress = Pointer to link address of destination (NULL = broadcast)
- *     Type        = LAN protocol type (LAN_PROTO_*)
+/**
+ * @brief
+ * Transmits a packet from the IP layer. The packet's own buffers go out
+ * behind a media header, and the packet completes back to the IP layer once
+ * NDIS is done with it.
+ *
+ * @param[in] Context
+ * The adapter.
+ *
+ * @param[in] NdisPacket
+ * The packet to send.
+ *
+ * @param[in] Offset
+ * Offset in the packet where the data starts.
+ *
+ * @param[in] LinkAddress
+ * The destination link address, or NULL for broadcast.
+ *
+ * @param[in] Type
+ * LAN_PROTO_*.
  */
+VOID
+LANTransmit(
+    _In_ PVOID Context,
+    _In_ PNDIS_PACKET NdisPacket,
+    _In_ UINT Offset,
+    _In_opt_ PVOID LinkAddress,
+    _In_ USHORT Type)
 {
-    NDIS_STATUS NdisStatus;
-    PETH_HEADER EHeader;
-    PCHAR Data, OldData;
-    UINT Size, OldSize;
     PLAN_ADAPTER Adapter = (PLAN_ADAPTER)Context;
-    KIRQL OldIrql;
-    PNDIS_PACKET XmitPacket;
     PIP_INTERFACE Interface = Adapter->Context;
+    PNET_BUFFER_LIST NetBufferList;
+    PNET_BUFFER NetBuffer;
+    PNDIS_BUFFER FirstBuffer;
+    PETH_HEADER EHeader;
+    PMDL HeaderMdl;
+    UINT PacketLength;
+    USHORT EType;
+
+    UNREFERENCED_PARAMETER(Offset);
 
     TI_DbgPrint(DEBUG_DATALINK,
 		("Called( NdisPacket %x, Offset %d, Adapter %x )\n",
 		 NdisPacket, Offset, Adapter));
 
-    if (Adapter->State != LAN_STATE_STARTED) {
+    if (Adapter->State != LAN_STATE_STARTED || Adapter->Closing)
+    {
         (*PC(NdisPacket)->DLComplete)(PC(NdisPacket)->Context, NdisPacket, NDIS_STATUS_NOT_ACCEPTED);
         return;
     }
 
-    TI_DbgPrint(DEBUG_DATALINK,
-		("Adapter Address [%02x %02x %02x %02x %02x %02x]\n",
-		 Adapter->HWAddress[0] & 0xff,
-		 Adapter->HWAddress[1] & 0xff,
-		 Adapter->HWAddress[2] & 0xff,
-		 Adapter->HWAddress[3] & 0xff,
-		 Adapter->HWAddress[4] & 0xff,
-		 Adapter->HWAddress[5] & 0xff));
+    switch (Type)
+    {
+        case LAN_PROTO_IPv4:
+            EType = ETYPE_IPv4;
+            break;
+        case LAN_PROTO_ARP:
+            EType = ETYPE_ARP;
+            break;
+        case LAN_PROTO_IPv6:
+            EType = ETYPE_IPv6;
+            break;
+        default:
+            ASSERT(FALSE);
+            (*PC(NdisPacket)->DLComplete)(PC(NdisPacket)->Context, NdisPacket, NDIS_STATUS_INVALID_PACKET);
+            return;
+    }
 
-    GetDataPtr( NdisPacket, 0, &OldData, &OldSize );
+    NdisQueryPacket(NdisPacket, NULL, NULL, &FirstBuffer, &PacketLength);
 
-    NdisStatus = AllocatePacketWithBuffer(&XmitPacket, NULL, OldSize + Adapter->HeaderSize);
-    if (NdisStatus != NDIS_STATUS_SUCCESS) {
+    /* The pool hands each list out with room for the media header */
+    NetBufferList = NdisAllocateNetBufferList(Adapter->NblPool, 0, 0);
+    if (NetBufferList == NULL)
+    {
         (*PC(NdisPacket)->DLComplete)(PC(NdisPacket)->Context, NdisPacket, NDIS_STATUS_RESOURCES);
         return;
     }
 
-    GetDataPtr(XmitPacket, 0, &Data, &Size);
+    NetBuffer = NET_BUFFER_LIST_FIRST_NB(NetBufferList);
+    HeaderMdl = NET_BUFFER_FIRST_MDL(NetBuffer);
+    EHeader = MmGetSystemAddressForMdlSafe(HeaderMdl, NormalPagePriority);
 
-    RtlCopyMemory(Data + Adapter->HeaderSize, OldData, OldSize);
-
-    (*PC(NdisPacket)->DLComplete)(PC(NdisPacket)->Context, NdisPacket, NDIS_STATUS_SUCCESS);
-
-    switch (Adapter->Media) {
-        case NdisMedium802_3:
-            EHeader = (PETH_HEADER)Data;
-
-            if (LinkAddress) {
-                /* Unicast address */
-                RtlCopyMemory(EHeader->DstAddr, LinkAddress, IEEE_802_ADDR_LENGTH);
-            } else {
-                /* Broadcast address */
-                RtlFillMemory(EHeader->DstAddr, IEEE_802_ADDR_LENGTH, 0xFF);
-            }
-
-            RtlCopyMemory(EHeader->SrcAddr, Adapter->HWAddress, IEEE_802_ADDR_LENGTH);
-
-            switch (Type) {
-                case LAN_PROTO_IPv4:
-                    EHeader->EType = ETYPE_IPv4;
-                    break;
-                case LAN_PROTO_ARP:
-                    EHeader->EType = ETYPE_ARP;
-                    break;
-                case LAN_PROTO_IPv6:
-                    EHeader->EType = ETYPE_IPv6;
-                    break;
-                default:
-                    ASSERT(FALSE);
-                    return;
-            }
-            break;
-
-        default:
-            /* FIXME: Support other medias */
-            break;
+    if (LinkAddress) {
+        /* Unicast address */
+        RtlCopyMemory(EHeader->DstAddr, LinkAddress, IEEE_802_ADDR_LENGTH);
+    } else {
+        /* Broadcast address */
+        RtlFillMemory(EHeader->DstAddr, IEEE_802_ADDR_LENGTH, 0xFF);
     }
 
-	TI_DbgPrint( MID_TRACE, ("LinkAddress: %x\n", LinkAddress));
-	if( LinkAddress ) {
-	    TI_DbgPrint
-		( MID_TRACE,
-		  ("Link Address [%02x %02x %02x %02x %02x %02x]\n",
-		   ((PCHAR)LinkAddress)[0] & 0xff,
-		   ((PCHAR)LinkAddress)[1] & 0xff,
-		   ((PCHAR)LinkAddress)[2] & 0xff,
-		   ((PCHAR)LinkAddress)[3] & 0xff,
-		   ((PCHAR)LinkAddress)[4] & 0xff,
-		   ((PCHAR)LinkAddress)[5] & 0xff));
-	}
+    RtlCopyMemory(EHeader->SrcAddr, Adapter->HWAddress, IEEE_802_ADDR_LENGTH);
+    EHeader->EType = EType;
 
-    if (Adapter->MTU < Size) {
-        /* This is NOT a pointer. MSDN explicitly says so. */
-        NDIS_PER_PACKET_INFO_FROM_PACKET(NdisPacket,
-                                         TcpLargeSendPacketInfo) = (PVOID)((ULONG_PTR)Adapter->MTU);
+    TI_DbgPrint(MID_TRACE, ("LinkAddress: %x\n", LinkAddress));
+
+    /* The IP layer's buffers follow the header */
+    HeaderMdl->Next = FirstBuffer;
+    NET_BUFFER_DATA_LENGTH(NetBuffer) = Adapter->HeaderSize + PacketLength;
+    LAN_NBL_PACKET(NetBufferList) = NdisPacket;
+
+    /* A pause in progress waits on this send, or it never starts */
+    InterlockedIncrement(&Adapter->OutstandingSends);
+    if (Adapter->Paused)
+    {
+        LanFreeSendNetBufferList(NetBufferList);
+        LanSendDone(Adapter);
+        (*PC(NdisPacket)->DLComplete)(PC(NdisPacket)->Context, NdisPacket, NDIS_STATUS_PAUSED);
+        return;
     }
 
     /* Update interface stats */
-    Interface->Stats.OutBytes += Size;
+    Interface->Stats.OutBytes += Adapter->HeaderSize + PacketLength;
 
-	TcpipAcquireSpinLock( &Adapter->Lock, &OldIrql );
-	TI_DbgPrint(MID_TRACE, ("NdisSend\n"));
-	NdisSend(&NdisStatus, Adapter->NdisHandle, XmitPacket);
-	TI_DbgPrint(MID_TRACE, ("NdisSend %s\n",
-				NdisStatus == NDIS_STATUS_PENDING ?
-				"Pending" : "Complete"));
-	TcpipReleaseSpinLock( &Adapter->Lock, OldIrql );
-
-	/* I had a talk with vizzini: these really ought to be here.
-	 * we're supposed to see these completed by ndis *only* when
-	 * status_pending is returned.  Note that this is different from
-	 * the situation with IRPs. */
-        if (NdisStatus != NDIS_STATUS_PENDING)
-            ProtocolSendComplete((NDIS_HANDLE)Context, XmitPacket, NdisStatus);
+    NdisSendNetBufferLists(Adapter->NdisHandle,
+                           NetBufferList,
+                           NDIS_DEFAULT_PORT_NUMBER,
+                           (KeGetCurrentIrql() == DISPATCH_LEVEL) ? NDIS_SEND_FLAGS_DISPATCH_LEVEL : 0);
 }
 
 static NTSTATUS
@@ -1298,29 +1393,38 @@ static NTSTATUS FindDeviceDescForAdapter( PUNICODE_STRING Name,
     return STATUS_UNSUCCESSFUL;
 }
 
-VOID GetName( PUNICODE_STRING RegistryKey,
-              PUNICODE_STRING OutName ) {
-    PWCHAR Ptr;
-    UNICODE_STRING PartialRegistryKey;
+/**
+ * @brief
+ * The interface name is the adapter's name without its \Device\ prefix.
+ *
+ * @param[in] AdapterName
+ * The name the binding was offered under.
+ *
+ * @param[out] OutName
+ * A new string holding the interface name.
+ */
+VOID
+GetName(
+    _In_ PUNICODE_STRING AdapterName,
+    _Out_ PUNICODE_STRING OutName)
+{
+    UNICODE_STRING Prefix = RTL_CONSTANT_STRING(L"\\Device\\");
+    UNICODE_STRING Name = *AdapterName;
 
-    PartialRegistryKey.Buffer =
-        RegistryKey->Buffer + wcslen(CCS_ROOT L"\\Services\\");
-    Ptr = PartialRegistryKey.Buffer;
-
-    while( *Ptr != L'\\' &&
-           ((PCHAR)Ptr) < ((PCHAR)RegistryKey->Buffer) + RegistryKey->Length )
-        Ptr++;
-
-    PartialRegistryKey.Length = PartialRegistryKey.MaximumLength =
-        (Ptr - PartialRegistryKey.Buffer) * sizeof(WCHAR);
+    if (RtlPrefixUnicodeString(&Prefix, &Name, TRUE))
+    {
+        Name.Buffer += Prefix.Length / sizeof(WCHAR);
+        Name.Length -= Prefix.Length;
+        Name.MaximumLength -= Prefix.Length;
+    }
 
     RtlInitUnicodeString( OutName, L"" );
-    AppendUnicodeString( OutName, &PartialRegistryKey, FALSE );
+    AppendUnicodeString( OutName, &Name, FALSE );
 }
 
 BOOLEAN BindAdapter(
     PLAN_ADAPTER Adapter,
-    PNDIS_STRING RegistryPath)
+    PNDIS_STRING AdapterName)
 /*
  * FUNCTION: Binds a LAN adapter to IP layer
  * ARGUMENTS:
@@ -1375,7 +1479,7 @@ BOOLEAN BindAdapter(
      * services (ZwOpenKey, etc).
      */
 
-    GetName( RegistryPath, &IF->Name );
+    GetName( AdapterName, &IF->Name );
 
     Status = FindDeviceDescForAdapter( &IF->Name, &IF->Description );
     if (!NT_SUCCESS(Status)) {
@@ -1407,9 +1511,9 @@ BOOLEAN BindAdapter(
     }
 
     /* Indicate the current media state */
-    ProtocolStatus(Adapter,
-                   (MediaState == NdisMediaStateConnected) ? NDIS_STATUS_MEDIA_CONNECT : NDIS_STATUS_MEDIA_DISCONNECT,
-                   NULL, 0);
+    Adapter->LinkConnected = (MediaState == NdisMediaStateConnected);
+    LanIndicateStatus(Adapter,
+                      Adapter->LinkConnected ? NDIS_STATUS_MEDIA_CONNECT : NDIS_STATUS_MEDIA_DISCONNECT);
 
     /* Set packet filter so we can send and receive packets */
     NdisStatus = NDISCall(Adapter,
@@ -1448,24 +1552,64 @@ VOID UnbindAdapter(
     }
 }
 
+/* Closes the binding and waits for NDIS to finish with it */
+static
+NDIS_STATUS
+LanCloseBinding(
+    _In_ PLAN_ADAPTER Adapter)
+{
+    NDIS_STATUS NdisStatus;
 
-NDIS_STATUS LANRegisterAdapter(
-    PNDIS_STRING AdapterName,
-    PNDIS_STRING RegistryPath)
-/*
- * FUNCTION: Registers protocol with an NDIS adapter
- * ARGUMENTS:
- *     AdapterName = Pointer to string with name of adapter to register
- *     Adapter     = Address of pointer to a LAN_ADAPTER structure
- * RETURNS:
- *     Status of operation
+    NdisStatus = NdisCloseAdapterEx(Adapter->NdisHandle);
+    if (NdisStatus == NDIS_STATUS_PENDING)
+    {
+        TcpipWaitForSingleObject(&Adapter->Event,
+                                 UserRequest,
+                                 KernelMode,
+                                 FALSE,
+                                 NULL);
+        NdisStatus = Adapter->NdisStatus;
+    }
+
+    return NdisStatus;
+}
+
+static
+VOID
+LanFreeBinding(
+    _In_ PLAN_ADAPTER Adapter)
+{
+    if (Adapter->NblPool != NULL)
+        NdisFreeNetBufferListPool(Adapter->NblPool);
+
+    FreeAdapter(Adapter);
+}
+
+/**
+ * @brief
+ * Opens an adapter NDIS offered and registers it with the IP layer.
+ *
+ * @param[in] BindContext
+ * The context ProtocolBindAdapterEx was given.
+ *
+ * @param[in] BindParameters
+ * The adapter.
+ *
+ * @return
+ * Status of operation.
  */
+NDIS_STATUS
+LANRegisterAdapter(
+    _In_ NDIS_HANDLE BindContext,
+    _In_ PNDIS_BIND_PARAMETERS BindParameters)
 {
     PLAN_ADAPTER IF;
     NDIS_STATUS NdisStatus;
-    NDIS_STATUS OpenStatus;
     UINT MediaIndex;
     NDIS_MEDIUM MediaArray[MAX_MEDIA];
+    NET_FRAME_TYPE FrameTypes[3];
+    NDIS_OPEN_PARAMETERS OpenParameters;
+    NET_BUFFER_LIST_POOL_PARAMETERS PoolParameters;
     UINT AddressOID;
 
     TI_DbgPrint(DEBUG_DATALINK, ("Called.\n"));
@@ -1478,36 +1622,51 @@ NDIS_STATUS LANRegisterAdapter(
 
     RtlZeroMemory(IF, sizeof(LAN_ADAPTER));
 
-    /* Put adapter in stopped state */
+    /* Put adapter in stopped state, the binding starts out paused */
     IF->State = LAN_STATE_STOPPED;
+    IF->Paused = TRUE;
 
     /* Initialize protecting spin lock */
     KeInitializeSpinLock(&IF->Lock);
 
     KeInitializeEvent(&IF->Event, SynchronizationEvent, FALSE);
+    KeInitializeEvent(&IF->SendsDone, NotificationEvent, TRUE);
+    KeInitializeEvent(&IF->ReceivesDone, NotificationEvent, FALSE);
 
     /* Initialize array with media IDs we support */
     MediaArray[MEDIA_ETH] = NdisMedium802_3;
 
-    TI_DbgPrint(DEBUG_DATALINK,("opening adapter %wZ\n", AdapterName));
+    FrameTypes[0] = LAN_FRAME_TYPE_IPV4;
+    FrameTypes[1] = LAN_FRAME_TYPE_ARP;
+    FrameTypes[2] = LAN_FRAME_TYPE_IPV6;
+
+    RtlZeroMemory(&OpenParameters, sizeof(OpenParameters));
+    OpenParameters.Header.Type = NDIS_OBJECT_TYPE_OPEN_PARAMETERS;
+    OpenParameters.Header.Revision = NDIS_OPEN_PARAMETERS_REVISION_1;
+    OpenParameters.Header.Size = NDIS_SIZEOF_OPEN_PARAMETERS_REVISION_1;
+    OpenParameters.AdapterName = BindParameters->AdapterName;
+    OpenParameters.MediumArray = MediaArray;
+    OpenParameters.MediumArraySize = MAX_MEDIA;
+    OpenParameters.SelectedMediumIndex = &MediaIndex;
+    OpenParameters.FrameTypeArray = FrameTypes;
+    OpenParameters.FrameTypeArraySize = RTL_NUMBER_OF(FrameTypes);
+
+    TI_DbgPrint(DEBUG_DATALINK,("opening adapter %wZ\n", BindParameters->AdapterName));
     /* Open the adapter. */
-    NdisOpenAdapter(&NdisStatus,
-                    &OpenStatus,
-                    &IF->NdisHandle,
-                    &MediaIndex,
-                    MediaArray,
-                    MAX_MEDIA,
-                    NdisProtocolHandle,
-                    IF,
-                    AdapterName,
-                    0,
-                    NULL);
+    NdisStatus = NdisOpenAdapterEx(NdisProtocolHandle,
+                                   IF,
+                                   &OpenParameters,
+                                   BindContext,
+                                   &IF->NdisHandle);
 
     /* Wait until the adapter is opened */
-    if (NdisStatus == NDIS_STATUS_PENDING)
+    if (NdisStatus == NDIS_STATUS_PENDING) {
         KeWaitForSingleObject(&IF->Event, UserRequest, KernelMode, FALSE, NULL);
-    else if (NdisStatus != NDIS_STATUS_SUCCESS) {
-	TI_DbgPrint(DEBUG_DATALINK,("denying adapter %wZ\n", AdapterName));
+        NdisStatus = IF->NdisStatus;
+    }
+
+    if (NdisStatus != NDIS_STATUS_SUCCESS) {
+	TI_DbgPrint(DEBUG_DATALINK,("denying adapter %wZ\n", BindParameters->AdapterName));
 	ExFreePoolWithTag(IF, LAN_ADAPTER_TAG);
         return NdisStatus;
     }
@@ -1533,8 +1692,27 @@ NDIS_STATUS LANRegisterAdapter(
     default:
         /* Unsupported media */
         TI_DbgPrint(MIN_TRACE, ("Unsupported media.\n"));
-        ExFreePoolWithTag(IF, LAN_ADAPTER_TAG);
+        LanCloseBinding(IF);
+        LanFreeBinding(IF);
         return NDIS_STATUS_NOT_SUPPORTED;
+    }
+
+    /* Each send gets a list carrying the media header, the IP layer's buffers chain behind it */
+    RtlZeroMemory(&PoolParameters, sizeof(PoolParameters));
+    PoolParameters.Header.Type = NDIS_OBJECT_TYPE_DEFAULT;
+    PoolParameters.Header.Revision = NET_BUFFER_LIST_POOL_PARAMETERS_REVISION_1;
+    PoolParameters.Header.Size = NDIS_SIZEOF_NET_BUFFER_LIST_POOL_PARAMETERS_REVISION_1;
+    PoolParameters.ProtocolId = NDIS_PROTOCOL_ID_TCP_IP;
+    PoolParameters.fAllocateNetBuffer = TRUE;
+    PoolParameters.PoolTag = LAN_NBL_POOL_TAG;
+    PoolParameters.DataSize = IF->HeaderSize;
+
+    IF->NblPool = NdisAllocateNetBufferListPool(NdisProtocolHandle, &PoolParameters);
+    if (IF->NblPool == NULL) {
+        TI_DbgPrint(MIN_TRACE, ("Insufficient resources.\n"));
+        LanCloseBinding(IF);
+        LanFreeBinding(IF);
+        return NDIS_STATUS_RESOURCES;
     }
 
     /* Get maximum number of packets we can pass to NdisSend(Packets) at one time */
@@ -1556,14 +1734,16 @@ NDIS_STATUS LANRegisterAdapter(
                           IF->HWAddressLength);
     if (NdisStatus != NDIS_STATUS_SUCCESS) {
         TI_DbgPrint(MIN_TRACE, ("Query for current hardware address failed.\n"));
-        ExFreePoolWithTag(IF, LAN_ADAPTER_TAG);
+        LanCloseBinding(IF);
+        LanFreeBinding(IF);
         return NdisStatus;
     }
 
     /* Bind adapter to IP layer */
-    if( !BindAdapter(IF, RegistryPath) ) {
-	TI_DbgPrint(DEBUG_DATALINK,("denying adapter %wZ (BindAdapter)\n", AdapterName));
-	ExFreePoolWithTag(IF, LAN_ADAPTER_TAG);
+    if( !BindAdapter(IF, BindParameters->AdapterName) ) {
+	TI_DbgPrint(DEBUG_DATALINK,("denying adapter %wZ (BindAdapter)\n", BindParameters->AdapterName));
+        LanCloseBinding(IF);
+        LanFreeBinding(IF);
 	return NDIS_STATUS_NOT_ACCEPTED;
     }
 
@@ -1578,47 +1758,42 @@ NDIS_STATUS LANRegisterAdapter(
 }
 
 
-NDIS_STATUS LANUnregisterAdapter(
-    PLAN_ADAPTER Adapter)
-/*
- * FUNCTION: Unregisters protocol with NDIS adapter
- * ARGUMENTS:
- *     Adapter = Pointer to a LAN_ADAPTER structure
- * RETURNS:
- *     Status of operation
+/**
+ * @brief
+ * Closes the binding to an adapter and takes it out of the IP layer.
+ *
+ * @param[in] Adapter
+ * The adapter.
+ *
+ * @return
+ * Status of operation.
  */
+NDIS_STATUS
+LANUnregisterAdapter(
+    _In_ PLAN_ADAPTER Adapter)
 {
+    NDIS_STATUS NdisStatus;
     KIRQL OldIrql;
-    NDIS_HANDLE NdisHandle;
-    NDIS_STATUS NdisStatus = NDIS_STATUS_SUCCESS;
 
     TI_DbgPrint(DEBUG_DATALINK, ("Called.\n"));
 
     /* Unlink the adapter from the list */
+    TcpipAcquireSpinLock(&AdapterListLock, &OldIrql);
     RemoveEntryList(&Adapter->ListEntry);
+    TcpipReleaseSpinLock(&AdapterListLock, OldIrql);
+
+    /* Nothing new goes out or comes in */
+    Adapter->Closing = TRUE;
+    NdisStatus = LanCloseBinding(Adapter);
+
+    /* Frames already queued still reach the interface */
+    if (InterlockedCompareExchange(&Adapter->OutstandingReceives, 0, 0) != 0)
+        KeWaitForSingleObject(&Adapter->ReceivesDone, Executive, KernelMode, FALSE, NULL);
 
     /* Unbind adapter from IP layer */
     UnbindAdapter(Adapter);
 
-    TcpipAcquireSpinLock(&Adapter->Lock, &OldIrql);
-    NdisHandle = Adapter->NdisHandle;
-    if (NdisHandle) {
-        Adapter->NdisHandle = NULL;
-        TcpipReleaseSpinLock(&Adapter->Lock, OldIrql);
-
-        NdisCloseAdapter(&NdisStatus, NdisHandle);
-        if (NdisStatus == NDIS_STATUS_PENDING) {
-            TcpipWaitForSingleObject(&Adapter->Event,
-                                     UserRequest,
-                                     KernelMode,
-                                     FALSE,
-                                     NULL);
-            NdisStatus = Adapter->NdisStatus;
-        }
-    } else
-        TcpipReleaseSpinLock(&Adapter->Lock, OldIrql);
-
-    FreeAdapter(Adapter);
+    LanFreeBinding(Adapter);
 
     return NdisStatus;
 }
@@ -1633,55 +1808,53 @@ LANUnregisterProtocol(VOID)
 {
     TI_DbgPrint(DEBUG_DATALINK, ("Called.\n"));
 
+    /* NDIS unbinds every adapter through ProtocolUnbindAdapterEx first */
     if (ProtocolRegistered) {
-        NDIS_STATUS NdisStatus;
-        PLIST_ENTRY CurrentEntry;
-        PLIST_ENTRY NextEntry;
-        PLAN_ADAPTER Current;
-        KIRQL OldIrql;
-
-        TcpipAcquireSpinLock(&AdapterListLock, &OldIrql);
-
-        /* Search the list and remove every adapter we find */
-        CurrentEntry = AdapterListHead.Flink;
-        while (CurrentEntry != &AdapterListHead) {
-            NextEntry = CurrentEntry->Flink;
-            Current = CONTAINING_RECORD(CurrentEntry, LAN_ADAPTER, ListEntry);
-            /* Unregister it */
-            LANUnregisterAdapter(Current);
-            CurrentEntry = NextEntry;
-        }
-
-        TcpipReleaseSpinLock(&AdapterListLock, OldIrql);
-
-        NdisDeregisterProtocol(&NdisStatus, NdisProtocolHandle);
+        NdisDeregisterProtocolDriver(NdisProtocolHandle);
         ProtocolRegistered = FALSE;
     }
 }
 
-VOID
+/**
+ * @brief
+ * NDIS takes an adapter away. The binding is paused by now.
+ *
+ * @param[in] UnbindContext
+ * For NdisCompleteUnbindAdapterEx, never needed since this does not pend.
+ *
+ * @param[in] ProtocolBindingContext
+ * The adapter.
+ *
+ * @return
+ * Status of the unbind.
+ */
+NDIS_STATUS
 NTAPI
-ProtocolUnbindAdapter(
-    PNDIS_STATUS Status,
-    NDIS_HANDLE ProtocolBindingContext,
-    NDIS_HANDLE UnbindContext)
+ProtocolUnbindAdapterEx(
+    _In_ NDIS_HANDLE UnbindContext,
+    _In_ NDIS_HANDLE ProtocolBindingContext)
 {
-    /* We don't pend any unbinding so we can just ignore UnbindContext */
-    *Status = LANUnregisterAdapter((PLAN_ADAPTER)ProtocolBindingContext);
+    UNREFERENCED_PARAMETER(UnbindContext);
+
+    return LANUnregisterAdapter((PLAN_ADAPTER)ProtocolBindingContext);
 }
 
-NTSTATUS LANRegisterProtocol(
-    PNDIS_STRING Name)
-/*
- * FUNCTION: Registers this protocol driver with NDIS
- * ARGUMENTS:
- *     Name = Name of this protocol driver
- * RETURNS:
- *     Status of operation
+/**
+ * @brief
+ * Registers this protocol driver with NDIS, which binds it to its adapters.
+ *
+ * @param[in] Name
+ * Name of this protocol driver.
+ *
+ * @return
+ * Status of operation.
  */
+NTSTATUS
+LANRegisterProtocol(
+    _In_ PNDIS_STRING Name)
 {
     NDIS_STATUS NdisStatus;
-    NDIS_PROTOCOL_CHARACTERISTICS ProtChars;
+    NDIS_PROTOCOL_DRIVER_CHARACTERISTICS ProtChars;
 
     TI_DbgPrint(DEBUG_DATALINK, ("Called.\n"));
 
@@ -1689,36 +1862,28 @@ NTSTATUS LANRegisterProtocol(
     KeInitializeSpinLock(&AdapterListLock);
 
     /* Set up protocol characteristics */
-    RtlZeroMemory(&ProtChars, sizeof(NDIS_PROTOCOL_CHARACTERISTICS));
-    ProtChars.MajorNdisVersion               = NDIS_VERSION_MAJOR;
-    ProtChars.MinorNdisVersion               = NDIS_VERSION_MINOR;
-    ProtChars.Name.Length                    = Name->Length;
-    ProtChars.Name.Buffer                    = Name->Buffer;
-    ProtChars.Name.MaximumLength             = Name->MaximumLength;
-    ProtChars.OpenAdapterCompleteHandler     = ProtocolOpenAdapterComplete;
-    ProtChars.CloseAdapterCompleteHandler    = ProtocolCloseAdapterComplete;
-    ProtChars.ResetCompleteHandler           = ProtocolResetComplete;
-    ProtChars.RequestCompleteHandler         = ProtocolRequestComplete;
-    ProtChars.SendCompleteHandler            = ProtocolSendComplete;
-    ProtChars.TransferDataCompleteHandler    = ProtocolTransferDataComplete;
-    ProtChars.ReceivePacketHandler           = ProtocolReceivePacket;
-    ProtChars.ReceiveHandler                 = ProtocolReceive;
-    ProtChars.ReceiveCompleteHandler         = ProtocolReceiveComplete;
-    ProtChars.StatusHandler                  = ProtocolStatus;
-    ProtChars.StatusCompleteHandler          = ProtocolStatusComplete;
-    ProtChars.BindAdapterHandler             = ProtocolBindAdapter;
-    ProtChars.PnPEventHandler                = ProtocolPnPEvent;
-    ProtChars.UnbindAdapterHandler           = ProtocolUnbindAdapter;
-    ProtChars.UnloadHandler                  = LANUnregisterProtocol;
+    RtlZeroMemory(&ProtChars, sizeof(ProtChars));
+    ProtChars.Header.Type                       = NDIS_OBJECT_TYPE_PROTOCOL_DRIVER_CHARACTERISTICS;
+    ProtChars.Header.Revision                   = NDIS_PROTOCOL_DRIVER_CHARACTERISTICS_REVISION_1;
+    ProtChars.Header.Size                       = NDIS_SIZEOF_PROTOCOL_DRIVER_CHARACTERISTICS_REVISION_1;
+    ProtChars.MajorNdisVersion                  = NDIS_PROTOCOL_MAJOR_VERSION;
+    ProtChars.MinorNdisVersion                  = NDIS_PROTOCOL_MINOR_VERSION;
+    ProtChars.Name                              = *Name;
+    ProtChars.BindAdapterHandlerEx              = ProtocolBindAdapterEx;
+    ProtChars.UnbindAdapterHandlerEx            = ProtocolUnbindAdapterEx;
+    ProtChars.OpenAdapterCompleteHandlerEx      = ProtocolOpenAdapterCompleteEx;
+    ProtChars.CloseAdapterCompleteHandlerEx     = ProtocolCloseAdapterCompleteEx;
+    ProtChars.NetPnPEventHandler                = ProtocolNetPnPEvent;
+    ProtChars.OidRequestCompleteHandler         = ProtocolOidRequestComplete;
+    ProtChars.StatusHandlerEx                   = ProtocolStatusEx;
+    ProtChars.ReceiveNetBufferListsHandler      = ProtocolReceiveNetBufferLists;
+    ProtChars.SendNetBufferListsCompleteHandler = ProtocolSendNetBufferListsComplete;
 
     /* Try to register protocol */
-    NdisRegisterProtocol(&NdisStatus,
-                         &NdisProtocolHandle,
-                         &ProtChars,
-                         sizeof(NDIS_PROTOCOL_CHARACTERISTICS));
+    NdisStatus = NdisRegisterProtocolDriver(NULL, &ProtChars, &NdisProtocolHandle);
     if (NdisStatus != NDIS_STATUS_SUCCESS)
     {
-        TI_DbgPrint(DEBUG_DATALINK, ("NdisRegisterProtocol failed, status 0x%x\n", NdisStatus));
+        TI_DbgPrint(DEBUG_DATALINK, ("NdisRegisterProtocolDriver failed, status 0x%x\n", NdisStatus));
         return (NTSTATUS)NdisStatus;
     }
 

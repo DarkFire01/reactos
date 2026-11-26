@@ -48,23 +48,12 @@ VOID DeinitializePacket(
     ASSERT(IPPacket->Type != 0xFF);
     IPPacket->Type = 0xFF;
 
-    /* Check if there's a packet to free */
+    /* Check if there's a packet to free. Received frames are always our own copies. */
     if (IPPacket->NdisPacket != NULL)
     {
-        if (IPPacket->ReturnPacket)
-        {
-            /* Return the packet to the miniport driver */
-            TI_DbgPrint(MAX_TRACE, ("Returning packet 0x%p\n",
-                                    IPPacket->NdisPacket));
-            NdisReturnPackets(&IPPacket->NdisPacket, 1);
-        }
-        else
-        {
-            /* Free it the conventional way */
-            TI_DbgPrint(MAX_TRACE, ("Freeing packet 0x%p\n",
-                                    IPPacket->NdisPacket));
-            FreeNdisPacket(IPPacket->NdisPacket);
-        }
+        TI_DbgPrint(MAX_TRACE, ("Freeing packet 0x%p\n",
+                                IPPacket->NdisPacket));
+        FreeNdisPacket(IPPacket->NdisPacket);
     }
 
     /* Check if we have a pool-allocated header */
