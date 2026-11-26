@@ -5730,6 +5730,147 @@ RestartDevice(
     return TRUE;
 }
 
+/* The device properties that decide which drivers a device runs */
+static const DWORD DriverStackProperties[] =
+{
+    SPDRP_SERVICE,
+    SPDRP_UPPERFILTERS,
+    SPDRP_LOWERFILTERS
+};
+
+typedef struct _DRIVER_STACK_SNAPSHOT
+{
+    PWSTR Value[ARRAYSIZE(DriverStackProperties)];
+    DWORD Size[ARRAYSIZE(DriverStackProperties)];
+} DRIVER_STACK_SNAPSHOT, *PDRIVER_STACK_SNAPSHOT;
+
+static
+VOID
+FreeDriverStack(
+    _Inout_ PDRIVER_STACK_SNAPSHOT Snapshot)
+{
+    ULONG i;
+
+    for (i = 0; i < ARRAYSIZE(DriverStackProperties); i++)
+    {
+        HeapFree(GetProcessHeap(), 0, Snapshot->Value[i]);
+        Snapshot->Value[i] = NULL;
+        Snapshot->Size[i] = 0;
+    }
+}
+
+/**
+ * @brief
+ * Records the service and filters of a device. A property the device does not
+ * have is kept as empty.
+ */
+static
+VOID
+CaptureDriverStack(
+    _In_ HDEVINFO DeviceInfoSet,
+    _In_ PSP_DEVINFO_DATA DeviceInfoData,
+    _Out_ PDRIVER_STACK_SNAPSHOT Snapshot)
+{
+    DWORD Size;
+    ULONG i;
+
+    ZeroMemory(Snapshot, sizeof(*Snapshot));
+
+    for (i = 0; i < ARRAYSIZE(DriverStackProperties); i++)
+    {
+        Size = 0;
+        SetupDiGetDeviceRegistryPropertyW(DeviceInfoSet,
+                                          DeviceInfoData,
+                                          DriverStackProperties[i],
+                                          NULL,
+                                          NULL,
+                                          0,
+                                          &Size);
+        if (Size == 0)
+            continue;
+
+        Snapshot->Value[i] = HeapAlloc(GetProcessHeap(), HEAP_ZERO_MEMORY, Size);
+        if (Snapshot->Value[i] == NULL)
+            continue;
+
+        if (!SetupDiGetDeviceRegistryPropertyW(DeviceInfoSet,
+                                               DeviceInfoData,
+                                               DriverStackProperties[i],
+                                               NULL,
+                                               (PBYTE)Snapshot->Value[i],
+                                               Size,
+                                               NULL))
+        {
+            HeapFree(GetProcessHeap(), 0, Snapshot->Value[i]);
+            Snapshot->Value[i] = NULL;
+            continue;
+        }
+
+        Snapshot->Size[i] = Size;
+    }
+}
+
+/**
+ * @brief
+ * Tells whether a device would load other drivers than the recorded ones.
+ * Names compare without case, since INFs and the boot setup spell them differently.
+ */
+static
+BOOL
+DriverStackChanged(
+    _In_ HDEVINFO DeviceInfoSet,
+    _In_ PSP_DEVINFO_DATA DeviceInfoData,
+    _In_ PDRIVER_STACK_SNAPSHOT Before)
+{
+    DRIVER_STACK_SNAPSHOT After;
+    BOOL Changed = FALSE;
+    DWORD Index;
+    ULONG i;
+
+    CaptureDriverStack(DeviceInfoSet, DeviceInfoData, &After);
+
+    for (i = 0; i < ARRAYSIZE(DriverStackProperties) && !Changed; i++)
+    {
+        if (Before->Size[i] != After.Size[i])
+        {
+            Changed = TRUE;
+            break;
+        }
+
+        for (Index = 0; Index < After.Size[i] / sizeof(WCHAR); Index++)
+        {
+            if (towupper(Before->Value[i][Index]) != towupper(After.Value[i][Index]))
+            {
+                Changed = TRUE;
+                break;
+            }
+        }
+    }
+
+    FreeDriverStack(&After);
+    return Changed;
+}
+
+/**
+ * @brief
+ * Tells whether a device is running.
+ */
+static
+BOOL
+IsDeviceStarted(
+    _In_ HDEVINFO DeviceInfoSet,
+    _In_ PSP_DEVINFO_DATA DeviceInfoData)
+{
+    struct DeviceInfoSet *set = (struct DeviceInfoSet *)DeviceInfoSet;
+    struct DeviceInfo *deviceInfo = (struct DeviceInfo *)DeviceInfoData->Reserved;
+    ULONG Status, Problem;
+
+    if (CM_Get_DevNode_Status_Ex(&Status, &Problem, deviceInfo->dnDevInst, 0, set->hMachine) != CR_SUCCESS)
+        return FALSE;
+
+    return (Status & DN_STARTED) != 0;
+}
+
 /***********************************************************************
  *		SetupDiChangeState (SETUPAPI.@)
  */
@@ -6054,6 +6195,7 @@ SetupDiInstallDevice(
     LARGE_INTEGER fullVersion;
     LONG rc;
     PVOID Context = NULL;
+    DRIVER_STACK_SNAPSHOT DriverStackBefore = { { NULL } };
     BOOL ret = FALSE; /* Return value */
 
     TRACE("%s(%p %p)\n", __FUNCTION__, DeviceInfoSet, DeviceInfoData);
@@ -6120,6 +6262,9 @@ SetupDiInstallDevice(
         SetLastError(ERROR_NO_DRIVER_SELECTED);
         goto cleanup;
     }
+
+    /* Remember what the device runs now, to restart it only when that changes */
+    CaptureDriverStack(DeviceInfoSet, DeviceInfoData, &DriverStackBefore);
 
     FileTimeToSystemTime(&SelectedDriver->Info.DriverDate, &DriverDate);
 
@@ -6344,11 +6489,24 @@ SetupDiInstallDevice(
 
     /* Start the device, or restart it when it already runs other drivers */
     if (!RebootRequired && !(InstallParams.Flags & (DI_NEEDRESTART | DI_NEEDREBOOT | DI_DONOTCALLCONFIGMG)))
-        ret = RestartDevice(DeviceInfoSet, DeviceInfoData);
+    {
+        if (IsDeviceStarted(DeviceInfoSet, DeviceInfoData) &&
+            !DriverStackChanged(DeviceInfoSet, DeviceInfoData, &DriverStackBefore))
+        {
+            ret = TRUE;
+        }
+        else
+        {
+            ret = RestartDevice(DeviceInfoSet, DeviceInfoData);
+        }
+    }
     else
+    {
         ret = TRUE;
+    }
 
 cleanup:
+    FreeDriverStack(&DriverStackBefore);
     /* End of installation */
     if (hKey != INVALID_HANDLE_VALUE)
         RegCloseKey(hKey);
