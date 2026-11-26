@@ -810,15 +810,12 @@ KeInsertQueueDpc(IN PKDPC Dpc,
                 if (Prcb != CurrentPrcb)
                 {
                     /*
-                     * Check if the DPC is of high importance or above the
-                     * maximum depth. If it is, then make sure that the CPU
-                     * isn't idle, or that it's sleeping.
+                     * High and medium high importance DPCs, or a deep queue, interrupt the
+                     * target. A halted idle processor would not look at its queue otherwise.
                      */
-                    if (((Dpc->Importance == HighImportance) ||
-                        (DpcData->DpcQueueDepth >=
-                         Prcb->MaximumDpcQueueDepth)) &&
-                        (!(AFFINITY_MASK(Cpu) & KiIdleSummary) ||
-                         (Prcb->Sleeping)))
+                    if ((Dpc->Importance == HighImportance) ||
+                        (Dpc->Importance == MediumHighImportance) ||
+                        (DpcData->DpcQueueDepth >= Prcb->MaximumDpcQueueDepth))
                     {
                         /* Set interrupt requested */
                         Prcb->DpcInterruptRequested = TRUE;
