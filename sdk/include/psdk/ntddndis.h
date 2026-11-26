@@ -578,6 +578,8 @@ typedef struct _NDIS_CO_LINK_SPEED {
   ULONG Inbound;
 } NDIS_CO_LINK_SPEED, *PNDIS_CO_LINK_SPEED;
 
+#define ETHERNET_LENGTH_OF_ADDRESS 6
+
 #ifdef __cplusplus
 }
 #endif
