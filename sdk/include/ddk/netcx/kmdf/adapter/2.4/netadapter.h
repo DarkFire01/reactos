@@ -280,6 +280,9 @@ typedef enum _NET_RX_FRAGMENT_BUFFER_ALLOCATION_MODE
 {
     NetRxFragmentBufferAllocationModeSystem = 0,
     NetRxFragmentBufferAllocationModeDriver
+#if NET_VERSION_MINOR >= 6
+    , NetRxFragmentBufferAllocationModeDriverV2
+#endif
 } NET_RX_FRAGMENT_BUFFER_ALLOCATION_MODE;
 
 typedef enum _NET_RX_FRAGMENT_BUFFER_ATTACHMENT_MODE
@@ -308,6 +311,13 @@ typedef struct _NET_ADAPTER_RX_CAPABILITIES
             SIZE_T FragmentBufferAlignment;
             NET_ADAPTER_DMA_CAPABILITIES *DmaCapabilities;
         } DUMMYSTRUCTNAME2;
+#if NET_VERSION_MINOR >= 6
+        /* Driver memory the framework maps, see NetRxFragmentBufferAllocationModeDriverV2 */
+        struct
+        {
+            NETMEMORYCOLLECTION MemoryCollection;
+        } DUMMYSTRUCTNAME3;
+#endif
     } DUMMYUNIONNAME;
 } NET_ADAPTER_RX_CAPABILITIES;
 
