@@ -188,49 +188,234 @@ DxgkpTraceSetDisplayMode(
             *(const UINT *)&Copy.Flags, Status, PsGetProcessImageFileName(PsGetCurrentProcess()));
 }
 
-/* The leading part of D3DDDI_QUERYREGISTRY_INFO, which the tree only declares for WDDM 2.4 */
-typedef struct _DL_QUERYREGISTRY_NAME
+#if (DXGKDDI_INTERFACE_VERSION < DXGKDDI_INTERFACE_VERSION_WIN8)
+typedef struct _D3DKMT_ADAPTERINFO
+{
+    D3DKMT_HANDLE hAdapter;
+    LUID AdapterLuid;
+    ULONG NumOfSources;
+    BOOL bPrecisePresentRegionsPreferred;
+} D3DKMT_ADAPTERINFO;
+
+typedef struct _D3DKMT_ENUMADAPTERS2
+{
+    ULONG NumAdapters;
+    D3DKMT_ADAPTERINFO *pAdapters;
+} D3DKMT_ENUMADAPTERS2;
+#endif
+
+/* D3DDDI_QUERYREGISTRY_INFO, which the tree only declares for WDDM 2.4 */
+typedef struct _DL_QUERYREGISTRY_INFO
 {
     ULONG QueryType;
     ULONG QueryFlags;
     WCHAR ValueName[MAX_PATH];
     ULONG ValueType;
     ULONG PhysicalAdapterIndex;
-} DL_QUERYREGISTRY_NAME;
+    ULONG OutputValueSize;
+    ULONG Status;
+    union
+    {
+        ULONG OutputDword;
+        ULONGLONG OutputQword;
+        WCHAR OutputString[1];
+    };
+} DL_QUERYREGISTRY_INFO;
 
 #define DL_KMTQAITYPE_QUERYREGISTRY 48
+#define DL_QUERYREGISTRY_DRIVERSTOREPATH 2
+#define DL_QUERYREGISTRY_TRANSLATEPATH 0x1
 
-/* Which registry values a user mode driver missed: dxgkrnl fails absent ones, as on Windows */
-static VOID
-DxgkpTraceQueryRegistryFailure(
+/**
+ * @brief Gets the registry name of an adapter, so a log tells which driver a handle belongs to.
+ * @remarks dxgkrnl probes what user mode hands it, so the query goes through process memory.
+ */
+static
+VOID
+NTAPI
+DxgkpDescribeAdapter(
+    _In_ PFN_DXGK_D3DKMT pfn,
+    _In_ D3DKMT_HANDLE hAdapter,
+    _Out_writes_(cchName) PWCHAR Name,
+    _In_ ULONG cchName)
+{
+    struct
+    {
+        D3DKMT_QUERYADAPTERINFO Query;
+        D3DKMT_ADAPTERREGISTRYINFO Info;
+    } *Buffer = NULL;
+    SIZE_T Size = sizeof(*Buffer);
+    NTSTATUS Status;
+
+    Name[0] = UNICODE_NULL;
+    if (ExGetPreviousMode() == KernelMode)
+        return;
+
+    Status = ZwAllocateVirtualMemory(NtCurrentProcess(), (PVOID *)&Buffer, 0, &Size, MEM_COMMIT | MEM_RESERVE,
+                                     PAGE_READWRITE);
+    if (!NT_SUCCESS(Status))
+        return;
+
+    _SEH2_TRY
+    {
+        Buffer->Query.hAdapter = hAdapter;
+        Buffer->Query.Type = KMTQAITYPE_ADAPTERREGISTRYINFO;
+        Buffer->Query.pPrivateDriverData = &Buffer->Info;
+        Buffer->Query.PrivateDriverDataSize = sizeof(Buffer->Info);
+
+        if (NT_SUCCESS(pfn(&Buffer->Query)))
+        {
+            RtlStringCchCopyNW(Name, cchName, Buffer->Info.AdapterString, ARRAYSIZE(Buffer->Info.AdapterString));
+        }
+    }
+    _SEH2_EXCEPT(EXCEPTION_EXECUTE_HANDLER)
+    {
+        Name[0] = UNICODE_NULL;
+    }
+    _SEH2_END;
+
+    Size = 0;
+    ZwFreeVirtualMemory(NtCurrentProcess(), (PVOID *)&Buffer, &Size, MEM_RELEASE);
+}
+
+/* The first argument check of DxgkpQueryRegistry a driver store path query trips, if any */
+static
+PCSTR
+NTAPI
+DxgkpDriverStoreQueryProblem(
+    _In_ const DL_QUERYREGISTRY_INFO *Info,
+    _In_ ULONG Size)
+{
+    if (Size < sizeof(*Info))
+        return "buffer smaller than D3DDDI_QUERYREGISTRY_INFO";
+    if (Info->QueryFlags >= 4)
+        return "unknown query flags";
+    if (Info->ValueType != 0)
+        return "value type set";
+    if (Info->QueryFlags & DL_QUERYREGISTRY_TRANSLATEPATH)
+        return "TranslatePath set";
+    return "physical adapter index out of range, or the miniport image path has no FileRepository folder";
+}
+
+/*
+ * Which registry values a user mode driver missed: dxgkrnl fails absent ones, as on Windows.
+ * Driver store path queries are always logged with their result, CUDA and NVENC need them.
+ */
+static
+VOID
+NTAPI
+DxgkpTraceQueryRegistry(
+    _In_ PFN_DXGK_D3DKMT pfn,
     _In_ const D3DKMT_QUERYADAPTERINFO *pQuery,
     _In_ NTSTATUS Status)
 {
-    static volatile LONG Count = 0;
+    static volatile LONG FailureCount = 0;
+    static volatile LONG StoreCount = 0;
     D3DKMT_QUERYADAPTERINFO Query;
-    DL_QUERYREGISTRY_NAME Name;
-    ULONG Captured;
+    DL_QUERYREGISTRY_INFO Info;
+    WCHAR Path[MAX_PATH];
+    WCHAR Adapter[64];
+    ULONG Captured, PathBytes;
 
     if (!DxgkpCaptureForTrace(&Query, pQuery, sizeof(Query)) ||
         (Query.Type != DL_KMTQAITYPE_QUERYREGISTRY) ||
         (Query.pPrivateDriverData == NULL) ||
-        (Query.PrivateDriverDataSize < FIELD_OFFSET(DL_QUERYREGISTRY_NAME, ValueType)) ||
-        (InterlockedIncrement(&Count) > 64))
+        (Query.PrivateDriverDataSize < FIELD_OFFSET(DL_QUERYREGISTRY_INFO, ValueType)))
     {
         return;
     }
 
     /* A short buffer is itself a reason dxgkrnl refuses, so the fields it lacks read as zero */
-    RtlZeroMemory(&Name, sizeof(Name));
-    Captured = min(Query.PrivateDriverDataSize, (ULONG)sizeof(Name));
-    if (!DxgkpCaptureForTrace(&Name, Query.pPrivateDriverData, Captured))
+    RtlZeroMemory(&Info, sizeof(Info));
+    Captured = min(Query.PrivateDriverDataSize, (ULONG)sizeof(Info));
+    if (!DxgkpCaptureForTrace(&Info, Query.pPrivateDriverData, Captured))
+        return;
+    Info.ValueName[MAX_PATH - 1] = UNICODE_NULL;
+
+    if (Info.QueryType == DL_QUERYREGISTRY_DRIVERSTOREPATH)
+    {
+        if (InterlockedIncrement(&StoreCount) > 32)
+            return;
+
+        DxgkpDescribeAdapter(pfn, Query.hAdapter, Adapter, ARRAYSIZE(Adapter));
+
+        if (!NT_SUCCESS(Status))
+        {
+            DPRINT1("win32k: QueryAdapterInfo(DRIVERSTOREPATH flags 0x%lX, value type %lu, physical adapter %lu, "
+                    "%lu bytes, adapter 0x%X '%S') -> 0x%lX in %s: %s\n",
+                    Info.QueryFlags, Info.ValueType, Info.PhysicalAdapterIndex, Query.PrivateDriverDataSize,
+                    Query.hAdapter, Adapter, Status, PsGetProcessImageFileName(PsGetCurrentProcess()),
+                    DxgkpDriverStoreQueryProblem(&Info, Query.PrivateDriverDataSize));
+            return;
+        }
+
+        Path[0] = UNICODE_NULL;
+        PathBytes = min(Query.PrivateDriverDataSize - FIELD_OFFSET(DL_QUERYREGISTRY_INFO, OutputString),
+                        (ULONG)sizeof(Path) - sizeof(WCHAR));
+        if (DxgkpCaptureForTrace(Path,
+                                 (PUCHAR)Query.pPrivateDriverData + FIELD_OFFSET(DL_QUERYREGISTRY_INFO, OutputString),
+                                 PathBytes))
+        {
+            Path[PathBytes / sizeof(WCHAR)] = UNICODE_NULL;
+        }
+
+        DPRINT1("win32k: QueryAdapterInfo(DRIVERSTOREPATH, adapter 0x%X '%S') status %lu size %lu '%S' in %s\n",
+                Query.hAdapter, Adapter, Info.Status, Info.OutputValueSize, Path,
+                PsGetProcessImageFileName(PsGetCurrentProcess()));
+        return;
+    }
+
+    if (NT_SUCCESS(Status) || (InterlockedIncrement(&FailureCount) > 64))
         return;
 
-    Name.ValueName[MAX_PATH - 1] = UNICODE_NULL;
     DPRINT1("win32k: QueryAdapterInfo(QUERYREGISTRY type %lu flags 0x%lX, '%S', value type %lu, physical adapter %lu, "
             "%lu bytes, adapter 0x%X) -> 0x%lX in %s\n",
-            Name.QueryType, Name.QueryFlags, Name.ValueName, Name.ValueType, Name.PhysicalAdapterIndex,
+            Info.QueryType, Info.QueryFlags, Info.ValueName, Info.ValueType, Info.PhysicalAdapterIndex,
             Query.PrivateDriverDataSize, Query.hAdapter, Status, PsGetProcessImageFileName(PsGetCurrentProcess()));
+}
+
+/* The order adapters come back in, CUDA asks the first one for its driver store */
+static
+VOID
+NTAPI
+DxgkpTraceEnumAdapters2(
+    _In_ PFN_DXGK_D3DKMT pfn,
+    _In_ const D3DKMT_ENUMADAPTERS2 *pEnum,
+    _In_ NTSTATUS Status)
+{
+    static HANDLE LoggedProcesses[32];
+    static volatile LONG Next = 0;
+    HANDLE ProcessId = PsGetCurrentProcessId();
+    D3DKMT_ENUMADAPTERS2 Enum;
+    D3DKMT_ADAPTERINFO Adapter;
+    WCHAR Name[64];
+    ULONG i;
+
+    if (!NT_SUCCESS(Status) ||
+        !DxgkpCaptureForTrace(&Enum, pEnum, sizeof(Enum)) ||
+        (Enum.pAdapters == NULL))
+    {
+        return;
+    }
+
+    /* Once per process is enough, the order only changes when adapters come or go */
+    for (i = 0; i < ARRAYSIZE(LoggedProcesses); i++)
+    {
+        if (LoggedProcesses[i] == ProcessId)
+            return;
+    }
+    LoggedProcesses[(ULONG)InterlockedIncrement(&Next) % ARRAYSIZE(LoggedProcesses)] = ProcessId;
+
+    for (i = 0; i < min(Enum.NumAdapters, 8UL); i++)
+    {
+        if (!DxgkpCaptureForTrace(&Adapter, &Enum.pAdapters[i], sizeof(Adapter)))
+            return;
+
+        DxgkpDescribeAdapter(pfn, Adapter.hAdapter, Name, ARRAYSIZE(Name));
+        DPRINT1("win32k: EnumAdapters2[%lu of %lu] adapter 0x%X luid %lx:%lx, %lu sources, '%S' in %s\n",
+                i, Enum.NumAdapters, Adapter.hAdapter, Adapter.AdapterLuid.HighPart, Adapter.AdapterLuid.LowPart,
+                Adapter.NumOfSources, Name, PsGetProcessImageFileName(PsGetCurrentProcess()));
+    }
 }
 
 /**
@@ -1444,8 +1629,7 @@ NtGdiDdDDIQueryAdapterInfo(_Inout_ const D3DKMT_QUERYADAPTERINFO* unnamedParam1)
     }
 
     Status = pfn((PVOID)unnamedParam1);
-    if (!NT_SUCCESS(Status))
-        DxgkpTraceQueryRegistryFailure(unnamedParam1, Status);
+    DxgkpTraceQueryRegistry(pfn, unnamedParam1, Status);
     DXGKMT_RETURN("QueryAdapterInfo", Status);
 }
 
@@ -2012,7 +2196,8 @@ NTSTATUS
 APIENTRY
 NtGdiDdDDIEnumAdapters2(_Inout_ PVOID unnamedParam1)
 {
-    PFN_DXGK_D3DKMT pfn;
+    PFN_DXGK_D3DKMT pfn, pfnQuery;
+    NTSTATUS Status;
 
     if (!unnamedParam1)
         return STATUS_INVALID_PARAMETER;
@@ -2024,7 +2209,11 @@ NtGdiDdDDIEnumAdapters2(_Inout_ PVOID unnamedParam1)
         return STATUS_PROCEDURE_NOT_FOUND;
     }
 
-    DXGKMT_RETURN("EnumAdapters2", pfn(unnamedParam1));
+    Status = pfn(unnamedParam1);
+    pfnQuery = DxgkGetD3DKMTSlot(DXGK_SLOT_QueryAdapterInfo);
+    if (pfnQuery)
+        DxgkpTraceEnumAdapters2(pfnQuery, unnamedParam1, Status);
+    DXGKMT_RETURN("EnumAdapters2", Status);
 }
 
 /* dxgkrnl reads and writes the caller's buffer itself, clamped to user space, so it gets it as is */
