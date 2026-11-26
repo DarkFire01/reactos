@@ -818,8 +818,8 @@
 @ stub TraceEventInstance
 @ varargs TraceMessage(int64 long ptr long) ntdll.EtwTraceMessage
 @ stdcall TraceMessageVa(int64 long ptr long ptr) ntdll.EtwTraceMessageVa
-# @ stub TraceQueryInformation
-@ stdcall -stub -import TraceSetInformation(int64 long ptr long)
+@ stdcall TraceQueryInformation(int64 long ptr long ptr)
+@ stdcall TraceSetInformation(int64 long ptr long)
 # @ stub TreeResetNamedSecurityInfoA
 @ stdcall TreeResetNamedSecurityInfoW(wstr long long ptr ptr ptr ptr long ptr long ptr)
 # @ stub TreeSetNamedSecurityInfoA

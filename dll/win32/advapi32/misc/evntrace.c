@@ -8,6 +8,7 @@
 #include <advapi32.h>
 #include <wmistr.h>
 #include <evntrace.h>
+#include <ndk/kefuncs.h>
 
 /*
  * The provider side of event tracing arrived in Vista, and EventSetInformation
@@ -533,6 +534,326 @@ CloseTrace(
     UNREFERENCED_PARAMETER(TraceHandle);
 
     return ERROR_INVALID_HANDLE;
+}
+
+/*
+ * Arguments are checked as Windows checks them, then a request bound for a
+ * session gets the answer Windows gives for a session that does not exist.
+ * ReactOS has no performance counters, so the counter limit is zero.
+ */
+
+/* Size of the enable flags of a session: eight groups of 32 flags */
+#define ETWP_ENABLE_FLAGS_SIZE (8 * sizeof(ULONG))
+
+/* Size of the TraceInfoReserved15 request */
+#define ETWP_RESERVED15_SIZE 16
+
+/* Limits of event lists, in CLASSIC_EVENT_ID entries */
+#define ETWP_MAX_STACK_TRACING_EVENTS 256
+#define ETWP_MAX_PMC_EVENTS 4
+#define ETWP_MAX_CONTEXT_REGISTER_EVENTS 8
+
+/* Most LBR events a session can filter on */
+#define ETWP_MAX_LBR_EVENTS 4
+
+/* Periodic capture state limits reported by TracePeriodicCaptureStateInfo */
+#define ETWP_MIN_CAPTURE_STATE_SECONDS 5
+#define ETWP_MAX_CAPTURE_STATE_PROVIDERS 16
+
+static
+ULONG
+EtwpProfileStatusToError(
+    _In_ NTSTATUS Status)
+{
+    if (NT_SUCCESS(Status))
+        return ERROR_SUCCESS;
+
+    return RtlNtStatusToDosError(Status);
+}
+
+ULONG
+WMIAPI
+TraceQueryInformation(
+    _In_ TRACEHANDLE SessionHandle,
+    _In_ TRACE_INFO_CLASS InformationClass,
+    _Out_writes_bytes_(InformationLength) PVOID TraceInformation,
+    _In_ ULONG InformationLength,
+    _Out_opt_ PULONG ReturnLength)
+{
+    PTRACE_PROFILE_INTERVAL Interval;
+    PTRACE_VERSION_INFO Version;
+    PTRACE_PERIODIC_CAPTURE_STATE_INFO Capture;
+
+    switch (InformationClass)
+    {
+        case TraceSystemTraceEnableFlagsInfo:
+            if (ReturnLength)
+                *ReturnLength = ETWP_ENABLE_FLAGS_SIZE;
+
+            if (InformationLength < ETWP_ENABLE_FLAGS_SIZE)
+                return ERROR_BAD_LENGTH;
+
+            return ERROR_WMI_INSTANCE_NOT_FOUND;
+
+        case TraceSampledProfileIntervalInfo:
+            if (SessionHandle)
+                return ERROR_INVALID_PARAMETER;
+
+            if (ReturnLength)
+                *ReturnLength = sizeof(*Interval);
+
+            if (InformationLength != sizeof(*Interval))
+                return ERROR_BAD_LENGTH;
+
+            Interval = TraceInformation;
+            return EtwpProfileStatusToError(NtQueryIntervalProfile((KPROFILE_SOURCE)Interval->Source,
+                                                                   &Interval->Interval));
+
+        case TraceProfileSourceConfigInfo:
+        case TraceProfileSourceListInfo:
+            if (SessionHandle)
+                return ERROR_INVALID_PARAMETER;
+
+            /* The kernel keeps no profile source table to report */
+            if (ReturnLength)
+                *ReturnLength = 0;
+
+            return ERROR_NOT_SUPPORTED;
+
+        case TraceVersionInfo:
+            if (SessionHandle)
+                return ERROR_INVALID_PARAMETER;
+
+            if (ReturnLength)
+                *ReturnLength = sizeof(*Version);
+
+            if (InformationLength != sizeof(*Version))
+                return ERROR_BAD_LENGTH;
+
+            /* Only the version is written; Reserved is left as the caller had it */
+            Version = TraceInformation;
+            Version->EtwTraceProcessingVersion = 1;
+            return ERROR_SUCCESS;
+
+        case TraceDisallowListQuery:
+            if (ReturnLength)
+                *ReturnLength = InformationLength;
+
+            return ERROR_INVALID_PARAMETER;
+
+        case TraceInfoReserved15:
+            if (InformationLength != ETWP_RESERVED15_SIZE)
+                return ERROR_BAD_LENGTH;
+
+            if (ReturnLength)
+                *ReturnLength = InformationLength;
+
+            return ERROR_INVALID_PARAMETER;
+
+        case TracePeriodicCaptureStateInfo:
+            if (!InformationLength || !TraceInformation)
+                return ERROR_INVALID_PARAMETER;
+
+            if (InformationLength < sizeof(*Capture))
+                return ERROR_INCORRECT_SIZE;
+
+            if (ReturnLength)
+                *ReturnLength = sizeof(*Capture);
+
+            Capture = TraceInformation;
+            RtlZeroMemory(Capture, sizeof(*Capture));
+            Capture->CaptureStateFrequencyInSeconds = ETWP_MIN_CAPTURE_STATE_SECONDS;
+            Capture->ProviderCount = ETWP_MAX_CAPTURE_STATE_PROVIDERS;
+            return ERROR_SUCCESS;
+
+        case TraceMaxPmcCounterQuery:
+            if (!TraceInformation || InformationLength != sizeof(ULONG))
+                return ERROR_INVALID_PARAMETER;
+
+            *(PULONG)TraceInformation = 0;
+            if (ReturnLength)
+                *ReturnLength = sizeof(ULONG);
+
+            return ERROR_SUCCESS;
+
+        case TraceStreamCount:
+            if (!TraceInformation || InformationLength != sizeof(ULONG))
+                return ERROR_INVALID_PARAMETER;
+
+            if (ReturnLength)
+                *ReturnLength = 0;
+
+            return ERROR_INVALID_PARAMETER;
+
+        case TracePmcCounterOwners:
+            if (SessionHandle || !TraceInformation || InformationLength < sizeof(ULONG64))
+                return ERROR_INVALID_PARAMETER;
+
+            if (ReturnLength)
+                *ReturnLength = 0;
+
+            return ERROR_NOT_SUPPORTED;
+
+        case TracePmcSessionInformation:
+            if (SessionHandle)
+                return ERROR_INVALID_PARAMETER;
+
+            /* No session has counters enabled, so the list is empty */
+            if (ReturnLength)
+                *ReturnLength = 0;
+
+            return ERROR_SUCCESS;
+
+        default:
+            return ERROR_NOT_SUPPORTED;
+    }
+}
+
+ULONG
+WMIAPI
+TraceSetInformation(
+    _In_ TRACEHANDLE SessionHandle,
+    _In_ TRACE_INFO_CLASS InformationClass,
+    _In_reads_bytes_(InformationLength) PVOID TraceInformation,
+    _In_ ULONG InformationLength)
+{
+    PTRACE_PROFILE_INTERVAL Interval;
+    PTRACE_PERIODIC_CAPTURE_STATE_INFO Capture;
+    ULONG Count;
+    ULONG Limit;
+
+    switch (InformationClass)
+    {
+        case TraceStackTracingInfo:
+        case TracePmcEventListInfo:
+            if (InformationLength % sizeof(CLASSIC_EVENT_ID))
+                return ERROR_INCORRECT_SIZE;
+
+            Count = InformationLength / sizeof(CLASSIC_EVENT_ID);
+            Limit = (InformationClass == TraceStackTracingInfo) ? ETWP_MAX_STACK_TRACING_EVENTS :
+                                                                  ETWP_MAX_PMC_EVENTS;
+            if (Count > Limit)
+                return ERROR_INCORRECT_SIZE;
+
+            if (Count && !TraceInformation)
+                return ERROR_INVALID_PARAMETER;
+
+            return ERROR_WMI_INSTANCE_NOT_FOUND;
+
+        case TraceSystemTraceEnableFlagsInfo:
+            if (InformationLength > ETWP_ENABLE_FLAGS_SIZE || (InformationLength % sizeof(ULONG)))
+                return ERROR_INVALID_PARAMETER;
+
+            return ERROR_WMI_INSTANCE_NOT_FOUND;
+
+        case TraceSampledProfileIntervalInfo:
+            if (SessionHandle)
+                return ERROR_INVALID_PARAMETER;
+
+            if (InformationLength != sizeof(*Interval))
+                return ERROR_BAD_LENGTH;
+
+            Interval = TraceInformation;
+            return EtwpProfileStatusToError(NtSetIntervalProfile(Interval->Interval,
+                                                                 (KPROFILE_SOURCE)Interval->Source));
+
+        case TraceProfileSourceConfigInfo:
+        case TracePmcCounterListInfo:
+        case TraceLbrEventListInfo:
+            /* Counter lists are bounded by the counters there are, which is none */
+            Limit = (InformationClass == TraceLbrEventListInfo) ? ETWP_MAX_LBR_EVENTS : 0;
+
+            if (InformationLength % sizeof(ULONG))
+                return ERROR_INCORRECT_SIZE;
+
+            Count = InformationLength / sizeof(ULONG);
+            if (Count > Limit)
+                return ERROR_INCORRECT_SIZE;
+
+            if (!Count || !TraceInformation)
+                return ERROR_INVALID_PARAMETER;
+
+            return ERROR_WMI_INSTANCE_NOT_FOUND;
+
+        case TraceSetDisallowList:
+            if (InformationLength && !TraceInformation)
+                return ERROR_INVALID_PARAMETER;
+
+            if (InformationLength % sizeof(GUID))
+                return ERROR_INCORRECT_SIZE;
+
+            return ERROR_INVALID_PARAMETER;
+
+        case TraceInfoReserved15:
+            if (InformationLength != ETWP_RESERVED15_SIZE || !TraceInformation)
+                return ERROR_INVALID_PARAMETER;
+
+            /* Windows writes the logger ID over the first ULONG before sending it */
+            *(PULONG)TraceInformation = (USHORT)SessionHandle;
+            return ERROR_INVALID_PARAMETER;
+
+        case TracePeriodicCaptureStateListInfo:
+            Capture = TraceInformation;
+            if (!InformationLength != !Capture)
+                return ERROR_INVALID_PARAMETER;
+
+            /* An empty list clears the setting of a session, and there is none */
+            if (!InformationLength)
+                return ERROR_INVALID_PARAMETER;
+
+            if (InformationLength < sizeof(*Capture))
+                return ERROR_INCORRECT_SIZE;
+
+            if (!Capture->ProviderCount != !Capture->CaptureStateFrequencyInSeconds ||
+                Capture->CaptureStateFrequencyInSeconds < ETWP_MIN_CAPTURE_STATE_SECONDS ||
+                Capture->ProviderCount > ETWP_MAX_CAPTURE_STATE_PROVIDERS)
+            {
+                return ERROR_INVALID_PARAMETER;
+            }
+
+            if (InformationLength - sizeof(*Capture) != Capture->ProviderCount * sizeof(GUID))
+                return ERROR_INCORRECT_SIZE;
+
+            return ERROR_INVALID_PARAMETER;
+
+        case TraceProviderBinaryTracking:
+            /* A bad argument and a missing session get the same answer */
+            return ERROR_INVALID_PARAMETER;
+
+        case TraceLbrConfigurationInfo:
+            if (InformationLength != sizeof(ULONG))
+                return ERROR_INVALID_PARAMETER;
+
+            return ERROR_WMI_INSTANCE_NOT_FOUND;
+
+        case TraceStackCachingInfo:
+        case TraceUnifiedStackCachingInfo:
+            if (!TraceInformation || InformationLength != sizeof(TRACE_STACK_CACHING_INFO))
+                return ERROR_INVALID_PARAMETER;
+
+            return ERROR_NOT_SUPPORTED;
+
+        case TraceContextRegisterInfo:
+            /* Two ULONGs of register types, then the events */
+            if (InformationLength < 2 * sizeof(ULONG))
+                return ERROR_INCORRECT_SIZE;
+
+            InformationLength -= 2 * sizeof(ULONG);
+            if (InformationLength % sizeof(CLASSIC_EVENT_ID))
+                return ERROR_INCORRECT_SIZE;
+
+            Count = InformationLength / sizeof(CLASSIC_EVENT_ID);
+            if (Count > ETWP_MAX_CONTEXT_REGISTER_EVENTS)
+                return ERROR_INCORRECT_SIZE;
+
+            if (Count && !TraceInformation)
+                return ERROR_INVALID_PARAMETER;
+
+            return ERROR_WMI_INSTANCE_NOT_FOUND;
+
+        default:
+            return ERROR_NOT_SUPPORTED;
+    }
 }
 
 /* EOF */

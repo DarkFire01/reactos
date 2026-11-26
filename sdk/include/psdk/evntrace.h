@@ -690,12 +690,59 @@ struct _EVENT_TRACE_LOGFILEA {
 #endif /* defined(_UNICODE) || defined(UNICODE) */
 
 typedef enum _TRACE_QUERY_INFO_CLASS {
-  TraceGuidQueryList,
-  TraceGuidQueryInfo,
-  TraceGuidQueryProcess,
-  TraceStackTracingInfo,
+  TraceGuidQueryList = 0,
+  TraceGuidQueryInfo = 1,
+  TraceGuidQueryProcess = 2,
+  TraceStackTracingInfo = 3,
+  TraceSystemTraceEnableFlagsInfo = 4,
+  TraceSampledProfileIntervalInfo = 5,
+  TraceProfileSourceConfigInfo = 6,
+  TraceProfileSourceListInfo = 7,
+  TracePmcEventListInfo = 8,
+  TracePmcCounterListInfo = 9,
+  TraceSetDisallowList = 10,
+  TraceVersionInfo = 11,
+  TraceGroupQueryList = 12,
+  TraceGroupQueryInfo = 13,
+  TraceDisallowListQuery = 14,
+  TraceInfoReserved15 = 15,
+  TracePeriodicCaptureStateListInfo = 16,
+  TracePeriodicCaptureStateInfo = 17,
+  TraceProviderBinaryTracking = 18,
+  TraceMaxLoggersQuery = 19,
+  TraceLbrConfigurationInfo = 20,
+  TraceLbrEventListInfo = 21,
+  TraceMaxPmcCounterQuery = 22,
+  TraceStreamCount = 23,
+  TraceStackCachingInfo = 24,
+  TracePmcCounterOwners = 25,
+  TraceUnifiedStackCachingInfo = 26,
+  TracePmcSessionInformation = 27,
+  TraceContextRegisterInfo = 28,
   MaxTraceSetInfoClass
 } TRACE_QUERY_INFO_CLASS, TRACE_INFO_CLASS;
+
+typedef struct _TRACE_STACK_CACHING_INFO {
+  BOOLEAN Enabled;
+  ULONG CacheSize;
+  ULONG BucketCount;
+} TRACE_STACK_CACHING_INFO, *PTRACE_STACK_CACHING_INFO;
+
+typedef struct _TRACE_PROFILE_INTERVAL {
+  ULONG Source;
+  ULONG Interval;
+} TRACE_PROFILE_INTERVAL, *PTRACE_PROFILE_INTERVAL;
+
+typedef struct _TRACE_VERSION_INFO {
+  UINT EtwTraceProcessingVersion;
+  UINT Reserved;
+} TRACE_VERSION_INFO, *PTRACE_VERSION_INFO;
+
+typedef struct _TRACE_PERIODIC_CAPTURE_STATE_INFO {
+  ULONG CaptureStateFrequencyInSeconds;
+  USHORT ProviderCount;
+  USHORT Reserved;
+} TRACE_PERIODIC_CAPTURE_STATE_INFO, *PTRACE_PERIODIC_CAPTURE_STATE_INFO;
 
 typedef struct _CLASSIC_EVENT_ID {
   GUID EventGuid;
@@ -1092,6 +1139,20 @@ TraceSetInformation(
   IN ULONG InformationLength);
 
 #endif /* (WINVER >= _WIN32_WINNT_WIN7) */
+
+#if (WINVER >= _WIN32_WINNT_WIN8)
+
+EXTERN_C
+ULONG
+WMIAPI
+TraceQueryInformation(
+  _In_ TRACEHANDLE SessionHandle,
+  _In_ TRACE_INFO_CLASS InformationClass,
+  _Out_writes_bytes_(InformationLength) PVOID TraceInformation,
+  _In_ ULONG InformationLength,
+  _Out_opt_ PULONG ReturnLength);
+
+#endif /* (WINVER >= _WIN32_WINNT_WIN8) */
 
 #endif /* !defined(_WMIKM_) && !defined(_NTDDK_) && !defined(_NTIFS_) */
 
