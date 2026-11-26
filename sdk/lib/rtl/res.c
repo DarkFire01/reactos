@@ -233,7 +233,7 @@ static NTSTATUS LdrpAccessResource( PVOID BaseAddress, IMAGE_RESOURCE_DATA_ENTRY
                     PVOID mod = (PVOID)((ULONG_PTR)BaseAddress & ~1);
                     *ptr = RtlImageRvaToVa( RtlImageNtHeader(mod), mod, entry->OffsetToData, NULL );
                 }
-                else *ptr = (char *)BaseAddress + entry->OffsetToData;
+                else *ptr = (char *)((ULONG_PTR)BaseAddress & ~(ULONG_PTR)3) + entry->OffsetToData;
             }
             if (size) *size = entry->Size;
         }

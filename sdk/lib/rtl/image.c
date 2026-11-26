@@ -278,11 +278,12 @@ RtlImageDirectoryEntryToData(
     PIMAGE_NT_HEADERS NtHeader;
     ULONG Va;
 
-    /* Magic flag for non-mapped images. */
-    if ((ULONG_PTR)BaseAddress & 1)
+    /* Bit 0 tags a module mapped as a plain file, bit 1 one mapped as an image resource */
+    if ((ULONG_PTR)BaseAddress & 3)
     {
-        BaseAddress = (PVOID)((ULONG_PTR)BaseAddress & ~1);
-        MappedAsImage = FALSE;
+        if ((ULONG_PTR)BaseAddress & 1)
+            MappedAsImage = FALSE;
+        BaseAddress = (PVOID)((ULONG_PTR)BaseAddress & ~(ULONG_PTR)3);
     }
 
     NtHeader = RtlImageNtHeader(BaseAddress);
