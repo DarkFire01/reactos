@@ -73,6 +73,17 @@ elseif(ARCH STREQUAL "amd64")
             add_cd_file(FILE ${CMAKE_CURRENT_SOURCE_DIR}/x64/drivers/${item} DESTINATION reactos/system32/drivers NO_CAB NAME_ON_CD ${item} FOR all)
         endforeach(item)
     endif()
+    ## The WDDM basic drivers also live in their driver store packages, where hivesys.inf points their services
+    if(EXISTS ${CMAKE_CURRENT_SOURCE_DIR}/x64/drivers/BasicDisplay.sys)
+        add_cd_file(FILE ${CMAKE_CURRENT_SOURCE_DIR}/x64/drivers/BasicDisplay.sys
+                    DESTINATION reactos/system32/DriverStore/FileRepository/basicdisplay.inf_amd64_0cf5104750ea764f
+                    NO_CAB NAME_ON_CD BasicDisplay.sys FOR all)
+    endif()
+    if(EXISTS ${CMAKE_CURRENT_SOURCE_DIR}/x64/drivers/BasicRender.sys)
+        add_cd_file(FILE ${CMAKE_CURRENT_SOURCE_DIR}/x64/drivers/BasicRender.sys
+                    DESTINATION reactos/system32/DriverStore/FileRepository/basicrender.inf_amd64_3eac46e4653cf014
+                    NO_CAB NAME_ON_CD BasicRender.sys FOR all)
+    endif()
     ## Slipstreaming system32 amd64
     if(EXISTS ${CMAKE_CURRENT_SOURCE_DIR}/x64/system32/)
         file(GLOB_RECURSE EXTRA_FILES RELATIVE ${CMAKE_CURRENT_SOURCE_DIR}/x64/system32/ ${CMAKE_CURRENT_SOURCE_DIR}/x64/system32/*)
