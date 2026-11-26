@@ -291,6 +291,10 @@ PspCreateThread(OUT PHANDLE ThreadHandle,
     /* Initialize exit code */
     Thread->ExitStatus = STATUS_PENDING;
 
+    /* Threads start with normal IO and page priority */
+    PspSetThreadPriorityField(Thread, PSP_THREAD_IO_PRIORITY_SHIFT, IoPriorityNormal);
+    PspSetThreadPriorityField(Thread, PSP_THREAD_PAGE_PRIORITY_SHIFT, PSP_NORMAL_PAGE_PRIORITY);
+
     /* Set the Process CID */
     Thread->ThreadsProcess = Process;
     Thread->Cid.UniqueProcess = Process->UniqueProcessId;

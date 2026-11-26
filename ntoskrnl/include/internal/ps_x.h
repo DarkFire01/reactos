@@ -27,6 +27,42 @@
 #define PspClearCrossThreadFlag(Thread, Flag)               \
     InterlockedAnd((PLONG)&Thread->CrossThreadFlags, ~Flag)
 
+/* IO and page priority of a thread, in bits of the cross thread flags past the named ones */
+#define PSP_THREAD_IO_PRIORITY_SHIFT    10
+#define PSP_THREAD_PAGE_PRIORITY_SHIFT  13
+#define PSP_THREAD_PRIORITY_FIELD_MASK  0x7
+
+/* Page priorities a thread may be given; new threads start at the highest */
+#define PSP_LOWEST_PAGE_PRIORITY        1
+#define PSP_NORMAL_PAGE_PRIORITY        5
+
+FORCEINLINE
+ULONG
+PspGetThreadPriorityField(
+    _In_ PETHREAD Thread,
+    _In_ ULONG Shift)
+{
+    return ((ULONG)Thread->CrossThreadFlags >> Shift) & PSP_THREAD_PRIORITY_FIELD_MASK;
+}
+
+FORCEINLINE
+VOID
+PspSetThreadPriorityField(
+    _Inout_ PETHREAD Thread,
+    _In_ ULONG Shift,
+    _In_ ULONG Value)
+{
+    LONG Mask = PSP_THREAD_PRIORITY_FIELD_MASK << Shift;
+    LONG Old;
+    LONG New;
+
+    do
+    {
+        Old = *(volatile LONG *)&Thread->CrossThreadFlags;
+        New = (Old & ~Mask) | (LONG)((Value << Shift) & (ULONG)Mask);
+    } while (InterlockedCompareExchange((PLONG)&Thread->CrossThreadFlags, New, Old) != Old);
+}
+
 //
 // Process flag routines
 //

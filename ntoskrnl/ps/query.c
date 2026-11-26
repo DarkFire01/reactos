@@ -3398,6 +3398,69 @@ NtSetInformationThread(
             break;
         }
 
+        case ThreadIoPriority:
+        case ThreadPagePriority:
+        {
+            ULONG Value;
+
+            if (ThreadInformationLength != sizeof(ULONG))
+            {
+                Status = STATUS_INFO_LENGTH_MISMATCH;
+                break;
+            }
+
+            _SEH2_TRY
+            {
+                Value = *(PULONG)ThreadInformation;
+            }
+            _SEH2_EXCEPT(EXCEPTION_EXECUTE_HANDLER)
+            {
+                Value = 0;
+                Status = _SEH2_GetExceptionCode();
+                _SEH2_YIELD(break);
+            }
+            _SEH2_END;
+
+            if (ThreadInformationClass == ThreadIoPriority)
+            {
+                if (Value >= IoPriorityCritical)
+                {
+                    Status = STATUS_INVALID_PARAMETER;
+                    break;
+                }
+
+                /* High IO is only for callers that may raise priorities */
+                if (Value >= IoPriorityHigh &&
+                    !SeSinglePrivilegeCheck(SeIncreaseBasePriorityPrivilege, PreviousMode))
+                {
+                    Status = STATUS_PRIVILEGE_NOT_HELD;
+                    break;
+                }
+            }
+            else if (Value < PSP_LOWEST_PAGE_PRIORITY || Value > PSP_NORMAL_PAGE_PRIORITY)
+            {
+                Status = STATUS_INVALID_PARAMETER;
+                break;
+            }
+
+            Status = ObReferenceObjectByHandle(ThreadHandle,
+                                               THREAD_SET_INFORMATION,
+                                               PsThreadType,
+                                               PreviousMode,
+                                               (PVOID*)&Thread,
+                                               NULL);
+            if (!NT_SUCCESS(Status))
+                break;
+
+            PspSetThreadPriorityField(Thread,
+                                      ThreadInformationClass == ThreadIoPriority ?
+                                          PSP_THREAD_IO_PRIORITY_SHIFT : PSP_THREAD_PAGE_PRIORITY_SHIFT,
+                                      Value);
+
+            ObDereferenceObject(Thread);
+            break;
+        }
+
         case ThreadHideFromDebugger:
         {
             /* Check buffer length */
@@ -4039,6 +4102,43 @@ NtQueryInformationThread(
             break;
         }
 #endif /* (NTDDI_VERSION >= NTDDI_VISTA) */
+
+        case ThreadIoPriority:
+        case ThreadPagePriority:
+        {
+            Length = sizeof(ULONG);
+
+            if (ThreadInformationLength != Length)
+            {
+                Status = STATUS_INFO_LENGTH_MISMATCH;
+                break;
+            }
+
+            Status = ObReferenceObjectByHandle(ThreadHandle,
+                                               THREAD_QUERY_INFORMATION,
+                                               PsThreadType,
+                                               PreviousMode,
+                                               (PVOID*)&Thread,
+                                               NULL);
+            if (!NT_SUCCESS(Status))
+                break;
+
+            _SEH2_TRY
+            {
+                *(PULONG)ThreadInformation =
+                    PspGetThreadPriorityField(Thread,
+                                              ThreadInformationClass == ThreadIoPriority ?
+                                                  PSP_THREAD_IO_PRIORITY_SHIFT : PSP_THREAD_PAGE_PRIORITY_SHIFT);
+            }
+            _SEH2_EXCEPT(EXCEPTION_EXECUTE_HANDLER)
+            {
+                Status = _SEH2_GetExceptionCode();
+            }
+            _SEH2_END;
+
+            ObDereferenceObject(Thread);
+            break;
+        }
 
         case ThreadBreakOnTermination:
         {
