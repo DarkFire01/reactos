@@ -1133,6 +1133,9 @@ CoreWdfHalt(
         Adapter->Wdf.Bound = FALSE;
     }
 
+    /* Protocols let go before the miniport halts, a later start binds them again */
+    ndisUnbindAdapterProtocols(Adapter);
+
     CoreWdfRevokeOpens(Adapter);
 
     if (Adapter->Core.State == CoreMiniportHalted)
