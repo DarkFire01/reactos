@@ -184,6 +184,12 @@ KiIdleLoop(VOID)
             KeLowerIrql(DISPATCH_LEVEL);
 #endif
         }
+        else if (Prcb->IdleSchedule)
+        {
+            /* Work may be queued on another processor, a thread found here goes on standby */
+            _enable();
+            KiIdleSchedule(Prcb);
+        }
         else
         {
             Prcb->IdleHalt = 1;

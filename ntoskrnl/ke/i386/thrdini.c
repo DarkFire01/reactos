@@ -339,6 +339,12 @@ KiIdleLoop(VOID)
             KeLowerIrql(DISPATCH_LEVEL);
 #endif
         }
+        else if (Prcb->IdleSchedule)
+        {
+            /* Work may be queued on another processor, a thread found here goes on standby */
+            _enable();
+            KiIdleSchedule(Prcb);
+        }
         else
         {
             /* Continue staying idle. Note the HAL returns with interrupts on */
