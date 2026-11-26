@@ -44,6 +44,7 @@ _1 = %cdname%,%cdtagfile%,,""
 8 = Globalization\ICU
 9 = system32\DriverStore
 10 = system32\DriverStore\FileRepository
+11 = inf
 
 [DiskSpaceRequirements]
 ; Required free system partition disk space in MB
@@ -192,6 +193,8 @@ dxgmms2.sys  = 1,,,,,,x,4,,,,1,4
 watchdog.sys = 1,,,,,,x,4,,,,1,4
 BasicDisplay.sys = 1,,,,,,x,4,,,,1,4
 BasicRender.sys  = 1,,,,,,x,4,,,,1,4
+rt689x64.sys     = 1,,,,,,,4,,,,1,4
+rt689x64.inf     = 1,,,,,,,11,,,,1,11
 ;VBoxWddm.sys = 1,,,,,,x,4,,,,1,4
 cdd.dll      = 1,,,,,,x,2,,,,1,2
 ;VBoxDX.dll       = 1,,,,,,x,2,,,,1,2
