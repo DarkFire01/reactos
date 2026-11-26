@@ -744,8 +744,8 @@ CsrCreateThread(IN PCSR_PROCESS CsrProcess,
     Status = CsrInsertThread(CsrProcess, CsrThread);
     if (!NT_SUCCESS(Status))
     {
-        /* Bail out */
-        CsrUnlockProcess(CsrProcess);
+        /* No reference was taken on the process here, so only the lock goes */
+        CsrReleaseProcessLock();
         CsrDeallocateThread(CsrThread);
         return Status;
     }
