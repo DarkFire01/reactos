@@ -3288,28 +3288,37 @@ MmUnsecureVirtualMemory(IN PVOID SecureMem)
 
     if ((ULONG_PTR)SecureMem & 1)
     {
-        /* The only range of the VAD was kept in the VAD */
         Vad = CONTAINING_RECORD((ULONG_PTR)SecureMem & ~(ULONG_PTR)1, MMVAD_LONG, u2);
-        ASSERT(Vad->u2.VadFlags2.OneSecured == 1);
-        Vad->u2.VadFlags2.OneSecured = 0;
-        Vad->u3.Secured.StartVpn = 0;
-        Vad->u3.Secured.EndVpn = 0;
+        if (Vad->u2.VadFlags2.OneSecured)
+        {
+            /* The only range of the VAD was kept in the VAD */
+            Vad->u2.VadFlags2.OneSecured = 0;
+            Vad->u3.Secured.StartVpn = 0;
+            Vad->u3.Secured.EndVpn = 0;
+            MmUnlockAddressSpace(&Process->Vm);
+            return;
+        }
+
+        /* A later range moved this one to the head of the list */
+        ASSERT(Vad->u2.VadFlags2.MultipleSecured == 1);
+        Secure = CONTAINING_RECORD(Vad->u3.List.Flink, MMSECURE_ENTRY, List);
     }
     else
     {
         Secure = SecureMem;
         Vad = Secure->Vad;
-        ASSERT(Vad->u2.VadFlags2.MultipleSecured == 1);
-        RemoveEntryList(&Secure->List);
-        ExFreePoolWithTag(Secure, 'eSmM');
+    }
 
-        /* The VAD is its own again once nothing is left */
-        if (IsListEmpty(&Vad->u3.List))
-        {
-            Vad->u2.VadFlags2.MultipleSecured = 0;
-            Vad->u3.Secured.StartVpn = 0;
-            Vad->u3.Secured.EndVpn = 0;
-        }
+    ASSERT(Vad->u2.VadFlags2.MultipleSecured == 1);
+    RemoveEntryList(&Secure->List);
+    ExFreePoolWithTag(Secure, 'eSmM');
+
+    /* The VAD is its own again once nothing is left */
+    if (IsListEmpty(&Vad->u3.List))
+    {
+        Vad->u2.VadFlags2.MultipleSecured = 0;
+        Vad->u3.Secured.StartVpn = 0;
+        Vad->u3.Secured.EndVpn = 0;
     }
 
     MmUnlockAddressSpace(&Process->Vm);
