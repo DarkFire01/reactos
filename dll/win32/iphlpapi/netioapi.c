@@ -176,6 +176,249 @@ GetIpInterfaceTable(
     return NO_ERROR;
 }
 
+/* NdisMediumLoopback, which the SDK only declares for Vista targets */
+#define IPHLP_MEDIUM_LOOPBACK ((NDIS_MEDIUM)17)
+
+/**
+ * @brief
+ * Takes the interface GUID out of an adapter name such as "{GUID}" or "\DEVICE\{GUID}".
+ */
+static
+BOOLEAN
+IpHlpGuidFromAdapterName(
+    _In_z_ const char *Name,
+    _Out_ GUID *Guid)
+{
+    const char *Brace = strchr(Name, '{');
+    WCHAR Text[39];
+    UNICODE_STRING String;
+    ULONG i;
+
+    if (!Brace || strlen(Brace) < 38)
+        return FALSE;
+
+    for (i = 0; i < 38; i++)
+        Text[i] = (WCHAR)(UCHAR)Brace[i];
+    Text[38] = UNICODE_NULL;
+
+    RtlInitUnicodeString(&String, Text);
+    return NT_SUCCESS(RtlGUIDFromString(&String, Guid));
+}
+
+/**
+ * @brief
+ * Fills a v2 interface row from the v1 row of the same interface.
+ *
+ * @param[out] Row
+ * The row to fill, InterfaceIndex already set.
+ *
+ * @param[in] IfRow
+ * What GetIfEntry reported for the interface.
+ *
+ * @param[in] Statistics
+ * Whether the traffic counters are wanted.
+ */
+static
+VOID
+IpHlpFillIfRow2(
+    _Inout_ PMIB_IF_ROW2 Row,
+    _In_ const MIB_IFROW *IfRow,
+    _In_ BOOLEAN Statistics)
+{
+    NET_IFINDEX Index = Row->InterfaceIndex;
+    BOOLEAN Loopback = (IfRow->dwType == IF_TYPE_SOFTWARE_LOOPBACK);
+    BOOLEAN Up = (IfRow->dwOperStatus == MIB_IF_OPER_STATUS_OPERATIONAL) ||
+                 (IfRow->dwOperStatus == MIB_IF_OPER_STATUS_CONNECTED);
+    const char *Name;
+    ULONG Length;
+
+    ZeroMemory(Row, sizeof(*Row));
+    Row->InterfaceIndex = Index;
+    ConvertInterfaceIndexToLuid(Index, &Row->InterfaceLuid);
+
+    Name = getInterfaceNameByIndex(Index);
+    if (Name)
+    {
+        IpHlpGuidFromAdapterName(Name, &Row->InterfaceGuid);
+        consumeInterfaceName(Name);
+    }
+
+    /* There is no separate alias, the description stands in for it */
+    Length = min(IfRow->dwDescrLen, IF_MAX_STRING_SIZE);
+    MultiByteToWideChar(CP_ACP, 0, (LPCSTR)IfRow->bDescr, Length, Row->Description, IF_MAX_STRING_SIZE);
+    Row->Description[IF_MAX_STRING_SIZE] = UNICODE_NULL;
+    wcscpy(Row->Alias, Row->Description);
+
+    Row->PhysicalAddressLength = min(IfRow->dwPhysAddrLen, IF_MAX_PHYS_ADDRESS_LENGTH);
+    CopyMemory(Row->PhysicalAddress, IfRow->bPhysAddr, Row->PhysicalAddressLength);
+    CopyMemory(Row->PermanentPhysicalAddress, IfRow->bPhysAddr, Row->PhysicalAddressLength);
+
+    Row->Mtu = IfRow->dwMtu;
+    Row->Type = IfRow->dwType;
+    Row->TunnelType = TUNNEL_TYPE_NONE;
+    Row->MediaType = Loopback ? IPHLP_MEDIUM_LOOPBACK : NdisMedium802_3;
+    Row->PhysicalMediumType = (IfRow->dwType == IF_TYPE_IEEE80211) ? NdisPhysicalMediumNative802_11 :
+                              Loopback ? NdisPhysicalMediumUnspecified : NdisPhysicalMedium802_3;
+    Row->AccessType = Loopback ? NET_IF_ACCESS_LOOPBACK : NET_IF_ACCESS_BROADCAST;
+    Row->DirectionType = NET_IF_DIRECTION_SENDRECEIVE;
+
+    Row->InterfaceAndOperStatusFlags.HardwareInterface = !Loopback;
+    Row->InterfaceAndOperStatusFlags.ConnectorPresent = !Loopback;
+    Row->InterfaceAndOperStatusFlags.NotMediaConnected = !Up;
+
+    Row->OperStatus = Up ? IfOperStatusUp : IfOperStatusDown;
+    Row->AdminStatus = (IfRow->dwAdminStatus == MIB_IF_ADMIN_STATUS_DOWN) ? NET_IF_ADMIN_STATUS_DOWN :
+                                                                         NET_IF_ADMIN_STATUS_UP;
+    Row->MediaConnectState = Up ? MediaConnectStateConnected : MediaConnectStateDisconnected;
+    Row->ConnectionType = NET_IF_CONNECTION_DEDICATED;
+    Row->TransmitLinkSpeed = IfRow->dwSpeed;
+    Row->ReceiveLinkSpeed = IfRow->dwSpeed;
+
+    if (!Statistics)
+        return;
+
+    Row->InOctets = IfRow->dwInOctets;
+    Row->InUcastPkts = IfRow->dwInUcastPkts;
+    Row->InNUcastPkts = IfRow->dwInNUcastPkts;
+    Row->InDiscards = IfRow->dwInDiscards;
+    Row->InErrors = IfRow->dwInErrors;
+    Row->InUnknownProtos = IfRow->dwInUnknownProtos;
+    Row->OutOctets = IfRow->dwOutOctets;
+    Row->OutUcastPkts = IfRow->dwOutUcastPkts;
+    Row->OutNUcastPkts = IfRow->dwOutNUcastPkts;
+    Row->OutDiscards = IfRow->dwOutDiscards;
+    Row->OutErrors = IfRow->dwOutErrors;
+    Row->OutQLen = IfRow->dwOutQLen;
+}
+
+/**
+ * @brief
+ * Gets one interface, picked by InterfaceLuid or, when that is zero, by InterfaceIndex.
+ *
+ * @return
+ * NO_ERROR, ERROR_INVALID_PARAMETER or ERROR_FILE_NOT_FOUND.
+ */
+DWORD
+WINAPI
+GetIfEntry2Ex(
+    _In_ MIB_IF_ENTRY_LEVEL Level,
+    _Inout_ PMIB_IF_ROW2 Row)
+{
+    NET_IFINDEX Index;
+    MIB_IFROW IfRow;
+
+    TRACE("GetIfEntry2Ex(%d, %p)\n", Level, Row);
+
+    if (!Row || (Level != MibIfEntryNormal && Level != MibIfEntryNormalWithoutStatistics))
+        return ERROR_INVALID_PARAMETER;
+
+    if (Row->InterfaceLuid.Value != 0)
+    {
+        if (ConvertInterfaceLuidToIndex(&Row->InterfaceLuid, &Index) != NO_ERROR)
+            return ERROR_FILE_NOT_FOUND;
+    }
+    else if (Row->InterfaceIndex != 0)
+    {
+        Index = Row->InterfaceIndex;
+    }
+    else
+    {
+        return ERROR_INVALID_PARAMETER;
+    }
+
+    ZeroMemory(&IfRow, sizeof(IfRow));
+    IfRow.dwIndex = Index;
+    if (GetIfEntry(&IfRow) != NO_ERROR)
+        return ERROR_FILE_NOT_FOUND;
+
+    Row->InterfaceIndex = Index;
+    IpHlpFillIfRow2(Row, &IfRow, Level == MibIfEntryNormal);
+    return NO_ERROR;
+}
+
+/*
+ * @implemented
+ */
+DWORD
+WINAPI
+GetIfEntry2(
+    _Inout_ PMIB_IF_ROW2 Row)
+{
+    return GetIfEntry2Ex(MibIfEntryNormal, Row);
+}
+
+/**
+ * @brief
+ * Gets every interface as a table freed with FreeMibTable.
+ *
+ * @return
+ * NO_ERROR, ERROR_INVALID_PARAMETER or ERROR_NOT_ENOUGH_MEMORY.
+ */
+DWORD
+WINAPI
+GetIfTable2Ex(
+    _In_ MIB_IF_TABLE_LEVEL Level,
+    _Outptr_ PMIB_IF_TABLE2 *Table)
+{
+    InterfaceIndexTable *IndexTable;
+    PMIB_IF_TABLE2 OutTable;
+    SIZE_T Size;
+    DWORD i;
+
+    TRACE("GetIfTable2Ex(%d, %p)\n", Level, Table);
+
+    if (!Table ||
+        (Level != MibIfTableNormal && Level != MibIfTableRaw && Level != MibIfTableNormalWithoutStatistics))
+    {
+        return ERROR_INVALID_PARAMETER;
+    }
+
+    *Table = NULL;
+
+    IndexTable = getInterfaceIndexTable();
+    if (IndexTable == NULL)
+        return ERROR_NOT_ENOUGH_MEMORY;
+
+    Size = FIELD_OFFSET(MIB_IF_TABLE2, Table) + (SIZE_T)IndexTable->numIndexes * sizeof(MIB_IF_ROW2);
+    OutTable = IpHlpAllocMibTable(Size);
+    if (OutTable == NULL)
+    {
+        free(IndexTable);
+        return ERROR_NOT_ENOUGH_MEMORY;
+    }
+
+    for (i = 0; i < IndexTable->numIndexes; i++)
+    {
+        PMIB_IF_ROW2 Row = &OutTable->Table[OutTable->NumEntries];
+        MIB_IFROW IfRow;
+
+        ZeroMemory(&IfRow, sizeof(IfRow));
+        IfRow.dwIndex = IndexTable->indexes[i];
+        if (GetIfEntry(&IfRow) != NO_ERROR)
+            continue;
+
+        Row->InterfaceIndex = IfRow.dwIndex;
+        IpHlpFillIfRow2(Row, &IfRow, Level != MibIfTableNormalWithoutStatistics);
+        OutTable->NumEntries++;
+    }
+
+    free(IndexTable);
+
+    *Table = OutTable;
+    return NO_ERROR;
+}
+
+/*
+ * @implemented
+ */
+DWORD
+WINAPI
+GetIfTable2(
+    _Outptr_ PMIB_IF_TABLE2 *Table)
+{
+    return GetIfTable2Ex(MibIfTableNormal, Table);
+}
+
 /* ROUTES ********************************************************************/
 
 /*
