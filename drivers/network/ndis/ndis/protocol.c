@@ -65,6 +65,15 @@ ProSendAndFreePnPEvent(
   NDIS_STATUS Status;
   PADAPTER_BINDING AdapterBinding;
 
+  /* NDIS 6 bindings hear it first and answer synchronously */
+  Status = Pro6NotifyOpens(Adapter, PnPEvent);
+  if (Status != NDIS_STATUS_SUCCESS)
+  {
+      if (PnPEvent->Buffer) ExFreePool(PnPEvent->Buffer);
+      ExFreePool(PnPEvent);
+      return Status;
+  }
+
   CurrentEntry = Adapter->ProtocolListHead.Flink;
 
   while (CurrentEntry != &Adapter->ProtocolListHead)
@@ -244,6 +253,7 @@ ndisUnbindAdapterProtocols(
     BOOLEAN StillBound;
     KIRQL OldIrql;
 
+
     for (;;)
     {
         KeAcquireSpinLock(&Adapter->NdisMiniportBlock.Lock, &OldIrql);
@@ -318,6 +328,9 @@ NdisCloseAdapter(
 
     /* Remove protocol from adapter's bound protocols list */
     ExInterlockedRemoveEntryList(&AdapterBinding->AdapterListEntry, &AdapterBinding->Adapter->NdisMiniportBlock.Lock);
+
+    /* What the binding asked to receive no longer counts */
+    EthFilterRefresh(AdapterBinding->Adapter);
 
     ExFreePool(AdapterBinding);
 
@@ -629,9 +642,17 @@ ndisBindMiniportsToProtocol(OUT PNDIS_STATUS Status, IN PPROTOCOL_BINDING Protoc
         }
 
         /* Make sure the adapter has started */
-        if (!MiniLocateDevice(&DeviceName))
+        Adapter = MiniLocateDevice(&DeviceName);
+        if (!Adapter)
         {
             /* It wasn't in the global miniport list, so skip the bind entry */
+            goto next;
+        }
+
+        /* An NDIS 6 protocol binds through ProtocolBindAdapterEx */
+        if (Protocol->Ndis6)
+        {
+            Pro6BindAdapter(Protocol, Adapter, &DeviceName);
             goto next;
         }
 

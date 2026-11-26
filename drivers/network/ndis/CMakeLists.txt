@@ -48,7 +48,9 @@ list(APPEND SOURCE
     ndis/native80211.c
     ndis/nbl.c
     ndis/pro5shim.c
+    ndis/pro6data.c
     ndis/protocol.c
+    ndis/protocol6.c
     ndis/string.c
     ndis/time.c
     xlate/xlate.c

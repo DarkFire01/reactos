@@ -46,6 +46,52 @@ typedef struct ETHI_FILTER {
 } ETHI_FILTER, *PETHI_FILTER;
 
 
+/* Multicast addresses one binding can ask for */
+#define CORE_MAX_MULTICAST 32
+
+/* What one binding asked to receive, for either protocol kind */
+typedef struct _CORE_OPEN_FILTER
+{
+    ULONG PacketFilter;
+    ULONG MulticastCount;
+    UCHAR Multicast[CORE_MAX_MULTICAST][ETH_LENGTH_OF_ADDRESS];
+} CORE_OPEN_FILTER, *PCORE_OPEN_FILTER;
+
+/* Called when a filter request EthFilterRequest pended is done */
+typedef VOID
+(NTAPI *CORE_FILTER_COMPLETION)(
+    _In_ PVOID Context,
+    _In_ NDIS_STATUS Status);
+
+BOOLEAN
+NTAPI
+EthFilterAccepts(
+    _In_ PCORE_OPEN_FILTER Filter,
+    _In_reads_(ETH_LENGTH_OF_ADDRESS) PUCHAR AdapterAddress,
+    _In_reads_(ETH_LENGTH_OF_ADDRESS) PUCHAR Destination);
+
+BOOLEAN
+NTAPI
+EthFilterLoopback(
+    _In_ PLOGICAL_ADAPTER Adapter,
+    _In_reads_(ETH_LENGTH_OF_ADDRESS) PUCHAR Destination,
+    _Out_ PBOOLEAN LoopbackOnly);
+
+NDIS_STATUS
+NTAPI
+EthFilterRequest(
+    _In_ PLOGICAL_ADAPTER Adapter,
+    _Inout_ PCORE_OPEN_FILTER Filter,
+    _Inout_ PNDIS_OID_REQUEST Request,
+    _In_ CORE_FILTER_COMPLETION Completion,
+    _In_opt_ PVOID Context,
+    _Out_ PBOOLEAN Handled);
+
+VOID
+NTAPI
+EthFilterRefresh(
+    _In_ PLOGICAL_ADAPTER Adapter);
+
 BOOLEAN
 NTAPI
 EthCreateFilter(

@@ -347,8 +347,12 @@ CoreNotifyProtocols(
     PADAPTER_BINDING Binding;
     NET_PNP_EVENT PnPEvent;
     PLIST_ENTRY Entry;
-    NDIS_STATUS Status = NDIS_STATUS_SUCCESS;
+    NDIS_STATUS Status;
     KEVENT Completed;
+
+    Status = Pro6NotifyOpens(Adapter, Template);
+    if (Status != NDIS_STATUS_SUCCESS)
+        return Status;
 
     for (Entry = Adapter->ProtocolListHead.Flink; Entry != &Adapter->ProtocolListHead; Entry = Entry->Flink)
     {

@@ -93,6 +93,7 @@ DriverEntry(
 
   InitializeListHead(&ProtocolListHead);
   KeInitializeSpinLock(&ProtocolListLock);
+  KeInitializeEvent(&ProtocolBindLock, SynchronizationEvent, TRUE);
 
   InitializeListHead(&MiniportListHead);
   KeInitializeSpinLock(&MiniportListLock);

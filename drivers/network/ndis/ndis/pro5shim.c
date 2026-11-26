@@ -164,8 +164,18 @@ Pro5SendComplete(
 
 /* Receive */
 
-static
+/**
+ * @brief
+ * How many NDIS 5 protocols are bound to an adapter. Called at DISPATCH_LEVEL.
+ *
+ * @param[in] Adapter
+ * The adapter.
+ *
+ * @return
+ * The number of bindings.
+ */
 UINT
+NTAPI
 Pro5CountBindings(
     _In_ PLOGICAL_ADAPTER Adapter)
 {
@@ -269,7 +279,8 @@ VOID
 Pro5DeliverPackets(
     _In_ PLOGICAL_ADAPTER Adapter,
     _In_reads_(Count) PPNDIS_PACKET Packets,
-    _In_ UINT Count)
+    _In_ UINT Count,
+    _In_opt_ PADAPTER_BINDING Skip)
 {
     PADAPTER_BINDING Binding;
     PLIST_ENTRY Entry;
@@ -281,6 +292,10 @@ Pro5DeliverPackets(
     for (Entry = Adapter->ProtocolListHead.Flink; Entry != &Adapter->ProtocolListHead; Entry = Entry->Flink)
     {
         Binding = CONTAINING_RECORD(Entry, ADAPTER_BINDING, AdapterListEntry);
+
+        /* A sender that opted out of its own loopback */
+        if (Binding == Skip)
+            continue;
 
         for (i = 0; i < Count; i++)
         {
@@ -320,6 +335,9 @@ Pro5DeliverPackets(
  * @param[in] ReceiveFlags
  * NDIS_RECEIVE_FLAGS_*. The caller is at DISPATCH_LEVEL.
  *
+ * @param[in] Skip
+ * A binding not to tell, or NULL.
+ *
  * @param[out] Unheld
  * The lists no protocol kept. The rest come back through NdisReturnPackets.
  */
@@ -329,6 +347,7 @@ Pro5IndicateReceive(
     _In_ PLOGICAL_ADAPTER Adapter,
     _In_ PNET_BUFFER_LIST NetBufferLists,
     _In_ ULONG ReceiveFlags,
+    _In_opt_ PADAPTER_BINDING Skip,
     _Out_ PNET_BUFFER_LIST *Unheld)
 {
     PNDIS_PACKET Packets[PRO5_MAX_PACKETS];
@@ -383,7 +402,7 @@ Pro5IndicateReceive(
         if (Count == 0)
             continue;
 
-        Pro5DeliverPackets(Adapter, Packets, Count);
+        Pro5DeliverPackets(Adapter, Packets, Count, Skip);
 
         for (i = 0; i < Count; i++)
         {
@@ -564,6 +583,18 @@ Pro5RequestComplete(
     }
 }
 
+static
+VOID
+NTAPI
+Pro5FilterRequestComplete(
+    _In_ PVOID Context,
+    _In_ NDIS_STATUS Status)
+{
+    PPRO5_REQUEST Request = Context;
+
+    Pro5RequestComplete(Request->Binding->Adapter, &Request->Core, Status);
+}
+
 /**
  * @brief
  * NdisRequest from an NDIS 5 protocol, carried to the miniport as an OID
@@ -588,6 +619,7 @@ ProRequest(
     PNDIS_OID_REQUEST OidRequest;
     PPRO5_REQUEST Request;
     NDIS_STATUS Status;
+    BOOLEAN Handled;
 
     if (NdisRequest->RequestType != NdisRequestQueryInformation &&
         NdisRequest->RequestType != NdisRequestSetInformation &&
@@ -618,7 +650,16 @@ ProRequest(
     OidRequest->DATA.QUERY_INFORMATION.InformationBufferLength =
         NdisRequest->DATA.QUERY_INFORMATION.InformationBufferLength;
 
-    Status = CoreOidRequest(Binding->Adapter, &Request->Core);
+    /* Each binding has its own packet filter and multicast list */
+    Status = EthFilterRequest(Binding->Adapter,
+                              &Binding->Filter,
+                              OidRequest,
+                              Pro5FilterRequestComplete,
+                              Request,
+                              &Handled);
+    if (!Handled)
+        Status = CoreOidRequest(Binding->Adapter, &Request->Core);
+
     if (Status != NDIS_STATUS_PENDING)
     {
         Pro5CopyRequestBack(Request);

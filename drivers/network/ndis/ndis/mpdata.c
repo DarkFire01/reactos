@@ -6,6 +6,7 @@
  */
 
 #include "ndissys.h"
+#include "xlate.h"
 
 /* Packets over NET_BUFFERs, shared by both NDIS 5 edges */
 
@@ -113,6 +114,46 @@ CoreFreeNetBufferPacket(
 
 /* Send */
 
+/* Hands finished sends back to whoever made them */
+static
+VOID
+CoreSendsDone(
+    _In_ PLOGICAL_ADAPTER Adapter,
+    _In_ PNET_BUFFER_LIST NetBufferLists,
+    _In_ ULONG SendCompleteFlags)
+{
+    PNET_BUFFER_LIST NetBufferList;
+    PNET_BUFFER_LIST Next;
+    PNET_BUFFER_LIST Pro5Head = NULL;
+    PNET_BUFFER_LIST Pro6Head = NULL;
+    PNET_BUFFER_LIST *Pro5Tail = &Pro5Head;
+    PNET_BUFFER_LIST *Pro6Tail = &Pro6Head;
+
+    /* Lists the NDIS 5 shim built come from the send pool, the rest belong to NDIS 6 opens */
+    for (NetBufferList = NetBufferLists; NetBufferList != NULL; NetBufferList = Next)
+    {
+        Next = NET_BUFFER_LIST_NEXT_NBL(NetBufferList);
+        NET_BUFFER_LIST_NEXT_NBL(NetBufferList) = NULL;
+
+        if (NetBufferList->NdisPoolHandle == Adapter->Core.SendNblPool)
+        {
+            *Pro5Tail = NetBufferList;
+            Pro5Tail = &NET_BUFFER_LIST_NEXT_NBL(NetBufferList);
+        }
+        else
+        {
+            *Pro6Tail = NetBufferList;
+            Pro6Tail = &NET_BUFFER_LIST_NEXT_NBL(NetBufferList);
+        }
+    }
+
+    if (Pro5Head != NULL)
+        Pro5SendComplete(Adapter, Pro5Head);
+
+    if (Pro6Head != NULL)
+        Pro6SendComplete(Adapter, Pro6Head, SendCompleteFlags);
+}
+
 static
 VOID
 CoreCompleteSendsNow(
@@ -129,58 +170,170 @@ CoreCompleteSendsNow(
         NET_BUFFER_LIST_STATUS(NetBufferList) = Status;
     }
 
-    Pro5SendComplete(Adapter, NetBufferLists);
+    CoreSendsDone(Adapter,
+                  NetBufferLists,
+                  (KeGetCurrentIrql() == DISPATCH_LEVEL) ? NDIS_SEND_COMPLETE_FLAGS_DISPATCH_LEVEL : 0);
+}
+
+/* Loopback */
+
+static
+VOID
+CoreFreeLoopbackCopy(
+    _In_ PNET_BUFFER_LIST Copy)
+{
+    PMDL Mdl = NET_BUFFER_FIRST_MDL(NET_BUFFER_LIST_FIRST_NB(Copy));
+    PVOID Data = MmGetMdlVirtualAddress(Mdl);
+
+    IoFreeMdl(Mdl);
+    ExFreePoolWithTag(Data, NDIS_TAG);
+    NdisFreeNetBufferList(Copy);
+}
+
+/* The protocols get their own copy, so the sender keeps its buffers */
+static
+PNET_BUFFER_LIST
+CoreCopyForLoopback(
+    _In_ PLOGICAL_ADAPTER Adapter,
+    _In_ PNET_BUFFER NetBuffer,
+    _In_opt_ PVOID Sender)
+{
+    ULONG Length = NET_BUFFER_DATA_LENGTH(NetBuffer);
+    PNET_BUFFER_LIST Copy;
+    ULONG Copied;
+    PVOID Data;
+    PMDL Mdl;
+
+    if (Length == 0)
+        return NULL;
+
+    Data = ExAllocatePoolWithTag(NonPagedPool, Length, NDIS_TAG);
+    if (Data == NULL)
+        return NULL;
+
+    Mdl = IoAllocateMdl(Data, Length, FALSE, FALSE, NULL);
+    if (Mdl == NULL)
+    {
+        ExFreePoolWithTag(Data, NDIS_TAG);
+        return NULL;
+    }
+    MmBuildMdlForNonPagedPool(Mdl);
+
+    Copy = NdisAllocateNetBufferAndNetBufferList(Adapter->Core.LoopbackNblPool, 0, 0, Mdl, 0, Length);
+    if (Copy == NULL)
+    {
+        IoFreeMdl(Mdl);
+        ExFreePoolWithTag(Data, NDIS_TAG);
+        return NULL;
+    }
+
+    if (NdisCopyFromNetBufferToNetBuffer(NET_BUFFER_LIST_FIRST_NB(Copy),
+                                         0,
+                                         Length,
+                                         NetBuffer,
+                                         0,
+                                         &Copied) != NDIS_STATUS_SUCCESS)
+    {
+        CoreFreeLoopbackCopy(Copy);
+        return NULL;
+    }
+
+    NET_BUFFER_LIST_NBL_FLAGS(Copy) |= NDIS_NBL_FLAGS_IS_LOOPBACK_PACKET;
+    Copy->SourceHandle = Sender;
+
+    return Copy;
 }
 
 /*
- * A frame addressed to the adapter itself is looped back here when the
- * miniport says it cannot do that. It never reaches the wire.
+ * Loops a sent list back up to the protocols whose filters take it, unless the
+ * miniport does that itself. Returns TRUE when the frame was only for the
+ * adapter itself and the send is already complete.
  */
 static
 BOOLEAN
-CoreIsLoopbackFrame(
+CoreLoopback(
     _In_ PLOGICAL_ADAPTER Adapter,
-    _In_ PNET_BUFFER_LIST NetBufferList)
+    _In_ PNET_BUFFER_LIST NetBufferList,
+    _In_ NDIS_PORT_NUMBER PortNumber,
+    _In_ ULONG SendFlags)
 {
-    PNET_BUFFER NetBuffer = NET_BUFFER_LIST_FIRST_NB(NetBufferList);
-    UCHAR Destination[ETH_LENGTH_OF_ADDRESS];
-    PUCHAR Data;
+    PNET_BUFFER_LIST Copies = NULL;
+    PNET_BUFFER_LIST *Tail = &Copies;
+    PNET_BUFFER_LIST Unheld;
+    PNET_BUFFER_LIST Copy;
+    PNET_BUFFER NetBuffer;
+    UCHAR Storage[ETH_LENGTH_OF_ADDRESS];
+    PUCHAR Destination;
+    PVOID Sender = NetBufferList->SourceHandle;
+    BOOLEAN SenderWantsIt;
+    BOOLEAN LoopbackOnly = TRUE;
+    BOOLEAN Only;
+    KIRQL OldIrql;
 
     if (!(Adapter->Core.MacOptions & NDIS_MAC_OPTION_NO_LOOPBACK) ||
         Adapter->Core.MediaType != NdisMedium802_3 ||
-        NetBuffer == NULL)
+        NET_BUFFER_LIST_FIRST_NB(NetBufferList) == NULL)
     {
         return FALSE;
     }
 
-    Data = NdisGetDataBuffer(NetBuffer, sizeof(Destination), Destination, 1, 0);
-    if (Data == NULL)
-        return FALSE;
-
-    return RtlEqualMemory(Data, Adapter->Address.Type.Medium802_3, ETH_LENGTH_OF_ADDRESS);
-}
-
-static
-VOID
-CoreLoopbackNetBufferList(
-    _In_ PLOGICAL_ADAPTER Adapter,
-    _In_ PNET_BUFFER_LIST NetBufferList)
-{
-    PNET_BUFFER_LIST Unheld;
-    KIRQL OldIrql;
+    /* An NDIS 5 sender sees its own frames unless it opted out, an NDIS 6 one only when it asks */
+    if (NetBufferList->NdisPoolHandle == Adapter->Core.SendNblPool)
+        SenderWantsIt = !(NDIS_XLATE_PACKET(NetBufferList)->Private.Flags & NDIS_FLAGS_DONT_LOOPBACK);
+    else
+        SenderWantsIt = (SendFlags & NDIS_SEND_FLAGS_CHECK_FOR_LOOPBACK) != 0;
 
     KeRaiseIrql(DISPATCH_LEVEL, &OldIrql);
 
-    /* The sender still owns the data, so the protocols are told to copy it */
-    Pro5IndicateReceive(Adapter,
-                        NetBufferList,
-                        NDIS_RECEIVE_FLAGS_RESOURCES | NDIS_RECEIVE_FLAGS_DISPATCH_LEVEL,
-                        &Unheld);
+    /* With nobody else bound and the sender not asking, nothing loops back */
+    if (!SenderWantsIt && Pro5CountBindings(Adapter) + (UINT)Adapter->Core.OpenCount <= 1)
+    {
+        KeLowerIrql(OldIrql);
+        return FALSE;
+    }
 
-    NET_BUFFER_LIST_STATUS(NetBufferList) = NDIS_STATUS_SUCCESS;
-    Pro5SendComplete(Adapter, NetBufferList);
+    for (NetBuffer = NET_BUFFER_LIST_FIRST_NB(NetBufferList);
+         NetBuffer != NULL;
+         NetBuffer = NET_BUFFER_NEXT_NB(NetBuffer))
+    {
+        Destination = NdisGetDataBuffer(NetBuffer, sizeof(Storage), Storage, 1, 0);
+        if (Destination == NULL || !EthFilterLoopback(Adapter, Destination, &Only))
+        {
+            LoopbackOnly = FALSE;
+            continue;
+        }
+
+        if (!Only)
+            LoopbackOnly = FALSE;
+
+        Copy = CoreCopyForLoopback(Adapter, NetBuffer, Sender);
+        if (Copy != NULL)
+        {
+            *Tail = Copy;
+            Tail = &NET_BUFFER_LIST_NEXT_NBL(Copy);
+        }
+    }
+
+    if (Copies != NULL)
+    {
+        CoreIndicateReceive(Adapter,
+                            Copies,
+                            PortNumber,
+                            NDIS_RECEIVE_FLAGS_DISPATCH_LEVEL,
+                            Sender,
+                            SenderWantsIt,
+                            &Unheld);
+        CoreReturnNetBufferLists(Adapter, Unheld);
+    }
+
+    if (LoopbackOnly)
+    {
+        NET_BUFFER_LIST_STATUS(NetBufferList) = NDIS_STATUS_SUCCESS;
+        CoreSendsDone(Adapter, NetBufferList, NDIS_SEND_COMPLETE_FLAGS_DISPATCH_LEVEL);
+    }
 
     KeLowerIrql(OldIrql);
+    return LoopbackOnly;
 }
 
 /**
@@ -221,11 +374,8 @@ CoreSendNetBufferLists(
         Next = NET_BUFFER_LIST_NEXT_NBL(NetBufferList);
         NET_BUFFER_LIST_NEXT_NBL(NetBufferList) = NULL;
 
-        if (CoreIsLoopbackFrame(Adapter, NetBufferList))
-        {
-            CoreLoopbackNetBufferList(Adapter, NetBufferList);
+        if (CoreLoopback(Adapter, NetBufferList, PortNumber, SendFlags))
             continue;
-        }
 
         if (Tail == NULL)
             Head = NetBufferList;
@@ -310,7 +460,7 @@ NdisMSendNetBufferListsComplete(
 
     if (NdisDot11Active(Adapter))
         NDIS_DbgPrint(MIN_TRACE, ("DOT11TRACE: send complete start\n"));
-    Pro5SendComplete(Adapter, NetBufferList);
+    CoreSendsDone(Adapter, NetBufferList, NDIS_SEND_COMPLETE_FLAGS_DISPATCH_LEVEL);
     if (NdisDot11Active(Adapter))
         NDIS_DbgPrint(MIN_TRACE, ("DOT11TRACE: send complete done\n"));
 
@@ -344,6 +494,9 @@ CoreWaitForSends(
 
 /* Receive */
 
+/* Up to this many NDIS 6 opens of one adapter are told about a receive */
+#define CORE_MAX_RECEIVERS 8
+
 static
 VOID
 CoreReturnToMiniport(
@@ -361,6 +514,143 @@ CoreReturnToMiniport(
     Adapter->Core.Dispatch->ReturnNetBufferListsHandler(CORE_DISPATCH_CONTEXT(Adapter),
                                                         NetBufferLists,
                                                         ReturnFlags);
+}
+
+static
+VOID
+CoreAppend(
+    _Inout_ PNET_BUFFER_LIST **Tail,
+    _In_ PNET_BUFFER_LIST NetBufferList)
+{
+    **Tail = NetBufferList;
+    *Tail = &NET_BUFFER_LIST_NEXT_NBL(NetBufferList);
+}
+
+/**
+ * @brief
+ * Indicates received lists to every protocol bound to an adapter. Called at
+ * DISPATCH_LEVEL.
+ *
+ * A list exactly one NDIS 6 open takes, with no NDIS 5 protocol bound, goes up
+ * for that open to keep. A list more than one protocol takes goes to each NDIS
+ * 6 open to copy, then on to the NDIS 5 protocols.
+ *
+ * @param[in] Adapter
+ * The receiving adapter.
+ *
+ * @param[in] NetBufferLists
+ * The chain.
+ *
+ * @param[in] PortNumber
+ * The NDIS port.
+ *
+ * @param[in] ReceiveFlags
+ * NDIS_RECEIVE_FLAGS_*.
+ *
+ * @param[in] Sender
+ * For a loopback, the open or binding that sent the frames.
+ *
+ * @param[in] SenderWantsLoopback
+ * Whether the sender is told about them too.
+ *
+ * @param[out] Unheld
+ * The lists no protocol kept.
+ */
+VOID
+NTAPI
+CoreIndicateReceive(
+    _In_ PLOGICAL_ADAPTER Adapter,
+    _In_ PNET_BUFFER_LIST NetBufferLists,
+    _In_ NDIS_PORT_NUMBER PortNumber,
+    _In_ ULONG ReceiveFlags,
+    _In_opt_ PVOID Sender,
+    _In_ BOOLEAN SenderWantsLoopback,
+    _Out_ PNET_BUFFER_LIST *Unheld)
+{
+    PADAPTER_OPEN Opens[CORE_MAX_RECEIVERS];
+    PNET_BUFFER_LIST Heads[CORE_MAX_RECEIVERS];
+    PNET_BUFFER_LIST *Tails[CORE_MAX_RECEIVERS];
+    ULONG Counts[CORE_MAX_RECEIVERS];
+    PNET_BUFFER_LIST NetBufferList;
+    PNET_BUFFER_LIST Next;
+    PNET_BUFFER_LIST Pro5Head = NULL;
+    PNET_BUFFER_LIST UnheldHead = NULL;
+    PNET_BUFFER_LIST *Pro5Tail = &Pro5Head;
+    PNET_BUFFER_LIST *UnheldTail = &UnheldHead;
+    PNET_BUFFER_LIST Pro5Unheld;
+    BOOLEAN Pro5Bound;
+    ULONG OpenCount;
+    ULONG Wanted;
+    ULONG Taker = 0;
+    ULONG Mask;
+    ULONG i;
+
+    OpenCount = Pro6ReferenceReceivers(Adapter, Opens, CORE_MAX_RECEIVERS);
+    Pro5Bound = (Pro5CountBindings(Adapter) != 0);
+
+    for (i = 0; i < OpenCount; i++)
+    {
+        Heads[i] = NULL;
+        Tails[i] = &Heads[i];
+        Counts[i] = 0;
+    }
+
+    for (NetBufferList = NetBufferLists; NetBufferList != NULL; NetBufferList = Next)
+    {
+        Next = NET_BUFFER_LIST_NEXT_NBL(NetBufferList);
+        NET_BUFFER_LIST_NEXT_NBL(NetBufferList) = NULL;
+
+        Mask = 0;
+        Wanted = 0;
+        for (i = 0; i < OpenCount; i++)
+        {
+            if (Opens[i] == Sender && !SenderWantsLoopback)
+                continue;
+
+            if (!Pro6WantsFrame(Opens[i], NetBufferList))
+                continue;
+
+            Mask |= (1 << i);
+            Taker = i;
+            Wanted++;
+        }
+
+        if (Wanted == 1 && !Pro5Bound && !(ReceiveFlags & NDIS_RECEIVE_FLAGS_RESOURCES))
+        {
+            CoreAppend(&Tails[Taker], NetBufferList);
+            Counts[Taker]++;
+            continue;
+        }
+
+        for (i = 0; i < OpenCount; i++)
+        {
+            if (Mask & (1 << i))
+                Pro6IndicateCopyOnly(Opens[i], NetBufferList, PortNumber, ReceiveFlags);
+        }
+
+        CoreAppend(Pro5Bound ? &Pro5Tail : &UnheldTail, NetBufferList);
+    }
+
+    for (i = 0; i < OpenCount; i++)
+    {
+        if (Counts[i] != 0)
+            Pro6IndicateToKeep(Opens[i], Heads[i], PortNumber, Counts[i], ReceiveFlags);
+    }
+
+    if (Pro5Head != NULL)
+    {
+        Pro5IndicateReceive(Adapter,
+                            Pro5Head,
+                            ReceiveFlags,
+                            SenderWantsLoopback ? NULL : (PADAPTER_BINDING)Sender,
+                            &Pro5Unheld);
+        if (Pro5Unheld != NULL)
+            *UnheldTail = Pro5Unheld;
+    }
+
+    Pro6DereferenceReceivers(Opens, OpenCount);
+
+    *Unheld = UnheldHead;
 }
 
 /**
@@ -397,7 +687,6 @@ NdisMIndicateReceiveNetBufferLists(
     PNET_BUFFER_LIST Unheld = NULL;
     KIRQL OldIrql = DISPATCH_LEVEL;
 
-    UNREFERENCED_PARAMETER(PortNumber);
     UNREFERENCED_PARAMETER(NumberOfNetBufferLists);
 
     if (!(ReceiveFlags & NDIS_RECEIVE_FLAGS_DISPATCH_LEVEL))
@@ -413,11 +702,10 @@ NdisMIndicateReceiveNetBufferLists(
         {
             NDIS_DbgPrint(MIN_TRACE, ("DOT11TRACE: RX convert start\n"));
             NdisDot11ReceiveToEthernet(Adapter, NetBufferList);
-            NDIS_DbgPrint(MIN_TRACE, ("DOT11TRACE: RX convert done, into pro5\n"));
+            NDIS_DbgPrint(MIN_TRACE, ("DOT11TRACE: RX convert done, into protocols\n"));
         }
 
-        Pro5IndicateReceive(Adapter, NetBufferList, ReceiveFlags, &Unheld);
-        NDIS_DbgPrint(MIN_TRACE, ("DOT11TRACE: RX pro5 done\n"));
+        CoreIndicateReceive(Adapter, NetBufferList, PortNumber, ReceiveFlags, NULL, FALSE, &Unheld);
     }
     else
         Unheld = NetBufferList;
@@ -428,6 +716,48 @@ NdisMIndicateReceiveNetBufferLists(
 
     if (OldIrql != DISPATCH_LEVEL)
         KeLowerIrql(OldIrql);
+}
+
+/**
+ * @brief
+ * Gives received lists the protocols are done with back to where they came
+ * from. Loopback copies are freed, the rest go back to the miniport.
+ *
+ * @param[in] Adapter
+ * The adapter they were received on.
+ *
+ * @param[in] NetBufferLists
+ * The chain, no longer in use above.
+ */
+VOID
+NTAPI
+CoreReturnNetBufferLists(
+    _In_ PLOGICAL_ADAPTER Adapter,
+    _In_opt_ PNET_BUFFER_LIST NetBufferLists)
+{
+    PNET_BUFFER_LIST NetBufferList;
+    PNET_BUFFER_LIST Next;
+    PNET_BUFFER_LIST Head = NULL;
+    PNET_BUFFER_LIST *Tail = &Head;
+    KIRQL OldIrql;
+
+    for (NetBufferList = NetBufferLists; NetBufferList != NULL; NetBufferList = Next)
+    {
+        Next = NET_BUFFER_LIST_NEXT_NBL(NetBufferList);
+        NET_BUFFER_LIST_NEXT_NBL(NetBufferList) = NULL;
+
+        if (NetBufferList->NdisPoolHandle == Adapter->Core.LoopbackNblPool)
+            CoreFreeLoopbackCopy(NetBufferList);
+        else
+            CoreAppend(&Tail, NetBufferList);
+    }
+
+    if (Head == NULL)
+        return;
+
+    KeRaiseIrql(DISPATCH_LEVEL, &OldIrql);
+    CoreReturnToMiniport(Adapter, Head);
+    KeLowerIrql(OldIrql);
 }
 
 /**
@@ -446,11 +776,6 @@ CoreReturnNetBufferList(
     _In_ PLOGICAL_ADAPTER Adapter,
     _In_ PNET_BUFFER_LIST NetBufferList)
 {
-    KIRQL OldIrql;
-
     NET_BUFFER_LIST_NEXT_NBL(NetBufferList) = NULL;
-
-    KeRaiseIrql(DISPATCH_LEVEL, &OldIrql);
-    CoreReturnToMiniport(Adapter, NetBufferList);
-    KeLowerIrql(OldIrql);
+    CoreReturnNetBufferLists(Adapter, NetBufferList);
 }

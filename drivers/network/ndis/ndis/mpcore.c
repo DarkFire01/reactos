@@ -28,6 +28,10 @@ CoreInitializeAdapterBlock(
     KeInitializeEvent(&Core->SendsDrained, NotificationEvent, TRUE);
     InitializeListHead(&Core->OidQueue);
     InitializeListHead(&Core->PortList);
+    KeInitializeSpinLock(&Core->OpenLock);
+    InitializeListHead(&Core->OpenList);
+    KeInitializeEvent(&Core->OpensGone, NotificationEvent, TRUE);
+    KeInitializeEvent(&Core->FilterLock, SynchronizationEvent, TRUE);
     Core->State = CoreMiniportHalted;
 }
 
@@ -149,6 +153,60 @@ CoreWaitForOperation(
     return Status;
 }
 
+/**
+ * @brief
+ * Builds the restart attributes a miniport or a protocol restarts with, from
+ * what the miniport described.
+ *
+ * @param[in] Adapter
+ * The adapter.
+ *
+ * @return
+ * One attribute entry carrying the general restart attributes, to be freed
+ * with ExFreePoolWithTag, or NULL.
+ */
+PNDIS_RESTART_ATTRIBUTES
+NTAPI
+CoreAllocateRestartAttributes(
+    _In_ PLOGICAL_ADAPTER Adapter)
+{
+    PMINIPORT_CORE Core = &Adapter->Core;
+    PNDIS_RESTART_GENERAL_ATTRIBUTES General;
+    PNDIS_RESTART_ATTRIBUTES Attributes;
+    ULONG AttributesSize;
+
+    /* The general restart attributes ride in the Data area of one attribute entry */
+    AttributesSize = FIELD_OFFSET(NDIS_RESTART_ATTRIBUTES, Data) + sizeof(*General);
+    Attributes = ExAllocatePoolWithTag(NonPagedPool, AttributesSize, NDIS_TAG);
+    if (Attributes == NULL)
+        return NULL;
+
+    RtlZeroMemory(Attributes, AttributesSize);
+    Attributes->Oid = OID_GEN_MINIPORT_RESTART_ATTRIBUTES;
+    Attributes->DataLength = sizeof(*General);
+
+    General = (PNDIS_RESTART_GENERAL_ATTRIBUTES)Attributes->Data;
+    General->Header.Type = NDIS_OBJECT_TYPE_RESTART_GENERAL_ATTRIBUTES;
+    General->Header.Revision = NDIS_RESTART_GENERAL_ATTRIBUTES_REVISION_1;
+    General->Header.Size = NDIS_SIZEOF_RESTART_GENERAL_ATTRIBUTES_REVISION_1;
+    General->MtuSize = Core->MtuSize;
+    General->MaxXmitLinkSpeed = Core->MaxXmitLinkSpeed;
+    General->MaxRcvLinkSpeed = Core->MaxRcvLinkSpeed;
+    General->LookaheadSize = Core->LookaheadSize;
+    General->MacOptions = Core->MacOptions;
+    General->SupportedPacketFilters = Core->SupportedPacketFilters;
+    General->MaxMulticastListSize = Core->MaxMulticastListSize;
+    General->AccessType = Core->AccessType;
+    General->ConnectionType = Core->ConnectionType;
+    General->SupportedStatistics = Core->SupportedStatistics;
+    General->DataBackFillSize = Core->DataBackFillSize;
+    General->ContextBackFillSize = Core->ContextBackFillSize;
+    General->SupportedOidList = Core->SupportedOidList;
+    General->SupportedOidListLength = Core->SupportedOidListLength;
+
+    return Attributes;
+}
+
 static
 NDIS_STATUS
 CoreRestart(
@@ -156,9 +214,7 @@ CoreRestart(
 {
     PMINIPORT_CORE Core = &Adapter->Core;
     NDIS_MINIPORT_RESTART_PARAMETERS Parameters;
-    NDIS_RESTART_GENERAL_ATTRIBUTES General;
     PNDIS_RESTART_ATTRIBUTES Attributes;
-    ULONG AttributesSize;
     NDIS_STATUS Status;
     KEVENT Event;
     KIRQL OldIrql;
@@ -166,35 +222,9 @@ CoreRestart(
     if (Core->State != CoreMiniportPaused)
         return NDIS_STATUS_FAILURE;
 
-    /* The general restart attributes ride in the Data area of one attribute entry */
-    AttributesSize = FIELD_OFFSET(NDIS_RESTART_ATTRIBUTES, Data) + sizeof(General);
-    Attributes = ExAllocatePoolWithTag(NonPagedPool, AttributesSize, NDIS_TAG);
+    Attributes = CoreAllocateRestartAttributes(Adapter);
     if (Attributes == NULL)
         return NDIS_STATUS_RESOURCES;
-
-    RtlZeroMemory(&General, sizeof(General));
-    General.Header.Type = NDIS_OBJECT_TYPE_RESTART_GENERAL_ATTRIBUTES;
-    General.Header.Revision = NDIS_RESTART_GENERAL_ATTRIBUTES_REVISION_1;
-    General.Header.Size = NDIS_SIZEOF_RESTART_GENERAL_ATTRIBUTES_REVISION_1;
-    General.MtuSize = Core->MtuSize;
-    General.MaxXmitLinkSpeed = Core->MaxXmitLinkSpeed;
-    General.MaxRcvLinkSpeed = Core->MaxRcvLinkSpeed;
-    General.LookaheadSize = Core->LookaheadSize;
-    General.MacOptions = Core->MacOptions;
-    General.SupportedPacketFilters = Core->SupportedPacketFilters;
-    General.MaxMulticastListSize = Core->MaxMulticastListSize;
-    General.AccessType = Core->AccessType;
-    General.ConnectionType = Core->ConnectionType;
-    General.SupportedStatistics = Core->SupportedStatistics;
-    General.DataBackFillSize = Core->DataBackFillSize;
-    General.ContextBackFillSize = Core->ContextBackFillSize;
-    General.SupportedOidList = Core->SupportedOidList;
-    General.SupportedOidListLength = Core->SupportedOidListLength;
-
-    RtlZeroMemory(Attributes, AttributesSize);
-    Attributes->Oid = OID_GEN_MINIPORT_RESTART_ATTRIBUTES;
-    Attributes->DataLength = sizeof(General);
-    RtlCopyMemory(Attributes->Data, &General, sizeof(General));
 
     RtlZeroMemory(&Parameters, sizeof(Parameters));
     Parameters.Header.Type = NDIS_OBJECT_TYPE_DEFAULT;
@@ -425,7 +455,8 @@ CoreAllocatePools(
 
     Core->SendNblPool = NdisAllocateNetBufferListPool(Adapter, &Parameters);
     Core->ReceiveNblPool = NdisAllocateNetBufferListPool(Adapter, &Parameters);
-    if (Core->SendNblPool == NULL || Core->ReceiveNblPool == NULL)
+    Core->LoopbackNblPool = NdisAllocateNetBufferListPool(Adapter, &Parameters);
+    if (Core->SendNblPool == NULL || Core->ReceiveNblPool == NULL || Core->LoopbackNblPool == NULL)
         return NDIS_STATUS_RESOURCES;
 
     /* Past the protocol's own reserved space sits the packet state */
@@ -462,6 +493,12 @@ CoreFreeResources(
     {
         NdisFreeNetBufferListPool(Core->ReceiveNblPool);
         Core->ReceiveNblPool = NULL;
+    }
+
+    if (Core->LoopbackNblPool != NULL)
+    {
+        NdisFreeNetBufferListPool(Core->LoopbackNblPool);
+        Core->LoopbackNblPool = NULL;
     }
 
     if (Core->ReceivePacketPool != NULL)
@@ -663,7 +700,7 @@ CoreShutdownAdapter(
  *
  * NDIS 5 protocols only learn about link changes through media connect and
  * disconnect, and only on an actual transition. Statuses that only mean
- * something to NDIS 6 stop here.
+ * something to NDIS 6 only reach NDIS 6 protocols.
  *
  * @param[in] Adapter
  * The indicating adapter.
@@ -690,6 +727,13 @@ CoreIndicateStatus(
                                StatusIndication->StatusBuffer,
                                StatusIndication->StatusBufferSize);
         }
+
+        /* NDIS 6 protocols learn about the link through NDIS_STATUS_LINK_STATE alone */
+        if (StatusIndication->StatusCode != NDIS_STATUS_MEDIA_CONNECT &&
+            StatusIndication->StatusCode != NDIS_STATUS_MEDIA_DISCONNECT)
+        {
+            Pro6IndicateStatus(Adapter, StatusIndication);
+        }
         return;
     }
 
@@ -708,6 +752,8 @@ CoreIndicateStatus(
     Adapter->Core.LinkState.RcvLinkSpeed = LinkState->RcvLinkSpeed;
     Adapter->Core.LinkState.PauseFunctions = LinkState->PauseFunctions;
     Adapter->Core.LinkState.AutoNegotiationFlags = LinkState->AutoNegotiationFlags;
+
+    Pro6IndicateStatus(Adapter, StatusIndication);
 
     if (LinkState->MediaConnectState == MediaConnectStateConnected &&
         Previous != MediaConnectStateConnected)

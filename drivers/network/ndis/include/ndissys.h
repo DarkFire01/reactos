@@ -14,8 +14,8 @@
 
 #include "debug.h"
 #include "miniport.h"
-#include "protocol.h"
 #include "efilter.h"
+#include "protocol.h"
 #include "buffer.h"
 
 /* Exported functions */

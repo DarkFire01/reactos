@@ -459,6 +459,64 @@ CoreOidRequestComplete(
 }
 
 
+/**
+ * @brief
+ * Cancels the OID requests one originator still has queued or running.
+ *
+ * @param[in] Adapter
+ * The adapter.
+ *
+ * @param[in] Owner
+ * The Context the requests were made with.
+ *
+ * @param[in] RequestId
+ * The RequestId to cancel.
+ */
+VOID
+NTAPI
+CoreCancelOidRequests(
+    _In_ PLOGICAL_ADAPTER Adapter,
+    _In_ PVOID Owner,
+    _In_ PVOID RequestId)
+{
+    PMINIPORT_CORE Core = &Adapter->Core;
+    PCORE_OID_REQUEST CoreRequest;
+    PLIST_ENTRY Entry;
+    PLIST_ENTRY Next;
+    LIST_ENTRY Cancelled;
+    BOOLEAN Active = FALSE;
+    KIRQL OldIrql;
+
+    InitializeListHead(&Cancelled);
+
+    KeAcquireSpinLock(&Core->Lock, &OldIrql);
+    for (Entry = Core->OidQueue.Flink; Entry != &Core->OidQueue; Entry = Next)
+    {
+        Next = Entry->Flink;
+        CoreRequest = CONTAINING_RECORD(Entry, CORE_OID_REQUEST, QueueEntry);
+        if (CoreRequest->Context == Owner && CoreRequest->Request.RequestId == RequestId)
+        {
+            RemoveEntryList(Entry);
+            InsertTailList(&Cancelled, Entry);
+        }
+    }
+
+    CoreRequest = Core->ActiveOidRequest;
+    if (CoreRequest != NULL && CoreRequest->Context == Owner && CoreRequest->Request.RequestId == RequestId)
+        Active = TRUE;
+    KeReleaseSpinLock(&Core->Lock, OldIrql);
+
+    /* Queued ones never reached the miniport */
+    while (!IsListEmpty(&Cancelled))
+    {
+        CoreRequest = CONTAINING_RECORD(RemoveHeadList(&Cancelled), CORE_OID_REQUEST, QueueEntry);
+        CoreRequest->Completion(Adapter, CoreRequest, NDIS_STATUS_REQUEST_ABORTED);
+    }
+
+    if (Active && Core->Dispatch->CancelOidRequestHandler != NULL)
+        Core->Dispatch->CancelOidRequestHandler(CORE_DISPATCH_CONTEXT(Adapter), RequestId);
+}
+
 /* Requests NDIS makes for itself */
 
 static

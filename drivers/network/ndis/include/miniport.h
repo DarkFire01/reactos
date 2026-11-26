@@ -213,6 +213,18 @@ typedef struct _MINIPORT_CORE
     PUCHAR PortIndices;
     ULONG PortIndicesLength;
     ULONG PortCount;
+
+    /* NDIS 6 opens, under OpenLock. OpenCount also counts opens still closing. */
+    KSPIN_LOCK OpenLock;
+    LIST_ENTRY OpenList;
+    LONG OpenCount;
+    KEVENT OpensGone;
+
+    /* Serializes changes to the combined packet filter and multicast list */
+    KEVENT FilterLock;
+
+    /* Copies of sent frames looped back up to the protocols */
+    NDIS_HANDLE LoopbackNblPool;
 } MINIPORT_CORE, *PMINIPORT_CORE;
 
 /*
@@ -473,6 +485,11 @@ CoreReleasePaused(
     _In_ PLOGICAL_ADAPTER Adapter,
     _In_ ULONG Reason);
 
+PNDIS_RESTART_ATTRIBUTES
+NTAPI
+CoreAllocateRestartAttributes(
+    _In_ PLOGICAL_ADAPTER Adapter);
+
 NDIS_STATUS
 NTAPI
 MiniCallResetHandler(
@@ -537,6 +554,13 @@ CoreQueryInformationEx(
     _Out_ PULONG BytesWritten,
     _Out_ PULONG BytesNeeded);
 
+VOID
+NTAPI
+CoreCancelOidRequests(
+    _In_ PLOGICAL_ADAPTER Adapter,
+    _In_ PVOID Owner,
+    _In_ PVOID RequestId);
+
 NDIS_STATUS
 NTAPI
 CoreSetInformation(
@@ -561,6 +585,23 @@ NTAPI
 CoreReturnNetBufferList(
     _In_ PLOGICAL_ADAPTER Adapter,
     _In_ PNET_BUFFER_LIST NetBufferList);
+
+VOID
+NTAPI
+CoreReturnNetBufferLists(
+    _In_ PLOGICAL_ADAPTER Adapter,
+    _In_opt_ PNET_BUFFER_LIST NetBufferLists);
+
+VOID
+NTAPI
+CoreIndicateReceive(
+    _In_ PLOGICAL_ADAPTER Adapter,
+    _In_ PNET_BUFFER_LIST NetBufferLists,
+    _In_ NDIS_PORT_NUMBER PortNumber,
+    _In_ ULONG ReceiveFlags,
+    _In_opt_ PVOID Sender,
+    _In_ BOOLEAN SenderWantsLoopback,
+    _Out_ PNET_BUFFER_LIST *Unheld);
 
 VOID
 NTAPI
@@ -698,7 +739,13 @@ Pro5IndicateReceive(
     _In_ PLOGICAL_ADAPTER Adapter,
     _In_ PNET_BUFFER_LIST NetBufferLists,
     _In_ ULONG ReceiveFlags,
+    _In_opt_ struct _ADAPTER_BINDING *Skip,
     _Out_ PNET_BUFFER_LIST *Unheld);
+
+UINT
+NTAPI
+Pro5CountBindings(
+    _In_ PLOGICAL_ADAPTER Adapter);
 
 VOID
 NTAPI
