@@ -1141,6 +1141,65 @@ RegCreateKeyTransactedW(
                            lpdwDisposition);
 }
 
+
+/**
+ * @brief
+ * Opens a key inside a transaction. Like RegCreateKeyTransactedW the key is
+ * opened outside of it, as the registry has no transactions.
+ *
+ * @implemented
+ */
+LONG
+WINAPI
+RegOpenKeyTransactedW(
+    _In_ HKEY hKey,
+    _In_opt_ LPCWSTR lpSubKey,
+    _In_opt_ DWORD ulOptions,
+    _In_ REGSAM samDesired,
+    _Out_ PHKEY phkResult,
+    _In_ HANDLE hTransaction,
+    _Reserved_ PVOID pExtendedParameter)
+{
+    if (hTransaction == NULL || hTransaction == INVALID_HANDLE_VALUE)
+        return ERROR_INVALID_HANDLE;
+
+    if (pExtendedParameter != NULL)
+        return ERROR_INVALID_PARAMETER;
+
+    FIXME("Transaction %p ignored, the key is opened outside it\n", hTransaction);
+
+    return RegOpenKeyExW(hKey, lpSubKey, ulOptions, samDesired, phkResult);
+}
+
+
+/**
+ * @brief
+ * ANSI form of RegOpenKeyTransactedW.
+ *
+ * @implemented
+ */
+LONG
+WINAPI
+RegOpenKeyTransactedA(
+    _In_ HKEY hKey,
+    _In_opt_ LPCSTR lpSubKey,
+    _In_opt_ DWORD ulOptions,
+    _In_ REGSAM samDesired,
+    _Out_ PHKEY phkResult,
+    _In_ HANDLE hTransaction,
+    _Reserved_ PVOID pExtendedParameter)
+{
+    if (hTransaction == NULL || hTransaction == INVALID_HANDLE_VALUE)
+        return ERROR_INVALID_HANDLE;
+
+    if (pExtendedParameter != NULL)
+        return ERROR_INVALID_PARAMETER;
+
+    FIXME("Transaction %p ignored, the key is opened outside it\n", hTransaction);
+
+    return RegOpenKeyExA(hKey, lpSubKey, ulOptions, samDesired, phkResult);
+}
+
 /************************************************************************
  *  RegCreateKeyExW
  *
