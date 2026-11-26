@@ -33,7 +33,7 @@ AddService = BasicDisplay, 0x00000002, BasicDisplay_Service_Inst
 ServiceType    = 1
 StartType      = 1
 ErrorControl   = 0
-ServiceBinary  = %12%\BasicDisplay.sys
+ServiceBinary  = %13%\BasicDisplay.sys
 LoadOrderGroup = Video
 
 ;-------------------------------- STRINGS -------------------------------

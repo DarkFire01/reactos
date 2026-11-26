@@ -45,6 +45,8 @@ _1 = %cdname%,%cdtagfile%,,""
 9 = system32\DriverStore
 10 = system32\DriverStore\FileRepository
 11 = inf
+12 = system32\DriverStore\FileRepository\basicdisplay.inf_amd64_0cf5104750ea764f
+13 = system32\DriverStore\FileRepository\basicrender.inf_amd64_3eac46e4653cf014
 
 [DiskSpaceRequirements]
 ; Required free system partition disk space in MB
@@ -191,8 +193,8 @@ acpi.sys     = 1,,,,,,x,4,,,,1,4
 dxgmms1.sys  = 1,,,,,,x,4,,,,1,4
 dxgmms2.sys  = 1,,,,,,x,4,,,,1,4
 watchdog.sys = 1,,,,,,x,4,,,,1,4
-BasicDisplay.sys = 1,,,,,,x,4,,,,1,4
-BasicRender.sys  = 1,,,,,,x,4,,,,1,4
+BasicDisplay.sys = 1,,,,,,x,12,,,,1,12
+BasicRender.sys  = 1,,,,,,x,13,,,,1,13
 rt689x64.sys     = 1,,,,,,,4,,,,1,4
 rt689x64.inf     = 1,,,,,,,11,,,,1,11
 ;VBoxWddm.sys = 1,,,,,,x,4,,,,1,4

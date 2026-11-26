@@ -36,22 +36,22 @@ HKR, , Installer32,     0, "desk.cpl,DisplayClassInstaller"
 [StdMfg.NTamd64]
 %VGA.DeviceDesc% = VGA_Inst,PCI\CC_0000
 %VGA.DeviceDesc% = VGA_Inst,PCI\CC_0001
-%BasicDisplay.DeviceDesc% = BasicDisplay_Inst,PCI\CC_0300
-%BasicDisplay.DeviceDesc% = BasicDisplay_Inst,PCI\CC_0301
-%BasicDisplay.DeviceDesc% = BasicDisplay_Inst,ACPI\CLS_0003&SUBCLS_0000
-%BasicDisplay.DeviceDesc% = BasicDisplay_Inst,ACPI\CLS_0003&SUBCLS_0001
-%BasicDisplay.DeviceDesc% = BasicDisplay_Inst,ACPI\CLS_0003&SUBCLS_0003
+%BasicDisplay.DeviceDesc% = BasicDisplayAdapter_Inst,PCI\CC_0300
+%BasicDisplay.DeviceDesc% = BasicDisplayAdapter_Inst,PCI\CC_0301
+%BasicDisplay.DeviceDesc% = BasicDisplayAdapter_Inst,ACPI\CLS_0003&SUBCLS_0000
+%BasicDisplay.DeviceDesc% = BasicDisplayAdapter_Inst,ACPI\CLS_0003&SUBCLS_0001
+%BasicDisplay.DeviceDesc% = BasicDisplayAdapter_Inst,ACPI\CLS_0003&SUBCLS_0003
 
 [StdMfg.NTarm64]
-%BasicDisplay.DeviceDesc% = BasicDisplay_Inst,PCI\CC_0300
-%BasicDisplay.DeviceDesc% = BasicDisplay_Inst,PCI\CC_0301
-%BasicDisplay.DeviceDesc% = BasicDisplay_Inst,ACPI\CLS_0003&SUBCLS_0000
-%BasicDisplay.DeviceDesc% = BasicDisplay_Inst,ACPI\CLS_0003&SUBCLS_0001
-%BasicDisplay.DeviceDesc% = BasicDisplay_Inst,ACPI\CLS_0003&SUBCLS_0003
+%BasicDisplay.DeviceDesc% = BasicDisplayAdapter_Inst,PCI\CC_0300
+%BasicDisplay.DeviceDesc% = BasicDisplayAdapter_Inst,PCI\CC_0301
+%BasicDisplay.DeviceDesc% = BasicDisplayAdapter_Inst,ACPI\CLS_0003&SUBCLS_0000
+%BasicDisplay.DeviceDesc% = BasicDisplayAdapter_Inst,ACPI\CLS_0003&SUBCLS_0001
+%BasicDisplay.DeviceDesc% = BasicDisplayAdapter_Inst,ACPI\CLS_0003&SUBCLS_0003
 
 ;------------------------- BASIC DISPLAY DRIVER -------------------------
 
-[BasicDisplay_Inst.NT]
+[BasicDisplayAdapter_Inst.NT]
 DelReg = BasicDisplay_DelReg
 
 ; Settings a previous vendor driver left in the software key
@@ -67,15 +67,10 @@ HKR,, OpenGLFlagsWoW
 HKR,, OpenGLVersion
 HKR,, OpenGLVersionWoW
 
-[BasicDisplay_Inst.NT.Services]
-AddService = BasicDisplay, 0x00000002, BasicDisplay_Service_Inst
-
-[BasicDisplay_Service_Inst]
-ServiceType    = 1
-StartType      = 1
-ErrorControl   = 0
-ServiceBinary  = %12%\BasicDisplay.sys
-LoadOrderGroup = Video
+; The service comes from basicdisplay.inf, which knows the driver store folder of the driver
+[BasicDisplayAdapter_Inst.NT.Services]
+Include = basicdisplay.inf
+Needs   = BasicDisplay_Inst.NT.Services
 
 ;---------------------------- VGA/VBE DRIVER ----------------------------
 

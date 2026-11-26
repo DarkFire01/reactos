@@ -33,7 +33,7 @@ AddService = BasicRender, 0x00000002, BasicRender_Service_Inst
 ServiceType    = 1
 StartType      = 1
 ErrorControl   = 0
-ServiceBinary  = %12%\BasicRender.sys
+ServiceBinary  = %13%\BasicRender.sys
 LoadOrderGroup = Video
 
 ;-------------------------------- STRINGS -------------------------------

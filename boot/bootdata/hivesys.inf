@@ -1820,6 +1820,17 @@ HKLM,"SYSTEM\CurrentControlSet\Control\Print\Environments\Windows NT x86\Print P
 HKLM,"SYSTEM\CurrentControlSet\Control\Print\Environments\Windows NT x86\Print Processors\winprint","Driver",,"winprint.dll"
 
 [AddReg.NTamd64]
+; The WDDM basic drivers run from their driver store packages, the folder dxgkrnl reports for them
+HKLM,"SYSTEM\CurrentControlSet\Services\BasicDisplay","ImagePath",0x00020000,"\SystemRoot\System32\DriverStore\FileRepository\basicdisplay.inf_amd64_0cf5104750ea764f\BasicDisplay.sys"
+HKLM,"SYSTEM\CurrentControlSet\Services\BasicRender","ImagePath",0x00020000,"\SystemRoot\System32\DriverStore\FileRepository\basicrender.inf_amd64_3eac46e4653cf014\BasicRender.sys"
+HKLM,"SYSTEM\DriverDatabase\DriverInfFiles\basicdisplay.inf",,0x00010000,"basicdisplay.inf_amd64_0cf5104750ea764f"
+HKLM,"SYSTEM\DriverDatabase\DriverInfFiles\basicdisplay.inf","Active",0x00000000,"basicdisplay.inf_amd64_0cf5104750ea764f"
+HKLM,"SYSTEM\DriverDatabase\DriverPackages\basicdisplay.inf_amd64_0cf5104750ea764f",,0x00000000,"basicdisplay.inf"
+HKLM,"SYSTEM\DriverDatabase\DriverPackages\basicdisplay.inf_amd64_0cf5104750ea764f","InfName",0x00000000,"basicdisplay.inf"
+HKLM,"SYSTEM\DriverDatabase\DriverInfFiles\basicrender.inf",,0x00010000,"basicrender.inf_amd64_3eac46e4653cf014"
+HKLM,"SYSTEM\DriverDatabase\DriverInfFiles\basicrender.inf","Active",0x00000000,"basicrender.inf_amd64_3eac46e4653cf014"
+HKLM,"SYSTEM\DriverDatabase\DriverPackages\basicrender.inf_amd64_3eac46e4653cf014",,0x00000000,"basicrender.inf"
+HKLM,"SYSTEM\DriverDatabase\DriverPackages\basicrender.inf_amd64_3eac46e4653cf014","InfName",0x00000000,"basicrender.inf"
 HKLM,"SYSTEM\CurrentControlSet\Control\Print\Environments\Windows x64","Directory",,"x64"
 HKLM,"SYSTEM\CurrentControlSet\Control\Print\Environments\Windows x64\Print Processors",,0x00000010
 HKLM,"SYSTEM\CurrentControlSet\Control\Print\Environments\Windows x64\Print Processors\winprint","Driver",,"winprint.dll"
