@@ -82,6 +82,9 @@ FX_CLASS_BIND_SECTION(".kmdfclassbind$c") WDF_CLASS_BIND_INFO FxClassBindEnd = {
  * @return
  * The descriptor found, or NULL once the section is exhausted.
  */
+/* The long form adds five pointers to the client's version globals */
+#define FX_CLASS_BIND_INFO2_SIZE (sizeof(WDF_CLASS_BIND_INFO) + 5 * sizeof(PVOID))
+
 static
 PWDF_CLASS_BIND_INFO
 FxNextClassBindEntry(
@@ -94,7 +97,8 @@ FxNextClassBindEntry(
     {
         entry = (PWDF_CLASS_BIND_INFO)Cursor;
 
-        if ((entry->Size == sizeof(*entry)) &&
+        if ((entry->Size == sizeof(*entry) || entry->Size == FX_CLASS_BIND_INFO2_SIZE) &&
+            (Cursor + entry->Size) <= End &&
             (entry->ClassName != NULL) &&
             (entry->FunctionTable != NULL))
         {
@@ -138,7 +142,7 @@ FxUnbindClassesUpTo(
         }
 
         WdfVersionUnbindClass(&BindInfo, (PWDF_COMPONENT_GLOBALS)WdfDriverGlobals, entry);
-        cursor = (PUCHAR)entry + sizeof(*entry);
+        cursor = (PUCHAR)entry + entry->Size;
     }
 }
 
@@ -190,7 +194,7 @@ FxBindClasses(VOID)
             return status;
         }
 
-        cursor = (PUCHAR)entry + sizeof(*entry);
+        cursor = (PUCHAR)entry + entry->Size;
     }
 
     return STATUS_SUCCESS;
