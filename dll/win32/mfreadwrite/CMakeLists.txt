@@ -15,5 +15,8 @@ set_module_type(mfreadwrite win32dll)
 add_idl_reg_scripts(mfreadwrite registry mf_classes.idl)
 target_link_libraries(mfreadwrite wine wine_dll_canunload uuid dmoguids mfuuid dxguid strmbase strmiids oldnames wine_dll_register)
 add_importlibs(mfreadwrite mf mfplat bcrypt shlwapi propsys advapi32 user32 ole32 oleaut32 d3d9 msvcrt kernel32 kernelbase ntdll)
-add_cd_file(TARGET mfreadwrite DESTINATION reactos/system32 FOR all)
+# ReactX ships its own mfreadwrite under modules/
+if(NOT EXISTS ${SLIPSTREAM_SYSTEM32}/mfreadwrite.dll)
+    add_cd_file(TARGET mfreadwrite DESTINATION reactos/system32 FOR all)
+endif()
 set_wine_module_FIXME(mfreadwrite) # CORE-5743: ???

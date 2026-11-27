@@ -19,5 +19,8 @@ set_module_type(msvproc win32dll ENTRYPOINT 0)
 add_idl_reg_scripts(msvproc registry msvproc.idl)
 add_importlibs(msvproc ole32 oleaut32 mf mfplat user32 ucrtbase kernel32 kernelbase ntdll)
 target_link_libraries(msvproc mfuuid dxguid uuid strmiids wmcodecdspuuid wine_dll_canunload)
-add_cd_file(TARGET msvproc DESTINATION reactos/system32 FOR all)
+# ReactX ships its own msvproc under modules/
+if(NOT EXISTS ${SLIPSTREAM_SYSTEM32}/msvproc.dll)
+    add_cd_file(TARGET msvproc DESTINATION reactos/system32 FOR all)
+endif()
 set_wine_module_FIXME(msvproc) # CORE-5743: ???

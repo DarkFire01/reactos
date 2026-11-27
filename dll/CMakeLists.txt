@@ -1,4 +1,13 @@
 
+# Native runtimes slipstreamed under modules/ take the place of the ReactOS DLL of the same name on the CD
+if(ARCH STREQUAL "amd64")
+    set(SLIPSTREAM_SYSTEM32 ${REACTOS_SOURCE_DIR}/modules/x64/system32)
+elseif(ARCH STREQUAL "arm64")
+    set(SLIPSTREAM_SYSTEM32 ${REACTOS_SOURCE_DIR}/modules/arm64/system32)
+else()
+    set(SLIPSTREAM_SYSTEM32 ${REACTOS_SOURCE_DIR}/modules/x86/system32)
+endif()
+
 add_subdirectory(3rdparty)
 add_subdirectory(appcompat)
 add_subdirectory(branding)

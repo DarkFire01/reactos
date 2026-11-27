@@ -20,5 +20,8 @@ set_module_type(msmpeg2vdec win32dll ENTRYPOINT 0)
 add_idl_reg_scripts(msmpeg2vdec registry msmpeg2vdec.idl)
 add_importlibs(msmpeg2vdec msdmo ole32 oleaut32 mf mfplat user32 ucrtbase kernel32 kernelbase ntdll)
 target_link_libraries(msmpeg2vdec mfuuid dmoguids dxguid uuid strmiids wmcodecdspuuid wine_dll_canunload)
-add_cd_file(TARGET msmpeg2vdec DESTINATION reactos/system32 FOR all)
+# ReactX ships its own msmpeg2vdec under modules/
+if(NOT EXISTS ${SLIPSTREAM_SYSTEM32}/msmpeg2vdec.dll)
+    add_cd_file(TARGET msmpeg2vdec DESTINATION reactos/system32 FOR all)
+endif()
 set_wine_module_FIXME(msmpeg2vdec) # CORE-5743: ???

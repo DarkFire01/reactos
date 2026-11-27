@@ -17,5 +17,8 @@ add_library(mfplat MODULE ${SOURCE})
 set_module_type(mfplat win32dll)
 target_link_libraries(mfplat wine uuid dmoguids mfuuid dxguid strmbase strmiids oldnames wine_dll_register)
 add_importlibs(mfplat rtworkq bcrypt shlwapi propsys advapi32 user32 ole32 oleaut32 d3d9 msvcrt kernel32 kernelbase ntdll)
-add_cd_file(TARGET mfplat DESTINATION reactos/system32 FOR all)
+# ReactX ships its own mfplat under modules/
+if(NOT EXISTS ${SLIPSTREAM_SYSTEM32}/mfplat.dll)
+    add_cd_file(TARGET mfplat DESTINATION reactos/system32 FOR all)
+endif()
 set_wine_module_FIXME(mfplat) # CORE-5743: ???
