@@ -769,9 +769,10 @@ NdisMFreeMapRegisters(
 /*
  * @implemented
  */
+static
 NDIS_STATUS
 EXPORT
-NdisMMapIoSpace(
+NdispMMapIoSpace(
     OUT PVOID                   *VirtualAddress,
     IN  NDIS_HANDLE             MiniportAdapterHandle,
     IN  NDIS_PHYSICAL_ADDRESS   PhysicalAddress,
@@ -1254,5 +1255,29 @@ NdisFreeDmaChannel(
 }
 
 
+
+/**
+ * @brief
+ * Maps device memory, and says which range could not be mapped.
+ */
+NDIS_STATUS
+EXPORT
+NdisMMapIoSpace(
+    _Out_ PVOID *VirtualAddress,
+    _In_ NDIS_HANDLE MiniportAdapterHandle,
+    _In_ NDIS_PHYSICAL_ADDRESS PhysicalAddress,
+    _In_ UINT Length)
+{
+    NDIS_STATUS Status;
+
+    Status = NdispMMapIoSpace(VirtualAddress, MiniportAdapterHandle, PhysicalAddress, Length);
+    if (Status != NDIS_STATUS_SUCCESS)
+    {
+        NDIS_DbgPrint(MIN_TRACE, ("Mapping 0x%I64x length 0x%x failed (0x%x).\n",
+                                  PhysicalAddress.QuadPart, Length, Status));
+    }
+
+    return Status;
+}
 
 /* EOF */

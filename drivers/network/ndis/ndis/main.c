@@ -22,6 +22,9 @@ ULONG DebugTraceLevel = MIN_TRACE;
 
 LONG CancelId;
 
+/* Where ndis.sys is loaded, for looking up its own exports by name */
+PVOID NdisImageBase;
+
 ULONG NdisEnableTxRxFlowControl;
 
 static
@@ -102,6 +105,7 @@ DriverEntry(
   KeInitializeSpinLock(&AdapterListLock);
 
   DriverObject->DriverUnload = MainUnload;
+  NdisImageBase = DriverObject->DriverStart;
 
   CancelId = 0;
 

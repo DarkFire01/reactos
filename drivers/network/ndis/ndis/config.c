@@ -436,9 +436,10 @@ IsValidNumericString(PNDIS_STRING String, ULONG Base)
 /*
  * @implemented
  */
+static
 VOID
 EXPORT
-NdisReadConfiguration(
+NdispReadConfiguration(
     _At_(*Status, _Must_inspect_result_) _Out_ PNDIS_STATUS Status,
     _Out_ PNDIS_CONFIGURATION_PARAMETER* ParameterValue,
     _In_ NDIS_HANDLE ConfigurationHandle,
@@ -995,4 +996,25 @@ NdisOpenConfigurationKeyByName(
 
     *KeyHandle = (NDIS_HANDLE)ConfigurationContext;
     *Status = NDIS_STATUS_SUCCESS;
+}
+
+/**
+ * @brief
+ * Reads a configuration value, and says which one a driver asked for when it is not there.
+ */
+VOID
+EXPORT
+NdisReadConfiguration(
+    _Out_ PNDIS_STATUS Status,
+    _Out_ PNDIS_CONFIGURATION_PARAMETER *ParameterValue,
+    _In_ NDIS_HANDLE ConfigurationHandle,
+    _In_ PNDIS_STRING Keyword,
+    _In_ NDIS_PARAMETER_TYPE ParameterType)
+{
+    NdispReadConfiguration(Status, ParameterValue, ConfigurationHandle, Keyword, ParameterType);
+    if (*Status != NDIS_STATUS_SUCCESS)
+    {
+        NDIS_DbgPrint(MIN_TRACE, ("No configuration value '%wZ' (type %d, 0x%x).\n",
+                                  Keyword, ParameterType, *Status));
+    }
 }

@@ -121,17 +121,42 @@ NdisAllocateFromBlockPool(
     return NULL;
 }
 
-/*
- * @unimplemented
+extern PVOID NdisImageBase;
+
+PVOID
+NTAPI
+RtlFindExportedRoutineByName(
+    _In_ PVOID ImageBase,
+    _In_ PCSTR ExportName);
+
+/**
+ * @brief
+ * Looks up a routine NDIS exports, so a driver can use newer NDIS calls only when they exist.
+ *
+ * @param[in] NdisRoutineName
+ * The export's name.
+ *
+ * @return
+ * The routine, or NULL when NDIS does not export it.
  */
 PVOID
 EXPORT
 NdisGetRoutineAddress(
-    IN PUNICODE_STRING  NdisRoutineName)
+    _In_ PUNICODE_STRING NdisRoutineName)
 {
-    UNIMPLEMENTED;
+    ANSI_STRING Name;
+    PVOID Routine;
 
-    return NULL;
+    PAGED_CODE();
+
+    if (!NT_SUCCESS(RtlUnicodeStringToAnsiString(&Name, NdisRoutineName, TRUE)))
+        return NULL;
+
+    Routine = RtlFindExportedRoutineByName(NdisImageBase, Name.Buffer);
+    NDIS_DbgPrint(MIN_TRACE, ("%Z %s\n", &Name, Routine ? "found" : "not exported"));
+
+    RtlFreeAnsiString(&Name);
+    return Routine;
 }
 
 /*

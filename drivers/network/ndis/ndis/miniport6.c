@@ -255,10 +255,10 @@ Mini6TranslateAttributeFlags(
  * @return
  * NDIS_STATUS_SUCCESS, or the reason the attributes were refused.
  */
-_Use_decl_annotations_
+static
 NDIS_STATUS
 NTAPI
-NdisMSetMiniportAttributes(
+NdispSetMiniportAttributes(
     NDIS_HANDLE NdisMiniportHandle,
     PNDIS_MINIPORT_ADAPTER_ATTRIBUTES MiniportAttributes)
 {
@@ -302,4 +302,28 @@ NdisMSetMiniportAttributes(
                                       MiniportAttributes->Header.Type));
             return STATUS_INVALID_PARAMETER;
     }
+}
+
+/**
+ * @brief
+ * Takes a set of miniport attributes, and says which kind was refused and why.
+ */
+_Use_decl_annotations_
+NDIS_STATUS
+NTAPI
+NdisMSetMiniportAttributes(
+    NDIS_HANDLE NdisMiniportHandle,
+    PNDIS_MINIPORT_ADAPTER_ATTRIBUTES MiniportAttributes)
+{
+    NDIS_STATUS Status;
+
+    Status = NdispSetMiniportAttributes(NdisMiniportHandle, MiniportAttributes);
+    if (Status != NDIS_STATUS_SUCCESS)
+    {
+        NDIS_DbgPrint(MIN_TRACE, ("Attributes type 0x%x revision %u size %u refused (0x%x).\n",
+                                  MiniportAttributes->Header.Type, MiniportAttributes->Header.Revision,
+                                  MiniportAttributes->Header.Size, Status));
+    }
+
+    return Status;
 }

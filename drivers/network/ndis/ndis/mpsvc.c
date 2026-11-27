@@ -140,7 +140,10 @@ NdisAllocateTimerObject(
 
     TimerObject = ExAllocatePoolWithTag(NonPagedPool, sizeof(*TimerObject), TimerCharacteristics->AllocationTag);
     if (TimerObject == NULL)
+    {
+        NDIS_DbgPrint(MIN_TRACE, ("No memory for a timer object.\n"));
         return NDIS_STATUS_RESOURCES;
+    }
 
     RtlZeroMemory(TimerObject, sizeof(*TimerObject));
     TimerObject->NdisHandle = NdisHandle;
@@ -332,7 +335,10 @@ NdisAllocateIoWorkItem(
 
     WorkItem = ExAllocatePoolWithTag(NonPagedPool, sizeof(*WorkItem), NDIS_TAG);
     if (WorkItem == NULL)
+    {
+        NDIS_DbgPrint(MIN_TRACE, ("No memory for a work item.\n"));
         return NULL;
+    }
 
     RtlZeroMemory(WorkItem, sizeof(*WorkItem));
     WorkItem->NdisObjectHandle = NdisObjectHandle;
@@ -974,10 +980,10 @@ NdisReleaseRWLock(
  * @return
  * NDIS_STATUS_SUCCESS, or why the key could not be opened.
  */
-_Use_decl_annotations_
+static
 NDIS_STATUS
 NTAPI
-NdisOpenConfigurationEx(
+NdispOpenConfigurationEx(
     PNDIS_CONFIGURATION_OBJECT ConfigObject,
     PNDIS_HANDLE ConfigurationHandle)
 {
@@ -1361,4 +1367,27 @@ NdisMQueryProbedBars(
     UNREFERENCED_PARAMETER(BaseRegisterValues);
 
     return NDIS_STATUS_NOT_SUPPORTED;
+}
+
+/**
+ * @brief
+ * Opens a configuration key, and says which one could not be opened.
+ */
+_Use_decl_annotations_
+NDIS_STATUS
+NTAPI
+NdisOpenConfigurationEx(
+    PNDIS_CONFIGURATION_OBJECT ConfigObject,
+    PNDIS_HANDLE ConfigurationHandle)
+{
+    NDIS_STATUS Status;
+
+    Status = NdispOpenConfigurationEx(ConfigObject, ConfigurationHandle);
+    if (Status != NDIS_STATUS_SUCCESS)
+    {
+        NDIS_DbgPrint(MIN_TRACE, ("Configuration open flags 0x%x failed (0x%x).\n",
+                                  ConfigObject->Flags, Status));
+    }
+
+    return Status;
 }

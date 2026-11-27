@@ -339,10 +339,10 @@ CoreDisconnectInterrupt(
  * @return
  * NDIS_STATUS_SUCCESS, NDIS_STATUS_RESOURCES or NDIS_STATUS_FAILURE.
  */
-_Use_decl_annotations_
+static
 NDIS_STATUS
 NTAPI
-NdisMRegisterInterruptEx(
+NdispRegisterInterruptEx(
     NDIS_HANDLE MiniportAdapterHandle,
     NDIS_HANDLE MiniportInterruptContext,
     PNDIS_MINIPORT_INTERRUPT_CHARACTERISTICS MiniportInterruptCharacteristics,
@@ -579,4 +579,28 @@ NdisMQueueDpc(
     PVOID MiniportDpcContext)
 {
     return (ULONG)CoreQueueTargetedDpcs(NdisInterruptHandle, MessageId, TargetProcessors, MiniportDpcContext);
+}
+
+/**
+ * @brief
+ * Connects a 6.x miniport's interrupt and reports how that went.
+ */
+_Use_decl_annotations_
+NDIS_STATUS
+NTAPI
+NdisMRegisterInterruptEx(
+    NDIS_HANDLE MiniportAdapterHandle,
+    NDIS_HANDLE MiniportInterruptContext,
+    PNDIS_MINIPORT_INTERRUPT_CHARACTERISTICS MiniportInterruptCharacteristics,
+    PNDIS_HANDLE NdisInterruptHandle)
+{
+    NDIS_STATUS Status;
+
+    Status = NdispRegisterInterruptEx(MiniportAdapterHandle,
+                                      MiniportInterruptContext,
+                                      MiniportInterruptCharacteristics,
+                                      NdisInterruptHandle);
+    NDIS_DbgPrint(MIN_TRACE, ("Interrupt registration, message handlers %s: 0x%x.\n",
+                              MiniportInterruptCharacteristics->MessageInterruptHandler ? "yes" : "no", Status));
+    return Status;
 }

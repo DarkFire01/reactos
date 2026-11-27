@@ -244,10 +244,10 @@ NdispBuildNetBufferData(
     return TRUE;
 }
 
-_Use_decl_annotations_
+static
 NDIS_HANDLE
 NTAPI
-NdisAllocateNetBufferPool(
+NdispAllocateNetBufferPool(
     NDIS_HANDLE NdisHandle,
     PNET_BUFFER_POOL_PARAMETERS Parameters)
 {
@@ -363,10 +363,10 @@ NdisAllocateNetBufferMdlAndData(
     return NetBuffer;
 }
 
-_Use_decl_annotations_
+static
 NDIS_HANDLE
 NTAPI
-NdisAllocateNetBufferListPool(
+NdispAllocateNetBufferListPool(
     NDIS_HANDLE NdisHandle,
     PNET_BUFFER_LIST_POOL_PARAMETERS Parameters)
 {
@@ -1455,4 +1455,54 @@ NdisCopySendNetBufferListInfo(
     FrameType = (ULONG_PTR)NET_BUFFER_LIST_INFO(DestNetBufferList, NetBufferListFrameType);
     FrameType = (FrameType & ~(ULONG_PTR)0xFF) | ProtocolId;
     NET_BUFFER_LIST_INFO(DestNetBufferList, NetBufferListFrameType) = (PVOID)FrameType;
+}
+
+/**
+ * @brief
+ * Creates a NET_BUFFER pool, and says what was asked for when it cannot.
+ */
+_Use_decl_annotations_
+NDIS_HANDLE
+NTAPI
+NdisAllocateNetBufferPool(
+    NDIS_HANDLE NdisHandle,
+    PNET_BUFFER_POOL_PARAMETERS Parameters)
+{
+    NDIS_HANDLE Pool;
+
+    Pool = NdispAllocateNetBufferPool(NdisHandle, Parameters);
+    if (Pool == NULL)
+    {
+        NDIS_DbgPrint(MIN_TRACE, ("NET_BUFFER pool refused: type 0x%x revision %u size %u, data %lu, tag %.4s.\n",
+                                  Parameters->Header.Type, Parameters->Header.Revision, Parameters->Header.Size,
+                                  Parameters->DataSize, (PCHAR)&Parameters->PoolTag));
+    }
+
+    return Pool;
+}
+
+/**
+ * @brief
+ * Creates a NET_BUFFER_LIST pool, and says what was asked for when it cannot.
+ */
+_Use_decl_annotations_
+NDIS_HANDLE
+NTAPI
+NdisAllocateNetBufferListPool(
+    NDIS_HANDLE NdisHandle,
+    PNET_BUFFER_LIST_POOL_PARAMETERS Parameters)
+{
+    NDIS_HANDLE Pool;
+
+    Pool = NdispAllocateNetBufferListPool(NdisHandle, Parameters);
+    if (Pool == NULL)
+    {
+        NDIS_DbgPrint(MIN_TRACE, ("NBL pool refused: type 0x%x revision %u size %u, context %u, data %lu, "
+                                  "net buffer %u, tag %.4s.\n",
+                                  Parameters->Header.Type, Parameters->Header.Revision, Parameters->Header.Size,
+                                  Parameters->ContextSize, Parameters->DataSize, Parameters->fAllocateNetBuffer,
+                                  (PCHAR)&Parameters->PoolTag));
+    }
+
+    return Pool;
 }

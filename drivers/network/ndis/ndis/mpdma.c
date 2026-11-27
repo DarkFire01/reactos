@@ -48,10 +48,10 @@ static KSPIN_LOCK CoreSgDmaLock;
  * @return
  * NDIS_STATUS_SUCCESS, or why DMA cannot be used.
  */
-_Use_decl_annotations_
+static
 NDIS_STATUS
 NTAPI
-NdisMRegisterScatterGatherDma(
+NdispRegisterScatterGatherDma(
     NDIS_HANDLE MiniportAdapterHandle,
     PNDIS_SG_DMA_DESCRIPTION DmaDescription,
     PNDIS_HANDLE NdisMiniportDmaHandle)
@@ -507,4 +507,25 @@ NdisMFreeNetBufferSGList(
 
     CORE_NB_SG_BOUNCE_MDL(NetBuffer) = NULL;
     CORE_NB_SG_FLAGS(NetBuffer) = 0;
+}
+
+/**
+ * @brief
+ * Sets up scatter gather DMA, and says why it was refused.
+ */
+_Use_decl_annotations_
+NDIS_STATUS
+NTAPI
+NdisMRegisterScatterGatherDma(
+    NDIS_HANDLE MiniportAdapterHandle,
+    PNDIS_SG_DMA_DESCRIPTION DmaDescription,
+    PNDIS_HANDLE NdisMiniportDmaHandle)
+{
+    NDIS_STATUS Status;
+
+    Status = NdispRegisterScatterGatherDma(MiniportAdapterHandle, DmaDescription, NdisMiniportDmaHandle);
+    NDIS_DbgPrint(MIN_TRACE, ("Scatter gather DMA, flags 0x%x, mapping 0x%x, revision %u: 0x%x.\n",
+                              DmaDescription->Flags, DmaDescription->MaximumPhysicalMapping,
+                              DmaDescription->Header.Revision, Status));
+    return Status;
 }

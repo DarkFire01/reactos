@@ -624,6 +624,8 @@ CoreInitializeAdapter(
     InitParameters.Header.Revision = NDIS_MINIPORT_INIT_PARAMETERS_REVISION_1;
     InitParameters.Header.Size = NDIS_SIZEOF_MINIPORT_INIT_PARAMETERS_REVISION_1;
     InitParameters.MiniportAddDeviceContext = Core->AddDeviceContext;
+    InitParameters.IfIndex = Adapter->Interface.IfIndex;
+    InitParameters.NetLuid = Adapter->Interface.NetLuid;
 
     /* NDIS 6 hands over the partial list, which sits inside the full one */
     if (Adapter->NdisMiniportBlock.AllocatedResources != NULL)
@@ -631,6 +633,13 @@ CoreInitializeAdapter(
         InitParameters.AllocatedResources =
             &Adapter->NdisMiniportBlock.AllocatedResources->List[0].PartialResourceList;
     }
+
+    NDIS_DbgPrint(MIN_TRACE, ("Initializing %wZ: %lu resources, add device context %p, IfIndex %lu, NetLuid 0x%I64x.\n",
+                              &Adapter->NdisMiniportBlock.MiniportName,
+                              InitParameters.AllocatedResources ? InitParameters.AllocatedResources->Count : 0,
+                              InitParameters.MiniportAddDeviceContext,
+                              InitParameters.IfIndex,
+                              InitParameters.NetLuid.Value));
 
     Status = Core->Dispatch->InitializeHandlerEx(
         (NDIS_HANDLE)Adapter,
