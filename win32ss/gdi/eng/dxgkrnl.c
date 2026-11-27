@@ -402,6 +402,116 @@ typedef NTSTATUS (NTAPI *PFN_DxgkApplyCdsjToPathsModality)(
     _Inout_ PDL_CDS_REQUEST Request);
 
 #if DXGKRNL_TARGET == DXGKRNL_TARGET_WIN11
+/* Bits of DL_QDC_PATH.Flags, the ones the path and mode arrays are built from */
+#define DL_QDCF_TARGET_TIMING       0x0000000000000087ULL   /* any part of the target signal */
+#define DL_QDCF_TARGET_VSYNC        0x0000000000000002ULL
+#define DL_QDCF_SCANLINE_ORDERING   0x0000000000000004ULL
+#define DL_QDCF_ROTATION            0x0000000000000200ULL
+#define DL_QDCF_POSITION            0x0000000000000800ULL
+#define DL_QDCF_SAVED_SCALING       0x0000000000010000ULL
+#define DL_QDCF_SOURCE_MODE         0x0000000000020000ULL
+#define DL_QDCF_DESKTOP_IMAGE       0x0000000000800000ULL
+#define DL_QDCF_REFRESH             0x0000000001000000ULL
+#define DL_QDCF_SCALING             0x0000040000000000ULL
+#define DL_QDCF_CLONE_GROUP         0x0004000000000000ULL
+#define DL_QDCF_TARGET_FORCIBLE     0x0200000000000000ULL
+#define DL_QDCF_FORCED_BOOT         0x0400000000000000ULL
+#define DL_QDCF_FORCED_PATH         0x0800000000000000ULL
+#define DL_QDCF_FORCED_SYSTEM       0x1000000000000000ULL
+#define DL_QDCF_TARGET_AVAILABLE    0x1D00000000000000ULL
+#define DL_QDCF_TARGET_IN_USE       0x2000000000000000ULL
+#define DL_QDCF_SOURCE_IN_USE       0x4000000000000000ULL
+#define DL_QDCF_ACTIVE              0x8000000000000000ULL
+
+/* DL_QDC_PATH.VirtualMode bits */
+#define DL_QDCV_OWN_GROUP           0x01
+#define DL_QDCV_VIRTUAL             0x02
+
+/* DL_QDC_PATH.TargetKind of a head mounted display */
+#define DL_QDC_TARGET_HMD           1
+
+/* The flag the Windows 11 kernel queries the presenter view through, with only active paths */
+#define DL_QDC_PRESENTER_VIEW       0x10000000
+
+/*
+ * One path as the Windows 11 dxgkrnl answers QueryDisplayConfig. Windows turns these into the
+ * public path and mode arrays in user32; here win32k does, so the layout stays in the kernel.
+ */
+typedef struct _DL_QDC_PATH
+{
+    ULONG64 Flags;                              /* 0x00 DL_QDCF_* */
+    ULONG64 Reserved08;
+    LUID AdapterLuid;                           /* 0x10 */
+    ULONG VidPnSourceId;                        /* 0x18 */
+    ULONG VidPnTargetId;                        /* 0x1C */
+    DISPLAYCONFIG_VIDEO_SIGNAL_INFO TargetSignal; /* 0x20 */
+    ULONG OutputTechnology;                     /* 0x50 */
+    ULONG Reserved54;
+    POINTL DesktopSourceSize;                   /* 0x58 the desktop image's source size */
+    ULONG Reserved60;
+    UCHAR Reserved64;
+    UCHAR VirtualMode;                          /* 0x65 DL_QDCV_* */
+    USHORT Reserved66;
+    ULONG Rotation;                             /* 0x68 DISPLAYCONFIG_ROTATION */
+    ULONG Scaling;                              /* 0x6C DISPLAYCONFIG_SCALING */
+    ULONG SavedScaling;                         /* 0x70 the one the database keeps */
+    POINTL Position;                            /* 0x74 */
+    ULONG ContentWidth;                         /* 0x7C turned with the rotation */
+    ULONG ContentHeight;                        /* 0x80 */
+    ULONG Reserved84[2];
+    RECTL DesktopImageRegion;                   /* 0x8C */
+    ULONG CloneGroupId;                         /* 0x9C */
+    ULONG ReservedA0[7];
+    ULONG TargetKind;                           /* 0xBC */
+    ULONG ReservedC0;
+    DISPLAYCONFIG_RATIONAL RefreshRate;         /* 0xC4 what the target refreshes at */
+    ULONG ReservedCC[2];
+    ULONG RefreshMultiplier;                    /* 0xD4 above 1 when the rate is boosted */
+} DL_QDC_PATH, *PDL_QDC_PATH;
+
+C_ASSERT(FIELD_OFFSET(DL_QDC_PATH, TargetSignal) == 0x20);
+C_ASSERT(FIELD_OFFSET(DL_QDC_PATH, OutputTechnology) == 0x50);
+C_ASSERT(FIELD_OFFSET(DL_QDC_PATH, VirtualMode) == 0x65);
+C_ASSERT(FIELD_OFFSET(DL_QDC_PATH, Position) == 0x74);
+C_ASSERT(FIELD_OFFSET(DL_QDC_PATH, ContentWidth) == 0x7C);
+C_ASSERT(FIELD_OFFSET(DL_QDC_PATH, DesktopImageRegion) == 0x8C);
+C_ASSERT(FIELD_OFFSET(DL_QDC_PATH, CloneGroupId) == 0x9C);
+C_ASSERT(FIELD_OFFSET(DL_QDC_PATH, TargetKind) == 0xBC);
+C_ASSERT(FIELD_OFFSET(DL_QDC_PATH, RefreshRate) == 0xC4);
+C_ASSERT(sizeof(DL_QDC_PATH) == 0xD8);
+
+/* Only the path count, the modes are left to the caller */
+typedef NTSTATUS (NTAPI *PFN_DxgkGetDisplayConfigBufferSizes)(
+    _In_ ULONG Flags,
+    _Out_ PULONG pcPaths);
+
+/* QDC_VIRTUAL_MODE_AWARE goes in its own argument, the flags come without it */
+typedef NTSTATUS (NTAPI *PFN_DxgkQueryDisplayConfig)(
+    _In_ ULONG Flags,
+    _In_ ULONG VirtualModeAware,
+    _Inout_ PULONG pcPaths,
+    _Out_writes_to_(*pcPaths, *pcPaths) PDL_QDC_PATH pPaths,
+    _Out_opt_ PULONG pTopologyId);
+
+typedef BOOLEAN (NTAPI *PFN_DxgkGetPresenterViewMode)(VOID);
+
+#elif DXGKRNL_TARGET == DXGKRNL_TARGET_1607
+typedef NTSTATUS (NTAPI *PFN_DxgkGetDisplayConfigBufferSizes)(
+    _In_ ULONG Flags,
+    _Out_ PULONG pcPaths,
+    _Out_ PULONG pcModes);
+
+/* The 1607 dxgkrnl fills the public arrays itself */
+typedef NTSTATUS (NTAPI *PFN_DxgkQueryDisplayConfig)(
+    _In_ ULONG Flags,
+    _Inout_ PULONG pcPaths,
+    _Out_writes_to_(*pcPaths, *pcPaths) DISPLAYCONFIG_PATH_INFO *pPaths,
+    _Inout_ PULONG pcModes,
+    _Out_writes_to_(*pcModes, *pcModes) DISPLAYCONFIG_MODE_INFO *pModes,
+    _Out_opt_ PULONG pTopologyId);
+#endif
+
+#if DXGKRNL_TARGET == DXGKRNL_TARGET_WIN11
 /*
  * The Windows 11 DXGKWIN32K_INTERFACE: USHORT Size + USHORT Version, the image dxgkrnl looks up
  * win32k routines in, Context/InterfaceReference/InterfaceDereference and 99 slots dxgkrnl fills,
@@ -428,7 +538,10 @@ typedef struct _DXGKWIN32K_INTERFACE_BUF
     PFN_DxgkPersistPathsModality pfnDxgkPersistPathsModality; /* 22 */
     PFN_DxgkFreePathsModality pfnDxgkFreePathsModality; /* 23 */
     PFN_DxgkAugmentCdsj pfnDxgkAugmentCdsj;             /* 24 */
-    PVOID Reserved25[6];                                /* 25..30 */
+    PVOID Reserved25;                                   /* 25 */
+    PFN_DxgkGetDisplayConfigBufferSizes pfnDxgkGetDisplayConfigBufferSizes; /* 26 */
+    PFN_DxgkQueryDisplayConfig pfnDxgkQueryDisplayConfig; /* 27 */
+    PVOID Reserved28[3];                                /* 28..30 */
     PFN_DxgkDisplayConfigDeviceInfo pfnDxgkDisplayConfigDeviceInfo; /* 31 */
     PFN_DxgkGetAdapterDeviceDesc pfnDxgkGetAdapterDeviceDesc; /* 32 */
     PVOID Reserved33[3];                                /* 33..35 */
@@ -437,7 +550,9 @@ typedef struct _DXGKWIN32K_INTERFACE_BUF
     PFN_DxgkSessionConnected pfnDxgkSessionConnected;   /* 45 */
     PVOID Reserved46[12];                               /* 46..57 */
     PFN_DxgkRegisterDwmProcess pfnDxgkRegisterDwmProcess; /* 58 */
-    PVOID Reserved59[10];                               /* 59..68 */
+    PVOID Reserved59[8];                                /* 59..66 */
+    PFN_DxgkGetPresenterViewMode pfnDxgkGetPresenterViewMode; /* 67 */
+    PVOID Reserved68;                                   /* 68 */
     PFN_DxgkConvertLegacyQDCAdapterAndIdToActual pfnDxgkConvertLegacyQDCAdapterAndIdToActual; /* 69 */
     PFN_DxgkDisplayOnOff pfnDxgkDisplayOnOff;           /* 70 */
     PVOID Reserved71[4];                                /* 71..74 */
@@ -450,6 +565,9 @@ C_ASSERT(FIELD_OFFSET(DXGKWIN32K_INTERFACE_BUF, pfnDxgkProcessCallout) == 5 * si
 C_ASSERT(FIELD_OFFSET(DXGKWIN32K_INTERFACE_BUF, pfnDxgkOpenAdapter) == 8 * sizeof(PVOID));
 C_ASSERT(FIELD_OFFSET(DXGKWIN32K_INTERFACE_BUF, pfnDxgkGetPathsModality) == 18 * sizeof(PVOID));
 C_ASSERT(FIELD_OFFSET(DXGKWIN32K_INTERFACE_BUF, pfnDxgkAugmentCdsj) == 24 * sizeof(PVOID));
+C_ASSERT(FIELD_OFFSET(DXGKWIN32K_INTERFACE_BUF, pfnDxgkGetDisplayConfigBufferSizes) == 26 * sizeof(PVOID));
+C_ASSERT(FIELD_OFFSET(DXGKWIN32K_INTERFACE_BUF, pfnDxgkQueryDisplayConfig) == 27 * sizeof(PVOID));
+C_ASSERT(FIELD_OFFSET(DXGKWIN32K_INTERFACE_BUF, pfnDxgkGetPresenterViewMode) == 67 * sizeof(PVOID));
 C_ASSERT(FIELD_OFFSET(DXGKWIN32K_INTERFACE_BUF, pfnDxgkReleaseProcessVidPnSourceOwners) == 15 * sizeof(PVOID));
 C_ASSERT(FIELD_OFFSET(DXGKWIN32K_INTERFACE_BUF, pfnDxgkDisplayConfigDeviceInfo) == 31 * sizeof(PVOID));
 C_ASSERT(FIELD_OFFSET(DXGKWIN32K_INTERFACE_BUF, pfnDxgkGetAdapterDeviceDesc) == 32 * sizeof(PVOID));
@@ -547,7 +665,10 @@ typedef struct _DXGKWIN32K_INTERFACE_BUF
     PFN_DxgkPersistPathsModality pfnDxgkPersistPathsModality; /* 79 */
     PFN_DxgkFreePathsModality pfnDxgkFreePathsModality; /* 80 */
     PFN_DxgkAugmentCdsj pfnDxgkAugmentCdsj;             /* 81 */
-    PVOID Reserved82[127];                              /* 82..208 */
+    PVOID Reserved82[2];                                /* 82..83 */
+    PFN_DxgkGetDisplayConfigBufferSizes pfnDxgkGetDisplayConfigBufferSizes; /* 84 */
+    PFN_DxgkQueryDisplayConfig pfnDxgkQueryDisplayConfig; /* 85 */
+    PVOID Reserved86[123];                              /* 86..208 */
     PFN_DxgkApplyCdsjToPathsModality pfnDxgkApplyCdsjToPathsModality; /* 209 */
     PVOID Reserved210[26];                              /* 210..235 */
 } DXGKWIN32K_INTERFACE_BUF;
@@ -556,6 +677,7 @@ C_ASSERT(sizeof(DXGKWIN32K_INTERFACE_BUF) == 236 * sizeof(PVOID));
 C_ASSERT(FIELD_OFFSET(DXGKWIN32K_INTERFACE_BUF, pfnDxgkGetPathsModality) == 75 * sizeof(PVOID));
 C_ASSERT(FIELD_OFFSET(DXGKWIN32K_INTERFACE_BUF, pfnDxgkFreePathsModality) == 80 * sizeof(PVOID));
 C_ASSERT(FIELD_OFFSET(DXGKWIN32K_INTERFACE_BUF, pfnDxgkAugmentCdsj) == 81 * sizeof(PVOID));
+C_ASSERT(FIELD_OFFSET(DXGKWIN32K_INTERFACE_BUF, pfnDxgkQueryDisplayConfig) == 85 * sizeof(PVOID));
 C_ASSERT(FIELD_OFFSET(DXGKWIN32K_INTERFACE_BUF, pfnDxgkApplyCdsjToPathsModality) == 209 * sizeof(PVOID));
 
 #define DL_INTERFACE_VERSION    22
@@ -3104,6 +3226,804 @@ Cleanup:
     if (Modality != NULL)
         DlpFreePathsModality(Modality);
     return Status;
+}
+
+/* QueryDisplayConfig *******************************************************/
+
+#if DXGKRNL_TARGET == DXGKRNL_TARGET_WIN11
+/* DisplayConfigGetDeviceInfo type of dxgkrnl's adapter and source hashes */
+#define DL_DCI_SOURCE_HASH          (-14)
+
+/* What a source hash packet asks for */
+#define DL_HASH_OF_SOURCE           0
+#define DL_SOURCE_OF_HASH           1
+#define DL_HASH_LAYOUT              2
+
+/*
+ * A caller that is not virtual mode aware sees a source the DWM clones onto another as that other
+ * source, with a hash of its own adapter and source in the high bits of the target id, which
+ * ConvertLegacyQDCAdapterAndIdToActual takes out again. dxgkrnl hands out the hash and its place.
+ */
+typedef struct _DL_SOURCE_HASH_PACKET
+{
+    LONG Type;
+    ULONG Size;
+    LUID AdapterLuid;
+    ULONG Id;
+    ULONG Hash;
+    ULONG Reserved18;
+    ULONG Shift;
+    ULONG Mask;
+    ULONG Request;
+} DL_SOURCE_HASH_PACKET, *PDL_SOURCE_HASH_PACKET;
+
+C_ASSERT(sizeof(DL_SOURCE_HASH_PACKET) == 0x28);
+
+/* The arrays a QueryDisplayConfig caller gets, filled one entry after the other */
+typedef struct _DL_QDC_OUTPUT
+{
+    DISPLAYCONFIG_PATH_INFO *pPaths;
+    ULONG cPathsMax;
+    ULONG cPaths;
+    DISPLAYCONFIG_MODE_INFO *pModes;
+    ULONG cModesMax;
+    ULONG cModes;
+    ULONG HashShift;
+    ULONG HashMask;
+} DL_QDC_OUTPUT, *PDL_QDC_OUTPUT;
+
+/* The first path of each path's clone group, and whether a virtual mode makes it its own group */
+typedef struct _DL_QDC_GROUP
+{
+    ULONG Head;
+    BOOLEAN bOwnGroup;
+} DL_QDC_GROUP, *PDL_QDC_GROUP;
+
+#define DL_QDC_NO_GROUP             MAXULONG
+
+/** @brief Have dxgkrnl answer a source hash packet, which it fills in place. */
+static
+NTSTATUS
+DlpSendSourceHash(
+    _Inout_ PDL_SOURCE_HASH_PACKET pPacket,
+    _In_ ULONG Request)
+{
+    pPacket->Type = DL_DCI_SOURCE_HASH;
+    pPacket->Size = sizeof(*pPacket);
+    pPacket->Request = Request;
+
+    if (gDxgkInterface.pfnDxgkDisplayConfigDeviceInfo == NULL)
+        return STATUS_NOT_SUPPORTED;
+
+    return gDxgkInterface.pfnDxgkDisplayConfigDeviceInfo(TRUE, pPacket);
+}
+
+/** @brief The index of a mode already in the output, DISPLAYCONFIG_PATH_MODE_IDX_INVALID if none. */
+static
+ULONG
+DlpFindQdcMode(
+    _In_ PDL_QDC_OUTPUT pOut,
+    _In_ ULONG InfoType,
+    _In_ ULONG Id,
+    _In_ const LUID *pAdapterLuid)
+{
+    ULONG i;
+
+    for (i = 0; i < pOut->cModes; i++)
+    {
+        if ((pOut->pModes[i].infoType == InfoType) &&
+            (pOut->pModes[i].id == Id) &&
+            RtlEqualLuid(&pOut->pModes[i].adapterId, pAdapterLuid))
+        {
+            return i;
+        }
+    }
+
+    return DISPLAYCONFIG_PATH_MODE_IDX_INVALID;
+}
+
+/** @brief Take the next mode of the output, NULL when the caller's array is full. */
+static
+DISPLAYCONFIG_MODE_INFO *
+DlpAddQdcMode(
+    _Inout_ PDL_QDC_OUTPUT pOut,
+    _In_ ULONG InfoType,
+    _In_ ULONG Id,
+    _In_ const LUID *pAdapterLuid,
+    _Out_ PULONG pIndex)
+{
+    DISPLAYCONFIG_MODE_INFO *pMode;
+
+    *pIndex = DISPLAYCONFIG_PATH_MODE_IDX_INVALID;
+    if (pOut->cModes >= pOut->cModesMax)
+        return NULL;
+
+    *pIndex = pOut->cModes;
+    pMode = &pOut->pModes[pOut->cModes++];
+    RtlZeroMemory(pMode, sizeof(*pMode));
+    pMode->infoType = InfoType;
+    pMode->id = Id;
+    pMode->adapterId = *pAdapterLuid;
+    return pMode;
+}
+
+/** @brief The vsync rate of a target signal, with the divider taken out of it. */
+static
+DISPLAYCONFIG_RATIONAL
+DlpSignalVSync(
+    _In_ const DISPLAYCONFIG_VIDEO_SIGNAL_INFO *pSignal)
+{
+    DISPLAYCONFIG_RATIONAL Rate = pSignal->vSyncFreq;
+
+    if (pSignal->AdditionalSignalInfo.vSyncFreqDivider != 0)
+        Rate.Denominator *= pSignal->AdditionalSignalInfo.vSyncFreqDivider;
+
+    return Rate;
+}
+
+/**
+ * @brief Find the first path of every clone group. For a caller that is not virtual mode aware, a
+ *        path that runs a virtual mode for its group becomes the first one instead.
+ */
+static
+VOID
+DlpGroupQdcPaths(
+    _In_ ULONG cPaths,
+    _In_reads_(cPaths) const DL_QDC_PATH *pPaths,
+    _In_ BOOLEAN bAware,
+    _Out_writes_(cPaths) PDL_QDC_GROUP pGroups)
+{
+    BOOLEAN bAnyOwnGroup = FALSE;
+    ULONG i, j, Match;
+
+    for (i = 0; i < cPaths; i++)
+    {
+        pGroups[i].Head = DL_QDC_NO_GROUP;
+        if (pPaths[i].Flags & DL_QDCF_CLONE_GROUP)
+        {
+            for (j = 0; j < cPaths; j++)
+            {
+                if ((pPaths[j].Flags & DL_QDCF_CLONE_GROUP) &&
+                    (pPaths[j].CloneGroupId == pPaths[i].CloneGroupId))
+                {
+                    pGroups[i].Head = j;
+                    break;
+                }
+            }
+        }
+
+        pGroups[i].bOwnGroup = !(pPaths[i].VirtualMode & DL_QDCV_OWN_GROUP) &&
+                               (pPaths[i].VirtualMode & DL_QDCV_VIRTUAL) &&
+                               !bAware;
+        bAnyOwnGroup |= pGroups[i].bOwnGroup;
+    }
+
+    if (!bAnyOwnGroup)
+        return;
+
+    for (i = 0; i < cPaths; i++)
+    {
+        if (!pGroups[i].bOwnGroup || !(pPaths[i].Flags & DL_QDCF_CLONE_GROUP) || (pGroups[i].Head == i))
+            continue;
+
+        /* The paths up to this one that shared its first path move over to it */
+        Match = pGroups[i].Head;
+        for (j = 0; j < cPaths; j++)
+        {
+            if (pGroups[j].Head == Match)
+            {
+                pGroups[j].Head = i;
+                Match = pGroups[i].Head;
+            }
+        }
+    }
+}
+
+/**
+ * @brief Give an inactive path that drives the target of a hashed clone path the same hashed id,
+ *        so the two read as one target. One of another adapter is only marked unavailable.
+ */
+static
+NTSTATUS
+DlpMatchInactiveClones(
+    _Inout_ PDL_QDC_OUTPUT pOut)
+{
+    DISPLAYCONFIG_PATH_INFO *pActive, *pOther;
+    DL_SOURCE_HASH_PACKET Packet;
+    BOOLEAN bOtherAdapter;
+    ULONG Base;
+    NTSTATUS Status;
+    ULONG i, j;
+
+    for (i = 0; i < pOut->cPaths; i++)
+    {
+        pActive = &pOut->pPaths[i];
+        if (!(pActive->flags & DISPLAYCONFIG_PATH_ACTIVE) || !(pActive->targetInfo.id & pOut->HashMask))
+            continue;
+
+        RtlZeroMemory(&Packet, sizeof(Packet));
+        Packet.Hash = pActive->targetInfo.id >> pOut->HashShift;
+        Status = DlpSendSourceHash(&Packet, DL_SOURCE_OF_HASH);
+        if (!NT_SUCCESS(Status))
+            return Status;
+
+        pOut->HashShift = Packet.Shift;
+        pOut->HashMask = Packet.Mask;
+
+        bOtherAdapter = !RtlEqualLuid(&Packet.AdapterLuid, &pActive->targetInfo.adapterId);
+        Base = pActive->targetInfo.id & ~pOut->HashMask;
+
+        for (j = 0; j < pOut->cPaths; j++)
+        {
+            pOther = &pOut->pPaths[j];
+            if ((pOther->flags & DISPLAYCONFIG_PATH_ACTIVE) || (pOther->targetInfo.id != Base))
+                continue;
+
+            if (bOtherAdapter)
+            {
+                pOther->targetInfo.statusFlags &= ~DISPLAYCONFIG_TARGET_IN_USE;
+                pOther->targetInfo.targetAvailable = FALSE;
+                continue;
+            }
+
+            if (pOther->sourceInfo.id == pActive->sourceInfo.id)
+                pOther->sourceInfo.id = Packet.Id;
+            pOther->targetInfo.id = pActive->targetInfo.id;
+        }
+    }
+
+    return STATUS_SUCCESS;
+}
+
+/**
+ * @brief Turn dxgkrnl's paths into the path and mode arrays of the public API, the way user32 does
+ *        on Windows 11. Paths that name the same mode share it.
+ */
+static
+NTSTATUS
+DlpConvertQdcPaths(
+    _In_ ULONG cPaths,
+    _In_reads_(cPaths) const DL_QDC_PATH *pPaths,
+    _In_ ULONG Flags,
+    _Inout_ PDL_QDC_OUTPUT pOut)
+{
+    BOOLEAN bAware = (Flags & QDC_VIRTUAL_MODE_AWARE) != 0;
+    BOOLEAN bDatabase = (Flags & DL_QDC_TYPE_MASK) == QDC_DATABASE_CURRENT;
+    BOOLEAN bRefreshAware = (Flags & QDC_VIRTUAL_REFRESH_RATE_AWARE) != 0;
+    BOOLEAN bCrossClone = FALSE;
+    BOOLEAN bAnyInactive = FALSE;
+    const DL_QDC_PATH *pPath, *pHead;
+    DISPLAYCONFIG_PATH_INFO *pOutPath;
+    DISPLAYCONFIG_MODE_INFO *pMode;
+    DISPLAYCONFIG_RATIONAL VSync;
+    DL_SOURCE_HASH_PACKET Packet;
+    PDL_QDC_GROUP pGroups;
+    const LUID *pModeLuid;
+    ULONG TargetId, SourceId, Index;
+    ULONG Width, Height, TargetStatus;
+    NTSTATUS Status = STATUS_SUCCESS;
+    ULONG i;
+
+    if (pOut->cPathsMax < cPaths)
+        return STATUS_BUFFER_TOO_SMALL;
+
+    if (cPaths == 0)
+        return STATUS_SUCCESS;
+
+    pGroups = ExAllocatePoolZero(PagedPool, cPaths * sizeof(*pGroups), GDITAG_TEMP);
+    if (pGroups == NULL)
+        return STATUS_NO_MEMORY;
+
+    DlpGroupQdcPaths(cPaths, pPaths, bAware, pGroups);
+
+    RtlZeroMemory(&Packet, sizeof(Packet));
+    DlpSendSourceHash(&Packet, DL_HASH_LAYOUT);
+    pOut->HashShift = Packet.Shift;
+    pOut->HashMask = Packet.Mask;
+
+    for (i = 0; i < cPaths; i++)
+    {
+        pPath = &pPaths[i];
+
+        /* A path cloned from another source is shown as that source to a caller unaware of it */
+        pHead = NULL;
+        if ((pPath->Flags & DL_QDCF_CLONE_GROUP) && (pGroups[i].Head != DL_QDC_NO_GROUP))
+        {
+            pHead = &pPaths[pGroups[i].Head];
+            if ((pHead->VidPnSourceId == pPath->VidPnSourceId) &&
+                RtlEqualLuid(&pHead->AdapterLuid, &pPath->AdapterLuid))
+            {
+                pHead = NULL;
+            }
+            else
+            {
+                bCrossClone = TRUE;
+            }
+        }
+        if (bAware)
+            pHead = NULL;
+
+        pOutPath = &pOut->pPaths[pOut->cPaths++];
+        RtlZeroMemory(pOutPath, sizeof(*pOutPath));
+        pOutPath->sourceInfo.adapterId = pPath->AdapterLuid;
+        pOutPath->sourceInfo.id = pPath->VidPnSourceId;
+        if (pPath->Flags & DL_QDCF_SOURCE_IN_USE)
+            pOutPath->sourceInfo.statusFlags = DISPLAYCONFIG_SOURCE_IN_USE;
+        pOutPath->targetInfo.adapterId = pPath->AdapterLuid;
+        pOutPath->targetInfo.id = pPath->VidPnTargetId;
+        pOutPath->targetInfo.outputTechnology = pPath->OutputTechnology;
+
+        if (pPath->Flags & DL_QDCF_REFRESH)
+        {
+            pOutPath->targetInfo.refreshRate = pPath->RefreshRate;
+            if (bRefreshAware && (pPath->RefreshMultiplier > 1))
+                pOutPath->flags = DISPLAYCONFIG_PATH_BOOST_REFRESH_RATE;
+        }
+        else if (pPath->Flags & DL_QDCF_TARGET_VSYNC)
+        {
+            pOutPath->targetInfo.refreshRate = DlpSignalVSync(&pPath->TargetSignal);
+            pOutPath->targetInfo.scanLineOrdering = DISPLAYCONFIG_SCANLINE_ORDERING_PROGRESSIVE;
+        }
+
+        if (pPath->Flags & DL_QDCF_SCANLINE_ORDERING)
+            pOutPath->targetInfo.scanLineOrdering = pPath->TargetSignal.scanLineOrdering;
+
+        pOutPath->targetInfo.rotation = (pPath->Flags & DL_QDCF_ROTATION) ? pPath->Rotation
+                                                                           : DISPLAYCONFIG_ROTATION_IDENTITY;
+
+        /* The content size is the target's way up, the source mode the desktop's */
+        if ((pOutPath->targetInfo.rotation == DISPLAYCONFIG_ROTATION_ROTATE90) ||
+            (pOutPath->targetInfo.rotation == DISPLAYCONFIG_ROTATION_ROTATE270))
+        {
+            Width = pPath->ContentHeight;
+            Height = pPath->ContentWidth;
+        }
+        else
+        {
+            Width = pPath->ContentWidth;
+            Height = pPath->ContentHeight;
+        }
+
+        if (bDatabase)
+        {
+            pOutPath->targetInfo.scaling = (pPath->Flags & DL_QDCF_SAVED_SCALING) ? pPath->SavedScaling
+                                                                                   : DISPLAYCONFIG_SCALING_PREFERRED;
+        }
+        else
+        {
+            pOutPath->targetInfo.scaling = (pPath->Flags & DL_QDCF_SCALING) ? pPath->Scaling
+                                                                             : DISPLAYCONFIG_SCALING_PREFERRED;
+        }
+
+        TargetStatus = 0;
+        if (pPath->Flags & DL_QDCF_TARGET_IN_USE)
+            TargetStatus |= DISPLAYCONFIG_TARGET_IN_USE;
+        if (pPath->Flags & DL_QDCF_TARGET_FORCIBLE)
+            TargetStatus |= DISPLAYCONFIG_TARGET_FORCIBLE;
+        if (pPath->Flags & DL_QDCF_FORCED_BOOT)
+            TargetStatus |= DISPLAYCONFIG_TARGET_FORCED_AVAILABILITY_BOOT;
+        if (pPath->Flags & DL_QDCF_FORCED_SYSTEM)
+            TargetStatus |= DISPLAYCONFIG_TARGET_FORCED_AVAILABILITY_SYSTEM;
+        if (pPath->Flags & DL_QDCF_FORCED_PATH)
+            TargetStatus |= DISPLAYCONFIG_TARGET_FORCED_AVAILABILITY_PATH;
+        if (pPath->TargetKind == DL_QDC_TARGET_HMD)
+            TargetStatus |= DISPLAYCONFIG_TARGET_IS_HMD;
+        pOutPath->targetInfo.statusFlags = TargetStatus;
+        pOutPath->targetInfo.targetAvailable = (pPath->Flags & DL_QDCF_TARGET_AVAILABLE) != 0;
+
+        if (pPath->Flags & DL_QDCF_ACTIVE)
+            pOutPath->flags |= DISPLAYCONFIG_PATH_ACTIVE;
+        else
+            bAnyInactive = TRUE;
+
+        /* The target mode, named after the source the caller sees */
+        pModeLuid = &pPath->AdapterLuid;
+        TargetId = pPath->VidPnTargetId;
+        if (pHead != NULL)
+        {
+            RtlZeroMemory(&Packet, sizeof(Packet));
+            Packet.AdapterLuid = pPath->AdapterLuid;
+            Packet.Id = pPath->VidPnSourceId;
+            Status = DlpSendSourceHash(&Packet, DL_HASH_OF_SOURCE);
+            if (!NT_SUCCESS(Status))
+                goto Cleanup;
+
+            pOut->HashShift = Packet.Shift;
+            pOut->HashMask = Packet.Mask;
+            TargetId = (pPath->VidPnTargetId & ~Packet.Mask) + (Packet.Hash << Packet.Shift);
+            pOutPath->targetInfo.id = TargetId;
+            pOutPath->targetInfo.adapterId = pHead->AdapterLuid;
+            pModeLuid = &pHead->AdapterLuid;
+        }
+
+        Index = DlpFindQdcMode(pOut, DISPLAYCONFIG_MODE_INFO_TYPE_TARGET, TargetId, pModeLuid);
+        if ((Index == DISPLAYCONFIG_PATH_MODE_IDX_INVALID) && (pPath->Flags & DL_QDCF_TARGET_TIMING))
+        {
+            pMode = DlpAddQdcMode(pOut, DISPLAYCONFIG_MODE_INFO_TYPE_TARGET, TargetId, pModeLuid, &Index);
+            if (pMode == NULL)
+            {
+                Status = STATUS_BUFFER_TOO_SMALL;
+                goto Cleanup;
+            }
+
+            pMode->targetMode.targetVideoSignalInfo = pPath->TargetSignal;
+            if (bDatabase)
+            {
+                pMode->targetMode.targetVideoSignalInfo.totalSize.cx = 0;
+                pMode->targetMode.targetVideoSignalInfo.totalSize.cy = 0;
+            }
+
+            /* A caller unaware of virtual refresh rates sees the rate the target refreshes at */
+            if (!bRefreshAware && (pPath->Flags & DL_QDCF_REFRESH))
+            {
+                VSync = DlpSignalVSync(&pPath->TargetSignal);
+                if ((ULONG64)pPath->RefreshRate.Numerator * VSync.Denominator !=
+                    (ULONG64)VSync.Numerator * pPath->RefreshRate.Denominator)
+                {
+                    pMode->targetMode.targetVideoSignalInfo.vSyncFreq = pPath->RefreshRate;
+                    pMode->targetMode.targetVideoSignalInfo.AdditionalSignalInfo.vSyncFreqDivider = 1;
+                }
+            }
+        }
+
+        if (bAware)
+            pOutPath->targetInfo.targetModeInfoIdx = (USHORT)Index;
+        else
+            pOutPath->targetInfo.modeInfoIdx = Index;
+
+        /* The source mode, shared by the paths of a source unless the caller is virtual mode aware */
+        pModeLuid = &pPath->AdapterLuid;
+        SourceId = pPath->VidPnSourceId;
+        if (pHead != NULL)
+        {
+            pOutPath->sourceInfo.adapterId = pHead->AdapterLuid;
+            pOutPath->sourceInfo.id = pHead->VidPnSourceId;
+            pModeLuid = &pHead->AdapterLuid;
+            SourceId = pHead->VidPnSourceId;
+        }
+
+        if (!bAware)
+        {
+            Index = DlpFindQdcMode(pOut, DISPLAYCONFIG_MODE_INFO_TYPE_SOURCE, SourceId, pModeLuid);
+            if (Index != DISPLAYCONFIG_PATH_MODE_IDX_INVALID)
+            {
+                pOutPath->sourceInfo.modeInfoIdx = Index;
+                continue;
+            }
+        }
+
+        if (!(pPath->Flags & DL_QDCF_SOURCE_MODE))
+        {
+            /* An active path always runs a source mode */
+            if (pOutPath->flags & DISPLAYCONFIG_PATH_ACTIVE)
+            {
+                Status = STATUS_NOT_SUPPORTED;
+                goto Cleanup;
+            }
+
+            pOutPath->sourceInfo.modeInfoIdx = DISPLAYCONFIG_PATH_MODE_IDX_INVALID;
+        }
+        else
+        {
+            pMode = DlpAddQdcMode(pOut, DISPLAYCONFIG_MODE_INFO_TYPE_SOURCE, SourceId, pModeLuid, &Index);
+            if (pMode == NULL)
+            {
+                Status = STATUS_BUFFER_TOO_SMALL;
+                goto Cleanup;
+            }
+
+            pMode->sourceMode.width = Width;
+            pMode->sourceMode.height = Height;
+            pMode->sourceMode.pixelFormat = DISPLAYCONFIG_PIXELFORMAT_32BPP;
+            if (pPath->Flags & DL_QDCF_POSITION)
+            {
+                pMode->sourceMode.position = pPath->Position;
+            }
+            else
+            {
+                pMode->sourceMode.position.x = MAXLONG;
+                pMode->sourceMode.position.y = 0;
+            }
+
+            if (!bAware)
+            {
+                pOutPath->sourceInfo.modeInfoIdx = Index;
+                continue;
+            }
+
+            pOutPath->sourceInfo.sourceModeInfoIdx = (USHORT)Index;
+            pOutPath->sourceInfo.cloneGroupId = DISPLAYCONFIG_PATH_CLONE_GROUP_INVALID;
+        }
+
+        if (!bAware)
+            continue;
+
+        /* What part of the source the target shows, for a path that runs a virtual mode */
+        pOutPath->targetInfo.desktopModeInfoIdx = DISPLAYCONFIG_PATH_DESKTOP_IMAGE_IDX_INVALID;
+        if (pPath->VirtualMode == 0)
+            continue;
+
+        pOutPath->flags |= DISPLAYCONFIG_PATH_SUPPORT_VIRTUAL_MODE;
+        if ((pPath->Flags & (DL_QDCF_ACTIVE | DL_QDCF_DESKTOP_IMAGE)) != (DL_QDCF_ACTIVE | DL_QDCF_DESKTOP_IMAGE))
+            continue;
+
+        pMode = DlpAddQdcMode(pOut,
+                              DISPLAYCONFIG_MODE_INFO_TYPE_DESKTOP_IMAGE,
+                              pPath->VidPnTargetId,
+                              &pPath->AdapterLuid,
+                              &Index);
+        if (pMode == NULL)
+        {
+            Status = STATUS_BUFFER_TOO_SMALL;
+            goto Cleanup;
+        }
+
+        pMode->desktopImageInfo.PathSourceSize = pPath->DesktopSourceSize;
+        pMode->desktopImageInfo.DesktopImageRegion = pPath->DesktopImageRegion;
+        pMode->desktopImageInfo.DesktopImageClip.right = Width;
+        pMode->desktopImageInfo.DesktopImageClip.bottom = Height;
+        pOutPath->targetInfo.desktopModeInfoIdx = (USHORT)Index;
+    }
+
+    if (bCrossClone && bAnyInactive && !bAware)
+        Status = DlpMatchInactiveClones(pOut);
+
+Cleanup:
+    ExFreePoolWithTag(pGroups, GDITAG_TEMP);
+    return Status;
+}
+
+/** @brief The topology the presenter view shows: one display, the same image on all, or extended. */
+static
+ULONG
+DlpPresenterTopology(
+    _In_ ULONG cPaths,
+    _In_reads_(cPaths) const DL_QDC_PATH *pPaths)
+{
+    ULONG i;
+
+    if (cPaths <= 1)
+        return DISPLAYCONFIG_TOPOLOGY_INTERNAL;
+
+    for (i = 1; i < cPaths; i++)
+    {
+        if ((pPaths[i].Position.x != pPaths[0].Position.x) || (pPaths[i].Position.y != pPaths[0].Position.y))
+            return DISPLAYCONFIG_TOPOLOGY_EXTEND;
+    }
+
+    return DISPLAYCONFIG_TOPOLOGY_CLONE;
+}
+
+/**
+ * @brief Drop the paths of targets QueryDisplayConfig does not report: head mounted displays unless
+ *        the caller asked for them, and every other special target.
+ *
+ * @return The paths left.
+ */
+static
+ULONG
+DlpFilterQdcPaths(
+    _In_ ULONG cPaths,
+    _Inout_updates_(cPaths) PDL_QDC_PATH pPaths,
+    _In_ ULONG Flags)
+{
+    ULONG i = 0;
+
+    while (i < cPaths)
+    {
+        if ((pPaths[i].TargetKind == 0) ||
+            ((pPaths[i].TargetKind == DL_QDC_TARGET_HMD) && (Flags & QDC_INCLUDE_HMD)))
+        {
+            i++;
+            continue;
+        }
+
+        RtlMoveMemory(&pPaths[i], &pPaths[i + 1], (cPaths - i - 1) * sizeof(*pPaths));
+        cPaths--;
+    }
+
+    return cPaths;
+}
+
+/** @brief Does a QDC_DATABASE_CURRENT query go to the presenter view instead? */
+static
+BOOLEAN
+DlpIsPresenterViewQuery(
+    _In_ ULONG Flags)
+{
+    return ((Flags & DL_QDC_TYPE_MASK) == QDC_DATABASE_CURRENT) &&
+           (gDxgkInterface.pfnDxgkGetPresenterViewMode != NULL) &&
+           gDxgkInterface.pfnDxgkGetPresenterViewMode();
+}
+
+/** @brief The flags of the active paths query that stands in for the presenter view. */
+static
+ULONG
+DlpPresenterViewFlags(
+    _In_ ULONG Flags)
+{
+    return (Flags & ~(QDC_ALL_PATHS | QDC_DATABASE_CURRENT)) | DL_QDC_PRESENTER_VIEW | QDC_ONLY_ACTIVE_PATHS;
+}
+#endif /* DXGKRNL_TARGET == DXGKRNL_TARGET_WIN11 */
+
+#if (DXGKRNL_TARGET == DXGKRNL_TARGET_WIN11) || (DXGKRNL_TARGET == DXGKRNL_TARGET_1607)
+/** @brief Report a rate dxgkrnl marks as not known as 64 Hz, as Windows does. */
+static
+VOID
+DlpFixUnknownRefreshRates(
+    _In_ ULONG cPaths,
+    _Inout_updates_(cPaths) DISPLAYCONFIG_PATH_INFO *pPaths)
+{
+    ULONG i;
+
+    for (i = 0; i < cPaths; i++)
+    {
+        if ((pPaths[i].targetInfo.refreshRate.Numerator == (UINT32)-2) &&
+            (pPaths[i].targetInfo.refreshRate.Denominator == (UINT32)-2))
+        {
+            pPaths[i].targetInfo.refreshRate.Numerator = 64;
+            pPaths[i].targetInfo.refreshRate.Denominator = 1;
+        }
+    }
+}
+#endif
+
+BOOLEAN
+NTAPI
+DlIsQueryDisplayConfigReady(VOID)
+{
+#if (DXGKRNL_TARGET == DXGKRNL_TARGET_WIN11) || (DXGKRNL_TARGET == DXGKRNL_TARGET_1607)
+    PPROCESSINFO ppi = PsGetCurrentProcessWin32Process();
+
+    /* dxgkrnl reads the caller's DXGPROCESS without checking that there is one */
+    return gbDxgkInitialized &&
+           (gDxgkInterface.pfnDxgkGetDisplayConfigBufferSizes != NULL) &&
+           (gDxgkInterface.pfnDxgkQueryDisplayConfig != NULL) &&
+           (ppi != NULL) &&
+           (ppi->DxProcess != NULL);
+#else
+    /* Where the 19041 dxgkrnl keeps these, and what it takes, is not known */
+    return FALSE;
+#endif
+}
+
+NTSTATUS
+NTAPI
+DlGetDisplayConfigBufferSizes(
+    _In_ ULONG Flags,
+    _Out_ PULONG pcPaths,
+    _Out_ PULONG pcModes)
+{
+#if DXGKRNL_TARGET == DXGKRNL_TARGET_WIN11
+    ULONG cPaths = 0;
+    NTSTATUS Status;
+
+    *pcPaths = 0;
+    *pcModes = 0;
+
+    if (!DlIsQueryDisplayConfigReady())
+        return STATUS_NOT_SUPPORTED;
+
+    Status = gDxgkInterface.pfnDxgkGetDisplayConfigBufferSizes(DlpIsPresenterViewQuery(Flags) ?
+                                                               DlpPresenterViewFlags(Flags) : Flags,
+                                                               &cPaths);
+    *pcPaths = cPaths;
+
+    /* A source and a target mode per path, and a desktop image too for a virtual mode aware caller */
+    if (NT_SUCCESS(Status))
+        *pcModes = cPaths * ((Flags & QDC_VIRTUAL_MODE_AWARE) ? 3 : 2);
+
+    return Status;
+#elif DXGKRNL_TARGET == DXGKRNL_TARGET_1607
+    *pcPaths = 0;
+    *pcModes = 0;
+
+    if (!DlIsQueryDisplayConfigReady())
+        return STATUS_NOT_SUPPORTED;
+
+    return gDxgkInterface.pfnDxgkGetDisplayConfigBufferSizes(Flags, pcPaths, pcModes);
+#else
+    UNREFERENCED_PARAMETER(Flags);
+    *pcPaths = 0;
+    *pcModes = 0;
+    return STATUS_NOT_SUPPORTED;
+#endif
+}
+
+NTSTATUS
+NTAPI
+DlQueryDisplayConfig(
+    _In_ ULONG Flags,
+    _Inout_ PULONG pcPaths,
+    _Out_writes_to_(*pcPaths, *pcPaths) DISPLAYCONFIG_PATH_INFO *pPaths,
+    _Inout_ PULONG pcModes,
+    _Out_writes_to_(*pcModes, *pcModes) DISPLAYCONFIG_MODE_INFO *pModes,
+    _Out_opt_ PULONG pTopologyId)
+{
+#if DXGKRNL_TARGET == DXGKRNL_TARGET_WIN11
+    PDL_QDC_PATH pQdcPaths;
+    DL_QDC_OUTPUT Out;
+    BOOLEAN bPresenter;
+    ULONG cQdcPaths = *pcPaths;
+    ULONG QueryFlags = Flags;
+    NTSTATUS Status;
+
+    if (!DlIsQueryDisplayConfigReady())
+        return STATUS_NOT_SUPPORTED;
+
+    if ((cQdcPaths == 0) || (cQdcPaths > MAXULONG / sizeof(*pQdcPaths)))
+        return STATUS_INVALID_PARAMETER;
+
+    pQdcPaths = ExAllocatePoolZero(PagedPool, cQdcPaths * sizeof(*pQdcPaths), GDITAG_TEMP);
+    if (pQdcPaths == NULL)
+        return STATUS_NO_MEMORY;
+
+    /* In the presenter view the database topology is worked out from the active paths */
+    bPresenter = DlpIsPresenterViewQuery(Flags);
+    if (bPresenter)
+        QueryFlags = DlpPresenterViewFlags(Flags);
+
+    Status = gDxgkInterface.pfnDxgkQueryDisplayConfig(QueryFlags & ~QDC_VIRTUAL_MODE_AWARE,
+                                                      QueryFlags & QDC_VIRTUAL_MODE_AWARE,
+                                                      &cQdcPaths,
+                                                      pQdcPaths,
+                                                      bPresenter ? NULL : pTopologyId);
+    if (!NT_SUCCESS(Status))
+    {
+        DPRINT("win32k: DxgkQueryDisplayConfig(0x%lx) failed 0x%lx, %lu path(s)\n", Flags, Status, cQdcPaths);
+        *pcPaths = cQdcPaths;
+        goto Cleanup;
+    }
+
+    if (bPresenter && (pTopologyId != NULL))
+        *pTopologyId = DlpPresenterTopology(cQdcPaths, pQdcPaths);
+
+    cQdcPaths = DlpFilterQdcPaths(cQdcPaths, pQdcPaths, Flags);
+
+    Out.pPaths = pPaths;
+    Out.cPathsMax = *pcPaths;
+    Out.cPaths = 0;
+    Out.pModes = pModes;
+    Out.cModesMax = *pcModes;
+    Out.cModes = 0;
+    Out.HashShift = 0;
+    Out.HashMask = 0;
+
+    Status = DlpConvertQdcPaths(cQdcPaths, pQdcPaths, Flags, &Out);
+    if (!NT_SUCCESS(Status))
+    {
+        DPRINT("win32k: QueryDisplayConfig(0x%lx) of %lu path(s) failed 0x%lx\n", Flags, cQdcPaths, Status);
+        *pcPaths = cQdcPaths;
+        goto Cleanup;
+    }
+
+    DlpFixUnknownRefreshRates(Out.cPaths, pPaths);
+    *pcPaths = Out.cPaths;
+    *pcModes = Out.cModes;
+
+Cleanup:
+    ExFreePoolWithTag(pQdcPaths, GDITAG_TEMP);
+    return Status;
+#elif DXGKRNL_TARGET == DXGKRNL_TARGET_1607
+    NTSTATUS Status;
+
+    if (!DlIsQueryDisplayConfigReady())
+        return STATUS_NOT_SUPPORTED;
+
+    Status = gDxgkInterface.pfnDxgkQueryDisplayConfig(Flags, pcPaths, pPaths, pcModes, pModes, pTopologyId);
+    if (NT_SUCCESS(Status))
+        DlpFixUnknownRefreshRates(*pcPaths, pPaths);
+
+    return Status;
+#else
+    UNREFERENCED_PARAMETER(Flags);
+    UNREFERENCED_PARAMETER(pcPaths);
+    UNREFERENCED_PARAMETER(pPaths);
+    UNREFERENCED_PARAMETER(pcModes);
+    UNREFERENCED_PARAMETER(pModes);
+    UNREFERENCED_PARAMETER(pTopologyId);
+    return STATUS_NOT_SUPPORTED;
+#endif
 }
 
 /** @brief Release the dxgkrnl device. */

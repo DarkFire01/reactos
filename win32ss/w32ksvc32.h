@@ -1017,3 +1017,5 @@
     SVC_(UserCloseTouchInputHandle, 1)
     SVC_(UserDisplayConfigGetDeviceInfo, 1)
     SVC_(UserSetDisplayConfig, 5)
+    SVC_(UserGetDisplayConfigBufferSizes, 3)
+    SVC_(UserQueryDisplayConfig, 6)

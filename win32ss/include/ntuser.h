@@ -3117,6 +3117,23 @@ NtUserSetDisplayConfig(
     _In_reads_opt_(NumModeInfoArrayElements) struct DISPLAYCONFIG_MODE_INFO *pModeInfoArray,
     _In_ UINT32 Flags);
 
+NTSTATUS
+NTAPI
+NtUserGetDisplayConfigBufferSizes(
+    _In_ UINT32 Flags,
+    _Out_ UINT32 *pNumPathArrayElements,
+    _Out_ UINT32 *pNumModeInfoArrayElements);
+
+NTSTATUS
+NTAPI
+NtUserQueryDisplayConfig(
+    _In_ UINT32 Flags,
+    _Inout_ UINT32 *pNumPathArrayElements,
+    _Out_writes_to_(*pNumPathArrayElements, *pNumPathArrayElements) struct DISPLAYCONFIG_PATH_INFO *pPathArray,
+    _Inout_ UINT32 *pNumModeInfoArrayElements,
+    _Out_writes_to_(*pNumModeInfoArrayElements, *pNumModeInfoArrayElements) struct DISPLAYCONFIG_MODE_INFO *pModeInfoArray,
+    _Out_opt_ UINT32 *pCurrentTopologyId);
+
 BOOL
 NTAPI
 NtUserModifyWindowTouchCapability(

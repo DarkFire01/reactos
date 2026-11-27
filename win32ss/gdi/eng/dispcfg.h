@@ -16,6 +16,27 @@
 #define DISPLAYCONFIG_PATH_ACTIVE                       0x00000001
 #define DISPLAYCONFIG_PATH_PREFERRED_UNSCALED           0x00000004
 #define DISPLAYCONFIG_PATH_SUPPORT_VIRTUAL_MODE         0x00000008
+#define DISPLAYCONFIG_PATH_BOOST_REFRESH_RATE           0x00000010
+
+#define DISPLAYCONFIG_SOURCE_IN_USE                     0x00000001
+#define DISPLAYCONFIG_TARGET_IN_USE                     0x00000001
+#define DISPLAYCONFIG_TARGET_FORCIBLE                   0x00000002
+#define DISPLAYCONFIG_TARGET_FORCED_AVAILABILITY_BOOT   0x00000004
+#define DISPLAYCONFIG_TARGET_FORCED_AVAILABILITY_PATH   0x00000008
+#define DISPLAYCONFIG_TARGET_FORCED_AVAILABILITY_SYSTEM 0x00000010
+#define DISPLAYCONFIG_TARGET_IS_HMD                     0x00000020
+
+/* wingdi.h has QDC_ALL_PATHS for every WINVER */
+#define QDC_ONLY_ACTIVE_PATHS                           0x00000002
+#define QDC_DATABASE_CURRENT                            0x00000004
+#define QDC_VIRTUAL_MODE_AWARE                          0x00000010
+#define QDC_INCLUDE_HMD                                 0x00000020
+#define QDC_VIRTUAL_REFRESH_RATE_AWARE                  0x00000040
+
+#define DISPLAYCONFIG_TOPOLOGY_INTERNAL                 1
+#define DISPLAYCONFIG_TOPOLOGY_CLONE                    2
+#define DISPLAYCONFIG_TOPOLOGY_EXTEND                   4
+#define DISPLAYCONFIG_TOPOLOGY_EXTERNAL                 8
 
 #define DISPLAYCONFIG_PATH_MODE_IDX_INVALID             0xFFFFFFFF
 #define DISPLAYCONFIG_PATH_CLONE_GROUP_INVALID          0x0000FFFF
@@ -63,6 +84,7 @@
 #define DISPLAYCONFIG_SCALING_PREFERRED                 128
 
 #define DISPLAYCONFIG_SCANLINE_ORDERING_UNSPECIFIED     0
+#define DISPLAYCONFIG_SCANLINE_ORDERING_PROGRESSIVE     1
 #define DISPLAYCONFIG_SCANLINE_ORDERING_INTERLACED_LOWERFIELDFIRST 3
 
 /* The enum typed fields of the SDK are 32 bit wide, UINT32 keeps that with every compiler */
@@ -193,6 +215,48 @@ DlGetTargetVirtualization(
     _In_ ULONG TargetId,
     _Out_ PBOOLEAN pbVirtualModesDisabled,
     _Out_ PBOOLEAN pbVirtualTopologiesDisabled);
+
+/* QueryDisplayConfig flags a caller may pass, the others are invalid */
+#define DL_QDC_VALID_FLAGS  (QDC_ALL_PATHS | QDC_ONLY_ACTIVE_PATHS | QDC_DATABASE_CURRENT | \
+                             QDC_VIRTUAL_MODE_AWARE | QDC_INCLUDE_HMD | QDC_VIRTUAL_REFRESH_RATE_AWARE)
+#define DL_QDC_TYPE_MASK    0x00000007
+
+/**
+ * @brief Can dxgkrnl answer QueryDisplayConfig for the calling process?
+ */
+BOOLEAN
+NTAPI
+DlIsQueryDisplayConfigReady(VOID);
+
+/**
+ * @brief How many paths QueryDisplayConfig returns for the flags and how many modes they can take.
+ *
+ * @param pcPaths Receives the path count, 0 when dxgkrnl failed.
+ * @param pcModes Receives the mode count on success.
+ */
+NTSTATUS
+NTAPI
+DlGetDisplayConfigBufferSizes(
+    _In_ ULONG Flags,
+    _Out_ PULONG pcPaths,
+    _Out_ PULONG pcModes);
+
+/**
+ * @brief The paths and modes of the display configuration the flags name, on kernel buffers.
+ *
+ * @param pcPaths In the size of pPaths, out the paths written. dxgkrnl's count when it failed.
+ * @param pcModes In the size of pModes, out the modes written on success.
+ * @param pTopologyId Receives the topology of QDC_DATABASE_CURRENT, NULL for the other types.
+ */
+NTSTATUS
+NTAPI
+DlQueryDisplayConfig(
+    _In_ ULONG Flags,
+    _Inout_ PULONG pcPaths,
+    _Out_writes_to_(*pcPaths, *pcPaths) DISPLAYCONFIG_PATH_INFO *pPaths,
+    _Inout_ PULONG pcModes,
+    _Out_writes_to_(*pcModes, *pcModes) DISPLAYCONFIG_MODE_INFO *pModes,
+    _Out_opt_ PULONG pTopologyId);
 
 /* Validates or applies a SetDisplayConfig request that already passed the parameter checks */
 NTSTATUS

@@ -992,3 +992,5 @@
 @ stdcall NtUserCloseTouchInputHandle(ptr)
 @ stdcall NtUserDisplayConfigGetDeviceInfo(ptr)
 @ stdcall NtUserSetDisplayConfig(long ptr long ptr long)
+@ stdcall NtUserGetDisplayConfigBufferSizes(long ptr ptr)
+@ stdcall NtUserQueryDisplayConfig(long ptr ptr ptr ptr ptr)

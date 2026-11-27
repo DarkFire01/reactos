@@ -209,34 +209,63 @@ typedef struct DISPLAYCONFIG_MODE_INFO {
 } DISPLAYCONFIG_MODE_INFO;
 
 
+/* win32k answers both from dxgkrnl; ntuser.h is not usable from the Wine code */
 LONG
-WINAPI 
-GetDisplayConfigBufferSizes(
-    UINT32 flags,
-    UINT32 *numPathArrayElements,
-    UINT32 *numModeInfoArrayElements)
-{
-    /* Validate parameters */
-    if ((numPathArrayElements == NULL) || (numModeInfoArrayElements == NULL))
-    {
-        return ERROR_INVALID_PARAMETER;
-    }
+NTAPI
+NtUserGetDisplayConfigBufferSizes(
+    _In_ UINT32 Flags,
+    _Out_ UINT32 *pNumPathArrayElements,
+    _Out_ UINT32 *pNumModeInfoArrayElements);
 
-    /* We don't support WDDM yet */
-    return ERROR_NOT_SUPPORTED;
+LONG
+NTAPI
+NtUserQueryDisplayConfig(
+    _In_ UINT32 Flags,
+    _Inout_ UINT32 *pNumPathArrayElements,
+    _Out_writes_to_(*pNumPathArrayElements, *pNumPathArrayElements) DISPLAYCONFIG_PATH_INFO *pPathArray,
+    _Inout_ UINT32 *pNumModeInfoArrayElements,
+    _Out_writes_to_(*pNumModeInfoArrayElements, *pNumModeInfoArrayElements) DISPLAYCONFIG_MODE_INFO *pModeInfoArray,
+    _Out_opt_ DISPLAYCONFIG_TOPOLOGY_ID *pCurrentTopologyId);
+
+ULONG NTAPI RtlNtStatusToDosError(LONG status);
+
+LONG
+WINAPI
+GetDisplayConfigBufferSizes(
+    _In_ UINT32 flags,
+    _Out_ UINT32 *numPathArrayElements,
+    _Out_ UINT32 *numModeInfoArrayElements)
+{
+    if ((numPathArrayElements == NULL) || (numModeInfoArrayElements == NULL))
+        return ERROR_INVALID_PARAMETER;
+
+    return RtlNtStatusToDosError(NtUserGetDisplayConfigBufferSizes(flags,
+                                                                   numPathArrayElements,
+                                                                   numModeInfoArrayElements));
 }
 
 LONG
 WINAPI
 QueryDisplayConfig(
-    UINT32                    flags,
-    UINT32                    *numPathArrayElements,
-    DISPLAYCONFIG_PATH_INFO   *pathArray,
-    UINT32                    *numModeInfoArrayElements,
-    DISPLAYCONFIG_MODE_INFO   *modeInfoArray,
-    DISPLAYCONFIG_TOPOLOGY_ID *currentTopologyId)
+    _In_ UINT32 flags,
+    _Inout_ UINT32 *numPathArrayElements,
+    _Out_writes_to_(*numPathArrayElements, *numPathArrayElements) DISPLAYCONFIG_PATH_INFO *pathArray,
+    _Inout_ UINT32 *numModeInfoArrayElements,
+    _Out_writes_to_(*numModeInfoArrayElements, *numModeInfoArrayElements) DISPLAYCONFIG_MODE_INFO *modeInfoArray,
+    _Out_opt_ DISPLAYCONFIG_TOPOLOGY_ID *currentTopologyId)
 {
-  return ERROR_ACCESS_DENIED;
+    if ((numPathArrayElements == NULL) || (numModeInfoArrayElements == NULL) ||
+        (pathArray == NULL) || (modeInfoArray == NULL))
+    {
+        return ERROR_INVALID_PARAMETER;
+    }
+
+    return RtlNtStatusToDosError(NtUserQueryDisplayConfig(flags,
+                                                          numPathArrayElements,
+                                                          pathArray,
+                                                          numModeInfoArrayElements,
+                                                          modeInfoArray,
+                                                          currentTopologyId));
 }
 
 typedef enum ORIENTATION_PREFERENCE {

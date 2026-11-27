@@ -2214,6 +2214,234 @@ NtUserDisplayConfigGetDeviceInfo(
     return Status;
 }
 
+/* QueryDisplayConfig ********************************************************/
+
+static
+BOOLEAN
+UserpIsDesktopOnWddm(VOID);
+
+/**
+ * @brief Narrows a failure of the display configuration queries down to the codes their caller
+ *        may see, every other one becomes STATUS_UNSUCCESSFUL (ERROR_GEN_FAILURE).
+ */
+static
+NTSTATUS
+UserpQdcMapStatus(
+    _In_ NTSTATUS Status)
+{
+    if (NT_SUCCESS(Status))
+        return Status;
+
+    switch (Status)
+    {
+        case STATUS_ACCESS_DENIED:
+        case STATUS_INVALID_PARAMETER:
+        case STATUS_NO_MEMORY:
+        case STATUS_INVALID_PARAMETER_MIX:
+        case STATUS_NOT_SUPPORTED:
+            return Status;
+    }
+
+    if ((Status >= STATUS_INVALID_PARAMETER_1) && (Status <= STATUS_INVALID_PARAMETER_12))
+        return Status;
+
+    return STATUS_UNSUCCESSFUL;
+}
+
+/**
+ * @brief Can the display configuration of the desktop be queried at all? Without a desktop there
+ *        is nothing to report, and only a WDDM desktop has a configuration dxgkrnl knows.
+ */
+static
+NTSTATUS
+UserpCanQueryDisplayConfig(VOID)
+{
+    NTSTATUS Status = STATUS_SUCCESS;
+
+    UserEnterShared();
+    if (gpmdev == NULL)
+        Status = STATUS_UNSUCCESSFUL;
+    else if (!UserpIsDesktopOnWddm() || !DlIsQueryDisplayConfigReady())
+        Status = STATUS_NOT_SUPPORTED;
+    UserLeave();
+
+    return Status;
+}
+
+/**
+ * @brief The kernel side of GetDisplayConfigBufferSizes. dxgkrnl checks the flags.
+ *
+ * @return An NTSTATUS that user32 turns into a Win32 error. The path count is written whenever
+ *         dxgkrnl was asked, the mode count only on success.
+ */
+NTSTATUS
+NTAPI
+NtUserGetDisplayConfigBufferSizes(
+    _In_ UINT32 Flags,
+    _Out_ UINT32 *pNumPathArrayElements,
+    _Out_ UINT32 *pNumModeInfoArrayElements)
+{
+    ULONG cPaths = 0, cModes = 0;
+    NTSTATUS Status;
+
+    Status = UserpCanQueryDisplayConfig();
+    if (!NT_SUCCESS(Status))
+        return Status;
+
+    _SEH2_TRY
+    {
+        ProbeForWrite(pNumPathArrayElements, sizeof(*pNumPathArrayElements), sizeof(UINT32));
+        ProbeForWrite(pNumModeInfoArrayElements, sizeof(*pNumModeInfoArrayElements), sizeof(UINT32));
+    }
+    _SEH2_EXCEPT(EXCEPTION_EXECUTE_HANDLER)
+    {
+        _SEH2_YIELD(return _SEH2_GetExceptionCode());
+    }
+    _SEH2_END;
+
+    /* dxgkrnl is asked without the user lock, as Windows does */
+    Status = DlGetDisplayConfigBufferSizes(Flags, &cPaths, &cModes);
+    Status = UserpQdcMapStatus(Status);
+
+    _SEH2_TRY
+    {
+        *pNumPathArrayElements = cPaths;
+        if (NT_SUCCESS(Status))
+            *pNumModeInfoArrayElements = cModes;
+    }
+    _SEH2_EXCEPT(EXCEPTION_EXECUTE_HANDLER)
+    {
+        Status = _SEH2_GetExceptionCode();
+    }
+    _SEH2_END;
+
+    TRACE("NtUserGetDisplayConfigBufferSizes(0x%x) -> 0x%lx, %lu path(s), %lu mode(s)\n",
+          Flags, Status, cPaths, cModes);
+    return Status;
+}
+
+/**
+ * @brief The kernel side of QueryDisplayConfig: dxgkrnl reports the paths, and they come back
+ *        with the source, target and desktop image modes they run.
+ *
+ * @return An NTSTATUS that user32 turns into a Win32 error. STATUS_BUFFER_TOO_SMALL when either
+ *         array is too small for what dxgkrnl reported.
+ */
+NTSTATUS
+NTAPI
+NtUserQueryDisplayConfig(
+    _In_ UINT32 Flags,
+    _Inout_ UINT32 *pNumPathArrayElements,
+    _Out_writes_to_(*pNumPathArrayElements, *pNumPathArrayElements) struct DISPLAYCONFIG_PATH_INFO *pPathArray,
+    _Inout_ UINT32 *pNumModeInfoArrayElements,
+    _Out_writes_to_(*pNumModeInfoArrayElements, *pNumModeInfoArrayElements) struct DISPLAYCONFIG_MODE_INFO *pModeInfoArray,
+    _Out_opt_ UINT32 *pCurrentTopologyId)
+{
+    DISPLAYCONFIG_PATH_INFO *pUserPaths = (DISPLAYCONFIG_PATH_INFO *)pPathArray;
+    DISPLAYCONFIG_MODE_INFO *pUserModes = (DISPLAYCONFIG_MODE_INFO *)pModeInfoArray;
+    DISPLAYCONFIG_PATH_INFO *pPaths = NULL;
+    DISPLAYCONFIG_MODE_INFO *pModes = NULL;
+    BOOLEAN bDatabase = (Flags & DL_QDC_TYPE_MASK) == QDC_DATABASE_CURRENT;
+    ULONG cPaths = 0, cModes = 0, Type;
+    ULONG TopologyId = MAXULONG;
+    NTSTATUS Status;
+
+    Status = UserpCanQueryDisplayConfig();
+    if (Status == STATUS_UNSUCCESSFUL)
+        return Status;
+
+    /* Exactly one of all paths, the active ones or the database configuration */
+    Type = Flags & DL_QDC_TYPE_MASK;
+    if ((Flags & ~DL_QDC_VALID_FLAGS) ||
+        ((Type != QDC_ALL_PATHS) && (Type != QDC_ONLY_ACTIVE_PATHS) && (Type != QDC_DATABASE_CURRENT)))
+    {
+        return STATUS_INVALID_PARAMETER;
+    }
+
+    if (!NT_SUCCESS(Status))
+        return Status;
+
+    /* Only the database configuration has a topology to report */
+    if (bDatabase != (pCurrentTopologyId != NULL))
+        return STATUS_INVALID_PARAMETER;
+
+    _SEH2_TRY
+    {
+        ProbeForWrite(pNumPathArrayElements, sizeof(*pNumPathArrayElements), sizeof(UINT32));
+        ProbeForWrite(pNumModeInfoArrayElements, sizeof(*pNumModeInfoArrayElements), sizeof(UINT32));
+        cPaths = *pNumPathArrayElements;
+        cModes = *pNumModeInfoArrayElements;
+
+        if ((cPaths != 0) &&
+            (cPaths <= MAXULONG / sizeof(*pPaths)) &&
+            (cModes <= MAXULONG / sizeof(*pModes)))
+        {
+            ProbeForWrite(pUserPaths, cPaths * sizeof(*pPaths), 1);
+            if (cModes != 0)
+                ProbeForWrite(pUserModes, cModes * sizeof(*pModes), 1);
+            if (bDatabase)
+                ProbeForWrite(pCurrentTopologyId, sizeof(*pCurrentTopologyId), sizeof(UINT32));
+        }
+        else
+        {
+            Status = STATUS_INVALID_PARAMETER;
+        }
+    }
+    _SEH2_EXCEPT(EXCEPTION_EXECUTE_HANDLER)
+    {
+        _SEH2_YIELD(return _SEH2_GetExceptionCode());
+    }
+    _SEH2_END;
+
+    if (!NT_SUCCESS(Status))
+        return Status;
+
+    pPaths = ExAllocatePoolZero(PagedPool, cPaths * sizeof(*pPaths), USERTAG_DISPLAYCONFIG);
+    if ((pPaths != NULL) && (cModes != 0))
+        pModes = ExAllocatePoolZero(PagedPool, cModes * sizeof(*pModes), USERTAG_DISPLAYCONFIG);
+
+    if ((pPaths == NULL) || ((cModes != 0) && (pModes == NULL)))
+    {
+        Status = STATUS_NO_MEMORY;
+        goto Cleanup;
+    }
+
+    /* dxgkrnl is asked without the user lock, as Windows does */
+    Status = DlQueryDisplayConfig(Flags, &cPaths, pPaths, &cModes, pModes, bDatabase ? &TopologyId : NULL);
+    if ((Status != STATUS_BUFFER_TOO_SMALL) && (Status != STATUS_BUFFER_OVERFLOW))
+        Status = UserpQdcMapStatus(Status);
+    else
+        Status = STATUS_BUFFER_TOO_SMALL;
+
+    _SEH2_TRY
+    {
+        if (NT_SUCCESS(Status))
+        {
+            RtlCopyMemory(pUserPaths, pPaths, cPaths * sizeof(*pPaths));
+            if (cModes != 0)
+                RtlCopyMemory(pUserModes, pModes, cModes * sizeof(*pModes));
+            *pNumModeInfoArrayElements = cModes;
+            if (bDatabase)
+                *pCurrentTopologyId = TopologyId;
+        }
+        *pNumPathArrayElements = cPaths;
+    }
+    _SEH2_EXCEPT(EXCEPTION_EXECUTE_HANDLER)
+    {
+        Status = _SEH2_GetExceptionCode();
+    }
+    _SEH2_END;
+
+Cleanup:
+    if (pModes != NULL)
+        ExFreePoolWithTag(pModes, USERTAG_DISPLAYCONFIG);
+    if (pPaths != NULL)
+        ExFreePoolWithTag(pPaths, USERTAG_DISPLAYCONFIG);
+
+    TRACE("NtUserQueryDisplayConfig(0x%x) -> 0x%lx, %lu path(s), %lu mode(s)\n", Flags, Status, cPaths, cModes);
+    return Status;
+}
+
 /* SetDisplayConfig **********************************************************/
 
 /* The most a SetDisplayConfig caller may hand in, as on Windows */
