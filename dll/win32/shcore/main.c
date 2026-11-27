@@ -32,6 +32,11 @@
 #include "shcore.h"
 #define WINSHLWAPI
 #include "shlwapi.h"
+#ifdef __REACTOS__
+#include "lmcons.h"
+#include "lmerr.h"
+#include "lmjoin.h"
+#endif
 
 #include "wine/debug.h"
 
@@ -2470,6 +2475,44 @@ LONG WINAPI SHQueryInfoKeyW(HKEY hkey, DWORD *subkeys, DWORD *subkey_max, DWORD 
     return RegQueryInfoKeyW(hkey, NULL, NULL, NULL, subkeys, subkey_max, NULL, values, value_max, NULL, NULL, NULL);
 }
 
+#ifdef __REACTOS__
+typedef NET_API_STATUS (WINAPI *PFN_NET_GET_JOIN_INFORMATION)(LPCWSTR, LPWSTR *, PNETSETUP_JOIN_STATUS);
+typedef NET_API_STATUS (WINAPI *PFN_NET_API_BUFFER_FREE)(LPVOID);
+
+/**
+ * @brief
+ * Whether this workstation is joined to a domain rather than a workgroup.
+ */
+static
+BOOL
+ShcoreIsDomainMember(VOID)
+{
+    PFN_NET_GET_JOIN_INFORMATION GetJoinInformation;
+    PFN_NET_API_BUFFER_FREE BufferFree;
+    NETSETUP_JOIN_STATUS JoinStatus = NetSetupUnknownStatus;
+    LPWSTR Name = NULL;
+    HMODULE NetApi;
+    BOOL Member = FALSE;
+
+    NetApi = LoadLibraryW(L"netapi32.dll");
+    if (NetApi == NULL)
+        return FALSE;
+
+    GetJoinInformation = (PFN_NET_GET_JOIN_INFORMATION)GetProcAddress(NetApi, "NetGetJoinInformation");
+    BufferFree = (PFN_NET_API_BUFFER_FREE)GetProcAddress(NetApi, "NetApiBufferFree");
+
+    if (GetJoinInformation != NULL && BufferFree != NULL &&
+        GetJoinInformation(NULL, &Name, &JoinStatus) == NERR_Success)
+    {
+        Member = (JoinStatus == NetSetupDomainName);
+        BufferFree(Name);
+    }
+
+    FreeLibrary(NetApi);
+    return Member;
+}
+#endif
+
 /*************************************************************************
  * IsOS        [SHCORE.@]
  */
@@ -2574,8 +2617,12 @@ BOOL WINAPI IsOS(DWORD feature)
         FIXME("(OS_WELCOMELOGONUI) What should we return here?\n");
         return FALSE;
     case OS_DOMAINMEMBER:
+#ifdef __REACTOS__
+        return ShcoreIsDomainMember();
+#else
         FIXME("(OS_DOMAINMEMBER) What should we return here?\n");
         return TRUE;
+#endif
     case OS_ANYSERVER:
 #ifdef __REACTOS__
         ISOS_RETURN(osvi.wProductType > VER_NT_WORKSTATION);
