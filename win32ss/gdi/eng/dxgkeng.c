@@ -1511,7 +1511,7 @@ DxgkEngReleaseWin32kLocks(VOID)
 /*
  * MANAGEDPRIMARIESTRACKER takes these around everything that can change what a source scans out:
  * SetVidPnSourceOwner, DisableDWMVirtualMode, the release of a dying owner device and the destroy
- * of a primary allocation. Rare, so each one is logged: the release path shows up here.
+ * of a primary allocation. They are taken before dxgkrnl's core lock.
  */
 static
 VOID
@@ -1522,6 +1522,7 @@ DxgkEngAcquireDwmStateAndPDevLocks(
 {
     DPRINT1("win32k: dxgkrnl locks the PDEVs of adapter %p (%lu sources) in %s\n",
             pAdapter, cSources, PsGetProcessImageFileName(PsGetCurrentProcess()));
+    PDEVOBJ_vLockAdapterSources(pAdapter, cSources);
 }
 
 static
@@ -1532,6 +1533,7 @@ DxgkEngReleasePDevAndDwmStateLocks(
     _In_ ULONG cSources)
 {
     DPRINT1("win32k: dxgkrnl unlocks the PDEVs of adapter %p (%lu sources)\n", pAdapter, cSources);
+    PDEVOBJ_vUnlockAdapterSources(pAdapter);
 }
 #endif
 

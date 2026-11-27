@@ -165,6 +165,9 @@ typedef struct _PDEVOBJ
     /* Why the CDD's mode is being asserted, read back by W32kCddGetWin32kCommand */
     ULONG ulW32kCommand;
 
+    /* How many times dxgkrnl holds the device lock through DxgkEngAcquireDwmStateAndPDevLocks */
+    ULONG cDxgkLocks;
+
     /* What cdd.dll handed over in EngQueryW32kCddInterface */
     PVOID pfnCddW32kAddD3DDirtyRgn;
     PVOID pfnCddW32kCloseProcess;
@@ -222,6 +225,17 @@ VOID
 NTAPI
 PDEVOBJ_vSynchronizeDrivers(
     _In_ FLONG flCaps2);
+
+VOID
+NTAPI
+PDEVOBJ_vLockAdapterSources(
+    _In_ PVOID pAdapter,
+    _In_ ULONG cSources);
+
+VOID
+NTAPI
+PDEVOBJ_vUnlockAdapterSources(
+    _In_ PVOID pAdapter);
 
 BOOL
 NTAPI

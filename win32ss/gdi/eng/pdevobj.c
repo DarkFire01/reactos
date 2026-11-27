@@ -15,6 +15,9 @@ DBG_DEFAULT_CHANNEL(EngPDev);
 static PPDEVOBJ gppdevList = NULL;
 static HSEMAPHORE ghsemPDEV;
 
+/* Serializes dxgkrnl's changes to what the sources scan out */
+static HSEMAPHORE ghsemDwmState;
+
 /* The resolution every display reports: the machine's until a user logs on with one of their own */
 static USHORT gusDisplayDpi = 0;
 
@@ -94,6 +97,8 @@ InitPDEVImpl(VOID)
 {
     ghsemPDEV = EngCreateSemaphore();
     if (!ghsemPDEV) return STATUS_INSUFFICIENT_RESOURCES;
+    ghsemDwmState = EngCreateSemaphore();
+    if (!ghsemDwmState) return STATUS_INSUFFICIENT_RESOURCES;
     return STATUS_SUCCESS;
 }
 
@@ -385,6 +390,89 @@ PDEVOBJ_vRestoreCddScanout(
     EngReleaseSemaphore(ghsemPDEV);
 }
 
+/** @brief Call the driver's surface synchronization on the primary, if it hooks it. */
+static
+VOID
+PDEVOBJ_vSyncPrimary(
+    _In_ PPDEVOBJ ppdev,
+    _In_ FLONG fl)
+{
+    PSURFACE psurf = ppdev->pSurface;
+
+    if ((psurf == NULL) || !(psurf->flags & HOOK_SYNCHRONIZE))
+        return;
+
+    if (ppdev->flFlags & PDEV_DISABLED)
+        return;
+
+    if (ppdev->pfn.SynchronizeSurface)
+        ppdev->pfn.SynchronizeSurface(&psurf->SurfObj, NULL, fl);
+    else if (ppdev->pfn.Synchronize)
+        ppdev->pfn.Synchronize(ppdev->dhpdev, NULL);
+}
+
+/** @brief Drop a reference without the list lock unless it is the last, which destroys the PDEV. */
+static
+VOID
+PDEVOBJ_vDropReference(
+    _Inout_ PPDEVOBJ ppdev)
+{
+    LONG cRefs = ppdev->cPdevRefs;
+    LONG cSeen;
+
+    while (cRefs > 1)
+    {
+        cSeen = InterlockedCompareExchange(&ppdev->cPdevRefs, cRefs - 1, cRefs);
+        if (cSeen == cRefs)
+            return;
+        cRefs = cSeen;
+    }
+
+    PDEVOBJ_vRelease(ppdev);
+}
+
+/**
+ * @brief The next PDEV after ppdevPrev, referenced, without holding the list lock on return.
+ *        The reference on ppdevPrev is dropped.
+ *
+ * @param[in] pAdapter
+ * When given, only the displays of this dxgkrnl adapter are returned.
+ */
+static
+PPDEVOBJ
+PDEVOBJ_ppdevNext(
+    _In_opt_ PPDEVOBJ ppdevPrev,
+    _In_opt_ PVOID pAdapter)
+{
+    PPDEVOBJ ppdev;
+
+    EngAcquireSemaphoreShared(ghsemPDEV);
+
+    for (ppdev = (ppdevPrev != NULL) ? ppdevPrev->ppdevNext : gppdevList;
+         ppdev != NULL;
+         ppdev = ppdev->ppdevNext)
+    {
+        if (pAdapter == NULL)
+            break;
+
+        if ((ppdev->flFlags & PDEV_META_DEVICE) || (ppdev->pGraphicsDevice == NULL))
+            continue;
+
+        if (ppdev->pGraphicsDevice->DxgAdapter == pAdapter)
+            break;
+    }
+
+    if (ppdev != NULL)
+        PDEVOBJ_vReference(ppdev);
+
+    EngReleaseSemaphore(ghsemPDEV);
+
+    if (ppdevPrev != NULL)
+        PDEVOBJ_vDropReference(ppdevPrev);
+
+    return ppdev;
+}
+
 /**
  * @brief Let each display driver that asked for it catch up on GDI output, the way the
  *        periodic sync timer and GdiFlush do. CDD only presents what it drew when told to.
@@ -396,16 +484,15 @@ NTAPI
 PDEVOBJ_vSynchronizeDrivers(
     _In_ FLONG flCaps2)
 {
-    PPDEVOBJ ppdev;
+    PPDEVOBJ ppdev = NULL;
     PSURFACE psurf;
     FLONG fl;
     BOOL bLock;
 
     fl = (flCaps2 & GCAPS2_SYNCTIMER) ? DSS_TIMER_EVENT : DSS_FLUSH_EVENT;
 
-    EngAcquireSemaphoreShared(ghsemPDEV);
-
-    for (ppdev = gppdevList; ppdev != NULL; ppdev = ppdev->ppdevNext)
+    /* The list lock is not held while waiting for a device lock, which dxgkrnl may be holding */
+    while ((ppdev = PDEVOBJ_ppdevNext(ppdev, NULL)) != NULL)
     {
         if (!(ppdev->devinfo.flGraphicsCaps2 & flCaps2))
             continue;
@@ -422,16 +509,78 @@ PDEVOBJ_vSynchronizeDrivers(
         if (bLock)
             EngAcquireSemaphore(ppdev->hsemDevLock);
 
-        if (ppdev->pfn.SynchronizeSurface)
-            ppdev->pfn.SynchronizeSurface(&psurf->SurfObj, NULL, fl);
-        else if (ppdev->pfn.Synchronize)
-            ppdev->pfn.Synchronize(ppdev->dhpdev, NULL);
+        PDEVOBJ_vSyncPrimary(ppdev, fl);
 
         if (bLock)
             EngReleaseSemaphore(ppdev->hsemDevLock);
     }
+}
 
-    EngReleaseSemaphore(ghsemPDEV);
+/**
+ * @brief Take the DWM state lock, then the device lock of every display on the given adapter's
+ *        sources, for dxgkrnl.
+ *
+ * Each display's driver is also told to hold back its own output until the unlock. For the CDD
+ * this parks the present thread, which must not touch the adapter while dxgkrnl lends it the
+ * core lock during a mode assert.
+ *
+ * @param[in] pAdapter
+ * dxgkrnl's adapter.
+ *
+ * @param[in] cSources
+ * Number of video present sources on the adapter.
+ */
+VOID
+NTAPI
+PDEVOBJ_vLockAdapterSources(
+    _In_ PVOID pAdapter,
+    _In_ ULONG cSources)
+{
+    PPDEVOBJ ppdev = NULL;
+
+    EngAcquireSemaphore(ghsemDwmState);
+
+    while ((ppdev = PDEVOBJ_ppdevNext(ppdev, pAdapter)) != NULL)
+    {
+        if (!PDEVOBJ_bDrivesAdapterSource(ppdev, pAdapter, cSources))
+            continue;
+
+        EngAcquireSemaphore(ppdev->hsemDevLock);
+
+        /* Held until the unlock, so the PDEV and its lock outlive any other release */
+        PDEVOBJ_vReference(ppdev);
+        ppdev->cDxgkLocks++;
+
+        PDEVOBJ_vSyncPrimary(ppdev, DSS_FLUSH_EVENT | DSS_RESERVED | DSS_RESERVED1);
+    }
+}
+
+/**
+ * @brief Let the displays PDEVOBJ_vLockAdapterSources locked resume their output and release them.
+ *
+ * @param[in] pAdapter
+ * dxgkrnl's adapter.
+ */
+VOID
+NTAPI
+PDEVOBJ_vUnlockAdapterSources(
+    _In_ PVOID pAdapter)
+{
+    PPDEVOBJ ppdev = NULL;
+
+    while ((ppdev = PDEVOBJ_ppdevNext(ppdev, pAdapter)) != NULL)
+    {
+        if (ppdev->cDxgkLocks == 0)
+            continue;
+
+        PDEVOBJ_vSyncPrimary(ppdev, DSS_FLUSH_EVENT);
+
+        ppdev->cDxgkLocks -= 1;
+        EngReleaseSemaphore(ppdev->hsemDevLock);
+        PDEVOBJ_vDropReference(ppdev);
+    }
+
+    EngReleaseSemaphore(ghsemDwmState);
 }
 
 PPDEVOBJ
