@@ -320,6 +320,8 @@ list(APPEND CRT_MATH_SOURCE
     ${LIBCNTPR_MATH_SOURCE}
     math/adjust.c
     math/cabs.c
+    math/cbrt.c
+    math/cbrtf.c
     math/fdivbug.c
     math/frexp.c
     math/huge_val.c
