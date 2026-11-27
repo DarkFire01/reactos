@@ -1491,6 +1491,10 @@ CFileOpenSave::_OnInitDialog()
     _FillFileTypes();
     _Layout();
 
+    /* A wildcard given as the name filters the view, as typing it would */
+    if (_pszFileName && wcspbrk(_pszFileName, L"*?") && !wcschr(_pszFileName, L'\\'))
+        ItemDlg_SetString(&_pszCustomSpec, _pszFileName);
+
     if (FAILED(_NavigateToInitialFolder()))
     {
         _hrClose = E_FAIL;

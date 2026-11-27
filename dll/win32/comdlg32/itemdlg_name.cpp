@@ -901,35 +901,50 @@ CFileOpenSave::IncludeObject(
     _In_ PCUITEMID_CHILD pidl)
 {
     SFGAOF sfgao = SFGAO_FOLDER | SFGAO_STREAM | SFGAO_LINK | SFGAO_FILESYSTEM;
+    IFolderView *pfv;
+    IShellFolder *psf = NULL;
     STRRET str;
     WCHAR szName[MAX_PATH];
+    HRESULT hr = S_OK;
 
-    UNREFERENCED_PARAMETER(ppshv);
-
-    if (!_psfCurrent)
+    /* A view can fill itself before the browser reports it, so ask the view for its folder */
+    if (ppshv && SUCCEEDED(ppshv->QueryInterface(IID_PPV_ARGS(&pfv))))
+    {
+        pfv->GetFolder(IID_PPV_ARGS(&psf));
+        pfv->Release();
+    }
+    if (!psf)
         return S_OK;
 
-    if (FAILED(_psfCurrent->GetAttributesOf(1, &pidl, &sfgao)))
+    if (FAILED(psf->GetAttributesOf(1, &pidl, &sfgao)))
         sfgao = 0;
 
-    if (_pFilter && _pidlCurrent)
+    if (_pFilter)
     {
-        PIDLIST_ABSOLUTE pidlFull = ILCombine(_pidlCurrent, pidl);
+        IPersistFolder2 *ppf2;
+        PIDLIST_ABSOLUTE pidlFolder = NULL, pidlFull = NULL;
         IShellItem *psi;
-        HRESULT hr = S_OK;
 
+        if (SUCCEEDED(psf->QueryInterface(IID_PPV_ARGS(&ppf2))))
+        {
+            ppf2->GetCurFolder(&pidlFolder);
+            ppf2->Release();
+        }
+        if (pidlFolder)
+            pidlFull = ILCombine(pidlFolder, pidl);
         if (pidlFull && SUCCEEDED(SHCreateItemFromIDList(pidlFull, IID_PPV_ARGS(&psi))))
         {
             hr = _pFilter->IncludeItem(psi);
             psi->Release();
         }
         ILFree(pidlFull);
+        ILFree(pidlFolder);
         if (hr != S_OK)
-            return S_FALSE;
+            goto Done;
     }
 
     szName[0] = UNICODE_NULL;
-    if (SUCCEEDED(_psfCurrent->GetDisplayNameOf(pidl, SHGDN_INFOLDER | SHGDN_FORPARSING, &str)))
+    if (SUCCEEDED(psf->GetDisplayNameOf(pidl, SHGDN_INFOLDER | SHGDN_FORPARSING, &str)))
         StrRetToBufW(&str, pidl, szName, _countof(szName));
 
     if (_pszSearch)
@@ -937,20 +952,27 @@ CFileOpenSave::IncludeObject(
         WCHAR szDisplay[MAX_PATH];
 
         szDisplay[0] = UNICODE_NULL;
-        if (SUCCEEDED(_psfCurrent->GetDisplayNameOf(pidl, SHGDN_INFOLDER, &str)))
+        if (SUCCEEDED(psf->GetDisplayNameOf(pidl, SHGDN_INFOLDER, &str)))
             StrRetToBufW(&str, pidl, szDisplay, _countof(szDisplay));
         if (!StrStrIW(szDisplay, _pszSearch) && !StrStrIW(szName, _pszSearch))
-            return S_FALSE;
+        {
+            hr = S_FALSE;
+            goto Done;
+        }
     }
 
     if (IsContainer(sfgao))
-        return S_OK;
-    if (_fos & FOS_PICKFOLDERS)
-        return S_FALSE;
-    if (sfgao & SFGAO_LINK)
-        return S_OK;
+        hr = S_OK;
+    else if (_fos & FOS_PICKFOLDERS)
+        hr = S_FALSE;
+    else if (sfgao & SFGAO_LINK)
+        hr = S_OK;
+    else
+        hr = _MatchesFilter(szName) ? S_OK : S_FALSE;
 
-    return _MatchesFilter(szName) ? S_OK : S_FALSE;
+Done:
+    psf->Release();
+    return (hr == S_OK) ? S_OK : S_FALSE;
 }
 
 /* ICommDlgBrowser2 */
