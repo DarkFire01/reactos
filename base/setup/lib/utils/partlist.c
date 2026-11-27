@@ -1147,6 +1147,44 @@ InitPartitionDeviceName(
     ASSERT(NT_SUCCESS(Status));
 }
 
+/*
+ * The partition manager creates the devices of a rewritten layout
+ * asynchronously, so give them a few seconds to show up.
+ */
+static
+VOID
+WaitForPartitionDevice(
+    _In_ PCWSTR DeviceName)
+{
+    LARGE_INTEGER Delay;
+    HANDLE DeviceHandle;
+    NTSTATUS Status;
+    ULONG Attempt;
+
+    Delay.QuadPart = -100LL * 10000;
+
+    for (Attempt = 0; Attempt < 100; Attempt++)
+    {
+        Status = pOpenDevice(DeviceName, &DeviceHandle);
+        if (NT_SUCCESS(Status))
+        {
+            NtClose(DeviceHandle);
+            return;
+        }
+
+        if (Status != STATUS_OBJECT_NAME_NOT_FOUND &&
+            Status != STATUS_OBJECT_PATH_NOT_FOUND &&
+            Status != STATUS_NO_SUCH_DEVICE)
+        {
+            return;
+        }
+
+        NtDelayExecution(FALSE, &Delay);
+    }
+
+    DPRINT1("%S did not appear, Status 0x%08lx\n", DeviceName, Status);
+}
+
 static
 NTSTATUS
 InitVolumeDeviceName(
@@ -4640,6 +4678,9 @@ WritePartitionsToDisk(
          Entry = Entry->Flink)
     {
         Volume = CONTAINING_RECORD(Entry, VOLENTRY, ListEntry);
+        if (!*Volume->Info.DeviceName && Volume->PartEntry)
+            WaitForPartitionDevice(Volume->PartEntry->DeviceName);
+
         InitVolumeDeviceName(Volume, NULL);
     }
 
