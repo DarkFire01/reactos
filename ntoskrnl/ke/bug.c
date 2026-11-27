@@ -932,6 +932,21 @@ KiDisplayBugCheckBackTrace(VOID)
     /* A double fault or other fatal trap shows the code it interrupted, not its own handler */
     if (KiBugCheckTrapFrame != NULL)
     {
+        PKTHREAD Thread = KeGetCurrentThread();
+        PVOID TrapRip = (PVOID)KiBugCheckTrapFrame->Rip;
+
+        /* Even when nothing walks, where it trapped and how much stack was left tell an overflow apart */
+        InbvDisplayString("Trapped in:\r\n");
+        KiDisplayFrames(&TrapRip, 1);
+        RtlStringCbPrintfA(Line, sizeof(Line), "rsp %p\r\n", (PVOID)KiBugCheckTrapFrame->Rsp);
+        InbvDisplayString(Line);
+        if (Thread != NULL)
+        {
+            RtlStringCbPrintfA(Line, sizeof(Line), "stack %p-%p\r\n",
+                               (PVOID)Thread->StackLimit, Thread->StackBase);
+            InbvDisplayString(Line);
+        }
+
         TrapContext = KeGetCurrentPrcb()->ProcessorState.ContextFrame;
         TrapContext.Rip = KiBugCheckTrapFrame->Rip;
         TrapContext.Rsp = KiBugCheckTrapFrame->Rsp;
@@ -942,12 +957,7 @@ KiDisplayBugCheckBackTrace(VOID)
 
         Count = KiWalkBugCheckStack(&TrapContext, Frames, RTL_NUMBER_OF(Frames));
         if (Count != 0)
-        {
-            RtlStringCbPrintfA(Line, sizeof(Line), "Trap at %p, rsp %p\r\n",
-                               (PVOID)KiBugCheckTrapFrame->Rip, (PVOID)KiBugCheckTrapFrame->Rsp);
-            InbvDisplayString(Line);
             Title = "Trapped stack";
-        }
     }
 
     if (Count == 0)
