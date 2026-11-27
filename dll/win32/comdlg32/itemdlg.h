@@ -716,6 +716,11 @@ private:
         _In_ PCIDLIST_ABSOLUTE pidl);
     void _UpdateNavState();
     void _SyncTreeSelection();
+    void _AddTreeRoot(
+        _In_ IShellItem *psi,
+        _In_ SHCONTF grfFlags,
+        _In_ NSTCROOTSTYLE nstcrs,
+        _In_ BOOL fTop);
     void _NavigateUp();
     HRESULT _GetCurrentFolderItem(
         _COM_Outptr_ IShellItem **ppsi);
@@ -870,6 +875,8 @@ private:
     IShellItemArray *_psiaResults;
     ADDED_PLACE *_rgPlaces;
     UINT _cPlaces;
+    PIDLIST_ABSOLUTE *_rgTreeRoots;
+    UINT _cTreeRoots;
     HRESULT _hrClose;
     WCHAR _szPersistName[MAX_PATH];
 

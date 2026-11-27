@@ -932,65 +932,113 @@ CFileOpenSave::_CreateNavPane()
     {
         if (SUCCEEDED(SHCreateItemFromIDList(_pidlNavRoot, IID_PPV_ARGS(&psi))))
         {
-            _pnstc->AppendRoot(psi, grfRoots, NSTCRS_VISIBLE | NSTCRS_EXPANDED, NULL);
+            _AddTreeRoot(psi, grfRoots, NSTCRS_VISIBLE | NSTCRS_EXPANDED, FALSE);
             psi->Release();
         }
         return;
     }
 
-    /* Pinned places, then This PC opened up to its drives, then the network */
+    /*
+     * Pinned places, then This PC opened up to its drives, then the network.
+     * The pinned ones are their file system folders, the desktop root would hold everything.
+     */
     for (UINT i = 0; i < _countof(rgPinned); i++)
     {
-        if (SUCCEEDED(SHGetKnownFolderItem(*rgPinned[i], KF_FLAG_DEFAULT, NULL, IID_PPV_ARGS(&psi))))
+        PWSTR pszPath;
+
+        if (FAILED(SHGetKnownFolderPath(*rgPinned[i], KF_FLAG_DEFAULT, NULL, &pszPath)))
+            continue;
+        if (SUCCEEDED(SHCreateItemFromParsingName(pszPath, NULL, IID_PPV_ARGS(&psi))))
         {
-            _pnstc->AppendRoot(psi, grfRoots, NSTCRS_VISIBLE, NULL);
+            _AddTreeRoot(psi, grfRoots, NSTCRS_VISIBLE, FALSE);
             psi->Release();
         }
+        CoTaskMemFree(pszPath);
     }
 
     if (SUCCEEDED(SHGetKnownFolderItem(FOLDERID_ComputerFolder, KF_FLAG_DEFAULT, NULL, IID_PPV_ARGS(&psi))))
     {
-        _pnstc->AppendRoot(psi, grfRoots, NSTCRS_VISIBLE | NSTCRS_EXPANDED, NULL);
+        _AddTreeRoot(psi, grfRoots, NSTCRS_VISIBLE | NSTCRS_EXPANDED, FALSE);
         psi->Release();
     }
 
     if (SUCCEEDED(SHGetKnownFolderItem(FOLDERID_NetworkFolder, KF_FLAG_DEFAULT, NULL, IID_PPV_ARGS(&psi))))
     {
-        _pnstc->AppendRoot(psi, grfRoots, NSTCRS_VISIBLE, NULL);
+        _AddTreeRoot(psi, grfRoots, NSTCRS_VISIBLE, FALSE);
         psi->Release();
     }
 
     /* Places from AddPlace go above or below the standard ones */
-    for (UINT i = 0, iTop = 0; i < _cPlaces; i++)
+    for (UINT i = 0; i < _cPlaces; i++)
     {
         if (FAILED(SHCreateItemFromIDList(_rgPlaces[i].pidl, IID_PPV_ARGS(&psi))))
             continue;
-        if (_rgPlaces[i].fdap == FDAP_TOP)
-            _pnstc->InsertRoot(iTop++, psi, grfRoots, NSTCRS_VISIBLE, NULL);
-        else
-            _pnstc->AppendRoot(psi, grfRoots, NSTCRS_VISIBLE, NULL);
+        _AddTreeRoot(psi, grfRoots, NSTCRS_VISIBLE, _rgPlaces[i].fdap == FDAP_TOP);
         psi->Release();
     }
+}
+
+void
+CFileOpenSave::_AddTreeRoot(
+    _In_ IShellItem *psi,
+    _In_ SHCONTF grfFlags,
+    _In_ NSTCROOTSTYLE nstcrs,
+    _In_ BOOL fTop)
+{
+    PIDLIST_ABSOLUTE *rgNew;
+    PIDLIST_ABSOLUTE pidl;
+    HRESULT hr;
+
+    if (fTop)
+        hr = _pnstc->InsertRoot(0, psi, grfFlags, nstcrs, NULL);
+    else
+        hr = _pnstc->AppendRoot(psi, grfFlags, nstcrs, NULL);
+    if (FAILED(hr) || FAILED(SHGetIDListFromObject(psi, &pidl)))
+        return;
+
+    /* Remembered so the pane highlights a root when the view shows it */
+    rgNew = (PIDLIST_ABSOLUTE *)CoTaskMemRealloc(_rgTreeRoots, (_cTreeRoots + 1) * sizeof(*rgNew));
+    if (!rgNew)
+    {
+        ILFree(pidl);
+        return;
+    }
+    _rgTreeRoots = rgNew;
+    _rgTreeRoots[_cTreeRoots++] = pidl;
 }
 
 void
 CFileOpenSave::_SyncTreeSelection()
 {
     IShellItem *psi;
+    WCHAR szCurrent[MAX_PATH];
+    BOOL fHasPath;
 
     if (!_pnstc || !_pidlCurrent)
         return;
 
-    if (SUCCEEDED(SHCreateItemFromIDList(_pidlCurrent, IID_PPV_ARGS(&psi))))
-    {
-        NSTCITEMSTATE nstcis;
+    fHasPath = SHGetPathFromIDListW(_pidlCurrent, szCurrent);
 
-        /* Only places already in the pane are selected, the pane does not open up to follow */
-        _fSyncingTree = TRUE;
-        if (SUCCEEDED(_pnstc->GetItemState(psi, NSTCIS_SELECTED, &nstcis)))
+    /* Only the places listed in the pane are highlighted, the pane does not open up to follow */
+    for (UINT i = 0; i < _cTreeRoots; i++)
+    {
+        WCHAR szRoot[MAX_PATH];
+
+        /* Known folders reach the same directory through more than one ID list */
+        if (!ILIsEqual(_rgTreeRoots[i], _pidlCurrent) &&
+            (!fHasPath || !SHGetPathFromIDListW(_rgTreeRoots[i], szRoot) || _wcsicmp(szRoot, szCurrent)))
+        {
+            continue;
+        }
+
+        if (SUCCEEDED(SHCreateItemFromIDList(_rgTreeRoots[i], IID_PPV_ARGS(&psi))))
+        {
+            _fSyncingTree = TRUE;
             _pnstc->SetItemState(psi, NSTCIS_SELECTED, NSTCIS_SELECTED);
-        _fSyncingTree = FALSE;
-        psi->Release();
+            _fSyncingTree = FALSE;
+            psi->Release();
+        }
+        break;
     }
 }
 

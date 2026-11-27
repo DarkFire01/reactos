@@ -1530,6 +1530,11 @@ CFileOpenSave::_OnDestroy()
         IUnknown_SetSite(_pnstc, NULL);
         ItemDlg_Release(&_pnstc);
     }
+    for (UINT i = 0; i < _cTreeRoots; i++)
+        ILFree(_rgTreeRoots[i]);
+    CoTaskMemFree(_rgTreeRoots);
+    _rgTreeRoots = NULL;
+    _cTreeRoots = 0;
 
     if (_pdwNavBar)
     {
