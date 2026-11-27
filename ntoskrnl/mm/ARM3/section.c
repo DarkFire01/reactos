@@ -1037,13 +1037,20 @@ MiUnmapViewOfSection(
         goto Quickie;
     }
 
-    /* A file section may go away with this view, which is only done once the locks are gone */
+    /*
+     * A file section may go away with this view, which is only done once the locks are gone.
+     * A paging file section can be freed by its last view, so it is not touched after that.
+     */
     ControlArea = Vad->ControlArea;
     if (ControlArea->FilePointer)
     {
         OldIrql = MiAcquirePfnLock();
         MiReferenceDataFileMapForIoUnsafe(ControlArea);
         MiReleasePfnLock(OldIrql);
+    }
+    else
+    {
+        ControlArea = NULL;
     }
 
     /* Remove the PTEs for this view, which also releases the working set lock */
@@ -1055,7 +1062,7 @@ MiUnmapViewOfSection(
     if (!Placeholder) Process->VirtualSize -= RegionSize;
     if (!Flags) MmUnlockAddressSpace(&Process->Vm);
 
-    if (ControlArea->FilePointer)
+    if (ControlArea)
         MiDereferenceDataFileMapForIo(ControlArea);
 
     /* Destroy the VAD and return success */
@@ -1428,7 +1435,7 @@ MiMapViewOfDataSection(
     PSUBSECTION Subsection;
     PMSUBSECTION MappedSubsection;
     PSEGMENT Segment;
-    PFN_NUMBER PteOffset;
+    PFN_NUMBER PteOffset, LastIndex;
     NTSTATUS Status;
     ULONG QuotaCharge = 0, QuotaExcess = 0;
     PMMPTE PointerPte, LastPte, FirstProtoPte;
@@ -1584,10 +1591,10 @@ MiMapViewOfDataSection(
 
     /* Finally, write down the first and last prototype PTE of the first subsection */
     Vad->FirstPrototypePte = FirstProtoPte;
-    PteOffset = (FirstProtoPte - Subsection->SubsectionBase) + ViewSizeInPages - 1;
-    if (PteOffset >= Subsection->PtesInSubsection)
-        PteOffset = Subsection->PtesInSubsection - 1;
-    Vad->LastContiguousPte = &Subsection->SubsectionBase[PteOffset];
+    LastIndex = (FirstProtoPte - Subsection->SubsectionBase) + ViewSizeInPages - 1;
+    if (LastIndex >= Subsection->PtesInSubsection)
+        LastIndex = Subsection->PtesInSubsection - 1;
+    Vad->LastContiguousPte = &Subsection->SubsectionBase[LastIndex];
 
     /* Make sure the prototype PTE ranges make sense, this is a Windows ASSERT */
     ASSERT(Vad->FirstPrototypePte <= Vad->LastContiguousPte);
@@ -2727,6 +2734,7 @@ MiUnmapViewInSystemSpace(IN PMMSESSION Session,
     PCONTROL_AREA ControlArea;
     MMVIEW View;
     KIRQL OldIrql;
+    BOOLEAN FileBacked;
     PAGED_CODE();
 
     /* Remove this mapping */
@@ -2742,8 +2750,12 @@ MiUnmapViewInSystemSpace(IN PMMSESSION Session,
     /* Convert the size from a bit size into the actual size */
     Size = Size * (_64K >> PAGE_SHIFT);
 
-    /* A file section losing its last view is deleted once the view lock is released */
-    if (ControlArea->FilePointer)
+    /*
+     * A file section losing its last view is deleted once the view lock is released.
+     * A paging file section can be freed by its last view, so it is not touched after that.
+     */
+    FileBacked = (ControlArea->FilePointer != NULL);
+    if (FileBacked)
     {
         OldIrql = MiAcquirePfnLock();
         MiReferenceDataFileMapForIoUnsafe(ControlArea);
@@ -2754,12 +2766,12 @@ MiUnmapViewInSystemSpace(IN PMMSESSION Session,
     MiRemoveMappedPtes(MappedBase, Size, ControlArea, NULL, View.UserReference);
 
     /* The prototype PTEs the view used may go once nothing else holds them */
-    if (ControlArea->FilePointer && (View.FilledPages != 0))
+    if (FileBacked && (View.FilledPages != 0))
         MiDereferenceDataFileView(ControlArea, View.StartingPage, View.FilledPages);
 
     KeReleaseGuardedMutex(Session->SystemSpaceViewLockPointer);
 
-    if (ControlArea->FilePointer)
+    if (FileBacked)
         MiDereferenceDataFileMapForIo(ControlArea);
 
     /* Return success */
