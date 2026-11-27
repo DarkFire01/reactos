@@ -223,6 +223,7 @@ typedef struct {
 /* Constructors */
 EXTERN_C HRESULT FileOpenDialog_Constructor(IUnknown *pUnkOuter, REFIID riid, void **ppv);
 EXTERN_C HRESULT FileSaveDialog_Constructor(IUnknown *pUnkOuter, REFIID riid, void **ppv);
+EXTERN_C BOOL WINAPI ItemDlg_GetFileName(PVOID pofn, BOOL fSave, BOOL fUnicode, BOOL *pfHandled);
 
 /* Shared helper functions */
 void COMDLG32_GetCanonicalPath(PCIDLIST_ABSOLUTE pidlAbsCurrent, LPWSTR lpstrFile, LPWSTR lpstrPathAndFile);

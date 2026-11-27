@@ -17,6 +17,7 @@ list(APPEND SOURCE
     itemdlg_ctrl.cpp
     itemdlg_name.cpp
     itemdlg_nav.cpp
+    itemdlg_ofn.cpp
     printdlg.c
     precomp.h
     ${CMAKE_CURRENT_BINARY_DIR}/comdlg32_stubs.c)

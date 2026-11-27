@@ -4734,6 +4734,27 @@ static inline BOOL is_win16_looks(DWORD flags)
             !(flags & OFN_EXPLORER));
 }
 
+#if (DLL_EXPORT_VERSION >= _WIN32_WINNT_VISTA)
+/* Without hooks or templates the common item dialog is shown, as on Windows Vista and later */
+static
+BOOL
+TryItemDialog(
+    _Inout_ PVOID pofn,
+    _In_ DWORD dwFlags,
+    _In_ BOOL fSave,
+    _In_ BOOL fUnicode,
+    _Out_ BOOL *pfRet)
+{
+    BOOL fHandled = FALSE;
+
+    if (dwFlags & (OFN_ENABLEHOOK | OFN_ENABLETEMPLATE | OFN_ENABLETEMPLATEHANDLE))
+        return FALSE;
+
+    *pfRet = ItemDlg_GetFileName(pofn, fSave, fUnicode, &fHandled);
+    return fHandled;
+}
+#endif
+
 /* ------------------ APIs ---------------------- */
 
 /***********************************************************************
@@ -4766,6 +4787,12 @@ BOOL WINAPI GetOpenFileNameA(OPENFILENAMEA *ofn)
     {
         FileOpenDlgInfos info;
 
+#if (DLL_EXPORT_VERSION >= _WIN32_WINNT_VISTA)
+        BOOL fRet;
+
+        if (TryItemDialog(ofn, ofn->Flags, FALSE, FALSE, &fRet))
+            return fRet;
+#endif
         init_filedlg_infoA(ofn, &info);
         return GetFileDialog95(&info, OPEN_DIALOG);
     }
@@ -4801,6 +4828,12 @@ BOOL WINAPI GetOpenFileNameW(OPENFILENAMEW *ofn)
     {
         FileOpenDlgInfos info;
 
+#if (DLL_EXPORT_VERSION >= _WIN32_WINNT_VISTA)
+        BOOL fRet;
+
+        if (TryItemDialog(ofn, ofn->Flags, FALSE, TRUE, &fRet))
+            return fRet;
+#endif
         init_filedlg_infoW(ofn, &info);
         return GetFileDialog95(&info, OPEN_DIALOG);
     }
@@ -4831,6 +4864,12 @@ BOOL WINAPI GetSaveFileNameA(OPENFILENAMEA *ofn)
     {
         FileOpenDlgInfos info;
 
+#if (DLL_EXPORT_VERSION >= _WIN32_WINNT_VISTA)
+        BOOL fRet;
+
+        if (TryItemDialog(ofn, ofn->Flags, TRUE, FALSE, &fRet))
+            return fRet;
+#endif
         init_filedlg_infoA(ofn, &info);
         return GetFileDialog95(&info, SAVE_DIALOG);
     }
@@ -4861,6 +4900,12 @@ BOOL WINAPI GetSaveFileNameW(
     {
         FileOpenDlgInfos info;
 
+#if (DLL_EXPORT_VERSION >= _WIN32_WINNT_VISTA)
+        BOOL fRet;
+
+        if (TryItemDialog(ofn, ofn->Flags, TRUE, TRUE, &fRet))
+            return fRet;
+#endif
         init_filedlg_infoW(ofn, &info);
         return GetFileDialog95(&info, SAVE_DIALOG);
     }
