@@ -240,6 +240,10 @@ FASTCALL
 IntDwmSetSoftwareCursor(
     _In_ BOOLEAN Software);
 
+VOID
+FASTCALL
+IntDwmNotifyDisplayModeChange(VOID);
+
 /************************* sprite.c *************************/
 
 PWND

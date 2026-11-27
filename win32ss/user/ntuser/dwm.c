@@ -178,6 +178,21 @@ IntDwmSetSoftwareCursor(
         IntDwmSendSoftwareCursor();
 }
 
+/**
+ * @brief Tells the DWM that a display changed mode or the set of displays changed, so it opens its
+ *        outputs again. Safe without the user lock; nothing is sent while no DWM listens.
+ */
+VOID
+FASTCALL
+IntDwmNotifyDisplayModeChange(VOID)
+{
+    DWM_DISPLAY_MODE_CHANGE Message;
+
+    RtlZeroMemory(&Message, sizeof(Message));
+    Message.Command = DWM_PORT_DISPLAY_MODE_CHANGE;
+    IntDwmSendMessage(&Message.Header, RTL_SIZEOF_THROUGH_FIELD(DWM_DISPLAY_MODE_CHANGE, Command));
+}
+
 static
 BOOLEAN
 IntDwmIsTrackedWindow(

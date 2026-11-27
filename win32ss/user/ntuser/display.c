@@ -896,6 +896,9 @@ UserpBroadcastDisplayChange(
 {
     ULONG_PTR ulResult;
 
+    /* The DWM opens its outputs again before the windows hear of the change */
+    IntDwmNotifyDisplayModeChange();
+
     /* Remove all cursor clipping */
     UserClipCursor(NULL);
 

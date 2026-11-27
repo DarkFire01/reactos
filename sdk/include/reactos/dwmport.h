@@ -136,6 +136,15 @@ typedef struct _DWM_SOFTWARE_CURSOR
     ULONG Enable;
 } DWM_SOFTWARE_CURSOR, *PDWM_SOFTWARE_CURSOR;
 
+/* A display mode or topology changed; the DWM opens its outputs again. The payload is the command alone */
+#define DWM_PORT_DISPLAY_MODE_CHANGE 0x40000036
+
+typedef struct _DWM_DISPLAY_MODE_CHANGE
+{
+    PORT_MESSAGE Header;
+    ULONG Command;
+} DWM_DISPLAY_MODE_CHANGE, *PDWM_DISPLAY_MODE_CHANGE;
+
 /* Where a top level window's client area and content are; content is what the DWM shows of GDI's drawing */
 #define DWM_PORT_CHILD_MOVE_SIZE    0x40000015
 

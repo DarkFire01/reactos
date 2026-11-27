@@ -1479,7 +1479,8 @@ VOID
 APIENTRY
 DxgkEngNotifyDisplayChange(VOID)
 {
-    DPRINT1("win32k: DxgkEngNotifyDisplayChange, nothing is done with it\n");
+    /* dxgkrnl changed what a display shows on its own */
+    IntDwmNotifyDisplayModeChange();
 }
 
 #if DXGKRNL_TARGET >= DXGKRNL_TARGET_19041
