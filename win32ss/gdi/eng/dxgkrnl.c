@@ -2976,8 +2976,7 @@ DlpCountSources(
  * @param pbApplied Receives TRUE once dxgkrnl programmed the configuration.
  *
  * @return STATUS_FOUND_OUT_OF_SCOPE when the configuration was applied but could not be saved, as
- *         Windows reports it. STATUS_GRAPHICS_VIDPN_MODALITY_NOT_SUPPORTED when the configuration
- *         turns on more sources than the desktop can span.
+ *         Windows reports it.
  */
 NTSTATUS
 NTAPI
@@ -3056,14 +3055,7 @@ DlSetDisplayConfigPaths(
     }
 
     DlpLogPaths((Flags & SDC_VALIDATE) ? "validated" : "functional", Modality);
-
-    /* The desktop spans a single source */
-    if (DlpCountSources(Modality) > 1)
-    {
-        DPRINT1("win32k: SetDisplayConfig turns on %lu sources, the desktop spans one\n", DlpCountSources(Modality));
-        Status = STATUS_GRAPHICS_VIDPN_MODALITY_NOT_SUPPORTED;
-        goto Cleanup;
-    }
+    DPRINT1("win32k: SetDisplayConfig turns on %lu source(s)\n", DlpCountSources(Modality));
 
     if (Flags & SDC_VALIDATE)
         goto Cleanup;

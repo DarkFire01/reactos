@@ -1413,8 +1413,13 @@ EngpSetDisplayConfig(
             pOrigin = pGraphicsDevice;
     }
 
-    /* The primary stays where it was if it kept a path, otherwise it moves to the desktop origin */
-    if ((pPrimary == NULL) || (pPrimary->pdmDisplayConfig == NULL))
+    /*
+     * The source at the desktop origin is the primary, as the display configuration defines it.
+     * Without one the primary stays where it was if it kept a path, otherwise it is the first.
+     */
+    if ((pOrigin != NULL) && (pOrigin->pdmDisplayConfig->dmFields & DM_POSITION))
+        pPrimary = pOrigin;
+    else if ((pPrimary == NULL) || (pPrimary->pdmDisplayConfig == NULL))
         pPrimary = (pOrigin != NULL) ? pOrigin : pFirst;
 
     if (gpPrimaryGraphicsDevice != NULL)

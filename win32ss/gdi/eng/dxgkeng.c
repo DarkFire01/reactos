@@ -238,7 +238,7 @@ DxgkEngGetDC(
     if ((hdc == NULL) || (phFullscreenDC == NULL))
         return hdc;
 
-    /* There is a single display device, so the primary's DC covers the window */
+    /* The desktop DC covers every display, so it covers the window wherever it is */
     *phFullscreenDC = IntGdiCreateDC(NULL, NULL, NULL, NULL, FALSE);
     if (*phFullscreenDC != NULL)
         return hdc;
@@ -1046,6 +1046,7 @@ DxgkEngWatchVisRgnChange(
     UNREFERENCED_PARAMETER(bEnable);
 }
 
+/** @brief Where a source of an adapter sits on the desktop. Nonzero when a display shows it. */
 static
 LONG
 APIENTRY
@@ -1054,15 +1055,10 @@ DxgkEngFindViewDesktopPosition(
     _In_ ULONG VidPnSourceId,
     _Out_ PPOINTL pptl)
 {
-    UNIMPLEMENTED_ONCE;
+    if ((pAdapterLuid == NULL) || (pptl == NULL))
+        return 0;
 
-    UNREFERENCED_PARAMETER(pAdapterLuid);
-    UNREFERENCED_PARAMETER(VidPnSourceId);
-
-    if (pptl != NULL)
-        RtlZeroMemory(pptl, sizeof(*pptl));
-
-    return 0;
+    return PDEVOBJ_bGetSourcePosition(pAdapterLuid, VidPnSourceId, pptl) ? 1 : 0;
 }
 
 /* EnsureGdiOutput hands an unowned source to the CDD only while this says no DWM composes */
@@ -1155,8 +1151,162 @@ DxgkEngGetRedirectedWindowOrigin(
     return bResult;
 }
 
+static
+BOOL
+DxgkpRectsIntersect(
+    _In_ const RECT *prc1,
+    _In_ const RECT *prc2)
+{
+    return (prc1->left < prc2->right) && (prc2->left < prc1->right) &&
+           (prc1->top < prc2->bottom) && (prc2->top < prc1->bottom);
+}
+
+static
+VOID
+DxgkpOffsetRect(
+    _Inout_ LPRECT prc,
+    _In_ LONG dx,
+    _In_ LONG dy)
+{
+    prc->left += dx;
+    prc->right += dx;
+    prc->top += dy;
+    prc->bottom += dy;
+}
+
+/** @brief Push a rectangle out of one it overlaps, the shortest way. */
+static
+VOID
+DxgkpPushRectOut(
+    _In_ const RECT *prcFixed,
+    _Inout_ LPRECT prcMove)
+{
+    LONG dxRight = prcFixed->right - prcMove->left;
+    LONG dxLeft = prcMove->right - prcFixed->left;
+    LONG dyDown = prcFixed->bottom - prcMove->top;
+    LONG dyUp = prcMove->bottom - prcFixed->top;
+    LONG dx = (dxRight <= dxLeft) ? dxRight : -dxLeft;
+    LONG dy = (dyDown <= dyUp) ? dyDown : -dyUp;
+
+    if (abs(dx) <= abs(dy))
+        DxgkpOffsetRect(prcMove, dx, 0);
+    else
+        DxgkpOffsetRect(prcMove, 0, dy);
+}
+
+/** @brief How far apart two rectangles are on each axis, zero where they touch or overlap. */
+static
+VOID
+DxgkpRectGap(
+    _In_ const RECT *prcFixed,
+    _In_ const RECT *prc,
+    _Out_ PLONG pdx,
+    _Out_ PLONG pdy)
+{
+    *pdx = 0;
+    if (prc->right < prcFixed->left)
+        *pdx = prcFixed->left - prc->right;
+    else if (prc->left > prcFixed->right)
+        *pdx = prcFixed->right - prc->left;
+
+    *pdy = 0;
+    if (prc->bottom < prcFixed->top)
+        *pdy = prcFixed->top - prc->bottom;
+    else if (prc->top > prcFixed->bottom)
+        *pdy = prcFixed->bottom - prc->top;
+}
+
 /**
- * @brief Move a set of monitor rectangles so the primary sits at the origin.
+ * @brief Lay monitor rectangles out so none overlaps another and each touches the rest. Starting
+ *        from the primary, the closest remaining one is slid against the ones already placed.
+ */
+static
+VOID
+DxgkpAlignRects(
+    _Inout_updates_(cRects) LPRECT prc,
+    _In_ ULONG cRects,
+    _In_ ULONG iPrimary)
+{
+    BOOLEAN abPlaced[16] = {0};
+    ULONG i, j, iBest, jBest, cPass;
+    LONG dx, dy, lDistance, lBest;
+    BOOL bMoved;
+
+    /* Overlaps first, each rectangle leaves the ones before it */
+    for (i = 1; i < cRects; i++)
+    {
+        for (cPass = 0; cPass < 2 * cRects; cPass++)
+        {
+            bMoved = FALSE;
+            for (j = 0; j < i; j++)
+            {
+                if (DxgkpRectsIntersect(&prc[j], &prc[i]))
+                {
+                    DxgkpPushRectOut(&prc[j], &prc[i]);
+                    bMoved = TRUE;
+                }
+            }
+
+            if (!bMoved)
+                break;
+        }
+    }
+
+    /* Then the gaps, everything ends up connected to the primary */
+    abPlaced[iPrimary] = TRUE;
+    for (cPass = 1; cPass < cRects; cPass++)
+    {
+        iBest = jBest = cRects;
+        lBest = MAXLONG;
+
+        for (i = 0; i < cRects; i++)
+        {
+            if (abPlaced[i])
+                continue;
+
+            for (j = 0; j < cRects; j++)
+            {
+                if (!abPlaced[j])
+                    continue;
+
+                DxgkpRectGap(&prc[j], &prc[i], &dx, &dy);
+                lDistance = abs(dx) + abs(dy);
+                if (lDistance < lBest)
+                {
+                    lBest = lDistance;
+                    iBest = i;
+                    jBest = j;
+                }
+            }
+        }
+
+        if (iBest == cRects)
+            break;
+
+        /* Off a corner it would only touch at a point, so it goes beside or below instead */
+        DxgkpRectGap(&prc[jBest], &prc[iBest], &dx, &dy);
+        if ((dx != 0) && (dy != 0))
+        {
+            if (abs(dx) <= abs(dy))
+                dy = prc[jBest].top - prc[iBest].top;
+            else
+                dx = prc[jBest].left - prc[iBest].left;
+        }
+        DxgkpOffsetRect(&prc[iBest], dx, dy);
+
+        /* Sliding over may have run it into another placed one */
+        for (j = 0; j < cRects; j++)
+        {
+            if (abPlaced[j] && DxgkpRectsIntersect(&prc[j], &prc[iBest]))
+                DxgkpPushRectOut(&prc[j], &prc[iBest]);
+        }
+
+        abPlaced[iBest] = TRUE;
+    }
+}
+
+/**
+ * @brief Lay out a set of monitor rectangles and move them so the primary sits at the origin.
  *
  * Every coordinate the display stack goes on to use is relative to this, so leaving the
  * rectangles where they came in leaves the desktop origin wherever the monitor happened to be
@@ -1190,10 +1340,9 @@ DxgkEngAdjustMonitorPosition(
     if ((prc == NULL) || (cRects == 0) || (cRects > 16) || (iPrimary >= cRects))
         return 0;
 
-    /*
-     * Windows also removes overlaps and gaps first, but only for more than one monitor.
-     * That layout pass is not ported; a single monitor never needs it.
-     */
+    /* A single monitor has nothing to line up with */
+    if (cRects > 1)
+        DxgkpAlignRects(prc, cRects, iPrimary);
 
     dx = -prc[iPrimary].left;
     dy = -prc[iPrimary].top;
