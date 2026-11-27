@@ -55,6 +55,7 @@ AddReg = USBAudio.Interface.AddReg
 
 [USBAudio.Interface.AddReg]
 HKR,,CLSID,,%Proxy.CLSID%
+HKR,,FriendlyName,,%USB\CLASS_01.DeviceDesc%
 
 [USBAudio.NT.Services]
 AddService = usbaudio, 0x00000002, usbaudio_Service_Inst

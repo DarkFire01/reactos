@@ -1633,17 +1633,18 @@ MMixerInitializeFilter(
         MixerInfo->MixCaps.fdwSupport = 0;
         MixerInfo->MixCaps.cDestinations = 0;
 
-        /* get mixer name */
-        Status = MMixerGetDeviceName(MixerContext, MixerInfo->MixCaps.szPname, MixerData->hDeviceInterfaceKey);
-        if (Status != MM_STATUS_SUCCESS)
+        /* The product name a driver publishes through its component id beats the interface's generic name */
+        MixerInfo->MixCaps.szPname[0] = L'\0';
+        Status = MMixerGetDeviceNameWithComponentId(MixerContext, MixerData->hDevice, MixerInfo->MixCaps.szPname);
+        if (Status != MM_STATUS_SUCCESS || MixerInfo->MixCaps.szPname[0] == L'\0')
         {
-            /* try get name with component id */
-            Status = MMixerGetDeviceNameWithComponentId(MixerContext, MixerData->hDevice, MixerInfo->MixCaps.szPname);
+            Status = MMixerGetDeviceName(MixerContext, MixerInfo->MixCaps.szPname, MixerData->hDeviceInterfaceKey);
             if (Status != MM_STATUS_SUCCESS)
             {
                 MixerInfo->MixCaps.szPname[0] = L'\0';
             }
         }
+        MixerInfo->MixCaps.szPname[MAXPNAMELEN - 1] = L'\0';
 
         /* initialize line list */
         InitializeListHead(&MixerInfo->LineList);
