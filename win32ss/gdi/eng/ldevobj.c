@@ -595,7 +595,13 @@ LDEVOBJ_vDereference(
 
     LDEVOBJ_vDisableDriver(pldev);
 
-    if (LDEVOBJ_bUnloadImage(pldev))
+    /* A driver built into win32k has no image to unload */
+    if (pldev->pGdiDriverInfo == NULL)
+    {
+        RemoveEntryList(&pldev->leLink);
+        LDEVOBJ_vFreeLDEV(pldev);
+    }
+    else if (LDEVOBJ_bUnloadImage(pldev))
     {
         /* Remove ldev from the list */
         RemoveEntryList(&pldev->leLink);
