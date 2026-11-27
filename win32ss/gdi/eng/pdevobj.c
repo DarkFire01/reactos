@@ -246,6 +246,59 @@ PDEVOBJ_bAssertGdiOutput(
 }
 
 /**
+ * @brief Where an enabled WDDM display sits on the desktop.
+ *
+ * @param[in] pAdapterLuid
+ * dxgkrnl's adapter.
+ *
+ * @param[in] VidPnSourceId
+ * The source on that adapter.
+ *
+ * @param[out] pptlPosition
+ * Receives the desktop position of the display's top left corner.
+ *
+ * @return TRUE when a display of the desktop shows that source.
+ */
+BOOL
+NTAPI
+PDEVOBJ_bGetSourcePosition(
+    _In_ const LUID *pAdapterLuid,
+    _In_ ULONG VidPnSourceId,
+    _Out_ PPOINTL pptlPosition)
+{
+    PGRAPHICS_DEVICE pGraphicsDevice;
+    PPDEVOBJ ppdev;
+    BOOL bFound = FALSE;
+
+    EngAcquireSemaphoreShared(ghsemPDEV);
+
+    for (ppdev = gppdevList; ppdev != NULL; ppdev = ppdev->ppdevNext)
+    {
+        if ((ppdev->flFlags & (PDEV_META_DEVICE | PDEV_DISABLED)) != 0)
+            continue;
+
+        pGraphicsDevice = ppdev->pGraphicsDevice;
+        if ((pGraphicsDevice == NULL) || (pGraphicsDevice->DxgAdapter == NULL))
+            continue;
+
+        if ((pGraphicsDevice->DxgAdapterLuid.LowPart != pAdapterLuid->LowPart) ||
+            (pGraphicsDevice->DxgAdapterLuid.HighPart != pAdapterLuid->HighPart) ||
+            (pGraphicsDevice->VidPnSourceId != VidPnSourceId))
+        {
+            continue;
+        }
+
+        *pptlPosition = ppdev->ptlOrigion;
+        bFound = TRUE;
+        break;
+    }
+
+    EngReleaseSemaphore(ghsemPDEV);
+
+    return bFound;
+}
+
+/**
  * @brief Assert the mode of every WDDM display whose CDD primary dxgkrnl says still has to
  *        come back, once the DWM no longer owns the output.
  *
@@ -923,6 +976,10 @@ PDEVOBJ_Create(
     /* FIXME! */
     ppdev->flFlags = PDEV_DISPLAY;
 
+    /* The desktop across several displays, see multidisp.c */
+    if (ldevtype == LDEV_DEVICE_META)
+        ppdev->flFlags |= PDEV_META_DEVICE;
+
     /* HACK: Don't use the pointer */
     ppdev->Pointer.Exclude.right = -1;
 
@@ -1003,8 +1060,8 @@ PDEVOBJ_Create(
         return NULL;
     }
 
-    /* Enable DirectDraw */
-    if (!PDEVOBJ_bEnableDirectDraw(ppdev))
+    /* Enable DirectDraw. The meta device has none, each display keeps its own */
+    if ((ldevtype != LDEV_DEVICE_META) && !PDEVOBJ_bEnableDirectDraw(ppdev))
     {
         DPRINT1("win32k: enabling DirectDraw failed\n");
         PDEVOBJ_vRelease(ppdev);
@@ -1104,7 +1161,7 @@ PDEVOBJ_bDynamicModeChange(
  * @brief
  * Moves a display driver instance of another graphics device into a live PDEV, and the live
  * one's instance out, so the DCs and surfaces that hold the live PDEV follow the desktop onto the
- * other adapter. Windows swaps in a new MDEV instead, whose HDEVs nothing else holds.
+ * other adapter. Either side may be the meta device of a desktop across several displays.
  *
  * @param[in,out] ppdev
  * The PDEV the desktop uses.
@@ -1124,8 +1181,10 @@ PDEVOBJ_vSwitchGraphicsDevice(
         GDIINFO gdiinfo;
         DEVINFO devinfo;
         POINTL ptl;
+        SIZEL sizl;
         DWORD dw;
         FLONG fl;
+        HSURF ahsurf[HS_DDI_MAX];
     } temp;
 
     EngAcquireSemaphore(ppdev->hsemDevLock);
@@ -1165,14 +1224,24 @@ PDEVOBJ_vSwitchGraphicsDevice(
     ppdev->ptlOrigion = ppdev2->ptlOrigion;
     ppdev2->ptlOrigion = temp.ptl;
 
+    temp.sizl = ppdev->szlMetaRes;
+    ppdev->szlMetaRes = ppdev2->szlMetaRes;
+    ppdev2->szlMetaRes = temp.sizl;
+
+    /* A driver may hand out hatch patterns of its own */
+    RtlCopyMemory(temp.ahsurf, ppdev->ahsurf, sizeof(temp.ahsurf));
+    RtlCopyMemory(ppdev->ahsurf, ppdev2->ahsurf, sizeof(ppdev->ahsurf));
+    RtlCopyMemory(ppdev2->ahsurf, temp.ahsurf, sizeof(ppdev2->ahsurf));
+
     temp.dw = ppdev->dwAccelerationLevel;
     ppdev->dwAccelerationLevel = ppdev2->dwAccelerationLevel;
     ppdev2->dwAccelerationLevel = temp.dw;
 
-    /* Whether the display is asserted belongs to the driver instance too */
-    temp.fl = ppdev->flFlags & PDEV_DISABLED;
-    ppdev->flFlags = (ppdev->flFlags & ~PDEV_DISABLED) | (ppdev2->flFlags & PDEV_DISABLED);
-    ppdev2->flFlags = (ppdev2->flFlags & ~PDEV_DISABLED) | temp.fl;
+    /* Whether the display is asserted, and whether it spans others, belongs to the driver instance too */
+    temp.fl = ppdev->flFlags & (PDEV_DISABLED | PDEV_META_DEVICE);
+    ppdev->flFlags = (ppdev->flFlags & ~(PDEV_DISABLED | PDEV_META_DEVICE)) |
+                     (ppdev2->flFlags & (PDEV_DISABLED | PDEV_META_DEVICE));
+    ppdev2->flFlags = (ppdev2->flFlags & ~(PDEV_DISABLED | PDEV_META_DEVICE)) | temp.fl;
 
     SwitchPointer(&ppdev->pfnCddW32kAddD3DDirtyRgn, &ppdev2->pfnCddW32kAddD3DDirtyRgn);
     SwitchPointer(&ppdev->pfnCddW32kCloseProcess, &ppdev2->pfnCddW32kCloseProcess);
@@ -1370,6 +1439,32 @@ EngpGetPDEV(
     return ppdev;
 }
 
+/**
+ * @brief
+ * Like EngpGetPDEV, but always a physical display: without a device name the primary display,
+ * not the desktop PDEV that spans every display.
+ */
+PPDEVOBJ
+NTAPI
+EngpGetDisplayPDEV(
+    _In_opt_ PUNICODE_STRING pustrDeviceName)
+{
+    PPDEVOBJ ppdev;
+
+    if (pustrDeviceName != NULL)
+        return EngpGetPDEV(pustrDeviceName);
+
+    EngAcquireSemaphoreShared(ghsemPDEV);
+
+    ppdev = ((gpmdev != NULL) && (gpmdev->cDev != 0)) ? gpmdev->dev[0].ppdev : NULL;
+    if (ppdev != NULL)
+        PDEVOBJ_vReference(ppdev);
+
+    EngReleaseSemaphore(ghsemPDEV);
+
+    return ppdev;
+}
+
 LONG
 PDEVOBJ_lChangeDisplaySettings(
     _In_opt_ PUNICODE_STRING pustrDeviceName,
@@ -1491,21 +1586,28 @@ PDEVOBJ_lChangeDisplaySettings(
             }
         }
 
-        if (pmdev->cDev == 1)
-        {
-            pmdev->ppdevGlobal = pmdev->dev[0].ppdev;
-        }
-        else
+        /* Put the displays on the desktop, the primary first */
+        MDEVOBJ_vLayout(pmdev);
+
+        if (pmdev->cDev > 1)
         {
             /* Enable MultiDriver */
             pmdev->ppdevGlobal = PDEVOBJ_Create(NULL, (PDEVMODEW)pmdev, 0, LDEV_DEVICE_META);
             if (!pmdev->ppdevGlobal)
             {
-                WARN("Failed to create meta-device. Using only first display\n");
-                PDEVOBJ_vReference(pmdev->dev[0].ppdev);
-                pmdev->ppdevGlobal = pmdev->dev[0].ppdev;
+                DPRINT1("win32k: no desktop across %lu displays, using only the primary\n", pmdev->cDev);
+                for (i = 1; i < pmdev->cDev; i++)
+                {
+                    PDEVOBJ_bDisableDisplay(pmdev->dev[i].ppdev);
+                    PDEVOBJ_vRelease(pmdev->dev[i].ppdev);
+                    pmdev->dev[i].ppdev = NULL;
+                }
+                pmdev->cDev = 1;
             }
         }
+
+        if (pmdev->cDev == 1)
+            pmdev->ppdevGlobal = pmdev->dev[0].ppdev;
 
         if (pmdevOld)
         {

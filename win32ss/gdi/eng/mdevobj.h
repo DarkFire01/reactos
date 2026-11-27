@@ -45,4 +45,18 @@ VOID
 MDEVOBJ_vDestroy(
     _Inout_ PMDEVOBJ pmdev);
 
+VOID
+MDEVOBJ_vLayout(
+    _Inout_ PMDEVOBJ pmdev);
+
+VOID
+MDEVOBJ_vGetDesktopRect(
+    _In_ PMDEVOBJ pmdev,
+    _Out_ PRECTL prcl);
+
+VOID
+MDEVOBJ_vSwitch(
+    _Inout_ PMDEVOBJ pmdevOld,
+    _Inout_ PMDEVOBJ pmdevNew);
+
 #endif /* !__WIN32K_MDEVOBJ_H */

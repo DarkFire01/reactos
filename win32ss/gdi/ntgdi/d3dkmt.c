@@ -839,6 +839,7 @@ NtGdiDdDDIOpenAdapterFromHdc(_Inout_ D3DKMT_OPENADAPTERFROMHDC* unnamedParam1)
     D3DKMT_HANDLE hAdapter = 0;
     LUID AdapterLuid = { 0, 0 };
     ULONG VidPnSourceId = 0;
+    PGRAPHICS_DEVICE pGraphicsDevice;
     HDC hDc;
     PDC pdc;
 
@@ -873,8 +874,13 @@ NtGdiDdDDIOpenAdapterFromHdc(_Inout_ D3DKMT_OPENADAPTERFROMHDC* unnamedParam1)
 
     /* The display is held still while it is resolved, as a mode change would move it */
     EngAcquireSemaphore(pdc->ppdev->hsemDevLock);
-    Status = DxgkpOpenAdapterForDevice(pdc->ppdev->pGraphicsDevice,
-                                       &hAdapter, &AdapterLuid, &VidPnSourceId);
+    pGraphicsDevice = pdc->ppdev->pGraphicsDevice;
+
+    /* A DC on the desktop across several displays is one on the primary */
+    if ((pdc->ppdev->flFlags & PDEV_META_DEVICE) && (gpmdev != NULL) && (gpmdev->cDev != 0))
+        pGraphicsDevice = gpmdev->dev[0].ppdev->pGraphicsDevice;
+
+    Status = DxgkpOpenAdapterForDevice(pGraphicsDevice, &hAdapter, &AdapterLuid, &VidPnSourceId);
     EngReleaseSemaphore(pdc->ppdev->hsemDevLock);
     DC_UnlockDc(pdc);
 

@@ -156,9 +156,8 @@ DC_vInitDc(
     }
     else
     {
-        /* Other DC's are as big as the related PDEV */
-	    pdc->dclevel.sizl.cx = ppdev->gdiinfo.ulHorzRes;
-	    pdc->dclevel.sizl.cy = ppdev->gdiinfo.ulVertRes;
+        /* Other DC's are as big as the related PDEV, the whole desktop for a meta device */
+        PDEVOBJ_sizl(ppdev, &pdc->dclevel.sizl);
     }
 
     /* Setup Window rect based on DC size */

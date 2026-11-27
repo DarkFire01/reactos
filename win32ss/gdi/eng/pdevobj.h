@@ -180,6 +180,11 @@ NTAPI
 EngpGetPDEV(
     _In_opt_ PUNICODE_STRING pustrDevice);
 
+PPDEVOBJ
+NTAPI
+EngpGetDisplayPDEV(
+    _In_opt_ PUNICODE_STRING pustrDeviceName);
+
 VOID
 NTAPI
 PDEVOBJ_vResetGdiOutput(
@@ -217,6 +222,13 @@ VOID
 NTAPI
 PDEVOBJ_vSynchronizeDrivers(
     _In_ FLONG flCaps2);
+
+BOOL
+NTAPI
+PDEVOBJ_bGetSourcePosition(
+    _In_ const LUID *pAdapterLuid,
+    _In_ ULONG VidPnSourceId,
+    _Out_ PPOINTL pptlPosition);
 
 VOID
 NTAPI
