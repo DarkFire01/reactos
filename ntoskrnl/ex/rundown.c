@@ -488,9 +488,9 @@ ExfWaitForRundownProtectionReleaseCacheAware(IN PEX_RUNDOWN_REF_CACHE_AWARE RunR
                           SynchronizationEvent,
                           FALSE);
 
-        /* Do we have to wait? If so, go ahead! */
+        /* Landing on zero means every reference is gone; otherwise the last release wakes us */
         if (InterlockedExchangeAddSizeT(&WaitBlock.Count,
-                                        (LONG_PTR)TotalCount >> EX_RUNDOWN_COUNT_SHIFT) ==
+                                        (LONG_PTR)TotalCount >> EX_RUNDOWN_COUNT_SHIFT) !=
                                        -(LONG_PTR)(TotalCount >> EX_RUNDOWN_COUNT_SHIFT))
         {
             KeWaitForSingleObject(&WaitBlock.WakeEvent, Executive, KernelMode, FALSE, NULL);
