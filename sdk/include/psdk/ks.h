@@ -5172,6 +5172,26 @@ KsFilterFactoryGetDevice(
 }
 
 _IRQL_requires_max_(PASSIVE_LEVEL)
+static
+__inline
+PKSDEVICE
+KsFilterGetDevice(
+  _In_ PKSFILTER Filter)
+{
+    return KsGetDevice((PVOID)Filter);
+}
+
+_IRQL_requires_max_(PASSIVE_LEVEL)
+static
+__inline
+PKSDEVICE
+KsPinGetDevice(
+  _In_ PKSPIN Pin)
+{
+    return KsGetDevice((PVOID)Pin);
+}
+
+_IRQL_requires_max_(PASSIVE_LEVEL)
 KSDDKAPI
 VOID
 NTAPI
