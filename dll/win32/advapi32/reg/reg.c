@@ -2251,59 +2251,19 @@ RegSetKeyValueW(IN HKEY hKey,
                 IN LPCVOID lpData  OPTIONAL,
                 IN DWORD cbData)
 {
-    HANDLE KeyHandle, CurKey, SubKeyHandle = NULL;
-    NTSTATUS Status;
+    HKEY SubKey;
     LONG Ret;
 
-    Status = MapDefaultKey(&KeyHandle,
-                           hKey);
-    if (!NT_SUCCESS(Status))
-    {
-        return RtlNtStatusToDosError(Status);
-    }
+    if (lpSubKey == NULL || lpSubKey[0] == UNICODE_NULL)
+        return RegSetValueExW(hKey, lpValueName, 0, dwType, lpData, cbData);
 
-    if (lpSubKey != NULL)
-    {
-        OBJECT_ATTRIBUTES ObjectAttributes;
-        UNICODE_STRING SubKeyName;
+    /* Like Windows, any part of the path that does not exist yet is created */
+    Ret = RegCreateKeyExW(hKey, lpSubKey, 0, NULL, 0, KEY_SET_VALUE, NULL, &SubKey, NULL);
+    if (Ret != ERROR_SUCCESS)
+        return Ret;
 
-        RtlInitUnicodeString(&SubKeyName, lpSubKey);
-
-        InitializeObjectAttributes(&ObjectAttributes,
-                                   &SubKeyName,
-                                   OBJ_CASE_INSENSITIVE,
-                                   KeyHandle,
-                                   NULL);
-
-        Status = NtOpenKey(&SubKeyHandle,
-                           KEY_SET_VALUE,
-                           &ObjectAttributes);
-        if (!NT_SUCCESS(Status))
-        {
-            Ret = RtlNtStatusToDosError(Status);
-            goto Cleanup;
-        }
-
-        CurKey = SubKeyHandle;
-    }
-    else
-        CurKey = KeyHandle;
-
-    Ret = RegSetValueExW(CurKey,
-                         lpValueName,
-                         0,
-                         dwType,
-                         lpData,
-                         cbData);
-
-    if (SubKeyHandle != NULL)
-    {
-        NtClose(SubKeyHandle);
-    }
-
-Cleanup:
-    ClosePredefKey(KeyHandle);
-
+    Ret = RegSetValueExW(SubKey, lpValueName, 0, dwType, lpData, cbData);
+    RegCloseKey(SubKey);
     return Ret;
 }
 
@@ -2322,66 +2282,18 @@ RegSetKeyValueA(IN HKEY hKey,
                 IN LPCVOID lpData  OPTIONAL,
                 IN DWORD cbData)
 {
-    HANDLE KeyHandle, CurKey, SubKeyHandle = NULL;
-    NTSTATUS Status;
+    HKEY SubKey;
     LONG Ret;
 
-    Status = MapDefaultKey(&KeyHandle,
-                           hKey);
-    if (!NT_SUCCESS(Status))
-    {
-        return RtlNtStatusToDosError(Status);
-    }
+    if (lpSubKey == NULL || lpSubKey[0] == ANSI_NULL)
+        return RegSetValueExA(hKey, lpValueName, 0, dwType, lpData, cbData);
 
-    if (lpSubKey != NULL)
-    {
-        OBJECT_ATTRIBUTES ObjectAttributes;
-        UNICODE_STRING SubKeyName;
+    Ret = RegCreateKeyExA(hKey, lpSubKey, 0, NULL, 0, KEY_SET_VALUE, NULL, &SubKey, NULL);
+    if (Ret != ERROR_SUCCESS)
+        return Ret;
 
-        if (!RtlCreateUnicodeStringFromAsciiz(&SubKeyName, lpSubKey))
-        {
-            Ret = ERROR_NOT_ENOUGH_MEMORY;
-            goto Cleanup;
-        }
-
-        InitializeObjectAttributes(&ObjectAttributes,
-                                   &SubKeyName,
-                                   OBJ_CASE_INSENSITIVE,
-                                   KeyHandle,
-                                   NULL);
-
-        Status = NtOpenKey(&SubKeyHandle,
-                           KEY_SET_VALUE,
-                           &ObjectAttributes);
-
-        RtlFreeUnicodeString(&SubKeyName);
-
-        if (!NT_SUCCESS(Status))
-        {
-            Ret = RtlNtStatusToDosError(Status);
-            goto Cleanup;
-        }
-
-        CurKey = SubKeyHandle;
-    }
-    else
-        CurKey = KeyHandle;
-
-    Ret = RegSetValueExA(CurKey,
-                         lpValueName,
-                         0,
-                         dwType,
-                         lpData,
-                         cbData);
-
-    if (SubKeyHandle != NULL)
-    {
-        NtClose(SubKeyHandle);
-    }
-
-Cleanup:
-    ClosePredefKey(KeyHandle);
-
+    Ret = RegSetValueExA(SubKey, lpValueName, 0, dwType, lpData, cbData);
+    RegCloseKey(SubKey);
     return Ret;
 }
 
