@@ -95,6 +95,10 @@ NDISCall(
     if (Adapter->State == LAN_STATE_RESETTING)
         return NDIS_STATUS_NOT_ACCEPTED;
 
+    /* The binding handle is not valid once the close starts */
+    if (Adapter->Closing)
+        return NDIS_STATUS_CLOSING;
+
     RtlZeroMemory(&Request, sizeof(Request));
     KeInitializeEvent(&Request.Event, NotificationEvent, FALSE);
 
