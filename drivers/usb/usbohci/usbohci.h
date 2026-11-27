@@ -20,6 +20,7 @@
 extern USBPORT_REGISTRATION_PACKET RegPacket;
 
 #define OHCI_HCD_ED_FLAG_CONTROL       0x00000001
+#define OHCI_HCD_ED_FLAG_ISO           0x00000002
 #define OHCI_HCD_ED_FLAG_RESET_ON_HALT 0x00000008
 #define OHCI_HCD_ED_FLAG_NOT_ACCESSED  0x00000010
 
@@ -34,7 +35,10 @@ extern USBPORT_REGISTRATION_PACKET RegPacket;
 #define OHCI_MAX_BULK_TRANSFER_SIZE       0x40000
 #define OHCI_MAX_INTERRUPT_TRANSFER_SIZE  0x1000
 
-#define OHCI_MAX_ISO_TD_COUNT        64
+#define OHCI_MAX_ISO_PACKETS         255
+#define OHCI_ISO_SCHEDULE_DELAY      2 // frames between now and the first frame of an unscheduled transfer
+
+#define OHCI_MAX_ISO_TD_COUNT        128
 #define OHCI_MAX_CONTROL_TD_COUNT    38
 #define OHCI_MAX_BULK_TD_COUNT       68
 #define OHCI_MAX_INTERRUPT_TD_COUNT  4
@@ -69,7 +73,7 @@ typedef struct _OHCI_HCD_TD {
   struct _OHCI_HCD_TD *NextTDVa;
   ULONG TransferLen;
   LIST_ENTRY DoneLink;
-  ULONG Pad[1];
+  struct _OHCI_HCD_TD *NextHcdTD; // next TD of the endpoint, TDs are not contiguous when aligned to pages
 } OHCI_HCD_TD, *POHCI_HCD_TD;
 
 #ifdef _WIN64
@@ -135,6 +139,7 @@ typedef struct _OHCI_TRANSFER {
   ULONG Reserved;
   ULONG TransferLen;
   PUSBPORT_TRANSFER_PARAMETERS TransferParameters;
+  PUSBPORT_ISO_TRANSFER_DATA IsoUrb;
   ULONG PendingTDs;
   ULONG Flags;
   USBD_STATUS USBDStatus;

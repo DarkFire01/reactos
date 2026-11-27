@@ -17,6 +17,9 @@
 #include <drivers/usbport/usbmport.h>
 #include "hardware.h"
 
+#define ROUND_DOWN(n, align) (((ULONG)n) & ~((align) - 1l))
+#define ROUND_UP(n, align) ROUND_DOWN(((ULONG)n) + (align) - 1, (align))
+
 extern USBPORT_REGISTRATION_PACKET RegPacket;
 
 #define UHCI_MAX_HC_SCHEDULE_ERRORS        16
@@ -24,7 +27,7 @@ extern USBPORT_REGISTRATION_PACKET RegPacket;
 #define UHCI_MAX_ISO_TRANSFER_SIZE         0x10000
 #define UHCI_MAX_BULK_TRANSFER_SIZE        0x1000
 //#define UHCI_MAX_BULK_TRANSFER_SIZE        0x10000 // Hack for testing w/o Split Transfers
-#define UHCI_MAX_ISO_TD_COUNT              256
+#define UHCI_MAX_ISO_TD_COUNT              512
 #define UHCI_MAX_INTERRUPT_TD_COUNT        8
 
 /* Host Controller Driver Transfer Descriptor (HCD TD) */
@@ -48,6 +51,7 @@ typedef struct _UHCI_HCD_TD {
   ULONG PhysicalAddress;
   ULONG Flags;
   struct _UHCI_HCD_TD * NextHcdTD;
+  struct _UHCI_HCD_TD * NextTD;
   _ANONYMOUS_UNION union {
     PUHCI_TRANSFER UhciTransfer;
 #ifndef _WIN64
@@ -60,15 +64,21 @@ typedef struct _UHCI_HCD_TD {
 #endif
   } DUMMYUNIONNAME;
   LIST_ENTRY TdLink;
+  PUHCI_ENDPOINT UhciEndpoint;
+  LIST_ENTRY ActiveITDEntry;
+  ULONG ScheduledFrame;
+  PUSBPORT_ISO_PACKET_DATA IsoPacket;
+  USHORT BounceIndex; // bounce buffer of an iso packet, UHCI_ISO_NO_BOUNCE_BUFFER if not used
 #ifndef _WIN64
-  ULONG Padded[4];
+  UCHAR Padded[4];
 #else
-  ULONG Padded[15];
+  USHORT Padded1;
+  ULONG Padded[2];
 #endif
 } UHCI_HCD_TD, *PUHCI_HCD_TD;
 
 #ifndef _WIN64
-C_ASSERT(sizeof(UHCI_HCD_TD) == 0x40);
+C_ASSERT(sizeof(UHCI_HCD_TD) == 0x50);
 #else
 C_ASSERT(sizeof(UHCI_HCD_TD) == 0x80);
 #endif
@@ -118,7 +128,20 @@ typedef struct _UHCI_ENDPOINT {
   ULONG AllocTdCounter;
   LIST_ENTRY ListTDs;
   BOOL DataToggle;
+  ULONG FrameCount;
+  LIST_ENTRY ListTransfers;
+  /* bounce buffers for iso packets which span two physically non contiguous pages */
+  PUCHAR BounceBufferVA;
+  ULONG BounceBufferPA;
+  ULONG BounceBufferSize; // size of one bounce buffer
+  ULONG BounceBufferMask; // bit set for every used bounce buffer
 } UHCI_ENDPOINT, *PUHCI_ENDPOINT;
+
+/* a TD has a single buffer pointer, iso packets which span two non contiguous pages are copied */
+#define UHCI_ISO_BOUNCE_BUFFER_COUNT  32
+#define UHCI_ISO_NO_BOUNCE_BUFFER     0xFFFF
+
+C_ASSERT(UHCI_ISO_BOUNCE_BUFFER_COUNT <= sizeof(ULONG) * 8);
 
 /* UHCI Transfer follows USBPORT Transfer */
 typedef struct _UHCI_TRANSFER {
@@ -127,6 +150,9 @@ typedef struct _UHCI_TRANSFER {
   USBD_STATUS USBDStatus;
   ULONG PendingTds;
   SIZE_T TransferLen;
+  LIST_ENTRY ActiveITDs;
+  LIST_ENTRY EndpointEntry;
+  PUSBPORT_ISO_TRANSFER_DATA IsoTransfer;
 } UHCI_TRANSFER, *PUHCI_TRANSFER;
 
 #define UHCI_FRAME_LIST_POINTER_VALID      (0 << 0)
@@ -170,10 +196,15 @@ typedef struct _UHCI_EXTENSION {
   ULONG SuspendChangePortMask;
   ULONG HcScheduleError;
   LONG ExtensionLock;
-  UHCI_USB_STATUS StatusMask;
+  UHCI_INTERRUPT_ENABLE StatusMask;
   UHCI_USB_STATUS HcStatus;
   UCHAR SOF_Modify;
   UCHAR Padded2[3];
+  ULONG PendingTransfers;
+  /* software view of the frame list, a slot is rebuilt from it as iTDs -> SOF TD -> static
+   * entry, so the hardware chain of a slot never depends on stale link pointers */
+  PUHCI_HCD_TD FrameIsoTD[UHCI_FRAME_LIST_MAX_ENTRIES]; // iTDs of a slot, linked by NextHcdTD
+  PUHCI_HCD_TD FrameSofTD[UHCI_FRAME_LIST_MAX_ENTRIES]; // SOF TD of a slot
 } UHCI_EXTENSION, *PUHCI_EXTENSION;
 
 /* roothub.c */
