@@ -1140,6 +1140,10 @@ RtlDosApplyFileIsolationRedirection_Ustr(IN ULONG Flags,
 static DWORD
 LdrpApisetVersion(VOID)
 {
+#if (DLL_EXPORT_VERSION >= _WIN32_WINNT_WIN10)
+    /* The schema belongs to the OS, a process manifest asking for an older Windows does not shrink it */
+    return APISET_WIN10;
+#else
     static DWORD CachedApisetVersion = ~0u;
 
     if (CachedApisetVersion == ~0u)
@@ -1176,6 +1180,7 @@ LdrpApisetVersion(VOID)
     }
 
     return CachedApisetVersion;
+#endif
 }
 
 /**
