@@ -2690,7 +2690,81 @@ void WINAPI SubscribeFeatureStateChangeNotification(FEATURE_STATE_CHANGE_SUBSCRI
                                                     FEATURE_STATE_CHANGE_CALLBACK *callback, void *context)
 {
     FIXME("(%p, %p, %p) stub\n", subscription, callback, context);
+#ifdef __REACTOS__
+    /* Feature states never change here, so there is nothing to unsubscribe from later */
+    if (subscription != NULL)
+        *subscription = NULL;
+#endif
 }
+
+#ifdef __REACTOS__
+/**
+ * @brief
+ * Ends a subscription SubscribeFeatureStateChangeNotification handed out.
+ */
+void
+WINAPI
+UnsubscribeFeatureStateChangeNotification(
+    _In_ FEATURE_STATE_CHANGE_SUBSCRIPTION subscription)
+{
+    UNREFERENCED_PARAMETER(subscription);
+}
+
+/**
+ * @brief
+ * Reports the variant of a feature. With no feature store every feature runs its default.
+ */
+UINT32
+WINAPI
+GetFeatureVariant(
+    _In_ UINT32 featureId,
+    _In_ FEATURE_CHANGE_TIME changeTime,
+    _Out_ UINT32 *payloadId,
+    _Out_ BOOL *hasNotification)
+{
+    UNREFERENCED_PARAMETER(featureId);
+    UNREFERENCED_PARAMETER(changeTime);
+
+    if (payloadId != NULL)
+        *payloadId = 0;
+    if (hasNotification != NULL)
+        *hasNotification = FALSE;
+
+    return 0;
+}
+
+/**
+ * @brief
+ * Feature usage only feeds telemetry, which is not collected.
+ */
+void
+WINAPI
+RecordFeatureUsage(
+    _In_ UINT32 featureId,
+    _In_ UINT32 kind,
+    _In_ UINT32 addend,
+    _In_opt_ PCSTR originName)
+{
+    UNREFERENCED_PARAMETER(featureId);
+    UNREFERENCED_PARAMETER(kind);
+    UNREFERENCED_PARAMETER(addend);
+    UNREFERENCED_PARAMETER(originName);
+}
+
+/**
+ * @brief
+ * Feature errors only feed telemetry, which is not collected.
+ */
+void
+WINAPI
+RecordFeatureError(
+    _In_ UINT32 featureId,
+    _In_ const FEATURE_ERROR *error)
+{
+    UNREFERENCED_PARAMETER(featureId);
+    UNREFERENCED_PARAMETER(error);
+}
+#endif
 
 /*************************************************************************
  * GetFeatureEnabledState        [SHCORE.@]
