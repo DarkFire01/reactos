@@ -336,6 +336,20 @@ ExLockUserBuffer(
     return STATUS_SUCCESS;
 }
 
+/* wmi/smbios.c */
+NTSTATUS
+NTAPI
+WmipGetRawSMBiosTableData(
+    _Outptr_opt_result_buffer_(*OutDataSize) PVOID *OutTableData,
+    _Out_ PULONG OutDataSize);
+
+/**
+ * @brief
+ * Returns the raw SMBIOS data the 'RSMB' firmware table provider hands out.
+ *
+ * @remarks
+ * The table was saved at boot, so this needs no WMI provider to be registered.
+ */
 NTSTATUS
 NTAPI
 ExpGetRawSMBiosTable(
@@ -344,64 +358,26 @@ ExpGetRawSMBiosTable(
     _In_ ULONG BufferSize)
 {
     NTSTATUS Status;
-    PVOID DataBlockObject;
-    PWNODE_ALL_DATA AllData;
-    ULONG WMIBufSize;
+    PVOID TableData = NULL;
+    ULONG TableSize = 0;
 
     ASSERT(OutSize != NULL);
     *OutSize = 0;
 
-    /* Open the data block object for the SMBIOS table */
-    Status = IoWMIOpenBlock(&MSSmBios_RawSMBiosTables_GUID,
-                            WMIGUID_QUERY,
-                            &DataBlockObject);
+    Status = WmipGetRawSMBiosTableData(Buffer ? &TableData : NULL, &TableSize);
     if (!NT_SUCCESS(Status))
-    {
-        DPRINT1("IoWMIOpenBlock failed: 0x%08lx\n", Status);
         return Status;
-    }
 
-    /* Query the required buffer size */
-    WMIBufSize = 0;
-    Status = IoWMIQueryAllData(DataBlockObject, &WMIBufSize, NULL);
-    if (!NT_SUCCESS(Status))
-    {
-        DPRINT1("IoWMIOpenBlock failed: 0x%08lx\n", Status);
-        return Status;
-    }
+    *OutSize = TableSize;
+    if (Buffer == NULL)
+        return STATUS_SUCCESS;
 
-    AllData = ExAllocatePoolWithTag(PagedPool, WMIBufSize, 'itfS');
-    if (AllData == NULL)
-    {
-        DPRINT1("Failed to allocate %lu bytes for SMBIOS tables\n", WMIBufSize);
-        return STATUS_INSUFFICIENT_RESOURCES;
-    }
+    if (BufferSize >= TableSize)
+        RtlCopyMemory(Buffer, TableData, TableSize);
+    else
+        Status = STATUS_BUFFER_TOO_SMALL;
 
-    /* Query the buffer data */
-    Status = IoWMIQueryAllData(DataBlockObject, &WMIBufSize, AllData);
-    if (!NT_SUCCESS(Status))
-    {
-        DPRINT1("IoWMIOpenBlock failed: 0x%08lx\n", Status);
-        ExFreePoolWithTag(AllData, 'itfS');
-        return Status;
-    }
-
-    Status = STATUS_SUCCESS;
-    *OutSize = AllData->FixedInstanceSize;
-    if (Buffer != NULL)
-    {
-        if (BufferSize >= *OutSize)
-        {
-            RtlMoveMemory(Buffer, AllData + 1, *OutSize);
-        }
-        else
-        {
-            Status = STATUS_BUFFER_TOO_SMALL;
-        }
-    }
-
-    /* Free the buffer */
-    ExFreePoolWithTag(AllData, 'itfS');
+    ExFreePoolWithTag(TableData, TAG_SMBIOS);
     return Status;
 }
 
