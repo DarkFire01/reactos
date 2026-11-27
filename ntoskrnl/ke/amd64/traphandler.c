@@ -89,6 +89,11 @@ KiDpcInterruptHandler(VOID)
         NewThread->State = Running;
         OldThread->WaitReason = WrDispatchInt;
 
+        /* Once queued another processor may take the old thread, which has to wait until its context is saved.
+           The PRCB already names the new thread as current, so the flag is set here rather than through the helper */
+        ASSERT(OldThread->SwapBusy == FALSE);
+        OldThread->SwapBusy = TRUE;
+
         /* Make the old thread ready (this releases the PRCB lock) */
         KxQueueReadyThread(OldThread, Prcb);
 

@@ -659,6 +659,10 @@ KiArm64DpcInterrupt(VOID)
             KeBugCheckEx(ATTEMPTED_SWITCH_FROM_DPC, (ULONG_PTR)OldThread, (ULONG_PTR)NewThread, OldThread->State, OldThread->NextProcessor);
         }
 
+        /* Once queued another processor may take the old thread, which has to wait until its context is saved.
+           The PRCB already names the new thread as current, so the flag is set here rather than through the helper */
+        ASSERT(OldThread->SwapBusy == FALSE);
+        OldThread->SwapBusy = TRUE;
         KxQueueReadyThread(OldThread, Prcb);
         KiSwapContext(APC_LEVEL, OldThread);
     }
