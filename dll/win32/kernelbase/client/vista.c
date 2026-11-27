@@ -145,18 +145,85 @@ GetApplicationRecoveryCallback(IN HANDLE hProcess,
 }
 
 
-/*
- * @unimplemented
+/* k32.h keeps the 2003 PEB, and WerRegistrationData is the first field past its end */
+#define BASEP_WER_REGISTRATION_SLOT(_Peb) ((PVOID*)((PUCHAR)(_Peb) + sizeof(PEB)))
+
+/* What RegisterApplicationRestart leaves hanging off the PEB */
+typedef struct _BASE_RESTART_REGISTRATION
+{
+    ULONG Flags;
+    ULONG Length;
+    WCHAR CommandLine[RESTART_MAX_CMD_LINE];
+} BASE_RESTART_REGISTRATION, *PBASE_RESTART_REGISTRATION;
+
+/**
+ * @brief
+ * Returns the restart command line and flags a process registered.
+ *
+ * @return
+ * S_OK, HRESULT_FROM_WIN32(ERROR_NOT_FOUND) when nothing is registered, or
+ * HRESULT_FROM_WIN32(ERROR_INSUFFICIENT_BUFFER) with the size needed.
  */
 HRESULT
 WINAPI
-GetApplicationRestart(IN HANDLE hProcess,
-                      OUT PWSTR pwzCommandline  OPTIONAL,
-                      IN OUT PDWORD pcchSize,
-                      OUT PDWORD pdwFlags  OPTIONAL)
+GetApplicationRestartSettings(
+    _In_ HANDLE hProcess,
+    _Out_writes_opt_(*pcchSize) PWSTR pwzCommandline,
+    _Inout_ PDWORD pcchSize,
+    _Out_opt_ PDWORD pdwFlags)
 {
-    UNIMPLEMENTED;
-    return E_FAIL;
+    PROCESS_BASIC_INFORMATION BasicInfo;
+    BASE_RESTART_REGISTRATION Registration;
+    PVOID RemoteRegistration;
+    NTSTATUS Status;
+
+    if (pcchSize == NULL)
+        return E_INVALIDARG;
+
+    Status = NtQueryInformationProcess(hProcess,
+                                       ProcessBasicInformation,
+                                       &BasicInfo,
+                                       sizeof(BasicInfo),
+                                       NULL);
+    if (!NT_SUCCESS(Status))
+        return HRESULT_FROM_WIN32(RtlNtStatusToDosError(Status));
+
+    Status = NtReadVirtualMemory(hProcess,
+                                 BASEP_WER_REGISTRATION_SLOT(BasicInfo.PebBaseAddress),
+                                 &RemoteRegistration,
+                                 sizeof(RemoteRegistration),
+                                 NULL);
+    if (!NT_SUCCESS(Status))
+        return HRESULT_FROM_WIN32(RtlNtStatusToDosError(Status));
+
+    if (RemoteRegistration == NULL)
+        return HRESULT_FROM_WIN32(ERROR_NOT_FOUND);
+
+    Status = NtReadVirtualMemory(hProcess,
+                                 RemoteRegistration,
+                                 &Registration,
+                                 sizeof(Registration),
+                                 NULL);
+    if (!NT_SUCCESS(Status))
+        return HRESULT_FROM_WIN32(RtlNtStatusToDosError(Status));
+
+    if (Registration.Length == 0 || Registration.Length > RESTART_MAX_CMD_LINE)
+        return HRESULT_FROM_WIN32(ERROR_NOT_FOUND);
+
+    if (pwzCommandline == NULL || *pcchSize < Registration.Length)
+    {
+        *pcchSize = Registration.Length;
+        return HRESULT_FROM_WIN32(ERROR_INSUFFICIENT_BUFFER);
+    }
+
+    RtlCopyMemory(pwzCommandline, Registration.CommandLine, Registration.Length * sizeof(WCHAR));
+    pwzCommandline[Registration.Length - 1] = UNICODE_NULL;
+    *pcchSize = Registration.Length;
+
+    if (pdwFlags != NULL)
+        *pdwFlags = Registration.Flags;
+
+    return S_OK;
 }
 
 
@@ -182,16 +249,61 @@ ApplicationRecoveryInProgress(OUT PBOOL pbCancelled)
     return E_FAIL;
 }
 
-/*
- * @unimplemented
+/**
+ * @brief
+ * Remembers how the process wants to be restarted. A later call replaces it.
  */
 HRESULT
 WINAPI
-RegisterApplicationRestart(IN PCWSTR pwzCommandline  OPTIONAL,
-                           IN DWORD dwFlags)
+RegisterApplicationRestart(
+    _In_opt_ PCWSTR pwzCommandline,
+    _In_ DWORD dwFlags)
 {
-    UNIMPLEMENTED;
-    return E_FAIL;
+    PBASE_RESTART_REGISTRATION Registration;
+    PVOID Previous;
+    SIZE_T Length = 0;
+
+    if (dwFlags & ~(RESTART_NO_CRASH | RESTART_NO_HANG | RESTART_NO_PATCH | RESTART_NO_REBOOT))
+        return E_INVALIDARG;
+
+    if (pwzCommandline != NULL)
+    {
+        Length = wcslen(pwzCommandline);
+        if (Length >= RESTART_MAX_CMD_LINE)
+            return E_INVALIDARG;
+    }
+
+    Registration = RtlAllocateHeap(RtlGetProcessHeap(), HEAP_ZERO_MEMORY, sizeof(*Registration));
+    if (Registration == NULL)
+        return E_OUTOFMEMORY;
+
+    Registration->Flags = dwFlags;
+    Registration->Length = (ULONG)Length + 1;
+    if (Length != 0)
+        RtlCopyMemory(Registration->CommandLine, pwzCommandline, Length * sizeof(WCHAR));
+
+    Previous = InterlockedExchangePointer(BASEP_WER_REGISTRATION_SLOT(NtCurrentPeb()), Registration);
+    if (Previous != NULL)
+        RtlFreeHeap(RtlGetProcessHeap(), 0, Previous);
+
+    return S_OK;
+}
+
+/**
+ * @brief
+ * Forgets what RegisterApplicationRestart remembered.
+ */
+HRESULT
+WINAPI
+UnregisterApplicationRestart(VOID)
+{
+    PVOID Previous;
+
+    Previous = InterlockedExchangePointer(BASEP_WER_REGISTRATION_SLOT(NtCurrentPeb()), NULL);
+    if (Previous != NULL)
+        RtlFreeHeap(RtlGetProcessHeap(), 0, Previous);
+
+    return S_OK;
 }
 
 

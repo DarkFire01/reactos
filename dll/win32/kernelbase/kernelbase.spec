@@ -1689,6 +1689,7 @@
 @ stdcall UnmapViewOfFile(ptr)
 @ stdcall -stub -version=0xA00+ UnmapViewOfFile2(long ptr long)
 @ stdcall -version=0x602+ UnmapViewOfFileEx(ptr long)
+@ stdcall -version=0x600+ UnregisterApplicationRestart()
 # @ stub UnregisterBadMemoryNotification
 # @ stub UnregisterGPNotificationInternal
 # @ stub UnregisterStateChangeNotification

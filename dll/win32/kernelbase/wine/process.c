@@ -767,6 +767,7 @@ BOOL WINAPI DECLSPEC_HOTPATCH DuplicateHandle( HANDLE source_process, HANDLE sou
 
 #endif
 
+#ifndef __REACTOS__ /* client/vista.c */
 /***********************************************************************
  *           GetApplicationRestartSettings   (kernelbase.@)
  */
@@ -774,14 +775,9 @@ HRESULT WINAPI /* DECLSPEC_HOTPATCH */ GetApplicationRestartSettings( HANDLE pro
                                                                       DWORD *size, DWORD *flags )
 {
     FIXME( "%p, %p, %p, %p)\n", process, cmdline, size, flags );
-#ifdef __REACTOS__
-    cmdline = NULL;
-	size = 0;
-    return S_OK;
-#else
     return E_NOTIMPL;
-#endif
 }
+#endif
 
 
 #ifndef __REACTOS__
