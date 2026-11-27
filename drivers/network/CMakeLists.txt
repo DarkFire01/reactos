@@ -9,3 +9,4 @@ add_subdirectory(tcpip)
 add_subdirectory(tdi)
 
 add_subdirectory(wdiwifi)
+add_subdirectory(wificx)

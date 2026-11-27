@@ -1,0 +1,11 @@
+; WiFi WDF class extension, wdfldr loads it when a WiFiCx client binds
+[AddReg]
+HKLM,"SYSTEM\CurrentControlSet\Services\wificx","DependOnService",0x00010000,"NetAdapterCx"
+HKLM,"SYSTEM\CurrentControlSet\Services\wificx","DisplayName",0x00000000,"WiFi WDF Class Extension Library"
+HKLM,"SYSTEM\CurrentControlSet\Services\wificx","ErrorControl",0x00010001,0x00000001
+HKLM,"SYSTEM\CurrentControlSet\Services\wificx","ImagePath",0x00020000,"system32\drivers\wificx.sys"
+HKLM,"SYSTEM\CurrentControlSet\Services\wificx","Start",0x00010001,0x00000003
+HKLM,"SYSTEM\CurrentControlSet\Services\wificx","Type",0x00010001,0x00000001
+
+; KMDF class extension registration
+HKLM,"System\CurrentControlSet\Control\Wdf\Kmdf\WiFiCx\Versions\1\1","Service",0x00000000,"wificx"
