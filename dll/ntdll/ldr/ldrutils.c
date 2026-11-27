@@ -1354,8 +1354,9 @@ SkipCheck:
 
         DPRINT("Overlapping DLL: %wZ\n", &OverlapDll);
 
-        /* Are we dealing with a DLL? */
-        if (LdrEntry->Flags & LDRP_IMAGE_DLL)
+        /* A DLL is always relocated, an EXE loaded as a module only when it carries relocations */
+        if ((LdrEntry->Flags & LDRP_IMAGE_DLL) ||
+            !(NtHeaders->FileHeader.Characteristics & IMAGE_FILE_RELOCS_STRIPPED))
         {
             /* Check if relocs were stripped */
             if (!(NtHeaders->FileHeader.Characteristics & IMAGE_FILE_RELOCS_STRIPPED))

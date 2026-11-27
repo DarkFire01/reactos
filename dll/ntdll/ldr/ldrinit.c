@@ -1338,6 +1338,13 @@ LdrpInitializeTls(VOID)
         if (!TlsDirectory) continue;
         if (LdrEntry->Flags & LDRP_TLS_LOADED) continue;
 
+        /* An EXE loaded as a module is never initialized, only the process's own image is */
+        if (!(LdrEntry->Flags & LDRP_IMAGE_DLL) &&
+            LdrEntry->DllBase != NtCurrentPeb()->ImageBaseAddress)
+        {
+            continue;
+        }
+
         /* Check if the image has TLS */
         if (!LdrpImageHasTls) LdrpImageHasTls = TRUE;
         AllocateTls = TRUE;
