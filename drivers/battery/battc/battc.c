@@ -565,6 +565,9 @@ BatteryClassInitializeDevice(PBATTERY_MINIPORT_INFO MiniportInfo,
     KeInitializeDpc(&BattClass->TimerDpc, BattcTimerDpc, BattClass);
     ExInitializeWorkItem(&BattClass->WorkItem, BattcRecheckWorker, BattClass);
 
+    /* Enabling the interface lets requests in right away, so the miniport needs the handle first */
+    *ClassData = BattClass;
+
     if (MiniportInfo->Pdo != NULL)
     {
         Status = IoRegisterDeviceInterface(MiniportInfo->Pdo,
@@ -586,8 +589,6 @@ BatteryClassInitializeDevice(PBATTERY_MINIPORT_INFO MiniportInfo,
             DPRINT1("IoRegisterDeviceInterface failed (0x%x)\n", Status);
         }
     }
-
-    *ClassData = BattClass;
 
     return STATUS_SUCCESS;
 }
