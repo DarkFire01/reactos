@@ -507,6 +507,13 @@ UaspStatusTransferDone(
 
     Request->SrbStatus = SrbStatus;
 
+    /* A failed command sends no more data, so the data read posted with streams would never finish */
+    if (Request->HasData && Request->Adapter->StreamsOpen &&
+        SRB_STATUS(SrbStatus) != SRB_STATUS_SUCCESS)
+    {
+        IoCancelIrp(Request->Transfer[UaspTransferData].Irp);
+    }
+
     UaspFinishTransfer(Request);
 }
 
