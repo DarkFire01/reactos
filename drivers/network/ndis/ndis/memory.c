@@ -165,6 +165,8 @@ NdisMAllocateSharedMemory(
  */
 {
   PLOGICAL_ADAPTER Adapter = (PLOGICAL_ADAPTER)MiniportAdapterHandle;
+  struct _CORE_SG_DMA *SgDma;
+  PDMA_ADAPTER DmaAdapter;
 
   NDIS_DbgPrint(MAX_TRACE,("Called.\n"));
 
@@ -177,11 +179,19 @@ NdisMAllocateSharedMemory(
                    1);
   }
 
-  *VirtualAddress = Adapter->NdisMiniportBlock.SystemAdapterObject->DmaOperations->AllocateCommonBuffer(
-      Adapter->NdisMiniportBlock.SystemAdapterObject, Length, PhysicalAddress, Cached);
+  /* Each allocation keeps the scatter gather DMA block alive until it is freed */
+  SgDma = CoreReferenceSgDma(Adapter, &DmaAdapter);
+
+  *VirtualAddress = NULL;
+  if (DmaAdapter != NULL)
+      *VirtualAddress = DmaAdapter->DmaOperations->AllocateCommonBuffer(DmaAdapter, Length, PhysicalAddress, Cached);
+
   if (*VirtualAddress == NULL)
+  {
       NDIS_DbgPrint(MIN_TRACE, ("No %lu bytes of shared memory for %wZ.\n",
                                 Length, &Adapter->NdisMiniportBlock.MiniportName));
+      CoreDereferenceSgDma(SgDma);
+  }
 }
 
 VOID
@@ -206,6 +216,10 @@ NdisMFreeSharedMemoryPassive(
   Memory->AdapterObject->DmaOperations->FreeCommonBuffer(
       Memory->AdapterObject, Memory->Length, Memory->PhysicalAddress,
       Memory->VirtualAddress, Memory->Cached);
+
+  /* The lookup reference and the one the allocation held */
+  CoreDereferenceSgDma(Memory->SgDma);
+  CoreDereferenceSgDma(Memory->SgDma);
 
   IoFreeWorkItem(Memory->WorkItem);
   ExFreePool(Memory);
@@ -237,11 +251,22 @@ NdisMFreeSharedMemory(
 {
   PLOGICAL_ADAPTER Adapter = (PLOGICAL_ADAPTER)MiniportAdapterHandle;
   PMINIPORT_SHARED_MEMORY Memory;
-  PDMA_ADAPTER DmaAdapter = Adapter->NdisMiniportBlock.SystemAdapterObject;
+  struct _CORE_SG_DMA *SgDma;
+  PDMA_ADAPTER DmaAdapter;
 
   NDIS_DbgPrint(MAX_TRACE,("Called.\n"));
 
   ASSERT(KeGetCurrentIrql() <= DISPATCH_LEVEL);
+
+  /* The block stays valid after NdisMDeregisterScatterGatherDma while memory is outstanding */
+  SgDma = CoreReferenceSgDma(Adapter, &DmaAdapter);
+  if (DmaAdapter == NULL)
+  {
+      NDIS_DbgPrint(MIN_TRACE, ("Shared memory %p freed for %wZ with no DMA adapter\n",
+                                VirtualAddress, &Adapter->NdisMiniportBlock.MiniportName));
+      CoreDereferenceSgDma(SgDma);
+      return;
+  }
 
   /* Call FreeCommonBuffer synchronously if we are at PASSIVE_LEVEL */
   if (KeGetCurrentIrql() == PASSIVE_LEVEL)
@@ -261,6 +286,8 @@ NdisMFreeSharedMemory(
                                                   PhysicalAddress,
                                                   VirtualAddress,
                                                   Cached);
+      CoreDereferenceSgDma(SgDma);
+      CoreDereferenceSgDma(SgDma);
       return;
   }
 
@@ -270,10 +297,12 @@ NdisMFreeSharedMemory(
   if(!Memory)
     {
       NDIS_DbgPrint(MIN_TRACE, ("Insufficient resources\n"));
+      CoreDereferenceSgDma(SgDma);
       return;
     }
 
-  Memory->AdapterObject = Adapter->NdisMiniportBlock.SystemAdapterObject;
+  Memory->AdapterObject = DmaAdapter;
+  Memory->SgDma = SgDma;
   Memory->Length = Length;
   Memory->PhysicalAddress = PhysicalAddress;
   Memory->VirtualAddress = VirtualAddress;
@@ -285,6 +314,7 @@ NdisMFreeSharedMemory(
   {
       NDIS_DbgPrint(MIN_TRACE, ("Insufficient resources\n"));
       ExFreePool(Memory);
+      CoreDereferenceSgDma(SgDma);
       return;
   }
 
@@ -313,8 +343,13 @@ NdisMAllocateSharedMemoryPassive(
 
   ASSERT(KeGetCurrentIrql() == PASSIVE_LEVEL);
 
-  Memory->VirtualAddress = Memory->AdapterObject->DmaOperations->AllocateCommonBuffer(
-      Memory->AdapterObject, Memory->Length, &Memory->PhysicalAddress, Memory->Cached);
+  Memory->VirtualAddress = NULL;
+  if (Memory->AdapterObject != NULL)
+      Memory->VirtualAddress = Memory->AdapterObject->DmaOperations->AllocateCommonBuffer(
+          Memory->AdapterObject, Memory->Length, &Memory->PhysicalAddress, Memory->Cached);
+
+  if (Memory->VirtualAddress == NULL)
+      CoreDereferenceSgDma(Memory->SgDma);
 
   if (Memory->Adapter->DriverHandle->MiniportCharacteristics.AllocateCompleteHandler)
       Memory->Adapter->DriverHandle->MiniportCharacteristics.AllocateCompleteHandler(
@@ -353,7 +388,7 @@ NdisMAllocateSharedMemoryAsync(
       return NDIS_STATUS_FAILURE;
     }
 
-  Memory->AdapterObject = Adapter->NdisMiniportBlock.SystemAdapterObject;
+  Memory->SgDma = CoreReferenceSgDma(Adapter, &Memory->AdapterObject);
   Memory->Length = Length;
   Memory->Cached = Cached;
   Memory->Adapter = &Adapter->NdisMiniportBlock;
@@ -363,6 +398,7 @@ NdisMAllocateSharedMemoryAsync(
   if (!Memory->WorkItem)
   {
       NDIS_DbgPrint(MIN_TRACE, ("Insufficient resources\n"));
+      CoreDereferenceSgDma(Memory->SgDma);
       ExFreePool(Memory);
       return NDIS_STATUS_FAILURE;
   }

@@ -15,7 +15,11 @@ typedef struct _CORE_SG_DMA
     MINIPORT_ALLOCATE_SHARED_MEM_COMPLETE_HANDLER SharedMemAllocateCompleteHandler;
     ULONG Flags;
     ULONG ScatterGatherListSize;
+    LONG References;
 } CORE_SG_DMA, *PCORE_SG_DMA;
+
+/* Guards Core.SgDma against the last reference going away */
+static KSPIN_LOCK CoreSgDmaLock;
 
 /*
  * What a NET_BUFFER's list was built from, kept in the NDIS reserved area
@@ -136,6 +140,7 @@ NdisMRegisterScatterGatherDma(
     SgDma->SharedMemAllocateCompleteHandler = DmaDescription->SharedMemAllocateCompleteHandler;
     SgDma->Flags = DmaDescription->Flags;
     SgDma->ScatterGatherListSize = SgListSize;
+    SgDma->References = 1;
 
     Adapter->Core.SgDma = SgDma;
     Adapter->NdisMiniportBlock.SystemAdapterObject = SgDma->DmaAdapter;
@@ -148,7 +153,89 @@ NdisMRegisterScatterGatherDma(
 
 /**
  * @brief
- * Releases the DMA adapter from NdisMRegisterScatterGatherDma.
+ * Takes a reference on the adapter's scatter gather DMA block, if it has one.
+ *
+ * @param[in] Adapter
+ * The adapter.
+ *
+ * @param[out] DmaAdapter
+ * The DMA adapter shared memory comes from, or NULL if there is none.
+ *
+ * @return
+ * The referenced block, or NULL for adapters that set up DMA the NDIS 5 way.
+ */
+_Use_decl_annotations_
+struct _CORE_SG_DMA *
+NTAPI
+CoreReferenceSgDma(
+    PLOGICAL_ADAPTER Adapter,
+    PDMA_ADAPTER *DmaAdapter)
+{
+    PCORE_SG_DMA SgDma;
+    KIRQL OldIrql;
+
+    KeAcquireSpinLock(&CoreSgDmaLock, &OldIrql);
+
+    SgDma = Adapter->Core.SgDma;
+    if (SgDma != NULL)
+    {
+        InterlockedIncrement(&SgDma->References);
+        *DmaAdapter = SgDma->DmaAdapter;
+    }
+    else
+    {
+        *DmaAdapter = Adapter->NdisMiniportBlock.SystemAdapterObject;
+    }
+
+    KeReleaseSpinLock(&CoreSgDmaLock, OldIrql);
+    return SgDma;
+}
+
+/**
+ * @brief
+ * Drops a reference on a scatter gather DMA block. The last one releases the
+ * DMA adapter.
+ *
+ * @param[in] SgDma
+ * The block, or NULL.
+ */
+_Use_decl_annotations_
+VOID
+NTAPI
+CoreDereferenceSgDma(
+    struct _CORE_SG_DMA *SgDma)
+{
+    PLOGICAL_ADAPTER Adapter;
+    KIRQL OldIrql;
+
+    if (SgDma == NULL)
+        return;
+
+    KeAcquireSpinLock(&CoreSgDmaLock, &OldIrql);
+
+    if (InterlockedDecrement(&SgDma->References) != 0)
+    {
+        KeReleaseSpinLock(&CoreSgDmaLock, OldIrql);
+        return;
+    }
+
+    Adapter = SgDma->Adapter;
+    if (Adapter->NdisMiniportBlock.SystemAdapterObject == SgDma->DmaAdapter)
+        Adapter->NdisMiniportBlock.SystemAdapterObject = NULL;
+
+    if (Adapter->Core.SgDma == SgDma)
+        Adapter->Core.SgDma = NULL;
+
+    KeReleaseSpinLock(&CoreSgDmaLock, OldIrql);
+
+    SgDma->DmaAdapter->DmaOperations->PutDmaAdapter(SgDma->DmaAdapter);
+    ExFreePoolWithTag(SgDma, NDIS_TAG);
+}
+
+/**
+ * @brief
+ * Releases the DMA adapter from NdisMRegisterScatterGatherDma once the shared
+ * memory allocated from it has been freed.
  *
  * @param[in] NdisMiniportDmaHandle
  * The handle it returned.
@@ -159,17 +246,7 @@ NTAPI
 NdisMDeregisterScatterGatherDma(
     NDIS_HANDLE NdisMiniportDmaHandle)
 {
-    PCORE_SG_DMA SgDma = NdisMiniportDmaHandle;
-    PLOGICAL_ADAPTER Adapter = SgDma->Adapter;
-
-    if (Adapter->NdisMiniportBlock.SystemAdapterObject == SgDma->DmaAdapter)
-        Adapter->NdisMiniportBlock.SystemAdapterObject = NULL;
-
-    if (Adapter->Core.SgDma == SgDma)
-        Adapter->Core.SgDma = NULL;
-
-    SgDma->DmaAdapter->DmaOperations->PutDmaAdapter(SgDma->DmaAdapter);
-    ExFreePoolWithTag(SgDma, NDIS_TAG);
+    CoreDereferenceSgDma(NdisMiniportDmaHandle);
 }
 
 /* Copies between a flat buffer and an MDL chain, starting Offset bytes into the chain */

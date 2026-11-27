@@ -85,6 +85,7 @@ typedef struct _MINIPORT_BUGCHECK_CONTEXT {
 /* a miniport's shared memory */
 typedef struct _MINIPORT_SHARED_MEMORY {
     PDMA_ADAPTER          AdapterObject;
+    struct _CORE_SG_DMA   *SgDma;
     ULONG                 Length;
     PHYSICAL_ADDRESS      PhysicalAddress;
     PVOID                 VirtualAddress;
@@ -619,6 +620,19 @@ VOID
 NTAPI
 CoreFreeNetBufferPacket(
     _In_ PNDIS_PACKET Packet);
+
+/* mpdma.c */
+
+struct _CORE_SG_DMA *
+NTAPI
+CoreReferenceSgDma(
+    _In_ PLOGICAL_ADAPTER Adapter,
+    _Out_ PDMA_ADAPTER *DmaAdapter);
+
+VOID
+NTAPI
+CoreDereferenceSgDma(
+    _In_opt_ struct _CORE_SG_DMA *SgDma);
 
 /* native80211.c */
 
