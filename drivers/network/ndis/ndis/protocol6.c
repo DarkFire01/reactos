@@ -20,6 +20,10 @@
 
 KEVENT ProtocolBindLock;
 
+/* Every NDIS 6 open that has not finished closing */
+static LIST_ENTRY Pro6Opens = { &Pro6Opens, &Pro6Opens };
+static KSPIN_LOCK Pro6OpensLock;
+
 /* NDIS 6 minor versions a protocol can register with */
 static const UCHAR Pro6MinorVersions[] =
 {
@@ -77,6 +81,10 @@ Pro6FinishClose(
     NDIS_HANDLE BindingContext = Open->ProtocolBindingContext;
     PKEVENT ClosedEvent = Open->ClosedEvent;
     KIRQL OldIrql;
+
+    KeAcquireSpinLock(&Pro6OpensLock, &OldIrql);
+    RemoveEntryList(&Open->GlobalLink);
+    KeReleaseSpinLock(&Pro6OpensLock, OldIrql);
 
     KeAcquireSpinLock(&Protocol->Lock, &OldIrql);
     RemoveEntryList(&Open->ProtocolLink);
@@ -155,6 +163,50 @@ Pro6DereferenceOpen(
 {
     if (Pro6Release(Open, Count) == 0)
         ExQueueWorkItem(&Open->CloseWorkItem, DelayedWorkQueue);
+}
+
+/**
+ * @brief
+ * References a binding handle a protocol passed in, unless it is closing or
+ * already gone.
+ *
+ * @param[in] NdisBindingHandle
+ * The handle.
+ *
+ * @return
+ * TRUE if a reference was taken.
+ */
+_Use_decl_annotations_
+BOOLEAN
+NTAPI
+Pro6ReferenceHandle(
+    NDIS_HANDLE NdisBindingHandle)
+{
+    PADAPTER_OPEN Open;
+    PLIST_ENTRY Entry;
+    BOOLEAN Referenced = FALSE;
+    KIRQL OldIrql;
+
+    KeAcquireSpinLock(&Pro6OpensLock, &OldIrql);
+    for (Entry = Pro6Opens.Flink; Entry != &Pro6Opens; Entry = Entry->Flink)
+    {
+        Open = CONTAINING_RECORD(Entry, ADAPTER_OPEN, GlobalLink);
+        if (Open != NdisBindingHandle)
+            continue;
+
+        /* A close sets the state under this lock before it drops the open's own reference */
+        KeAcquireSpinLockAtDpcLevel(&Open->Adapter->Core.OpenLock);
+        if (Open->State != OpenStateClosing)
+        {
+            Pro6ReferenceOpen(Open, 1);
+            Referenced = TRUE;
+        }
+        KeReleaseSpinLockFromDpcLevel(&Open->Adapter->Core.OpenLock);
+        break;
+    }
+    KeReleaseSpinLock(&Pro6OpensLock, OldIrql);
+
+    return Referenced;
 }
 
 /*
@@ -692,6 +744,10 @@ NdisOpenAdapterEx(
     KeAcquireSpinLock(&Protocol->Lock, &OldIrql);
     InsertTailList(&Protocol->OpenListHead, &Open->ProtocolLink);
     KeReleaseSpinLock(&Protocol->Lock, OldIrql);
+
+    KeAcquireSpinLock(&Pro6OpensLock, &OldIrql);
+    InsertTailList(&Pro6Opens, &Open->GlobalLink);
+    KeReleaseSpinLock(&Pro6OpensLock, OldIrql);
 
     Context->Open = Open;
     *NdisBindingHandle = Open;

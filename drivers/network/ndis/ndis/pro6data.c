@@ -547,7 +547,7 @@ NdisOidRequest(
     PNDIS_OID_REQUEST OidRequest)
 {
     PADAPTER_OPEN Open = NdisBindingHandle;
-    PLOGICAL_ADAPTER Adapter = Open->Adapter;
+    PLOGICAL_ADAPTER Adapter;
     PPRO6_REQUEST Request;
     NDIS_STATUS Status;
     BOOLEAN Handled;
@@ -561,9 +561,18 @@ NdisOidRequest(
         return NDIS_STATUS_NOT_SUPPORTED;
     }
 
+    /* A binding that is closing or closed takes no requests */
+    if (!Pro6ReferenceHandle(Open))
+        return NDIS_STATUS_CLOSING;
+
+    Adapter = Open->Adapter;
+
     Request = ExAllocatePoolWithTag(NonPagedPool, sizeof(*Request), NDIS_TAG);
     if (Request == NULL)
+    {
+        Pro6DereferenceOpen(Open, 1);
         return NDIS_STATUS_RESOURCES;
+    }
 
     RtlZeroMemory(Request, sizeof(*Request));
     Request->Open = Open;
@@ -573,8 +582,6 @@ NdisOidRequest(
     RtlCopyMemory(&Request->Core.Request, OidRequest, Length);
     Request->Core.Completion = Pro6RequestComplete;
     Request->Core.Context = Open;
-
-    Pro6ReferenceOpen(Open, 1);
 
     Status = EthFilterRequest(Adapter,
                               &Open->Filter,

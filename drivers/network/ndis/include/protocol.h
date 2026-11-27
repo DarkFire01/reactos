@@ -77,6 +77,7 @@ typedef struct _ADAPTER_OPEN
 {
     LIST_ENTRY        AdapterLink;              /* MINIPORT_CORE::OpenList, under OpenLock */
     LIST_ENTRY        ProtocolLink;             /* PROTOCOL_BINDING::OpenListHead */
+    LIST_ENTRY        GlobalLink;               /* Every open, so stale handles can be told apart */
     PPROTOCOL_BINDING Protocol;
     PLOGICAL_ADAPTER  Adapter;
     NDIS_HANDLE       ProtocolBindingContext;
@@ -161,6 +162,11 @@ NTAPI
 Pro6DereferenceOpen(
     _In_ PADAPTER_OPEN Open,
     _In_ LONG Count);
+
+BOOLEAN
+NTAPI
+Pro6ReferenceHandle(
+    _In_ NDIS_HANDLE NdisBindingHandle);
 
 /* pro6data.c */
 
