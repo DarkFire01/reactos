@@ -113,165 +113,146 @@ UserGetPrimaryMonitor(VOID)
     return pMonitor;
 }
 
-/* UserAttachMonitor
- *
- * Creates a new MONITOR and appends it to the list of monitors.
- *
- * Arguments
- *
- *   pGdiDevice     Pointer to the PDEVOBJ onto which the monitor was attached
- *   DisplayNumber  Display Number (starting with 0)
- *
- * Return value
- *   Returns a NTSTATUS
+/**
+ * @brief
+ * Points a monitor at a display and gives it the display's place on the desktop. The work area
+ * only survives when the display kept its place and size.
  */
-NTSTATUS NTAPI
-UserAttachMonitor(IN HDEV hDev)
+static
+VOID
+UserpSetMonitorDisplay(
+    _Inout_ PMONITOR pMonitor,
+    _In_ PPDEVOBJ ppdev,
+    _In_ BOOL bPrimary)
 {
-    PMONITOR pMonitor;
-
-    TRACE("Attaching monitor...\n");
-
-    /* Create new monitor object */
-    pMonitor = IntCreateMonitorObject();
-    if (pMonitor == NULL)
-    {
-        TRACE("Couldnt create monitor object\n");
-        return STATUS_INSUFFICIENT_RESOURCES;
-    }
-
-    pMonitor->hDev = hDev;
-    pMonitor->cWndStack = 0;
-
-    if (gMonitorList == NULL)
-    {
-        TRACE("Primary monitor is beeing attached\n");
-        pMonitor->IsPrimary = TRUE;
-        gMonitorList = pMonitor;
-    }
-    else
-    {
-        PMONITOR pmonLast = gMonitorList;
-        TRACE("Additional monitor is beeing attached\n");
-        while (pmonLast->pMonitorNext != NULL)
-            pmonLast = pmonLast->pMonitorNext;
-
-        pmonLast->pMonitorNext = pMonitor;
-    }
-
-    UserUpdateMonitorSize(hDev);
-
-    return STATUS_SUCCESS;
-}
-
-/* UserDetachMonitor
- *
- * Deletes a MONITOR and removes it from the list of monitors.
- *
- * Arguments
- *
- *   pGdiDevice  Pointer to the PDEVOBJ from which the monitor was detached
- *
- * Return value
- *   Returns a NTSTATUS
- */
-NTSTATUS NTAPI
-UserDetachMonitor(IN HDEV hDev)
-{
-    PMONITOR pMonitor = gMonitorList, *pLink = &gMonitorList;
-
-    /* Find monitor attached to given device */
-    while (pMonitor != NULL)
-    {
-        if (pMonitor->hDev == hDev)
-            break;
-
-        pLink = &pMonitor->pMonitorNext;
-        pMonitor = pMonitor->pMonitorNext;
-    }
-
-    if (pMonitor == NULL)
-    {
-        /* No monitor has been found */
-        return STATUS_INVALID_PARAMETER;
-    }
-
-    /* We destroy primary monitor - set next as primary */
-    if (pMonitor->IsPrimary && pMonitor->pMonitorNext != NULL)
-        pMonitor->pMonitorNext->IsPrimary = TRUE;
-
-    /* Update Next ptr in previous monitor */
-    *pLink = pMonitor->pMonitorNext;
-
-    /* Finally destroy monitor */
-    IntDestroyMonitorObject(pMonitor);
-
-    return STATUS_SUCCESS;
-}
-
-/* UserUpdateMonitorSize
- *
- * Reset size of the monitor using atached device
- *
- * Arguments
- *
- *   PMONITOR
- *      pGdiDevice  Pointer to the PDEVOBJ, which size has changed
- *
- * Return value
- *   Returns a NTSTATUS
- */
-NTSTATUS NTAPI
-UserUpdateMonitorSize(IN HDEV hDev)
-{
-	PMONITOR pMonitor;
     SIZEL DeviceSize;
+    RECT rcMonitor;
 
-    /* Find monitor attached to given device */
-    for (pMonitor = gMonitorList; pMonitor != NULL; pMonitor = pMonitor->pMonitorNext)
-    {
-        if (pMonitor->hDev == hDev)
-            break;
-    }
+    PDEVOBJ_sizl(ppdev, &DeviceSize);
+    rcMonitor.left = ppdev->ptlOrigion.x;
+    rcMonitor.top = ppdev->ptlOrigion.y;
+    rcMonitor.right = rcMonitor.left + DeviceSize.cx;
+    rcMonitor.bottom = rcMonitor.top + DeviceSize.cy;
 
-    if (pMonitor == NULL)
-    {
-        /* No monitor has been found */
-        return STATUS_INVALID_PARAMETER;
-    }
+    pMonitor->hDev = (HDEV)ppdev;
+    pMonitor->IsPrimary = bPrimary;
 
-    /* Get the size of the hdev */
-    PDEVOBJ_sizl((PPDEVOBJ)hDev, &DeviceSize);
+    if (RtlEqualMemory(&pMonitor->rcMonitor, &rcMonitor, sizeof(rcMonitor)) && (pMonitor->hrgnMonitor != NULL))
+        return;
 
-    /* Update monitor size */
-    pMonitor->rcMonitor.left  = 0;
-    pMonitor->rcMonitor.top   = 0;
-    pMonitor->rcMonitor.right  = pMonitor->rcMonitor.left + DeviceSize.cx;
-    pMonitor->rcMonitor.bottom = pMonitor->rcMonitor.top + DeviceSize.cy;
-    pMonitor->rcWork = pMonitor->rcMonitor;
+    pMonitor->rcMonitor = rcMonitor;
+    pMonitor->rcWork = rcMonitor;
 
-    /* Destroy monitor region... */
     if (pMonitor->hrgnMonitor)
     {
         GreSetObjectOwner(pMonitor->hrgnMonitor, GDI_OBJ_HMGR_POWNED);
         GreDeleteObject(pMonitor->hrgnMonitor);
     }
 
-    /* ...and create new one */
-    pMonitor->hrgnMonitor = NtGdiCreateRectRgn(
-        pMonitor->rcMonitor.left,
-        pMonitor->rcMonitor.top,
-        pMonitor->rcMonitor.right,
-        pMonitor->rcMonitor.bottom);
+    pMonitor->hrgnMonitor = NtGdiCreateRectRgn(rcMonitor.left,
+                                               rcMonitor.top,
+                                               rcMonitor.right,
+                                               rcMonitor.bottom);
     if (pMonitor->hrgnMonitor)
         IntGdiSetRegionOwner(pMonitor->hrgnMonitor, GDI_OBJ_HMGR_PUBLIC);
+}
 
-    //
-    // Should be Virtual accumulation of all the available monitors.
-    //
-    gpsi->rcScreenReal = pMonitor->rcMonitor;
+/**
+ * @brief
+ * Makes the monitor list follow the displays of the desktop: one monitor per display, the primary
+ * first. A monitor keeps its handle for as long as there is a display in its place in the list.
+ *
+ * @return
+ * STATUS_INSUFFICIENT_RESOURCES when a monitor could not be created, the list then covers fewer
+ * displays.
+ */
+NTSTATUS
+NTAPI
+UserUpdateMonitors(VOID)
+{
+    PMONITOR pMonitor, *ppLink = &gMonitorList;
+    NTSTATUS Status = STATUS_SUCCESS;
+    RECTL rclDesktop;
+    ULONG i;
 
-    return STATUS_SUCCESS;
+    if (gpmdev == NULL)
+        return STATUS_UNSUCCESSFUL;
+
+    for (i = 0; i < gpmdev->cDev; i++)
+    {
+        pMonitor = *ppLink;
+        if (pMonitor == NULL)
+        {
+            pMonitor = IntCreateMonitorObject();
+            if (pMonitor == NULL)
+            {
+                ERR("Could not create a monitor for display %lu\n", i);
+                Status = STATUS_INSUFFICIENT_RESOURCES;
+                break;
+            }
+
+            pMonitor->cWndStack = 0;
+            pMonitor->pMonitorNext = NULL;
+            *ppLink = pMonitor;
+        }
+
+        UserpSetMonitorDisplay(pMonitor, gpmdev->dev[i].ppdev, (i == 0));
+        TRACE("Monitor %p: (%ld,%ld)-(%ld,%ld)%s\n", pMonitor,
+              pMonitor->rcMonitor.left, pMonitor->rcMonitor.top,
+              pMonitor->rcMonitor.right, pMonitor->rcMonitor.bottom,
+              pMonitor->IsPrimary ? " primary" : "");
+
+        ppLink = &pMonitor->pMonitorNext;
+    }
+
+    /* Displays that left take their monitors with them */
+    while (*ppLink != NULL)
+    {
+        pMonitor = *ppLink;
+        *ppLink = pMonitor->pMonitorNext;
+        IntDestroyMonitorObject(pMonitor);
+    }
+
+    MDEVOBJ_vGetDesktopRect(gpmdev, &rclDesktop);
+    gpsi->rcScreenReal = *(PRECT)&rclDesktop;
+
+    return Status;
+}
+
+/**
+ * @brief
+ * Moves a point that lies on no monitor onto the closest edge of the closest one, the way the
+ * pointer cannot enter the parts of the virtual screen no display shows.
+ */
+VOID
+NTAPI
+UserMovePointToMonitor(
+    _Inout_ PPOINT ppt)
+{
+    PMONITOR pMonitor;
+    POINT ptBest = *ppt, ptClamped;
+    ULONGLONG ullDistance, ullBest = (ULONGLONG)-1;
+    LONG dx, dy;
+
+    for (pMonitor = gMonitorList; pMonitor != NULL; pMonitor = pMonitor->pMonitorNext)
+    {
+        if (RECTL_bPointInRect((PRECTL)&pMonitor->rcMonitor, ppt->x, ppt->y))
+            return;
+
+        ptClamped.x = min(max(ppt->x, pMonitor->rcMonitor.left), pMonitor->rcMonitor.right - 1);
+        ptClamped.y = min(max(ppt->y, pMonitor->rcMonitor.top), pMonitor->rcMonitor.bottom - 1);
+
+        dx = ptClamped.x - ppt->x;
+        dy = ptClamped.y - ppt->y;
+        ullDistance = (ULONGLONG)((LONGLONG)dx * dx) + (ULONGLONG)((LONGLONG)dy * dy);
+        if (ullDistance < ullBest)
+        {
+            ullBest = ullDistance;
+            ptBest = ptClamped;
+        }
+    }
+
+    *ppt = ptBest;
 }
 
 /* IntGetMonitorsFromRect
@@ -345,11 +326,9 @@ IntGetMonitorsFromRect(OPTIONAL IN LPCRECTL pRect,
             {
                 ULONG cx, cy, iDistance;
 
-                /* Get x and y distance */
-                cx = min(abs(MonitorRect.left - pRect->right),
-                         abs(pRect->left - MonitorRect.right));
-                cy = min(abs(MonitorRect.top - pRect->bottom),
-                         abs(pRect->top - MonitorRect.bottom));
+                /* Get x and y distance, none on an axis where the two overlap */
+                cx = max(0, max(MonitorRect.left - pRect->right, pRect->left - MonitorRect.right));
+                cy = max(0, max(MonitorRect.top - pRect->bottom, pRect->top - MonitorRect.bottom));
 
                 /* Calculate distance square */
                 iDistance = cx * cx + cy * cy;

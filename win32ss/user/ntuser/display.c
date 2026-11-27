@@ -277,8 +277,22 @@ UserRefreshDisplay(IN PPDEVOBJ ppdev)
     // pvOldCursor = UserSetCursor(NULL, TRUE);
 
     /* Do the mode switch -- Use the actual same current mode */
-    ulResult = PDEVOBJ_bSwitchMode(ppdev, ppdev->pdmwDev);
-    ASSERT(ulResult);
+    if (ppdev->flFlags & PDEV_META_DEVICE)
+    {
+        ULONG i;
+
+        /* The desktop across several displays has no mode, each display gets its own back */
+        for (i = 0; i < gpmdev->cDev; i++)
+        {
+            ulResult = PDEVOBJ_bSwitchMode(gpmdev->dev[i].ppdev, gpmdev->dev[i].ppdev->pdmwDev);
+            ASSERT(ulResult);
+        }
+    }
+    else
+    {
+        ulResult = PDEVOBJ_bSwitchMode(ppdev, ppdev->pdmwDev);
+        ASSERT(ulResult);
+    }
 
     /* Restore mouse pointer, no hooks called */
     // pvOldCursor = UserSetCursor(pvOldCursor, TRUE);
@@ -556,8 +570,8 @@ UserEnumCurrentDisplaySettings(
 {
     PPDEVOBJ ppdev;
 
-    /* Get the PDEV for the device */
-    ppdev = EngpGetPDEV(pustrDevice);
+    /* Get the PDEV for the device, the primary display when none is named */
+    ppdev = EngpGetDisplayPDEV(pustrDevice);
     if (!ppdev)
     {
         /*
@@ -602,7 +616,7 @@ UserEnumDisplaySettings(
 
     /* Ask GDI for the GRAPHICS_DEVICE */
     pGraphicsDevice = EngpFindGraphicsDevice(pustrDevice, 0);
-    ppdev = EngpGetPDEV(pustrDevice);
+    ppdev = EngpGetDisplayPDEV(pustrDevice);
 
     if (!pGraphicsDevice || !ppdev)
     {
@@ -849,8 +863,8 @@ UserpUpdateDisplayMetrics(
     /* Update the system metrics */
     InitMetrics();
 
-    /* Set new size of the monitor */
-    UserUpdateMonitorSize((HDEV)ppdev);
+    /* One monitor per display of the desktop */
+    UserUpdateMonitors();
 
     /* Update the SERVERINFO */
     gpsi->dmLogPixels = ppdev->gdiinfo.ulLogPixelsY;
@@ -916,9 +930,42 @@ UserpBroadcastDisplayChange(
 static
 LONG
 UserpChangeDisplaySettingsWddm(
-    _In_ PPDEVOBJ ppdev,
+    _In_ PGRAPHICS_DEVICE pGraphicsDevice,
+    _In_opt_ const DEVMODEW *pdmCurrent,
     _In_opt_ PDEVMODEW pdm,
     _In_ DWORD flags);
+
+_Requires_exclusive_lock_held_(UserLock)
+static
+NTSTATUS
+UserpInstallMdev(
+    _In_ PMDEVOBJ pmdevOld,
+    _In_ PMDEVOBJ pmdevNew);
+
+/**
+ * @brief
+ * Changes the mode of one display of a desktop that spans several. The desktop is built again
+ * around the new mode, since the displays may have to move.
+ */
+_Requires_exclusive_lock_held_(UserLock)
+static
+BOOL
+UserpSwitchModeMultiDisplay(
+    _In_ PPDEVOBJ ppdev,
+    _In_ PDEVMODEW pdm)
+{
+    UNICODE_STRING ustrDevice;
+    PMDEVOBJ pmdevNew = NULL;
+    LONG lRet;
+
+    RtlInitUnicodeString(&ustrDevice, ppdev->pGraphicsDevice->szWinDeviceName);
+
+    lRet = PDEVOBJ_lChangeDisplaySettings(&ustrDevice, pdm, gpmdev, &pmdevNew, FALSE);
+    if ((lRet != DISP_CHANGE_SUCCESSFUL) || (pmdevNew == NULL))
+        return FALSE;
+
+    return NT_SUCCESS(UserpInstallMdev(gpmdev, pmdevNew));
+}
 
 LONG
 APIENTRY
@@ -945,18 +992,27 @@ UserChangeDisplaySettings(
      * PDEV alone: that leaves dxgkrnl presenting the old source mode out of a shadow of the new
      * size.
      */
-    ppdev = EngpGetPDEV(pustrDevice);
+    ppdev = EngpGetDisplayPDEV(pustrDevice);
     if ((ppdev != NULL) &&
         (ppdev->pGraphicsDevice != NULL) &&
         (ppdev->pGraphicsDevice->DxgAdapter != NULL) &&
         !gbBaseVideo)
     {
-        lResult = UserpChangeDisplaySettingsWddm(ppdev, pdm, flags);
+        lResult = UserpChangeDisplaySettingsWddm(ppdev->pGraphicsDevice, ppdev->pdmwDev, pdm, flags);
         PDEVOBJ_vRelease(ppdev);
         return lResult;
     }
     if (ppdev != NULL)
         PDEVOBJ_vRelease(ppdev);
+
+    /* A WDDM source off the desktop is put back on it through the display configuration */
+    if ((ppdev == NULL) && (pustrDevice != NULL) && !gbBaseVideo)
+    {
+        PGRAPHICS_DEVICE pGraphicsDevice = EngpFindGraphicsDevice(pustrDevice, 0);
+
+        if ((pGraphicsDevice != NULL) && (pGraphicsDevice->DxgAdapter != NULL))
+            return UserpChangeDisplaySettingsWddm(pGraphicsDevice, NULL, pdm, flags);
+    }
 
     /* If no DEVMODE is given, use registry settings */
     if (!pdm)
@@ -989,7 +1045,7 @@ UserChangeDisplaySettings(
     }
 
     /* Get the PDEV */
-    ppdev = EngpGetPDEV(pustrDevice);
+    ppdev = EngpGetDisplayPDEV(pustrDevice);
     if (!ppdev)
     {
         ERR("Failed to get PDEV\n");
@@ -1059,7 +1115,10 @@ UserChangeDisplaySettings(
         pvOldCursor = UserSetCursor(NULL, TRUE);
 
         /* Do the mode switch */
-        ulResult = PDEVOBJ_bSwitchMode(ppdev, newDevMode);
+        if ((gpmdev != NULL) && (gpmdev->cDev > 1))
+            ulResult = UserpSwitchModeMultiDisplay(ppdev, newDevMode);
+        else
+            ulResult = PDEVOBJ_bSwitchMode(ppdev, newDevMode);
 
         /* Restore mouse pointer, no hooks called */
         pvOldCursor = UserSetCursor(pvOldCursor, TRUE);
@@ -1084,7 +1143,7 @@ UserChangeDisplaySettings(
             ExFreePoolWithTag(ppdev->pdmwDev, GDITAG_DEVMODE);
             ppdev->pdmwDev = newDevMode;
 
-            UserpUpdateDisplayMetrics(ppdev, flags);
+            UserpUpdateDisplayMetrics(gpmdev->ppdevGlobal, flags);
         }
 
         /*
@@ -1298,11 +1357,9 @@ UserpWaitForVideoPortCalloutReady(
 
 /**
  * @brief
- * Moves the desktop onto a new MDEV. The live PDEV stays the one every DC holds, it takes over
- * the new display's driver instance.
- *
- * @return
- * STATUS_NOT_SUPPORTED when either side spans more than one display.
+ * Moves the desktop onto a new MDEV, whether either one spans a single display or several. The
+ * live PDEV stays the one every DC holds, it takes over the new MDEV's global driver instance,
+ * and the old MDEV goes away with what the desktop left behind.
  */
 _Requires_exclusive_lock_held_(UserLock)
 static
@@ -1312,19 +1369,8 @@ UserpInstallMdev(
     _In_ PMDEVOBJ pmdevNew)
 {
     PPDEVOBJ ppdevLive = pmdevOld->ppdevGlobal;
-    PPDEVOBJ ppdevNext;
 
-    if ((pmdevOld->cDev != 1) || (pmdevNew->cDev != 1))
-    {
-        ERR("Moving the desktop from %lu to %lu displays is not supported\n",
-            pmdevOld->cDev, pmdevNew->cDev);
-        MDEVOBJ_vDestroy(pmdevNew);
-        MDEVOBJ_vEnable(pmdevOld);
-        return STATUS_NOT_SUPPORTED;
-    }
-
-    ppdevNext = pmdevNew->dev[0].ppdev;
-    if (ppdevNext == ppdevLive)
+    if (pmdevNew->ppdevGlobal == ppdevLive)
     {
         /* The same display kept its mode, so the old desktop simply comes back */
         MDEVOBJ_vDestroy(pmdevNew);
@@ -1332,18 +1378,16 @@ UserpInstallMdev(
         return STATUS_SUCCESS;
     }
 
-    TRACE("Desktop moves from %S to %S\n",
-          ppdevLive->pGraphicsDevice->szNtDeviceName,
-          ppdevNext->pGraphicsDevice->szNtDeviceName);
+    TRACE("Desktop moves from %lu to %lu display(s)\n", pmdevOld->cDev, pmdevNew->cDev);
 
-    PDEVOBJ_vSwitchGraphicsDevice(ppdevLive, ppdevNext);
+    MDEVOBJ_vSwitch(pmdevOld, pmdevNew);
+    gpmdev = pmdevNew;
 
-    /* ppdevNext now holds the driver instance the desktop left behind */
-    MDEVOBJ_vDestroy(pmdevNew);
-    if (ppdevNext->cPdevRefs == 1)
-        PDEVOBJ_vRelease(ppdevNext);
+    /* The monitors move onto the new displays before the old ones can go away */
+    UserUpdateMonitors();
+    MDEVOBJ_vDestroy(pmdevOld);
 
-    PDEVOBJ_vGetDeviceCaps(ppdevLive, &GdiHandleTable->DevCaps);
+    PDEVOBJ_vGetDeviceCaps(gpmdev->ppdevGlobal, &GdiHandleTable->DevCaps);
     return STATUS_SUCCESS;
 }
 
@@ -1395,8 +1439,11 @@ UserpIsCurrentMode(
  * Changes the mode of a WDDM source, the way Windows does for a legacy ChangeDisplaySettings
  * caller: dxgkrnl puts the mode into the display configuration and the desktop is rebuilt from it.
  *
- * @param[in] ppdev
- * The PDEV of the source.
+ * @param[in] pGraphicsDevice
+ * The device of the source.
+ *
+ * @param[in] pdmCurrent
+ * The mode the source runs now, NULL when it is off the desktop.
  *
  * @param[in] pdm
  * The mode asked for, NULL to go back to the saved configuration.
@@ -1411,7 +1458,8 @@ _Requires_exclusive_lock_held_(UserLock)
 static
 LONG
 UserpChangeDisplaySettingsWddm(
-    _In_ PPDEVOBJ ppdev,
+    _In_ PGRAPHICS_DEVICE pGraphicsDevice,
+    _In_opt_ const DEVMODEW *pdmCurrent,
     _In_opt_ PDEVMODEW pdm,
     _In_ DWORD flags)
 {
@@ -1433,22 +1481,22 @@ UserpChangeDisplaySettingsWddm(
      * saved mode while it runs, so dxgkrnl is not even asked: going through would at least take
      * the CDD's display down and up again while the desktop is rebuilt. Saving still goes through.
      */
-    if (bSetMode && !(flags & (CDS_UPDATEREGISTRY | CDS_RESET)) && (ppdev->pdmwDev != NULL))
+    if (bSetMode && !(flags & (CDS_UPDATEREGISTRY | CDS_RESET)) && (pdmCurrent != NULL))
     {
         if (pdm == NULL)
         {
             if (!gbCdsJournalPending &&
-                EngpGetSavedDisplayMode(ppdev->pGraphicsDevice, &dmSaved) &&
-                UserpIsCurrentMode(ppdev->pdmwDev, &dmSaved))
+                EngpGetSavedDisplayMode(pGraphicsDevice, &dmSaved) &&
+                UserpIsCurrentMode(pdmCurrent, &dmSaved))
             {
-                DPRINT1("win32k: '%S' already runs its saved mode\n", ppdev->pGraphicsDevice->szWinDeviceName);
+                DPRINT1("win32k: '%S' already runs its saved mode\n", pGraphicsDevice->szWinDeviceName);
                 UserUpdateFullscreen(flags);
                 return DISP_CHANGE_SUCCESSFUL;
             }
         }
-        else if (UserpIsCurrentMode(ppdev->pdmwDev, pdm))
+        else if (UserpIsCurrentMode(pdmCurrent, pdm))
         {
-            DPRINT1("win32k: '%S' already runs %lux%lu\n", ppdev->pGraphicsDevice->szWinDeviceName,
+            DPRINT1("win32k: '%S' already runs %lux%lu\n", pGraphicsDevice->szWinDeviceName,
                     pdm->dmPelsWidth, pdm->dmPelsHeight);
             UserUpdateFullscreen(flags);
             return DISP_CHANGE_SUCCESSFUL;
@@ -1458,9 +1506,9 @@ UserpChangeDisplaySettingsWddm(
     if (bSetMode)
         pvOldCursor = UserSetCursor(NULL, TRUE);
 
-    lResult = DlChangeDisplaySettings(ppdev->pGraphicsDevice,
+    lResult = DlChangeDisplaySettings(pGraphicsDevice,
                                       pdm,
-                                      ppdev->pdmwDev,
+                                      pdmCurrent,
                                       (flags & USERP_CDS_TRY_CLOSEST) != 0,
                                       bSetMode,
                                       (flags & CDS_UPDATEREGISTRY) != 0,
@@ -2970,7 +3018,7 @@ UserpIsDesktopOnWddm(VOID)
     if (gbBaseVideo)
         return FALSE;
 
-    ppdev = EngpGetPDEV(NULL);
+    ppdev = EngpGetDisplayPDEV(NULL);
     if (ppdev == NULL)
         return FALSE;
 

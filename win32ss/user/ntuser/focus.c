@@ -60,7 +60,8 @@ BOOL FASTCALL IntIsWindowFullscreen(PWND Window)
         return FALSE;
     }
 
-    pMonitor = UserGetPrimaryMonitor();
+    /* Full screen is full screen on the monitor the window is on */
+    pMonitor = UserMonitorFromRect(&rclWindow, MONITOR_DEFAULTTOPRIMARY);
     if (!pMonitor)
     {
         RECTL_vSetRect(&rclMonitor, 0, 0,

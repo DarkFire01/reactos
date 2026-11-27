@@ -305,9 +305,6 @@ co_IntInitializeDesktopGraphics(VOID)
     /* Update the system metrics */
     InitMetrics();
 
-    /* Set new size of the monitor */
-    UserUpdateMonitorSize((HDEV)gpmdev->ppdevGlobal);
-
     /* Update the SERVERINFO */
     gpsi->aiSysMet[SM_CXSCREEN] = gpmdev->ppdevGlobal->gdiinfo.ulHorzRes;
     gpsi->aiSysMet[SM_CYSCREEN] = gpmdev->ppdevGlobal->gdiinfo.ulVertRes;
@@ -331,8 +328,8 @@ co_IntInitializeDesktopGraphics(VOID)
     gpsi->ptCursor.x = gpsi->aiSysMet[SM_CXSCREEN] / 2;
     gpsi->ptCursor.y = gpsi->aiSysMet[SM_CYSCREEN] / 2;
 
-    /* Attach monitor */
-    UserAttachMonitor((HDEV)gpmdev->ppdevGlobal);
+    /* One monitor per display of the desktop */
+    UserUpdateMonitors();
 
     /* Setup the cursor */
     co_IntLoadDefaultCursors();
@@ -346,27 +343,7 @@ co_IntInitializeDesktopGraphics(VOID)
     /* Show the desktop */
     pdesk = IntGetActiveDesktop();
     ASSERT(pdesk);
-    co_IntShowDesktop(pdesk, gpsi->aiSysMet[SM_CXSCREEN], gpsi->aiSysMet[SM_CYSCREEN], TRUE);
-
-    /* HACK: display wallpaper on all secondary displays */
-    {
-        PGRAPHICS_DEVICE pGraphicsDevice;
-        UNICODE_STRING DriverName = RTL_CONSTANT_STRING(L"DISPLAY");
-        UNICODE_STRING DisplayName;
-        HDC hdc;
-        ULONG iDevNum;
-
-        for (iDevNum = 1; (pGraphicsDevice = EngpFindGraphicsDevice(NULL, iDevNum)) != NULL; iDevNum++)
-        {
-            /* A device the display configuration left off the desktop has nothing to paint */
-            if (!(pGraphicsDevice->StateFlags & DISPLAY_DEVICE_ATTACHED_TO_DESKTOP))
-                continue;
-
-            RtlInitUnicodeString(&DisplayName, pGraphicsDevice->szWinDeviceName);
-            hdc = IntGdiCreateDC(&DriverName, &DisplayName, NULL, NULL, FALSE);
-            IntPaintDesktop(hdc);
-        }
-    }
+    co_IntShowDesktop(pdesk, gpsi->aiSysMet[SM_CXVIRTUALSCREEN], gpsi->aiSysMet[SM_CYVIRTUALSCREEN], TRUE);
 
     return TRUE;
 }

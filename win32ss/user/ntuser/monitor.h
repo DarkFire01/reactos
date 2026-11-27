@@ -23,9 +23,8 @@ typedef struct _MONITOR
     HDEV    hDev;
 } MONITOR, *PMONITOR;
 
-NTSTATUS NTAPI UserAttachMonitor(IN HDEV hDev);
-NTSTATUS NTAPI UserDetachMonitor(HDEV hDev);
-NTSTATUS NTAPI UserUpdateMonitorSize(IN HDEV hDev);
+NTSTATUS NTAPI UserUpdateMonitors(VOID);
+VOID NTAPI UserMovePointToMonitor(_Inout_ PPOINT ppt);
 PMONITOR NTAPI UserGetMonitorObject(IN HMONITOR);
 PMONITOR NTAPI UserGetPrimaryMonitor(VOID);
 PMONITOR NTAPI UserMonitorFromRect(PRECTL,DWORD);

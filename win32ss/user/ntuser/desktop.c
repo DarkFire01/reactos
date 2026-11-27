@@ -1485,7 +1485,14 @@ DesktopWindowProc(PWND Wnd, UINT Msg, WPARAM wParam, LPARAM lParam, LRESULT *lRe
             return TRUE;
 
         case WM_DISPLAYCHANGE:
-            co_WinPosSetWindowPos(Wnd, 0, 0, 0, LOWORD(lParam), HIWORD(lParam), SWP_NOZORDER | SWP_NOACTIVATE);
+            /* lParam is the primary's size, the desktop window covers every display */
+            co_WinPosSetWindowPos(Wnd,
+                                  0,
+                                  UserGetSystemMetrics(SM_XVIRTUALSCREEN),
+                                  UserGetSystemMetrics(SM_YVIRTUALSCREEN),
+                                  UserGetSystemMetrics(SM_CXVIRTUALSCREEN),
+                                  UserGetSystemMetrics(SM_CYVIRTUALSCREEN),
+                                  SWP_NOZORDER | SWP_NOACTIVATE);
             return TRUE;
 
         case WM_ERASEBKGND:
@@ -1643,7 +1650,14 @@ co_IntShowDesktop(PDESKTOP Desktop, ULONG Width, ULONG Height, BOOL bRedraw)
     if (!bRedraw)
         flags |= SWP_NOREDRAW;
 
-    co_WinPosSetWindowPos(pwnd, NULL, 0, 0, Width, Height, flags);
+    /* The desktop window covers the virtual screen */
+    co_WinPosSetWindowPos(pwnd,
+                          NULL,
+                          UserGetSystemMetrics(SM_XVIRTUALSCREEN),
+                          UserGetSystemMetrics(SM_YVIRTUALSCREEN),
+                          Width,
+                          Height,
+                          flags);
 
     if (bRedraw)
         co_UserRedrawWindow( pwnd, NULL, 0, RDW_UPDATENOW | RDW_ALLCHILDREN | RDW_INVALIDATE );
@@ -3142,7 +3156,7 @@ NtUserSwitchDesktop(HDESK hdesk)
     UserSignalVideoPortCalloutReady();
 
     /* Show the new desktop window */
-    co_IntShowDesktop(pdesk, UserGetSystemMetrics(SM_CXSCREEN), UserGetSystemMetrics(SM_CYSCREEN), bRedrawDesktop);
+    co_IntShowDesktop(pdesk, UserGetSystemMetrics(SM_CXVIRTUALSCREEN), UserGetSystemMetrics(SM_CYVIRTUALSCREEN), bRedrawDesktop);
 
     // TODO: Request hard-error popups to be respawned to the new desktop.
 

@@ -261,6 +261,13 @@ BOOL UserSetCursorPos( INT x, INT y, DWORD flags, ULONG_PTR dwExtraInfo, BOOL Ho
     if (y >= rcClip.bottom) y = rcClip.bottom - 1;
     if (y < rcClip.top)     y = rcClip.top;
 
+    /* Part of the virtual screen may be on no monitor, the pointer stays on the closest one */
+    pt.x = x;
+    pt.y = y;
+    UserMovePointToMonitor(&pt);
+    x = pt.x;
+    y = pt.y;
+
     /* Nothing to do if position did not actually change */
     if (x == gpsi->ptCursor.x && y == gpsi->ptCursor.y)
         return TRUE;

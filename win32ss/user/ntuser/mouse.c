@@ -259,8 +259,8 @@ UserSendMouseInput(MOUSEINPUT *pmi, BOOL bInjected)
         else if (pmi->dwFlags & MOUSEEVENTF_VIRTUALDESK)
         {
             /* Absolute move in virtual screen units, real pixels even for a caller the DWM stretches */
-            ptCursor.x = pmi->dx * gpsi->aiSysMet[SM_CXVIRTUALSCREEN] >> 16;
-            ptCursor.y = pmi->dy * gpsi->aiSysMet[SM_CYVIRTUALSCREEN] >> 16;
+            ptCursor.x = gpsi->aiSysMet[SM_XVIRTUALSCREEN] + (pmi->dx * gpsi->aiSysMet[SM_CXVIRTUALSCREEN] >> 16);
+            ptCursor.y = gpsi->aiSysMet[SM_YVIRTUALSCREEN] + (pmi->dy * gpsi->aiSysMet[SM_CYVIRTUALSCREEN] >> 16);
         }
         else
         {

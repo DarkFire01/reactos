@@ -953,7 +953,7 @@ co_WinPosGetMinMaxInfo(PWND Window, POINT* MaxSize, POINT* MaxPos,
     LONG style = Window->style;
     LONG adjustedStyle;
     LONG exstyle = Window->ExStyle;
-    RECT rc;
+    RECT rc, rcMonitorWindow;
     DWORD adjust;
 
     ASSERT_REFS_CO(Window);
@@ -969,8 +969,11 @@ co_WinPosGetMinMaxInfo(PWND Window, POINT* MaxSize, POINT* MaxPos,
     else
         adjustedStyle = style;
 
-    if (Window->spwndParent)
+    /* A top level window starts from the primary screen, the monitor it is on is applied below */
+    if (Window->spwndParent && !UserIsDesktopWindow(Window->spwndParent))
         IntGetClientRect(Window->spwndParent, &rc);
+    else if (Window->spwndParent)
+        RECTL_vSetRect((PRECTL)&rc, 0, 0, UserGetSystemMetrics(SM_CXSCREEN), UserGetSystemMetrics(SM_CYSCREEN));
 
     adjust = IntGetWindowBorders(adjustedStyle, exstyle);
 
@@ -1014,8 +1017,10 @@ co_WinPosGetMinMaxInfo(PWND Window, POINT* MaxSize, POINT* MaxPos,
 
     co_IntSendMessage(UserHMGetHandle(Window), WM_GETMINMAXINFO, 0, (LPARAM)&MinMax);
 
-    /* if the app didn't change the values, adapt them for the current monitor */
-    if ((monitor = UserGetPrimaryMonitor()))
+    /* if the app didn't change the values, adapt them for the monitor the window is on */
+    rcMonitorWindow = (style & WS_MINIMIZE) ? Window->InternalPos.NormalRect : Window->rcWindow;
+    monitor = UserMonitorFromRect((PRECTL)&rcMonitorWindow, MONITOR_DEFAULTTOPRIMARY);
+    if (monitor != NULL)
     {
         RECT rc_work, rc_monitor;
 

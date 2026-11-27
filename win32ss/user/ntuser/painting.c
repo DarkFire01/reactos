@@ -2493,14 +2493,12 @@ co_UserExcludeUpdateRgn(HDC hDC, PWND Window)
                 }
                 else
                 {
-                    HRGN hrgnScreen;
-                    PMONITOR pm = UserGetPrimaryMonitor();
-                    hrgnScreen = NtGdiCreateRectRgn(0,0,0,0);
-                    NtGdiCombineRgn(hrgnScreen, hrgnScreen, pm->hrgnMonitor, RGN_OR);
-
-                    NtGdiCombineRgn(hrgn, hrgnScreen, NULL, RGN_COPY);
-
-                    GreDeleteObject(hrgnScreen);
+                    /* The whole virtual screen, every monitor included */
+                    NtGdiSetRectRgn(hrgn,
+                                    UserGetSystemMetrics(SM_XVIRTUALSCREEN),
+                                    UserGetSystemMetrics(SM_YVIRTUALSCREEN),
+                                    UserGetSystemMetrics(SM_XVIRTUALSCREEN) + UserGetSystemMetrics(SM_CXVIRTUALSCREEN),
+                                    UserGetSystemMetrics(SM_YVIRTUALSCREEN) + UserGetSystemMetrics(SM_CYVIRTUALSCREEN));
                 }
 
                 NtGdiCombineRgn(hrgn, hrgn, Window->hrgnUpdate, RGN_DIFF);

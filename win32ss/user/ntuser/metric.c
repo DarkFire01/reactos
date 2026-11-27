@@ -41,6 +41,7 @@ InitMetrics(VOID)
 {
     INT *piSysMet = gpsi->aiSysMet;
     ULONG Width, Height;
+    RECTL rclDesktop;
 
     /* Note: used for the SM_CLEANBOOT metric */
     DWORD dwValue = 0;
@@ -59,20 +60,23 @@ InitMetrics(VOID)
     {
         Width = 640;
         Height = 480;
+        RECTL_vSetRect(&rclDesktop, 0, 0, Width, Height);
     }
     else
     {
+        /* The screen is the primary display, the virtual screen all of them */
         Width = gpmdev->ppdevGlobal->gdiinfo.ulHorzRes;
         Height = gpmdev->ppdevGlobal->gdiinfo.ulVertRes;
+        MDEVOBJ_vGetDesktopRect(gpmdev, &rclDesktop);
     }
 
     /* Screen sizes */
     piSysMet[SM_CXSCREEN] = Width;
     piSysMet[SM_CYSCREEN] = Height;
-    piSysMet[SM_XVIRTUALSCREEN] = 0;
-    piSysMet[SM_YVIRTUALSCREEN] = 0;
-    piSysMet[SM_CXVIRTUALSCREEN] = Width;
-    piSysMet[SM_CYVIRTUALSCREEN] = Height;
+    piSysMet[SM_XVIRTUALSCREEN] = rclDesktop.left;
+    piSysMet[SM_YVIRTUALSCREEN] = rclDesktop.top;
+    piSysMet[SM_CXVIRTUALSCREEN] = rclDesktop.right - rclDesktop.left;
+    piSysMet[SM_CYVIRTUALSCREEN] = rclDesktop.bottom - rclDesktop.top;
 
     /* NC area sizes */
     piSysMet[SM_CYCAPTION] = gspv.ncm.iCaptionHeight + 1;       // 19
@@ -169,7 +173,9 @@ InitMetrics(VOID)
     piSysMet[SM_DBCSENABLED] = NLS_MB_CODE_PAGE_TAG;
     piSysMet[SM_SHOWSOUNDS] = gspv.bShowSounds;
     piSysMet[SM_MIDEASTENABLED] = 0;
-    piSysMet[SM_CMONITORS] = 1;
+    piSysMet[SM_CMONITORS] = gpmdev ? gpmdev->cDev : 1;
+
+    /* A desktop across several displays only forms when they all share the primary's format */
     piSysMet[SM_SAMEDISPLAYFORMAT] = 1;
     piSysMet[SM_IMMENABLED] = NLS_MB_CODE_PAGE_TAG;
 
