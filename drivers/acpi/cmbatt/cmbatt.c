@@ -643,8 +643,11 @@ CmBattIoctl(IN PDEVICE_OBJECT DeviceObject,
         return Status;
     }
 
-    /* Send to class driver */
-    Status = BatteryClassIoctl(DeviceExtension->ClassData, Irp);
+    /* Send to class driver, once it knows about this battery */
+    Status = STATUS_NOT_SUPPORTED;
+    if (DeviceExtension->ClassData != NULL)
+        Status = BatteryClassIoctl(DeviceExtension->ClassData, Irp);
+
     if (Status == STATUS_NOT_SUPPORTED)
     {
         /* Read IOCTL information from IRP stack */
