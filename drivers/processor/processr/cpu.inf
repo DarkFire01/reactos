@@ -172,7 +172,7 @@ DisplayName    = %AmdPPM.ServiceDesc%
 ServiceType    = 1
 StartType      = 1
 ErrorControl   = 1
-ServiceBinary  = %12%mdppm.sys
+ServiceBinary  = %12%\amdppm.sys
 LoadOrderGroup = Extended Base
 
 ;-------------------------------- STRINGS -------------------------------
