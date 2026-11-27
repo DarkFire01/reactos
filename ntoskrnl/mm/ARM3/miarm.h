@@ -2431,6 +2431,20 @@ MiInsertVadEx(
     _In_ ULONG_PTR Alignment,
     _In_ ULONG AllocationType);
 
+NTSTATUS
+NTAPI
+MiAllocatePlaceholderVad(
+    _In_ PEPROCESS Process,
+    _In_ ULONG_PTR StartingVpn,
+    _In_ ULONG_PTR EndingVpn,
+    _Outptr_ PMMVAD *Placeholder);
+
+VOID
+NTAPI
+MiFreePlaceholderVad(
+    _In_ PEPROCESS Process,
+    _In_ PMMVAD Placeholder);
+
 VOID
 NTAPI
 MiInsertBasedSection(

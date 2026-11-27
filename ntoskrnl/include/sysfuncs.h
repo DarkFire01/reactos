@@ -721,4 +721,5 @@
     SVC_(UnsubscribeWnfStateChange, 1)
     SVC_(SetWnfProcessNotificationEvent, 1)
     SVC_(GetCompleteWnfStateSubscription, 6)
+    SVC_(MapViewOfSectionEx, 9)
 #endif

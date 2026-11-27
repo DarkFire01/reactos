@@ -724,7 +724,8 @@ typedef struct _MMVAD_FLAGS
     ULONG_PTR VadType:3;
     ULONG_PTR MemCommit:1;
     ULONG_PTR Protection:5;
-    ULONG_PTR Spare:2;
+    ULONG_PTR Placeholder:1;
+    ULONG_PTR ReplacedPlaceholder:1;
     ULONG_PTR PrivateMemory:1;
 } MMVAD_FLAGS, *PMMVAD_FLAGS;
 
@@ -1007,6 +1008,45 @@ typedef struct _MEMORY_BASIC_INFORMATION
     ULONG Protect;
     ULONG Type;
 } MEMORY_BASIC_INFORMATION,*PMEMORY_BASIC_INFORMATION;
+
+//
+// Extended Parameters of Allocations and Views
+//
+typedef enum MEM_EXTENDED_PARAMETER_TYPE
+{
+    MemExtendedParameterInvalidType,
+    MemExtendedParameterAddressRequirements,
+    MemExtendedParameterNumaNode,
+    MemExtendedParameterPartitionHandle,
+    MemExtendedParameterUserPhysicalHandle,
+    MemExtendedParameterAttributeFlags,
+    MemExtendedParameterImageMachine,
+    MemExtendedParameterMax
+} MEM_EXTENDED_PARAMETER_TYPE, *PMEM_EXTENDED_PARAMETER_TYPE;
+
+typedef struct _MEM_ADDRESS_REQUIREMENTS
+{
+    PVOID LowestStartingAddress;
+    PVOID HighestEndingAddress;
+    SIZE_T Alignment;
+} MEM_ADDRESS_REQUIREMENTS, *PMEM_ADDRESS_REQUIREMENTS;
+
+typedef struct DECLSPEC_ALIGN(8) MEM_EXTENDED_PARAMETER
+{
+    struct
+    {
+        ULONG64 Type:8;
+        ULONG64 Reserved:56;
+    } DUMMYSTRUCTNAME;
+    union
+    {
+        ULONG64 ULong64;
+        PVOID Pointer;
+        SIZE_T Size;
+        HANDLE Handle;
+        ULONG ULong;
+    } DUMMYUNIONNAME;
+} MEM_EXTENDED_PARAMETER, *PMEM_EXTENDED_PARAMETER;
 
 //
 // Driver Verifier Data

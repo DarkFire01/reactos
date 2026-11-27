@@ -878,15 +878,32 @@ MiRemoveMappedView(IN PEPROCESS CurrentProcess,
     MiCheckControlArea(ControlArea, OldIrql);
 }
 
+/**
+ * @brief Unmaps a view of a section from a process.
+ *
+ * @param[in] Process
+ * The process the view is mapped in.
+ *
+ * @param[in] BaseAddress
+ * Any address inside the view.
+ *
+ * @param[in] Flags
+ * Nonzero when the caller already holds the address space lock.
+ *
+ * @param[in] PreservePlaceholder
+ * Leave a placeholder in place of a view that replaced one.
+ */
 static
 NTSTATUS
-MiUnmapViewOfSection(IN PEPROCESS Process,
-                     IN PVOID BaseAddress,
-                     IN ULONG Flags)
+MiUnmapViewOfSection(
+    _In_ PEPROCESS Process,
+    _In_ PVOID BaseAddress,
+    _In_ ULONG Flags,
+    _In_ BOOLEAN PreservePlaceholder)
 {
     BOOLEAN Attached = FALSE;
     KAPC_STATE ApcState;
-    PMMVAD Vad;
+    PMMVAD Vad, Placeholder = NULL;
     PVOID DbgBase = NULL;
     SIZE_T RegionSize;
     NTSTATUS Status;
@@ -933,6 +950,15 @@ MiUnmapViewOfSection(IN PEPROCESS Process,
     /* We should be attached */
     ASSERT(Process == PsGetCurrentProcess());
 
+    /* Only a view that took the place of a placeholder can give it back */
+    if (PreservePlaceholder && !Vad->u.VadFlags.ReplacedPlaceholder)
+    {
+        DPRINT1("View at %p did not replace a placeholder\n", BaseAddress);
+        if (!Flags) MmUnlockAddressSpace(&Process->Vm);
+        Status = STATUS_CONFLICTING_ADDRESSES;
+        goto Quickie;
+    }
+
     /* We need the base address for the debugger message on image-backed VADs */
     if (Vad->u.VadFlags.VadType == VadImageMap)
     {
@@ -962,6 +988,17 @@ MiUnmapViewOfSection(IN PEPROCESS Process,
     /* Not currently supported */
     ASSERT(Vad->u.VadFlags.VadType != VadRotatePhysical);
 
+    /* The view leaves a placeholder behind, which needs a VAD of its own */
+    if (PreservePlaceholder)
+    {
+        Status = MiAllocatePlaceholderVad(Process, Vad->StartingVpn, Vad->EndingVpn, &Placeholder);
+        if (!NT_SUCCESS(Status))
+        {
+            if (!Flags) MmUnlockAddressSpace(&Process->Vm);
+            goto Quickie;
+        }
+    }
+
     /* Nothing a driver held outlives the view */
     MiFreeSecuredRanges(Vad);
 
@@ -980,6 +1017,10 @@ MiUnmapViewOfSection(IN PEPROCESS Process,
     ASSERT(Process->VadRoot.NumberGenericTableElements >= 1);
     MiRemoveNode((PMMADDRESS_NODE)Vad, &Process->VadRoot);
     PsReturnProcessNonPagedPoolQuota(Process, sizeof(MMVAD_LONG));
+
+    /* The pages go back to being a placeholder, so nobody else can take them meanwhile */
+    if (Placeholder)
+        MiInsertVad(Placeholder, &Process->VadRoot);
 
     /* Physical memory views only have their PTEs to go */
     if (Vad->u.VadFlags.VadType == VadDevicePhysicalMemory)
@@ -1010,8 +1051,8 @@ MiUnmapViewOfSection(IN PEPROCESS Process,
 
     /* FIXME: Remove commitment */
 
-    /* Update performance counter and release the lock */
-    Process->VirtualSize -= RegionSize;
+    /* Update performance counter and release the lock, a placeholder keeps the range reserved */
+    if (!Placeholder) Process->VirtualSize -= RegionSize;
     if (!Flags) MmUnlockAddressSpace(&Process->Vm);
 
     if (ControlArea->FilePointer)
@@ -3243,6 +3284,14 @@ MmMapViewOfSection(
     Section = (PSECTION)SectionObject;
     ControlArea = Section->Segment->ControlArea;
 
+    /* Only a data or paging file view at a given address can take the place of a placeholder */
+    if ((AllocationType & MEM_REPLACE_PLACEHOLDER) &&
+        ((*BaseAddress == NULL) || ControlArea->u.Flags.PhysicalMemory || Section->u.Flags.Image))
+    {
+        DPRINT1("This view cannot replace a placeholder\n");
+        return STATUS_INVALID_PARAMETER;
+    }
+
     /* Physical memory has no pages of its own, kernel callers may map device memory past the end of RAM */
     if (ControlArea->u.Flags.PhysicalMemory)
     {
@@ -3489,7 +3538,7 @@ NTAPI
 MmUnmapViewOfSection(IN PEPROCESS Process,
                      IN PVOID BaseAddress)
 {
-    return MiUnmapViewOfSection(Process, BaseAddress, 0);
+    return MiUnmapViewOfSection(Process, BaseAddress, 0, FALSE);
 }
 
 /*
@@ -4043,9 +4092,23 @@ NtOpenSection(OUT PHANDLE SectionHandle,
     return Status;
 }
 
+/* Allocation types a caller may map a view with */
+#if defined(_M_IX86) || defined(_M_AMD64)
+static const ULONG MiValidViewAllocationType = (MEM_TOP_DOWN | MEM_LARGE_PAGES |
+        MEM_DOS_LIM | SEC_NO_CHANGE | MEM_RESERVE);
+#else
+static const ULONG MiValidViewAllocationType = (MEM_TOP_DOWN | MEM_LARGE_PAGES |
+        SEC_NO_CHANGE | MEM_RESERVE);
+#endif
+
+/**
+ * @brief Captures the parameters of a view, references the section and process and maps it.
+ *
+ * @remarks The inherit disposition and allocation type must already be validated.
+ */
+static
 NTSTATUS
-NTAPI
-NtMapViewOfSection(
+MiMapViewOfSectionFromHandle(
     _In_ HANDLE SectionHandle,
     _In_ HANDLE ProcessHandle,
     _Outptr_result_bytebuffer_(*ViewSize) _Pre_valid_ PVOID *BaseAddress,
@@ -4066,27 +4129,6 @@ NtMapViewOfSection(
     ACCESS_MASK DesiredAccess;
     ULONG ProtectionMask;
     KPROCESSOR_MODE PreviousMode = ExGetPreviousMode();
-#if defined(_M_IX86) || defined(_M_AMD64)
-    static const ULONG ValidAllocationType = (MEM_TOP_DOWN | MEM_LARGE_PAGES |
-            MEM_DOS_LIM | SEC_NO_CHANGE | MEM_RESERVE);
-#else
-    static const ULONG ValidAllocationType = (MEM_TOP_DOWN | MEM_LARGE_PAGES |
-            SEC_NO_CHANGE | MEM_RESERVE);
-#endif
-
-    /* Check for invalid inherit disposition */
-    if ((InheritDisposition < ViewShare) || (InheritDisposition > ViewUnmap))
-    {
-        DPRINT1("Invalid inherit disposition: %d\n", InheritDisposition);
-        return STATUS_INVALID_PARAMETER_8;
-    }
-
-    /* Allow only valid allocation types */
-    if (AllocationType & ~ValidAllocationType)
-    {
-        DPRINT1("Invalid allocation type\n");
-        return STATUS_INVALID_PARAMETER_9;
-    }
 
     /* Convert the protection mask, and validate it */
     ProtectionMask = MiMakeProtectionMask(Win32Protect);
@@ -4278,6 +4320,203 @@ NtMapViewOfSection(
 
 NTSTATUS
 NTAPI
+NtMapViewOfSection(
+    _In_ HANDLE SectionHandle,
+    _In_ HANDLE ProcessHandle,
+    _Outptr_result_bytebuffer_(*ViewSize) _Pre_valid_ PVOID *BaseAddress,
+    _In_ ULONG_PTR ZeroBits,
+    _In_ SIZE_T CommitSize,
+    _Inout_opt_ PLARGE_INTEGER SectionOffset,
+    _Inout_ PSIZE_T ViewSize,
+    _In_range_(ViewShare, ViewUnmap) SECTION_INHERIT InheritDisposition,
+    _In_ ULONG AllocationType,
+    _In_ ULONG Win32Protect)
+{
+    /* Check for invalid inherit disposition */
+    if ((InheritDisposition < ViewShare) || (InheritDisposition > ViewUnmap))
+    {
+        DPRINT1("Invalid inherit disposition: %d\n", InheritDisposition);
+        return STATUS_INVALID_PARAMETER_8;
+    }
+
+    /* Allow only valid allocation types */
+    if (AllocationType & ~MiValidViewAllocationType)
+    {
+        DPRINT1("Invalid allocation type\n");
+        return STATUS_INVALID_PARAMETER_9;
+    }
+
+    return MiMapViewOfSectionFromHandle(SectionHandle,
+                                        ProcessHandle,
+                                        BaseAddress,
+                                        ZeroBits,
+                                        CommitSize,
+                                        SectionOffset,
+                                        ViewSize,
+                                        InheritDisposition,
+                                        AllocationType,
+                                        Win32Protect);
+}
+
+/**
+ * @brief
+ * Maps a view of a section into a process, optionally in place of a placeholder.
+ *
+ * @param[in] SectionHandle
+ * The section to map.
+ *
+ * @param[in] ProcessHandle
+ * The process to map the view in.
+ *
+ * @param[in,out] BaseAddress
+ * Address wanted or NULL, receives where the view was mapped.
+ *
+ * @param[in,out] SectionOffset
+ * Offset of the view in the section.
+ *
+ * @param[in,out] ViewSize
+ * Size of the view or zero for the rest of the section, receives the size mapped.
+ *
+ * @param[in] AllocationType
+ * What NtMapViewOfSection takes, or MEM_REPLACE_PLACEHOLDER to map the view over
+ * a placeholder of exactly the same address and size.
+ *
+ * @param[in] PageProtection
+ * Protection of the pages of the view.
+ *
+ * @param[in] ExtendedParameters
+ * Address requirements and a NUMA node.
+ *
+ * @param[in] ExtendedParameterCount
+ * Number of extended parameters.
+ *
+ * @remarks Child processes never inherit the view. Address requirements can only
+ * give a highest ending address, which becomes the matching number of zero bits.
+ */
+NTSTATUS
+NTAPI
+NtMapViewOfSectionEx(
+    _In_ HANDLE SectionHandle,
+    _In_ HANDLE ProcessHandle,
+    _Inout_ PVOID *BaseAddress,
+    _Inout_opt_ PLARGE_INTEGER SectionOffset,
+    _Inout_ PSIZE_T ViewSize,
+    _In_ ULONG AllocationType,
+    _In_ ULONG PageProtection,
+    _Inout_updates_opt_(ExtendedParameterCount) PMEM_EXTENDED_PARAMETER ExtendedParameters,
+    _In_ ULONG ExtendedParameterCount)
+{
+    MEM_EXTENDED_PARAMETER Parameter;
+    MEM_ADDRESS_REQUIREMENTS Requirements;
+    ULONG_PTR Highest, ZeroBits = 0;
+    ULONG i;
+    NTSTATUS Status = STATUS_SUCCESS;
+    KPROCESSOR_MODE PreviousMode = ExGetPreviousMode();
+
+    if (AllocationType & ~(MiValidViewAllocationType | MEM_REPLACE_PLACEHOLDER))
+    {
+        DPRINT1("Invalid allocation type 0x%lx\n", AllocationType);
+        return STATUS_INVALID_PARAMETER_6;
+    }
+
+    /* A placeholder is only ever replaced by a view that is mapped whole */
+    if ((AllocationType & MEM_REPLACE_PLACEHOLDER) && (AllocationType & MEM_RESERVE))
+    {
+        DPRINT1("Cannot replace a placeholder with a reserved view\n");
+        return STATUS_INVALID_PARAMETER_6;
+    }
+
+    if (ExtendedParameterCount > MemExtendedParameterMax)
+        return STATUS_INVALID_PARAMETER_9;
+
+    if (ExtendedParameterCount && !ExtendedParameters)
+        return STATUS_INVALID_PARAMETER_8;
+
+    _SEH2_TRY
+    {
+        if (PreviousMode != KernelMode)
+            ProbeForRead(ExtendedParameters, ExtendedParameterCount * sizeof(*ExtendedParameters), sizeof(ULONG64));
+
+        for (i = 0; (i < ExtendedParameterCount) && NT_SUCCESS(Status); i++)
+        {
+            Parameter = ExtendedParameters[i];
+            switch (Parameter.Type)
+            {
+                case MemExtendedParameterAddressRequirements:
+                    if (PreviousMode != KernelMode)
+                        ProbeForRead(Parameter.Pointer, sizeof(Requirements), sizeof(PVOID));
+                    Requirements = *(PMEM_ADDRESS_REQUIREMENTS)Parameter.Pointer;
+
+                    /* The placeholder already decides where the view goes */
+                    if ((AllocationType & MEM_REPLACE_PLACEHOLDER) &&
+                        (Requirements.LowestStartingAddress ||
+                         Requirements.HighestEndingAddress ||
+                         Requirements.Alignment))
+                    {
+                        Status = STATUS_INVALID_PARAMETER;
+                        break;
+                    }
+
+                    if (Requirements.LowestStartingAddress ||
+                        (Requirements.Alignment > MM_VIRTMEM_GRANULARITY))
+                    {
+                        Status = STATUS_NOT_SUPPORTED;
+                        break;
+                    }
+
+                    /* Take as many zero bits as keep the view below the highest address */
+                    Highest = (ULONG_PTR)Requirements.HighestEndingAddress;
+                    ZeroBits = 0;
+                    if (Highest)
+                    {
+                        while ((MAXULONG_PTR >> ZeroBits) > Highest)
+                            ZeroBits++;
+                    }
+                    break;
+
+                /* There is only one node, every view already comes from it */
+                case MemExtendedParameterNumaNode:
+                    break;
+
+                case MemExtendedParameterPartitionHandle:
+                case MemExtendedParameterUserPhysicalHandle:
+                case MemExtendedParameterAttributeFlags:
+                case MemExtendedParameterImageMachine:
+                    Status = STATUS_NOT_SUPPORTED;
+                    break;
+
+                default:
+                    Status = STATUS_INVALID_PARAMETER;
+                    break;
+            }
+        }
+    }
+    _SEH2_EXCEPT(EXCEPTION_EXECUTE_HANDLER)
+    {
+        _SEH2_YIELD(return _SEH2_GetExceptionCode());
+    }
+    _SEH2_END;
+
+    if (!NT_SUCCESS(Status))
+    {
+        DPRINT1("Unusable extended parameter: 0x%lx\n", Status);
+        return Status;
+    }
+
+    return MiMapViewOfSectionFromHandle(SectionHandle,
+                                        ProcessHandle,
+                                        BaseAddress,
+                                        ZeroBits,
+                                        0,
+                                        SectionOffset,
+                                        ViewSize,
+                                        ViewUnmap,
+                                        AllocationType,
+                                        PageProtection);
+}
+
+NTSTATUS
+NTAPI
 NtUnmapViewOfSection(IN HANDLE ProcessHandle,
                      IN PVOID BaseAddress)
 {
@@ -4300,10 +4539,12 @@ NtUnmapViewOfSection(IN HANDLE ProcessHandle,
  *
  * @param[in] Flags
  * MEM_UNMAP_WITH_TRANSIENT_BOOST, a scheduling hint that is accepted and not acted on.
+ * MEM_PRESERVE_PLACEHOLDER, which turns a view that replaced a placeholder back into one.
  *
  * @return
  * STATUS_SUCCESS, STATUS_INVALID_PARAMETER_3 for unknown flags,
- * STATUS_NOT_MAPPED_VIEW or the status of referencing the process.
+ * STATUS_NOT_MAPPED_VIEW, STATUS_CONFLICTING_ADDRESSES for a view that never
+ * was a placeholder, or the status of referencing the process.
  */
 NTSTATUS
 NTAPI
@@ -4316,7 +4557,7 @@ NtUnmapViewOfSectionEx(
     NTSTATUS Status;
     KPROCESSOR_MODE PreviousMode = ExGetPreviousMode();
 
-    if (Flags & ~MEM_UNMAP_WITH_TRANSIENT_BOOST)
+    if (Flags & ~(MEM_UNMAP_WITH_TRANSIENT_BOOST | MEM_PRESERVE_PLACEHOLDER))
         return STATUS_INVALID_PARAMETER_3;
 
     /* Don't allowing mapping kernel views */
@@ -4336,7 +4577,10 @@ NtUnmapViewOfSectionEx(
     if (!NT_SUCCESS(Status)) return Status;
 
     /* Unmap the view */
-    Status = MiUnmapViewOfSection(Process, BaseAddress, 0);
+    Status = MiUnmapViewOfSection(Process,
+                                  BaseAddress,
+                                  0,
+                                  (Flags & MEM_PRESERVE_PLACEHOLDER) != 0);
 
     /* Dereference the process and return status */
     ObDereferenceObject(Process);

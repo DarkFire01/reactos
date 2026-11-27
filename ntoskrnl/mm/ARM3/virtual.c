@@ -6218,6 +6218,282 @@ NtQueryVirtualMemory(IN HANDLE ProcessHandle,
     return Status;
 }
 
+/**
+ * @brief Turns a placeholder into a private allocation of exactly the same range.
+ *
+ * @param[in] Process
+ * Current process, its address space locked.
+ *
+ * @param[in] StartingAddress
+ * Base of the placeholder.
+ *
+ * @param[in] EndingAddress
+ * Last byte of the placeholder.
+ *
+ * @param[in] AllocationType
+ * MEM_COMMIT commits every page of the allocation.
+ *
+ * @param[in] ProtectionMask
+ * Protection of the allocation.
+ *
+ * @return STATUS_CONFLICTING_ADDRESSES when the range is not exactly one placeholder.
+ */
+static
+NTSTATUS
+MiReplacePlaceholder(
+    _In_ PEPROCESS Process,
+    _In_ ULONG_PTR StartingAddress,
+    _In_ ULONG_PTR EndingAddress,
+    _In_ ULONG AllocationType,
+    _In_ ULONG ProtectionMask)
+{
+    PMMVAD Vad;
+    PFN_NUMBER PageCount;
+    PETHREAD CurrentThread = PsGetCurrentThread();
+
+    if (Process->VmDeleted)
+        return STATUS_PROCESS_IS_TERMINATING;
+
+    Vad = MiLocateAddress((PVOID)StartingAddress);
+    if (!Vad ||
+        !Vad->u.VadFlags.Placeholder ||
+        ((Vad->StartingVpn << PAGE_SHIFT) != StartingAddress) ||
+        (Vad->EndingVpn != (EndingAddress >> PAGE_SHIFT)))
+    {
+        DPRINT1("No placeholder at %p to %p\n", (PVOID)StartingAddress, (PVOID)EndingAddress);
+        return STATUS_CONFLICTING_ADDRESSES;
+    }
+
+    /* Committed pages are charged up front, like for any new committed allocation */
+    PageCount = Vad->EndingVpn - Vad->StartingVpn + 1;
+    if (AllocationType & MEM_COMMIT)
+    {
+        if (!MiChargeCommitment(PageCount))
+            return STATUS_COMMITMENT_LIMIT;
+
+        Process->CommitCharge += PageCount;
+        if (Process->CommitCharge > Process->CommitChargePeak)
+            Process->CommitChargePeak = Process->CommitCharge;
+    }
+
+    MiLockProcessWorkingSetUnsafe(Process, CurrentThread);
+    if (AllocationType & MEM_COMMIT)
+    {
+        Vad->u.VadFlags.MemCommit = 1;
+        Vad->u.VadFlags.CommitCharge = PageCount;
+    }
+    Vad->u.VadFlags.Protection = ProtectionMask;
+    Vad->u.VadFlags.Placeholder = 0;
+    Vad->u.VadFlags.ReplacedPlaceholder = 1;
+    MiUnlockProcessWorkingSetUnsafe(Process, CurrentThread);
+
+    return STATUS_SUCCESS;
+}
+
+/**
+ * @brief Merges adjacent placeholders that exactly cover a range into the first of them.
+ *
+ * @param[in] Process
+ * Current process, its address space locked.
+ *
+ * @param[in] StartingVpn
+ * First page of the first placeholder.
+ *
+ * @param[in] EndingVpn
+ * Last page of the last placeholder.
+ *
+ * @return STATUS_CONFLICTING_ADDRESSES when anything but placeholders is in the range,
+ * or a placeholder sticks out of it.
+ */
+static
+NTSTATUS
+MiCoalescePlaceholders(
+    _In_ PEPROCESS Process,
+    _In_ ULONG_PTR StartingVpn,
+    _In_ ULONG_PTR EndingVpn)
+{
+    PMMVAD FirstVad, Vad, NextVad;
+    PETHREAD CurrentThread = PsGetCurrentThread();
+
+    FirstVad = MiLocateAddress((PVOID)(StartingVpn << PAGE_SHIFT));
+    if (!FirstVad || (FirstVad->StartingVpn != StartingVpn))
+        return STATUS_CONFLICTING_ADDRESSES;
+
+    /* Walk the range first, nothing changes unless all of it can be merged */
+    Vad = FirstVad;
+    while (TRUE)
+    {
+        if (!Vad->u.VadFlags.Placeholder)
+            return STATUS_CONFLICTING_ADDRESSES;
+
+        if (Vad->EndingVpn >= EndingVpn)
+            break;
+
+        NextVad = (PMMVAD)MiGetNextNode((PMMADDRESS_NODE)Vad);
+        if (!NextVad || (NextVad->StartingVpn != Vad->EndingVpn + 1))
+            return STATUS_CONFLICTING_ADDRESSES;
+
+        Vad = NextVad;
+    }
+
+    if (Vad->EndingVpn != EndingVpn)
+        return STATUS_CONFLICTING_ADDRESSES;
+
+    MiLockProcessWorkingSetUnsafe(Process, CurrentThread);
+    while (FirstVad->EndingVpn != EndingVpn)
+    {
+        Vad = (PMMVAD)MiGetNextNode((PMMADDRESS_NODE)FirstVad);
+        ASSERT(Vad->StartingVpn == FirstVad->EndingVpn + 1);
+
+        MiRemoveNode((PMMADDRESS_NODE)Vad, &Process->VadRoot);
+        FirstVad->EndingVpn = Vad->EndingVpn;
+        MiFreePlaceholderVad(Process, Vad);
+    }
+    MiUnlockProcessWorkingSetUnsafe(Process, CurrentThread);
+
+    return STATUS_SUCCESS;
+}
+
+/**
+ * @brief Splits the pages of a range off a placeholder into a placeholder of their own.
+ *
+ * @param[in] Process
+ * Current process, its address space locked.
+ *
+ * @param[in,out] Vad
+ * The placeholder holding the whole range.
+ *
+ * @param[in] StartingVpn
+ * First page of the range.
+ *
+ * @param[in] EndingVpn
+ * Last page of the range.
+ *
+ * @return STATUS_CONFLICTING_ADDRESSES when the range is the whole placeholder.
+ */
+static
+NTSTATUS
+MiSplitPlaceholder(
+    _In_ PEPROCESS Process,
+    _Inout_ PMMVAD Vad,
+    _In_ ULONG_PTR StartingVpn,
+    _In_ ULONG_PTR EndingVpn)
+{
+    PMMVAD Middle = NULL, Upper = NULL;
+    NTSTATUS Status;
+    PETHREAD CurrentThread = PsGetCurrentThread();
+
+    ASSERT((StartingVpn >= Vad->StartingVpn) && (EndingVpn <= Vad->EndingVpn));
+
+    if ((StartingVpn == Vad->StartingVpn) && (EndingVpn == Vad->EndingVpn))
+        return STATUS_CONFLICTING_ADDRESSES;
+
+    /* The range gets a VAD of its own unless it starts the placeholder */
+    if (StartingVpn != Vad->StartingVpn)
+    {
+        Status = MiAllocatePlaceholderVad(Process, StartingVpn, EndingVpn, &Middle);
+        if (!NT_SUCCESS(Status))
+            return Status;
+    }
+
+    /* So do the pages after it */
+    if (EndingVpn != Vad->EndingVpn)
+    {
+        Status = MiAllocatePlaceholderVad(Process, EndingVpn + 1, Vad->EndingVpn, &Upper);
+        if (!NT_SUCCESS(Status))
+        {
+            if (Middle)
+                MiFreePlaceholderVad(Process, Middle);
+            return Status;
+        }
+    }
+
+    /* The original VAD keeps the pages in front */
+    MiLockProcessWorkingSetUnsafe(Process, CurrentThread);
+    Vad->EndingVpn = Middle ? (StartingVpn - 1) : EndingVpn;
+    if (Middle)
+        MiInsertVad(Middle, &Process->VadRoot);
+    if (Upper)
+        MiInsertVad(Upper, &Process->VadRoot);
+    MiUnlockProcessWorkingSetUnsafe(Process, CurrentThread);
+
+    return STATUS_SUCCESS;
+}
+
+/**
+ * @brief Handles a release that keeps placeholders, the ones VirtualFree does with
+ * MEM_PRESERVE_PLACEHOLDER or MEM_COALESCE_PLACEHOLDERS.
+ *
+ * @param[in] Process
+ * Current process, its address space locked.
+ *
+ * @param[in,out] Vad
+ * The VAD holding the first page of the range.
+ *
+ * @param[in] StartingAddress
+ * First page of the range.
+ *
+ * @param[in] EndingAddress
+ * Last byte of the range.
+ *
+ * @param[in] FreeType
+ * MEM_RELEASE with one of the placeholder flags.
+ *
+ * @param[out] CommitReduction
+ * Receives the pages given back by an allocation that became a placeholder again.
+ *
+ * @return STATUS_CONFLICTING_ADDRESSES when the range cannot be handled this way.
+ */
+static
+NTSTATUS
+MiReleaseKeepingPlaceholders(
+    _In_ PEPROCESS Process,
+    _Inout_ PMMVAD Vad,
+    _In_ ULONG_PTR StartingAddress,
+    _In_ ULONG_PTR EndingAddress,
+    _In_ ULONG FreeType,
+    _Out_ PLONG_PTR CommitReduction)
+{
+    ULONG_PTR StartingVpn = StartingAddress >> PAGE_SHIFT;
+    ULONG_PTR EndingVpn = EndingAddress >> PAGE_SHIFT;
+    PETHREAD CurrentThread = PsGetCurrentThread();
+
+    *CommitReduction = 0;
+
+    if (FreeType & MEM_COALESCE_PLACEHOLDERS)
+        return MiCoalescePlaceholders(Process, StartingVpn, EndingVpn);
+
+    ASSERT(FreeType & MEM_PRESERVE_PLACEHOLDER);
+    if (EndingVpn > Vad->EndingVpn)
+        return STATUS_CONFLICTING_ADDRESSES;
+
+    if (Vad->u.VadFlags.Placeholder)
+        return MiSplitPlaceholder(Process, Vad, StartingVpn, EndingVpn);
+
+    /* Only a whole allocation that took the place of a placeholder can become one again */
+    if (!Vad->u.VadFlags.ReplacedPlaceholder ||
+        !Vad->u.VadFlags.PrivateMemory ||
+        (Vad->u.VadFlags.VadType != VadNone) ||
+        Vad->u.VadFlags.NoChange ||
+        (StartingVpn != Vad->StartingVpn) ||
+        (EndingVpn != Vad->EndingVpn))
+    {
+        return STATUS_CONFLICTING_ADDRESSES;
+    }
+
+    MiLockProcessWorkingSetUnsafe(Process, CurrentThread);
+    MiDeleteVirtualAddresses(StartingAddress, EndingAddress, NULL);
+    *CommitReduction = Vad->u.VadFlags.CommitCharge;
+    Vad->u.VadFlags.CommitCharge = 0;
+    Vad->u.VadFlags.MemCommit = 0;
+    Vad->u.VadFlags.Protection = MM_NOACCESS;
+    Vad->u.VadFlags.ReplacedPlaceholder = 0;
+    Vad->u.VadFlags.Placeholder = 1;
+    MiUnlockProcessWorkingSetUnsafe(Process, CurrentThread);
+
+    return STATUS_SUCCESS;
+}
+
 /*
  * @implemented
  */
@@ -6258,7 +6534,8 @@ NtAllocateVirtualMemory(IN HANDLE ProcessHandle,
 
     /* Check for valid Allocation Types */
     if ((AllocationType & ~(MEM_COMMIT | MEM_RESERVE | MEM_RESET | MEM_RESET_UNDO | MEM_PHYSICAL |
-                    MEM_TOP_DOWN | MEM_WRITE_WATCH | MEM_LARGE_PAGES | MEM_ROTATE)))
+                    MEM_TOP_DOWN | MEM_WRITE_WATCH | MEM_LARGE_PAGES | MEM_ROTATE |
+                    MEM_RESERVE_PLACEHOLDER | MEM_REPLACE_PLACEHOLDER)))
     {
         DPRINT1("Invalid Allocation Type 0x%lx\n", AllocationType);
         return STATUS_INVALID_PARAMETER_5;
@@ -6298,6 +6575,32 @@ NtAllocateVirtualMemory(IN HANDLE ProcessHandle,
     if ((AllocationType & MEM_RESET_UNDO) && (AllocationType != MEM_RESET_UNDO))
     {
         DPRINT1("Invalid use of MEM_RESET_UNDO\n");
+        return STATUS_INVALID_PARAMETER_5;
+    }
+
+    /* A placeholder only reserves inaccessible address space */
+    if (AllocationType & MEM_RESERVE_PLACEHOLDER)
+    {
+        if (!(AllocationType & MEM_RESERVE) ||
+            (AllocationType & ~(MEM_RESERVE | MEM_RESERVE_PLACEHOLDER | MEM_TOP_DOWN)))
+        {
+            DPRINT1("Invalid use of MEM_RESERVE_PLACEHOLDER\n");
+            return STATUS_INVALID_PARAMETER_5;
+        }
+
+        if (Protect != PAGE_NOACCESS)
+        {
+            DPRINT1("MEM_RESERVE_PLACEHOLDER used without PAGE_NOACCESS\n");
+            return STATUS_INVALID_PARAMETER_6;
+        }
+    }
+
+    /* Replacing one makes a normal allocation of the same range, which may be committed */
+    if ((AllocationType & MEM_REPLACE_PLACEHOLDER) &&
+        (!(AllocationType & MEM_RESERVE) ||
+         (AllocationType & ~(MEM_RESERVE | MEM_COMMIT | MEM_REPLACE_PLACEHOLDER))))
+    {
+        DPRINT1("Invalid use of MEM_REPLACE_PLACEHOLDER\n");
         return STATUS_INVALID_PARAMETER_5;
     }
 
@@ -6402,6 +6705,13 @@ NtAllocateVirtualMemory(IN HANDLE ProcessHandle,
         return STATUS_INVALID_PARAMETER_4;
     }
 
+    /* A placeholder is only ever replaced where it is */
+    if ((AllocationType & MEM_REPLACE_PLACEHOLDER) && !PBaseAddress)
+    {
+        DPRINT1("MEM_REPLACE_PLACEHOLDER used without an address\n");
+        return STATUS_INVALID_PARAMETER_2;
+    }
+
     //
     // If this is for the current process, just use PsGetCurrentProcess
     //
@@ -6467,6 +6777,30 @@ NtAllocateVirtualMemory(IN HANDLE ProcessHandle,
         DPRINT1("MEM_WRITE_WATCH not supported\n");
         Status = STATUS_INVALID_PARAMETER;
         goto FailPathNoLock;
+    }
+
+    /* The placeholder VAD becomes the allocation, so its range never stops being reserved */
+    if (AllocationType & MEM_REPLACE_PLACEHOLDER)
+    {
+        if (Protect & (PAGE_WRITECOPY | PAGE_EXECUTE_WRITECOPY))
+        {
+            DPRINT1("Copy on write not allowed through this path\n");
+            Status = STATUS_INVALID_PAGE_PROTECTION;
+            goto FailPathNoLock;
+        }
+
+        StartingAddress = (ULONG_PTR)PBaseAddress;
+        EndingAddress = (StartingAddress + PRegionSize - 1) | (PAGE_SIZE - 1);
+        PRegionSize = EndingAddress - StartingAddress + 1;
+
+        AddressSpace = MmGetCurrentAddressSpace();
+        MmLockAddressSpace(AddressSpace);
+        Status = MiReplacePlaceholder(Process,
+                                      StartingAddress,
+                                      EndingAddress,
+                                      AllocationType,
+                                      ProtectionMask);
+        goto FailPath;
     }
 
     //
@@ -6551,6 +6885,7 @@ NtAllocateVirtualMemory(IN HANDLE ProcessHandle,
         Vad->u.VadFlags.Protection = ProtectionMask;
         Vad->u.VadFlags.PrivateMemory = 1;
         if (AllocationType & MEM_ROTATE) Vad->u.VadFlags.VadType = VadRotatePhysical;
+        if (AllocationType & MEM_RESERVE_PLACEHOLDER) Vad->u.VadFlags.Placeholder = 1;
 
         /* Long enough for MmSecureVirtualMemory to use u3 */
         Vad->u2.VadFlags2.LongVad = 1;
@@ -6635,6 +6970,14 @@ NtAllocateVirtualMemory(IN HANDLE ProcessHandle,
     if (Result != TableFoundNode)
     {
         DPRINT1("Could not find a VAD for this allocation\n");
+        Status = STATUS_CONFLICTING_ADDRESSES;
+        goto FailPath;
+    }
+
+    /* A placeholder only gets pages once something replaces it */
+    if (FoundVad->u.VadFlags.Placeholder)
+    {
+        DPRINT1("Cannot commit pages of a placeholder\n");
         Status = STATUS_CONFLICTING_ADDRESSES;
         goto FailPath;
     }
@@ -7057,9 +7400,13 @@ NtFreeVirtualMemory(IN HANDLE ProcessHandle,
     PAGED_CODE();
 
     //
-    // Only two flags are supported, exclusively.
+    // Only two flags are supported, exclusively. A release may keep placeholders
+    // in one of two ways instead.
     //
-    if (FreeType != MEM_RELEASE && FreeType != MEM_DECOMMIT)
+    if ((FreeType != MEM_RELEASE) &&
+        (FreeType != MEM_DECOMMIT) &&
+        (FreeType != (MEM_RELEASE | MEM_PRESERVE_PLACEHOLDER)) &&
+        (FreeType != (MEM_RELEASE | MEM_COALESCE_PLACEHOLDERS)))
     {
         DPRINT1("Invalid FreeType (0x%08lx)\n", FreeType);
         return STATUS_INVALID_PARAMETER_4;
@@ -7107,6 +7454,13 @@ NtFreeVirtualMemory(IN HANDLE ProcessHandle,
     if (((ULONG_PTR)MM_HIGHEST_USER_ADDRESS - (ULONG_PTR)PBaseAddress) < PRegionSize)
     {
         DPRINT1("Region size would overflow into kernel-memory\n");
+        return STATUS_INVALID_PARAMETER_3;
+    }
+
+    /* Placeholders are split, merged or made again over a range the caller names */
+    if ((FreeType & (MEM_PRESERVE_PLACEHOLDER | MEM_COALESCE_PLACEHOLDERS)) && !PRegionSize)
+    {
+        DPRINT1("Placeholder release without a size\n");
         return STATUS_INVALID_PARAMETER_3;
     }
 
@@ -7173,6 +7527,26 @@ FindVad:
         DPRINT1("Unable to find VAD for address 0x%p\n", StartingAddress);
         Status = STATUS_MEMORY_NOT_ALLOCATED;
         goto FailPath;
+    }
+
+    /* The address space stays reserved, only the VADs describing it change */
+    if (FreeType != MEM_RELEASE && FreeType != MEM_DECOMMIT)
+    {
+        Status = MiReleaseKeepingPlaceholders(Process,
+                                              Vad,
+                                              StartingAddress,
+                                              EndingAddress,
+                                              FreeType,
+                                              &CommitReduction);
+        if (!NT_SUCCESS(Status))
+        {
+            DPRINT1("Placeholder release 0x%lx of %p to %p failed 0x%lx\n",
+                    FreeType, (PVOID)StartingAddress, (PVOID)EndingAddress, Status);
+            goto FailPath;
+        }
+
+        Vad = NULL;
+        goto Done;
     }
 
     /* A view being rotated by another thread can only go once that is done */
@@ -7451,6 +7825,14 @@ FindVad:
             goto FailPath;
         }
 
+        /* A placeholder has no pages, and its PTEs have to stay empty for whatever replaces it */
+        if (Vad->u.VadFlags.Placeholder)
+        {
+            DPRINT1("Trying to decommit a placeholder at %p\n", PBaseAddress);
+            Status = STATUS_CONFLICTING_ADDRESSES;
+            goto FailPath;
+        }
+
         //
         // If the caller did not specify a region size, first make sure that this
         // region is actually committed. If it is, then compute the ending address
@@ -7491,6 +7873,7 @@ FindVad:
         Vad = NULL;
     }
 
+Done:
     Status = STATUS_SUCCESS;
 
     //
@@ -7499,7 +7882,7 @@ FindVad:
     PRegionSize = EndingAddress - StartingAddress + 1;
     Process->CommitCharge -= CommitReduction;
     if (CommitReduction != 0) MiReturnCommitment(CommitReduction);
-    if (FreeType & MEM_RELEASE) Process->VirtualSize -= PRegionSize;
+    if (FreeType == MEM_RELEASE) Process->VirtualSize -= PRegionSize;
 
     //
     // Unlock the address space and free the VAD in failure cases. Next,

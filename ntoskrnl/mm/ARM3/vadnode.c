@@ -236,8 +236,9 @@ MiInsertVadEx(
     ULONG_PTR StartingAddress, EndingAddress;
     PEPROCESS CurrentProcess;
     PETHREAD CurrentThread;
-    TABLE_SEARCH_RESULT Result;
-    PMMADDRESS_NODE Parent;
+    TABLE_SEARCH_RESULT Result = TableEmptyTree;
+    PMMADDRESS_NODE Parent = NULL;
+    PMMVAD Placeholder = NULL;
 
     /* Align the view size to pages */
     ViewSize = ALIGN_UP_BY(ViewSize, PAGE_SIZE);
@@ -302,16 +303,34 @@ MiInsertVadEx(
         StartingAddress = ALIGN_DOWN_BY(*BaseAddress, Alignment);
         EndingAddress = StartingAddress + ViewSize - 1;
 
-        /* Make sure it doesn't conflict with an existing allocation */
-        Result = MiCheckForConflictingNode(StartingAddress >> PAGE_SHIFT,
-                                           EndingAddress >> PAGE_SHIFT,
-                                           &CurrentProcess->VadRoot,
-                                           &Parent);
-        if (Result == TableFoundNode)
+        if (AllocationType & MEM_REPLACE_PLACEHOLDER)
         {
-            DPRINT("Given address conflicts with existing node\n");
-            KeReleaseGuardedMutex(&CurrentProcess->AddressCreationLock);
-            return STATUS_CONFLICTING_ADDRESSES;
+            /* The new VAD takes the place of a placeholder covering exactly the same pages */
+            Placeholder = MiLocateVad(&CurrentProcess->VadRoot, (PVOID)StartingAddress);
+            if (!Placeholder ||
+                !Placeholder->u.VadFlags.Placeholder ||
+                (StartingAddress != *BaseAddress) ||
+                (Placeholder->StartingVpn != (StartingAddress >> PAGE_SHIFT)) ||
+                (Placeholder->EndingVpn != (EndingAddress >> PAGE_SHIFT)))
+            {
+                DPRINT1("No placeholder of 0x%Ix bytes at %p\n", ViewSize, (PVOID)*BaseAddress);
+                KeReleaseGuardedMutex(&CurrentProcess->AddressCreationLock);
+                return STATUS_CONFLICTING_ADDRESSES;
+            }
+        }
+        else
+        {
+            /* Make sure it doesn't conflict with an existing allocation */
+            Result = MiCheckForConflictingNode(StartingAddress >> PAGE_SHIFT,
+                                               EndingAddress >> PAGE_SHIFT,
+                                               &CurrentProcess->VadRoot,
+                                               &Parent);
+            if (Result == TableFoundNode)
+            {
+                DPRINT("Given address conflicts with existing node\n");
+                KeReleaseGuardedMutex(&CurrentProcess->AddressCreationLock);
+                return STATUS_CONFLICTING_ADDRESSES;
+            }
         }
     }
 
@@ -355,25 +374,117 @@ MiInsertVadEx(
     CurrentThread = PsGetCurrentThread();
     MiLockProcessWorkingSetUnsafe(CurrentProcess, CurrentThread);
 
-    /* Insert the VAD */
-    CurrentProcess->VadRoot.NodeHint = Vad;
-    MiInsertNode(&CurrentProcess->VadRoot, (PVOID)Vad, Parent, Result);
+    if (Placeholder)
+    {
+        /* Swap the placeholder out, the address space it reserved stays counted */
+        MiRemoveNode((PMMADDRESS_NODE)Placeholder, &CurrentProcess->VadRoot);
+        Vad->u.VadFlags.ReplacedPlaceholder = 1;
+        MiInsertVad(Vad, &CurrentProcess->VadRoot);
+    }
+    else
+    {
+        /* Insert the VAD */
+        CurrentProcess->VadRoot.NodeHint = Vad;
+        MiInsertNode(&CurrentProcess->VadRoot, (PVOID)Vad, Parent, Result);
+    }
 
     /* Release the working set */
     MiUnlockProcessWorkingSetUnsafe(CurrentProcess, CurrentThread);
 
     /* Update the process' virtual size, and peak virtual size */
-    CurrentProcess->VirtualSize += ViewSize;
-    if (CurrentProcess->VirtualSize > CurrentProcess->PeakVirtualSize)
+    if (!Placeholder)
     {
-        CurrentProcess->PeakVirtualSize = CurrentProcess->VirtualSize;
+        CurrentProcess->VirtualSize += ViewSize;
+        if (CurrentProcess->VirtualSize > CurrentProcess->PeakVirtualSize)
+        {
+            CurrentProcess->PeakVirtualSize = CurrentProcess->VirtualSize;
+        }
     }
 
     /* Unlock the address space */
     KeReleaseGuardedMutex(&CurrentProcess->AddressCreationLock);
 
+    if (Placeholder)
+        MiFreePlaceholderVad(CurrentProcess, Placeholder);
+
     *BaseAddress = StartingAddress;
     return STATUS_SUCCESS;
+}
+
+/**
+ * @brief Allocates a placeholder VAD for a range of pages, charging the process for it.
+ *
+ * @param[in] Process
+ * The process the placeholder is for.
+ *
+ * @param[in] StartingVpn
+ * First page of the placeholder.
+ *
+ * @param[in] EndingVpn
+ * Last page of the placeholder.
+ *
+ * @param[out] Placeholder
+ * Receives the VAD, which is not inserted yet.
+ *
+ * @return STATUS_SUCCESS, STATUS_INSUFFICIENT_RESOURCES or the quota status.
+ */
+NTSTATUS
+NTAPI
+MiAllocatePlaceholderVad(
+    _In_ PEPROCESS Process,
+    _In_ ULONG_PTR StartingVpn,
+    _In_ ULONG_PTR EndingVpn,
+    _Outptr_ PMMVAD *Placeholder)
+{
+    PMMVAD Vad;
+    NTSTATUS Status;
+
+    ASSERT(EndingVpn >= StartingVpn);
+    *Placeholder = NULL;
+
+    Status = PsChargeProcessNonPagedPoolQuota(Process, sizeof(MMVAD_LONG));
+    if (!NT_SUCCESS(Status))
+        return Status;
+
+    Vad = ExAllocatePoolZero(NonPagedPool, sizeof(MMVAD_LONG), 'SdaV');
+    if (!Vad)
+    {
+        PsReturnProcessNonPagedPoolQuota(Process, sizeof(MMVAD_LONG));
+        return STATUS_INSUFFICIENT_RESOURCES;
+    }
+
+    /* Reserved, inaccessible private memory with no pages, like NtAllocateVirtualMemory makes it */
+    Vad->StartingVpn = StartingVpn;
+    Vad->EndingVpn = EndingVpn;
+    Vad->u.VadFlags.Protection = MM_NOACCESS;
+    Vad->u.VadFlags.PrivateMemory = 1;
+    Vad->u.VadFlags.Placeholder = 1;
+    Vad->u2.VadFlags2.LongVad = 1;
+
+    *Placeholder = Vad;
+    return STATUS_SUCCESS;
+}
+
+/**
+ * @brief Frees a placeholder VAD that is no longer in the tree and returns its quota.
+ *
+ * @param[in] Process
+ * The process that was charged for the VAD.
+ *
+ * @param[in] Placeholder
+ * The VAD to free.
+ */
+VOID
+NTAPI
+MiFreePlaceholderVad(
+    _In_ PEPROCESS Process,
+    _In_ PMMVAD Placeholder)
+{
+    ASSERT(Placeholder->u.VadFlags.CommitCharge == 0);
+
+    MiFreeSecuredRanges(Placeholder);
+    ExFreePoolWithTag(Placeholder, 'SdaV');
+    PsReturnProcessNonPagedPoolQuota(Process, sizeof(MMVAD_LONG));
 }
 
 VOID

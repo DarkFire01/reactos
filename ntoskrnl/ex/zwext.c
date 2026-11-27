@@ -11,24 +11,6 @@
 #define NDEBUG
 #include <debug.h>
 
-/* An extended parameter of a virtual memory allocation */
-typedef struct DECLSPEC_ALIGN(8) _MEM_EXTENDED_PARAMETER
-{
-    struct
-    {
-        ULONG64 Type : 8;
-        ULONG64 Reserved : 56;
-    };
-    union
-    {
-        ULONG64 ULong64;
-        PVOID Pointer;
-        SIZE_T Size;
-        HANDLE Handle;
-        ULONG ULong;
-    };
-} MEM_EXTENDED_PARAMETER, *PMEM_EXTENDED_PARAMETER;
-
 /* What a memory partition reports about itself */
 typedef struct _MEMORY_PARTITION_CONFIGURATION_INFORMATION
 {
@@ -51,15 +33,6 @@ typedef struct _MEMORY_PARTITION_CONFIGURATION_INFORMATION
     SIZE_T DonatedPagesToPartitions;
     ULONG PartitionId;
 } MEMORY_PARTITION_CONFIGURATION_INFORMATION, *PMEMORY_PARTITION_CONFIGURATION_INFORMATION;
-
-typedef struct _MEM_ADDRESS_REQUIREMENTS
-{
-    PVOID LowestStartingAddress;
-    PVOID HighestEndingAddress;
-    SIZE_T Alignment;
-} MEM_ADDRESS_REQUIREMENTS, *PMEM_ADDRESS_REQUIREMENTS;
-
-#define MEM_EXTENDED_PARAMETER_ADDRESS_REQUIREMENTS 1
 
 /* FUNCTIONS *****************************************************************/
 
@@ -87,7 +60,7 @@ ZwAllocateVirtualMemoryEx(
 
     for (i = 0; i < ExtendedParameterCount; i++)
     {
-        if (ExtendedParameters[i].Type != MEM_EXTENDED_PARAMETER_ADDRESS_REQUIREMENTS)
+        if (ExtendedParameters[i].Type != MemExtendedParameterAddressRequirements)
             return STATUS_NOT_SUPPORTED;
 
         Requirements = ExtendedParameters[i].Pointer;
