@@ -257,21 +257,64 @@ UnmapViewOfFile(LPCVOID lpBaseAddress)
 /*
  * @implemented
  */
+PVOID
+WINAPI
+MapViewOfFile3(
+    _In_ HANDLE FileMapping,
+    _In_opt_ HANDLE Process,
+    _In_opt_ PVOID BaseAddress,
+    _In_ ULONG64 Offset,
+    _In_ SIZE_T ViewSize,
+    _In_ ULONG AllocationType,
+    _In_ ULONG PageProtection,
+    _Inout_updates_opt_(ParameterCount) MEM_EXTENDED_PARAMETER *ExtendedParameters,
+    _In_ ULONG ParameterCount)
+{
+    LARGE_INTEGER SectionOffset;
+    NTSTATUS Status;
+
+    if (Process == NULL)
+        Process = NtCurrentProcess();
+
+    SectionOffset.QuadPart = Offset;
+    Status = NtMapViewOfSectionEx(FileMapping,
+                                  Process,
+                                  &BaseAddress,
+                                  &SectionOffset,
+                                  &ViewSize,
+                                  AllocationType,
+                                  PageProtection,
+                                  ExtendedParameters,
+                                  ParameterCount);
+    if (!NT_SUCCESS(Status))
+    {
+        BaseSetLastNTError(Status);
+        return NULL;
+    }
+
+    return BaseAddress;
+}
+
+/*
+ * @implemented
+ */
 BOOL
 WINAPI
-UnmapViewOfFileEx(
+UnmapViewOfFile2(
+    _In_ HANDLE Process,
     _In_ PVOID BaseAddress,
     _In_ ULONG UnmapFlags)
 {
     NTSTATUS Status;
 
-    Status = NtUnmapViewOfSectionEx(NtCurrentProcess(), BaseAddress, UnmapFlags);
+    Status = NtUnmapViewOfSectionEx(Process, BaseAddress, UnmapFlags);
 
-    /* A secure memory cache can pin the view; flushing it lets the unmap through */
+    /* A secure memory cache can pin a view of our own; flushing it lets the unmap through */
     if (Status == STATUS_INVALID_PAGE_PROTECTION &&
+        Process == NtCurrentProcess() &&
         RtlFlushSecureMemoryCache(BaseAddress, 0))
     {
-        Status = NtUnmapViewOfSectionEx(NtCurrentProcess(), BaseAddress, UnmapFlags);
+        Status = NtUnmapViewOfSectionEx(Process, BaseAddress, UnmapFlags);
     }
 
     if (!NT_SUCCESS(Status))
@@ -281,6 +324,18 @@ UnmapViewOfFileEx(
     }
 
     return TRUE;
+}
+
+/*
+ * @implemented
+ */
+BOOL
+WINAPI
+UnmapViewOfFileEx(
+    _In_ PVOID BaseAddress,
+    _In_ ULONG UnmapFlags)
+{
+    return UnmapViewOfFile2(NtCurrentProcess(), BaseAddress, UnmapFlags);
 }
 
 /*

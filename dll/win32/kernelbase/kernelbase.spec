@@ -1006,7 +1006,7 @@
 # @ stub MapPredefinedHandleInternal
 @ stdcall MapUserPhysicalPages(ptr long ptr)
 @ stdcall MapViewOfFile(long long long long long)
-@ stdcall -stub -version=0xA00+ MapViewOfFile3(long long ptr int64 long long long ptr long)
+@ stdcall -version=0xA00+ MapViewOfFile3(long long ptr int64 long long long ptr long)
 @ stdcall MapViewOfFileEx(long long long long long ptr)
 @ stdcall -stub MapViewOfFileExNuma(long long long long long ptr long)
 @ stdcall -stub -version=0x602+ MapViewOfFileFromApp(long long int64 long)
@@ -1687,7 +1687,7 @@
 @ stdcall UnlockFile(long long long long long)
 @ stdcall UnlockFileEx(long long long long ptr)
 @ stdcall UnmapViewOfFile(ptr)
-@ stdcall -stub -version=0xA00+ UnmapViewOfFile2(long ptr long)
+@ stdcall -version=0xA00+ UnmapViewOfFile2(long ptr long)
 @ stdcall -version=0x602+ UnmapViewOfFileEx(ptr long)
 @ stdcall -version=0x600+ UnregisterApplicationRestart()
 # @ stub UnregisterBadMemoryNotification
