@@ -167,22 +167,47 @@ CmpDefaultKeySecurity(VOID)
     return Relative;
 }
 
-/* The hive's security lock guards the security cell lists and their reference counts */
-static
+/**
+ * @brief
+ * Takes the hive's security lock, which guards the security cell lists and
+ * their reference counts.
+ *
+ * @param[in] Hive
+ * The hive whose security cells are about to change.
+ */
 VOID
+NTAPI
 CmpLockHiveSecurity(
     _In_ PHHIVE Hive)
 {
+    PCMHIVE CmHive = (PCMHIVE)Hive;
+
+    /* The lock does not nest */
+    ASSERT(CmHive->HiveSecurityLockOwner != KeGetCurrentThread());
+
     KeEnterCriticalRegion();
-    ExAcquirePushLockExclusive(&((PCMHIVE)Hive)->SecurityLock);
+    ExAcquirePushLockExclusive(&CmHive->SecurityLock);
+    CmHive->HiveSecurityLockOwner = KeGetCurrentThread();
 }
 
-static
+/**
+ * @brief
+ * Releases the hive's security lock.
+ *
+ * @param[in] Hive
+ * The hive locked by CmpLockHiveSecurity.
+ */
 VOID
+NTAPI
 CmpUnlockHiveSecurity(
     _In_ PHHIVE Hive)
 {
-    ExReleasePushLockExclusive(&((PCMHIVE)Hive)->SecurityLock);
+    PCMHIVE CmHive = (PCMHIVE)Hive;
+
+    ASSERT(CmHive->HiveSecurityLockOwner == KeGetCurrentThread());
+    CmHive->HiveSecurityLockOwner = NULL;
+
+    ExReleasePushLockExclusive(&CmHive->SecurityLock);
     KeLeaveCriticalRegion();
 }
 

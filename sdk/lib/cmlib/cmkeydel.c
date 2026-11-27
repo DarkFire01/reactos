@@ -164,6 +164,12 @@ CmpFreeKeyByCell(IN PHHIVE Hive,
     PCELL_DATA ListData;
     ULONG i;
     BOOLEAN Result;
+    NTSTATUS Status = STATUS_SUCCESS;
+
+#if !defined(CMLIB_HOST) && !defined(_BLDR_)
+    /* The key's security cell may be shared, so its reference goes under the security lock */
+    CmpLockHiveSecurity(Hive);
+#endif
 
     /* Mark the entire key dirty */
     CmpMarkKeyDirty(Hive, Cell, TRUE);
@@ -181,7 +187,11 @@ CmpFreeKeyByCell(IN PHHIVE Hive,
     {
         /* Remove the subkey */
         Result = CmpRemoveSubKey(Hive, CellData->Parent, Cell);
-        if (!Result) return STATUS_INSUFFICIENT_RESOURCES;
+        if (!Result)
+        {
+            Status = STATUS_INSUFFICIENT_RESOURCES;
+            goto Exit;
+        }
 
         /* Get the parent node and release it */
         ParentData = (PCM_KEY_NODE)HvGetCell(Hive, CellData->Parent);
@@ -225,7 +235,13 @@ CmpFreeKeyByCell(IN PHHIVE Hive,
         CmpFreeSecurityDescriptor(Hive, Cell);
     }
 
-    /* Free the key body itself, and then return our status */
-    if (!CmpFreeKeyBody(Hive, Cell)) return STATUS_INSUFFICIENT_RESOURCES;
-    return STATUS_SUCCESS;
+    /* Free the key body itself */
+    if (!CmpFreeKeyBody(Hive, Cell))
+        Status = STATUS_INSUFFICIENT_RESOURCES;
+
+Exit:
+#if !defined(CMLIB_HOST) && !defined(_BLDR_)
+    CmpUnlockHiveSecurity(Hive);
+#endif
+    return Status;
 }

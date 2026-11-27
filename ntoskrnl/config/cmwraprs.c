@@ -14,6 +14,51 @@
 
 /* FUNCTIONS *****************************************************************/
 
+/**
+ * @brief
+ * Takes the hive lock, which serializes the free cell lists, the bins and
+ * the dirty vector. Keys of one hive are changed under different KCB locks,
+ * so their cell allocations can run at the same time.
+ *
+ * @param[in] Hive
+ * The hive whose cells are about to be allocated, freed or marked dirty.
+ */
+VOID
+NTAPI
+CmpLockHiveCells(
+    _In_ PHHIVE Hive)
+{
+    PCMHIVE CmHive = (PCMHIVE)Hive;
+
+    /* The lock does not nest */
+    ASSERT(CmHive->HiveLockOwner != KeGetCurrentThread());
+
+    KeEnterCriticalRegion();
+    ExAcquirePushLockExclusive(&CmHive->HiveLock);
+    CmHive->HiveLockOwner = KeGetCurrentThread();
+}
+
+/**
+ * @brief
+ * Releases the hive lock.
+ *
+ * @param[in] Hive
+ * The hive locked by CmpLockHiveCells.
+ */
+VOID
+NTAPI
+CmpUnlockHiveCells(
+    _In_ PHHIVE Hive)
+{
+    PCMHIVE CmHive = (PCMHIVE)Hive;
+
+    ASSERT(CmHive->HiveLockOwner == KeGetCurrentThread());
+    CmHive->HiveLockOwner = NULL;
+
+    ExReleasePushLockExclusive(&CmHive->HiveLock);
+    KeLeaveCriticalRegion();
+}
+
 NTSTATUS
 NTAPI
 CmpCreateEvent(IN EVENT_TYPE EventType,

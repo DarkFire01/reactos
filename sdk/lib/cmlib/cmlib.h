@@ -937,4 +937,27 @@ CmpFree(
     IN ULONG Quota
 );
 
+#if !defined(CMLIB_HOST) && !defined(_BLDR_)
+/* The kernel serializes the cell allocator and the security cells of a hive */
+VOID
+NTAPI
+CmpLockHiveCells(
+    _In_ PHHIVE Hive);
+
+VOID
+NTAPI
+CmpUnlockHiveCells(
+    _In_ PHHIVE Hive);
+
+VOID
+NTAPI
+CmpLockHiveSecurity(
+    _In_ PHHIVE Hive);
+
+VOID
+NTAPI
+CmpUnlockHiveSecurity(
+    _In_ PHHIVE Hive);
+#endif
+
 #endif /* _CMLIB_H_ */

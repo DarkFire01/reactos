@@ -19,6 +19,31 @@ CmpLazyFlush(VOID);
 
 /* FUNCTIONS *****************************************************************/
 
+/* Only the kernel changes a hive from more than one thread */
+static __inline
+VOID
+HvpLockCells(
+    _In_ PHHIVE Hive)
+{
+#if !defined(CMLIB_HOST) && !defined(_BLDR_)
+    CmpLockHiveCells(Hive);
+#else
+    UNREFERENCED_PARAMETER(Hive);
+#endif
+}
+
+static __inline
+VOID
+HvpUnlockCells(
+    _In_ PHHIVE Hive)
+{
+#if !defined(CMLIB_HOST) && !defined(_BLDR_)
+    CmpUnlockHiveCells(Hive);
+#else
+    UNREFERENCED_PARAMETER(Hive);
+#endif
+}
+
 static __inline PHCELL CMAPI
 HvpGetCellHeader(
     PHHIVE RegistryHive,
@@ -125,9 +150,16 @@ HvMarkCellDirty(
     CellBlock     = HvGetCellBlock(CellIndex);
     CellLastBlock = HvGetCellBlock(CellIndex + HBLOCK_SIZE - 1);
 
+    /* A new bin can replace the dirty vector, so it is only touched under the hive lock */
+    if (!HoldingLock)
+        HvpLockCells(RegistryHive);
+
     RtlSetBits(&RegistryHive->DirtyVector,
                CellBlock, CellLastBlock - CellBlock);
     RegistryHive->DirtyCount++;
+
+    if (!HoldingLock)
+        HvpUnlockCells(RegistryHive);
 
     /*
      * FIXME: Querying a lazy flush operation is needed to
@@ -373,6 +405,8 @@ HvAllocateCell(
     /* Round to 16 bytes multiple. */
     Size = ROUND_UP(Size + sizeof(HCELL), 16);
 
+    HvpLockCells(RegistryHive);
+
     /* First search in free blocks. */
     FreeCellOffset = HvpFindFree(RegistryHive, Size, Storage);
 
@@ -381,7 +415,10 @@ HvAllocateCell(
     {
         Bin = HvpAddBin(RegistryHive, Size, Storage);
         if (Bin == NULL)
+        {
+            HvpUnlockCells(RegistryHive);
             return HCELL_NIL;
+        }
         FreeCellOffset = Bin->FileOffset + sizeof(HBIN);
         FreeCellOffset |= Storage << HCELL_TYPE_SHIFT;
     }
@@ -402,14 +439,16 @@ HvAllocateCell(
         FreeCell->Size = Size;
         HvpAddFree(RegistryHive, NewCell, FreeCellOffset + Size);
         if (Storage == Stable)
-            HvMarkCellDirty(RegistryHive, FreeCellOffset + Size, FALSE);
+            HvMarkCellDirty(RegistryHive, FreeCellOffset + Size, TRUE);
     }
 
     if (Storage == Stable)
-        HvMarkCellDirty(RegistryHive, FreeCellOffset, FALSE);
+        HvMarkCellDirty(RegistryHive, FreeCellOffset, TRUE);
 
     FreeCell->Size = -FreeCell->Size;
     RtlZeroMemory(FreeCell + 1, Size - sizeof(HCELL));
+
+    HvpUnlockCells(RegistryHive);
 
     CMLTRACE(CMLIB_HCELL_DEBUG, "%s - CellIndex 0x%x\n",
              __FUNCTION__, FreeCellOffset);
@@ -480,6 +519,8 @@ HvFreeCell(
     CMLTRACE(CMLIB_HCELL_DEBUG, "%s - Hive 0x%p, CellIndex 0x%x\n",
              __FUNCTION__, RegistryHive, CellIndex);
 
+    HvpLockCells(RegistryHive);
+
     Free = HvpGetCellHeader(RegistryHive, CellIndex);
 
     ASSERT(Free->Size < 0);
@@ -527,9 +568,9 @@ HvFreeCell(
                     Neighbor->Size += Free->Size;
 
                 if (CellType == Stable)
-                    HvMarkCellDirty(RegistryHive, NeighborCellIndex, FALSE);
+                    HvMarkCellDirty(RegistryHive, NeighborCellIndex, TRUE);
 
-                return;
+                goto Exit;
             }
             Neighbor = (PHCELL)((ULONG_PTR)Neighbor + Neighbor->Size);
         }
@@ -543,7 +584,10 @@ HvFreeCell(
     HvpAddFree(RegistryHive, Free, CellIndex);
 
     if (CellType == Stable)
-        HvMarkCellDirty(RegistryHive, CellIndex, FALSE);
+        HvMarkCellDirty(RegistryHive, CellIndex, TRUE);
+
+Exit:
+    HvpUnlockCells(RegistryHive);
 }
 
 
