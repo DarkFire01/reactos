@@ -400,6 +400,16 @@ UsbAudioWalkFormats(
                         Formats[Count] = Format;
                     Count++;
                 }
+                else if (!Formats)
+                {
+                    DPRINT1("Interface %u alternate %u for terminal %u has no format the driver streams\n",
+                            Interface->bInterfaceNumber, Interface->bAlternateSetting, General->bTerminalLink);
+                }
+            }
+            else if (Interface && !Formats)
+            {
+                DPRINT1("Interface %u alternate %u lacks%s%s%s\n", Interface->bInterfaceNumber, Interface->bAlternateSetting,
+                        General ? "" : " AS_GENERAL", Type ? "" : " FORMAT_TYPE", Endpoint ? "" : " data endpoint");
             }
 
             if (!Descriptor)

@@ -705,8 +705,9 @@ BuildUSBAudioFilterTopology(
     for (Index = 0; Index < DeviceExtension->NodeContextCount; Index++)
     {
         Unit = &DeviceExtension->NodeContext[Index];
+        /* a feature unit chains its nodes, one connection between each */
         MaxNodes += 1 + ARRAYSIZE(UsbAudioControls);
-        MaxConnections += 2 + UsbAudioGetSources(Unit, &Sources);
+        MaxConnections += 2 + ARRAYSIZE(UsbAudioControls) + UsbAudioGetSources(Unit, &Sources);
     }
 
     FilterDescriptor->NodeDescriptors = AllocFunction(max(MaxNodes, 1UL) * sizeof(KSNODE_DESCRIPTOR));
@@ -798,6 +799,20 @@ BuildUSBAudioFilterTopology(
 
     DPRINT1("BuildUSBAudioFilterTopology %lu units, %lu nodes, %lu connections\n",
             DeviceExtension->NodeContextCount, FilterDescriptor->NodeDescriptorsCount, FilterDescriptor->ConnectionsCount);
+
+    /* the graph as the mixer will see it, pins as node -1 */
+    for (Index = 0; Index < DeviceExtension->NodeContextCount; Index++)
+    {
+        Unit = &DeviceExtension->NodeContext[Index];
+        if (Unit->NodeCount)
+            DPRINT1("Unit %u subtype %u nodes %lu to %lu\n", Unit->Id, Unit->Subtype, Unit->Nodes[0], Unit->Nodes[Unit->NodeCount - 1]);
+    }
+    for (Index = 0; Index < FilterDescriptor->ConnectionsCount; Index++)
+    {
+        DPRINT1("Connection node %ld pin %lu to node %ld pin %lu\n",
+                (LONG)FilterDescriptor->Connections[Index].FromNode, FilterDescriptor->Connections[Index].FromNodePin,
+                (LONG)FilterDescriptor->Connections[Index].ToNode, FilterDescriptor->Connections[Index].ToNodePin);
+    }
     return STATUS_SUCCESS;
 }
 
@@ -1349,6 +1364,11 @@ USBAudioPinBuildDescriptors(
                 *Renders |= Pins[Index].PinDescriptor.DataRangesCount != 0;
             }
 
+            /* a stream without ranges has no usable alternate setting and cannot be opened */
+            DPRINT1("Pin %lu terminal %u type %04x %s, %lu data ranges\n", Index, TerminalDescriptor->bTerminalID,
+                    TerminalDescriptor->wTerminalType, (Pins[Index].PinDescriptor.DataFlow == KSPIN_DATAFLOW_IN) ? "render" : "capture",
+                    Pins[Index].PinDescriptor.DataRangesCount);
+
             Pins[Index].Flags = KSPIN_FLAG_PROCESS_IN_RUN_STATE_ONLY;
             Pins[Index].IntersectHandler = UsbAudioPinDataIntersect;
             Pins[Index].InstancesPossible = 1;
@@ -1365,6 +1385,7 @@ USBAudioPinBuildDescriptors(
             Pins[Index].PinDescriptor.Category = UsbAudioGetPinCategoryFromTerminalDescriptor(TerminalDescriptor);
             Pins[Index].PinDescriptor.DataFlow = (TerminalDescriptor->bDescriptorSubtype == USB_AUDIO_INPUT_TERMINAL) ?
                                                  KSPIN_DATAFLOW_IN : KSPIN_DATAFLOW_OUT;
+            DPRINT1("Pin %lu terminal %u type %04x bridge\n", Index, TerminalDescriptor->bTerminalID, TerminalDescriptor->wTerminalType);
         }
     }
 

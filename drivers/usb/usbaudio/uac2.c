@@ -257,6 +257,8 @@ UsbAudio2DescribeFormat(
     /* Bits 1..0 of bmControls are 3 when the host may set the frequency */
     Format->ClockProgrammable = (Clock[5] & 3) == 3;
     UsbAudio2ReadFrequencies(DeviceExtension, Clock[3], Format);
+    if (!Format->FrequencyCount)
+        DPRINT1("Clock %u of terminal %u answered no sample rate\n", Clock[3], General[3]);
     return Format->FrequencyCount != 0;
 }
 
