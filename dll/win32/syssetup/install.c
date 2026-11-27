@@ -591,14 +591,28 @@ RegisterTypeLibraries(
         hmod = LoadLibraryW(szPath);
         if (hmod == NULL)
         {
+            hret = HRESULT_FROM_WIN32(GetLastError());
             FatalError("LoadLibraryW failed\n");
-            continue;
         }
-
-        __wine_register_resources(hmod);
+        else
+        {
+            hret = __wine_register_resources(hmod);
+        }
 
         if (pItemsData && pNotify)
         {
+            /* Each library reports its own result, not one left over from the DLLs before it */
+            if (SUCCEEDED(hret))
+            {
+                pNotify->MessageID = 0;
+                pNotify->LastError = ERROR_SUCCESS;
+            }
+            else
+            {
+                pNotify->MessageID = hmod ? IDS_REGSVR_FAILED : IDS_LOADLIBRARY_FAILED;
+                pNotify->LastError = hret;
+            }
+
             DPRINT("RegisterTypeLibraries: End step %ld\n", pNotify->Progress);
             SendMessage(pItemsData->hwndDlg, PM_STEP_END, 0, (LPARAM)pNotify);
         }
