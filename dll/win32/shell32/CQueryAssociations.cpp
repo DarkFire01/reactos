@@ -55,7 +55,8 @@ static HRESULT AssocCreateElementOnKeyInternal(_In_ REFCLSID rclsid, _In_ HKEY h
 static HRESULT SH32_AssocCreateElementOnKey(_In_ REFCLSID rclsid, _In_ HKEY hKey, _In_opt_ PCWSTR pszSubKey,
                                             _In_ REFIID riid, _Outptr_ PVOID *ppv)
 {
-#if DLL_EXPORT_VERSION >= _WIN32_WINNT_VISTA
+    /* The elements take the query source interface of the version they were built as */
+#if SHELL32_CAssocElement_Version >= _WIN32_WINNT_VISTA
     HRESULT hr = AssocCreateElementOnKeyInternal(rclsid, hKey, pszSubKey, riid, ppv, 6);
     if (SUCCEEDED(hr))
         return hr;
