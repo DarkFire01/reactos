@@ -1479,7 +1479,8 @@ VOID
 APIENTRY
 DxgkEngNotifyDisplayChange(VOID)
 {
-    /* dxgkrnl changed what a display shows on its own */
+    /* dxgkrnl changed what a display shows on its own, so what user mode cached is stale */
+    EngpBumpDisplayUniqueness();
     IntDwmNotifyDisplayModeChange();
 }
 

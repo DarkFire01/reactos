@@ -860,6 +860,9 @@ UserpUpdateDisplayMetrics(
 
     UserUpdateFullscreen(flags);
 
+    /* Whatever user mode cached about the displays is stale now */
+    EngpBumpDisplayUniqueness();
+
     /* Update the system metrics */
     InitMetrics();
 
@@ -1385,6 +1388,7 @@ UserpInstallMdev(
 
     MDEVOBJ_vSwitch(pmdevOld, pmdevNew);
     gpmdev = pmdevNew;
+    EngpBumpDisplayUniqueness();
 
     /* The monitors move onto the new displays before the old ones can go away */
     UserUpdateMonitors();

@@ -83,6 +83,10 @@ BOOLEAN
 NTAPI
 EngpIsDisplayConfigApplied(VOID);
 
+VOID
+NTAPI
+EngpBumpDisplayUniqueness(VOID);
+
 BOOLEAN
 NTAPI
 EngpMarkGraphicsDevicesRemoved(
