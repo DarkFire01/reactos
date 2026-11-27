@@ -123,6 +123,8 @@ list(APPEND SOURCE
     CShellLibrary.h
     CShellFolderSet.cpp
     CShellFolderSet.h
+    CExplorerBrowser.cpp
+    CExplorerBrowser.h
     CFolder.cpp
     CFolderItems.cpp
     CFolderItemVerbs.cpp)
@@ -183,4 +185,4 @@ add_pch(shell32 precomp.h "${PCH_SKIP_SOURCE}")
 add_cd_file(TARGET shell32 DESTINATION reactos/system32 FOR all)
 
 # The live image builds its registry from inf files and never runs DllRegisterServer
-add_registry_inf(mergedfolder/startmenu_reg.inf)
+add_registry_inf(mergedfolder/startmenu_reg.inf explorerbrowser_reg.inf)

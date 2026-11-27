@@ -120,6 +120,7 @@
 #include "pinning/CPinnedList.h"
 #include "pinning/CAppResolver.h"
 #include "CShellFolderSet.h"
+#include "CExplorerBrowser.h"
 #include "CDUIViewFrame.h"
 #include "CUserNotification.h"
 #include "dialogs/folder_options.h"

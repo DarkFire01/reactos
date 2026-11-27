@@ -1,0 +1,7 @@
+; Explorer browser control, as the shell32 registration writes it
+; For the live image, which never runs DllRegisterServer
+[AddReg]
+HKCR,"CLSID",,0x00000010
+HKCR,"CLSID\{71F96385-DDD6-48D3-A0C1-AE06E8B055FB}","",0x00000000,"Explorer Browser"
+HKCR,"CLSID\{71F96385-DDD6-48D3-A0C1-AE06E8B055FB}\InprocServer32","",0x00020000,"%SystemRoot%\system32\shell32.dll"
+HKCR,"CLSID\{71F96385-DDD6-48D3-A0C1-AE06E8B055FB}\InprocServer32","ThreadingModel",0x00000000,"Apartment"

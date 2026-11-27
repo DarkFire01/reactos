@@ -486,6 +486,7 @@ BEGIN_OBJECT_MAP(ObjectMap)
     OBJECT_ENTRY(CLSID_ProgramsFolderAndFastItems, CProgramsFolderAndFastItemsClass)
     OBJECT_ENTRY(CLSID_PersonalStartMenu, CPersonalStartMenuClass)
     OBJECT_ENTRY(CLSID_StartMenuGroupPolicyFilter, CStartMenuGroupPolicyFilterClass)
+    OBJECT_ENTRY(CLSID_ExplorerBrowser, CExplorerBrowser)
 #ifdef SHELL32_DUIFRAME
     OBJECT_ENTRY(CLSID_DUIShellViewFrame, CDUIViewFrame)
     OBJECT_ENTRY(CLSID_CommonLayoutDefinition, CCommonLayoutDefinition)
