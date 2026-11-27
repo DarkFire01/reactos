@@ -484,6 +484,31 @@ Done:
     KeSetEvent(&Adapter->ConnectIdle, IO_NO_INCREMENT, FALSE);
 }
 
+/**
+ * @brief
+ * Queues a connect to the desired SSID on the connect work item.
+ *
+ * @return
+ * NDIS_STATUS_SUCCESS once queued, NDIS_STATUS_INVALID_STATE without a
+ * desired SSID, or NDIS_STATUS_NOT_ACCEPTED while a connect is running.
+ */
+_Use_decl_annotations_
+NDIS_STATUS
+NTAPI
+WdiStartConnect(
+    PWDI_ADAPTER Adapter)
+{
+    if (!Adapter->HasDesiredSsid)
+        return NDIS_STATUS_INVALID_STATE;
+    if (Adapter->ConnectWorkItem == NULL || Adapter->Connecting)
+        return NDIS_STATUS_NOT_ACCEPTED;
+
+    Adapter->Connecting = TRUE;
+    KeClearEvent(&Adapter->ConnectIdle);
+    NdisQueueIoWorkItem(Adapter->ConnectWorkItem, WdiConnectWorker, Adapter);
+    return NDIS_STATUS_SUCCESS;
+}
+
 /* The station port a connect and its keys act on */
 static
 PWDI_PORT
@@ -720,14 +745,7 @@ WdiSet(
 
         case OID_DOT11_CONNECT_REQUEST:
             OidRequest->DATA.SET_INFORMATION.BytesRead = BufferLength;
-            if (!Adapter->HasDesiredSsid)
-                return NDIS_STATUS_INVALID_STATE;
-            if (Adapter->ConnectWorkItem == NULL || Adapter->Connecting)
-                return NDIS_STATUS_NOT_ACCEPTED;
-            Adapter->Connecting = TRUE;
-            KeClearEvent(&Adapter->ConnectIdle);
-            NdisQueueIoWorkItem(Adapter->ConnectWorkItem, WdiConnectWorker, Adapter);
-            return NDIS_STATUS_SUCCESS;
+            return WdiStartConnect(Adapter);
 
         case OID_DOT11_DISCONNECT_REQUEST:
         {

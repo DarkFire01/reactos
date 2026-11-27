@@ -11,114 +11,6 @@
 #define NDEBUG
 #include <debug.h>
 
-/* Adapter registry keywords, with their defaults and limits */
-typedef struct _WDI_KNOB
-{
-    PCWSTR Keyword;
-    ULONG Default;
-    ULONG Minimum;
-    ULONG Maximum;
-    SIZE_T Offset;
-    BOOLEAN IsBoolean;
-} WDI_KNOB;
-
-static const WDI_KNOB WdiKnobs[] =
-{
-    { L"TaskTimeout", 30000, 10000, 60000, FIELD_OFFSET(WDI_ADAPTER, TaskTimeout), FALSE },
-    { L"CommandTimeout", 10000, 250, 30000, FIELD_OFFSET(WDI_ADAPTER, CommandTimeout), FALSE },
-    { L"UnreachableThreshold", 3000, 500, 10000, FIELD_OFFSET(WDI_ADAPTER, UnreachableThreshold), FALSE },
-    { L"SoftwareRadioOff", 0, 0, 1, FIELD_OFFSET(WDI_ADAPTER, SoftwareRadioOff), TRUE }
-};
-
-static
-NDIS_STATUS
-WdiOpenConfiguration(
-    _In_ PWDI_ADAPTER Adapter,
-    _Out_ PNDIS_HANDLE ConfigurationHandle)
-{
-    NDIS_CONFIGURATION_OBJECT Object;
-
-    RtlZeroMemory(&Object, sizeof(Object));
-    Object.Header.Type = NDIS_OBJECT_TYPE_CONFIGURATION_OBJECT;
-    Object.Header.Revision = NDIS_CONFIGURATION_OBJECT_REVISION_1;
-    Object.Header.Size = NDIS_SIZEOF_CONFIGURATION_OBJECT_REVISION_1;
-    Object.NdisHandle = Adapter->MiniportAdapterHandle;
-
-    return NdisOpenConfigurationEx(&Object, ConfigurationHandle);
-}
-
-static
-VOID
-WdiReadKnobs(
-    _In_ PWDI_ADAPTER Adapter)
-{
-    PNDIS_CONFIGURATION_PARAMETER Parameter;
-    NDIS_HANDLE Configuration = NULL;
-    NDIS_STRING Keyword;
-    NDIS_STATUS Status;
-    ULONG Value;
-    ULONG i;
-
-    if (WdiOpenConfiguration(Adapter, &Configuration) != NDIS_STATUS_SUCCESS)
-        Configuration = NULL;
-
-    for (i = 0; i < RTL_NUMBER_OF(WdiKnobs); i++)
-    {
-        Value = WdiKnobs[i].Default;
-
-        if (Configuration != NULL)
-        {
-            RtlInitUnicodeString(&Keyword, WdiKnobs[i].Keyword);
-            NdisReadConfiguration(&Status, &Parameter, Configuration, &Keyword, NdisParameterHexInteger);
-            if (Status == NDIS_STATUS_SUCCESS &&
-                Parameter->ParameterData.IntegerData >= WdiKnobs[i].Minimum &&
-                Parameter->ParameterData.IntegerData <= WdiKnobs[i].Maximum)
-            {
-                Value = Parameter->ParameterData.IntegerData;
-            }
-        }
-
-        if (WdiKnobs[i].IsBoolean)
-            *(PBOOLEAN)((PUCHAR)Adapter + WdiKnobs[i].Offset) = (BOOLEAN)Value;
-        else
-            *(PULONG)((PUCHAR)Adapter + WdiKnobs[i].Offset) = Value;
-    }
-
-    if (Configuration != NULL)
-        NdisCloseConfiguration(Configuration);
-}
-
-/* A NetworkAddress override only counts when it is a locally administered unicast address */
-static
-BOOLEAN
-WdiReadConfiguredAddress(
-    _In_ PWDI_ADAPTER Adapter,
-    _Out_ PWDI_MAC_ADDRESS Address)
-{
-    static const UCHAR Zero[6] = { 0 };
-    NDIS_HANDLE Configuration;
-    NDIS_STATUS Status;
-    PUCHAR NetworkAddress;
-    UINT Length;
-    BOOLEAN Valid = FALSE;
-
-    if (WdiOpenConfiguration(Adapter, &Configuration) != NDIS_STATUS_SUCCESS)
-        return FALSE;
-
-    NdisReadNetworkAddress(&Status, (PVOID *)&NetworkAddress, &Length, Configuration);
-    if (Status == NDIS_STATUS_SUCCESS &&
-        Length == sizeof(Address->Address) &&
-        (NetworkAddress[0] & 0x03) == 0x02 &&
-        RtlCompareMemory(NetworkAddress, Zero, sizeof(Zero)) != sizeof(Zero))
-    {
-        RtlCopyMemory(Address->Address, NetworkAddress, sizeof(Address->Address));
-        Valid = TRUE;
-    }
-
-    NdisCloseConfiguration(Configuration);
-    return Valid;
-}
-
 /* Bring-up steps */
 
 static
@@ -149,6 +41,9 @@ WdiAllocate(
                                                   InitParameters,
                                                   &Miniport->InitParameters,
                                                   &Attributes.RegistrationAttributes);
+    DPRINT1("AllocateAdapter: IHV WDI 0x%lx, offered 0x%lx, own context %u, returned 0x%x, context %p\n",
+            Miniport->Wdi.WdiVersion, Miniport->InitParameters.WdiVersion, Miniport->OwnDriverContext,
+            Status, Attributes.RegistrationAttributes.MiniportAdapterContext);
     if (Status != NDIS_STATUS_SUCCESS)
     {
         DPRINT1("AllocateAdapter failed (0x%x)\n", Status);
@@ -178,6 +73,7 @@ WdiOpen(
     /* Success means pending; the IHV reports the outcome through OpenAdapterComplete */
     KeClearEvent(&Adapter->OpenCloseDone);
     Status = Adapter->Miniport->Wdi.OpenAdapterHandler(Adapter->MiniportAdapterContext, InitParameters);
+    DPRINT1("OpenAdapter returned 0x%x\n", Status);
     if (Status == NDIS_STATUS_SUCCESS)
     {
         KeWaitForSingleObject(&Adapter->OpenCloseDone, Executive, KernelMode, FALSE, NULL);
@@ -522,6 +418,36 @@ WdiStartOperation(
 }
 
 static
+PCSTR
+WdiStepName(
+    _In_ WDI_INIT_STEP Step)
+{
+    switch (Step)
+    {
+        case WdiInitNotStarted:     return "setup";
+        case WdiInitAllocate:       return "allocate";
+        case WdiInitOpen:           return "open";
+        case WdiInitCapabilities:   return "capabilities";
+        case WdiInitConfiguration:  return "configuration";
+        case WdiInitDataPath:       return "data path";
+        case WdiInitCreatePort:     return "create port";
+        case WdiInitRadioState:     return "radio state";
+        case WdiInitAttributes:     return "attributes";
+        case WdiInitStartOperation: return "start operation";
+        default:                    return "unknown";
+    }
+}
+
+static
+VOID
+WdiTraceStep(
+    _In_ WDI_INIT_STEP Step,
+    _In_ NDIS_STATUS Status)
+{
+    DPRINT1("Bring-up step %s: 0x%x\n", WdiStepName(Step), Status);
+}
+
+static
 VOID
 WdiLogInitFailure(
     _In_ PWDI_ADAPTER Adapter,
@@ -545,7 +471,7 @@ WdiLogInitFailure(
         default:                    ErrorCode = NDIS_ERROR_CODE_DRIVER_FAILURE; break;
     }
 
-    DPRINT1("WDI bring-up failed at step %d (0x%x)\n", Step, Status);
+    DPRINT1("WDI bring-up failed at step %s (0x%x)\n", WdiStepName(Step), Status);
     NdisWriteErrorLogEntry(Adapter->MiniportAdapterHandle, ErrorCode, 2, Step | 0x30000, Status);
 }
 
@@ -606,36 +532,50 @@ WdiInitializeAdapter(
 
     Adapter->Progress |= WDI_PROGRESS_CONTROL_PATH;
 
+    DPRINT1("Bring-up: init flags 0x%lx, %lu resources, add device context %p, IfIndex %lu, NetLuid 0x%I64x\n",
+            InitParameters->Flags,
+            InitParameters->AllocatedResources ? InitParameters->AllocatedResources->Count : 0,
+            InitParameters->MiniportAddDeviceContext,
+            InitParameters->IfIndex,
+            InitParameters->NetLuid.Value);
+    DPRINT1("Bring-up: task timeout %lu ms, command timeout %lu ms, radio off %u\n",
+            Adapter->TaskTimeout, Adapter->CommandTimeout, Adapter->SoftwareRadioOff);
+
     Step = WdiInitAllocate;
     Status = WdiAllocate(Adapter, InitParameters);
+    WdiTraceStep(Step, Status);
     if (Status != NDIS_STATUS_SUCCESS)
         goto Failed;
 
     Step = WdiInitOpen;
     Status = WdiOpen(Adapter, InitParameters);
+    WdiTraceStep(Step, Status);
     if (Status != NDIS_STATUS_SUCCESS)
         goto Failed;
 
     Step = WdiInitCapabilities;
     Status = WdiQueryCapabilities(Adapter);
+    WdiTraceStep(Step, Status);
     if (Status != NDIS_STATUS_SUCCESS)
         goto Failed;
 
     Step = WdiInitConfiguration;
     Status = WdiConfigure(Adapter);
+    WdiTraceStep(Step, Status);
     if (Status != NDIS_STATUS_SUCCESS)
         goto Failed;
 
+    Step = WdiInitDataPath;
     Status = WdiInitializeDataPath(Adapter);
-    if (Status != NDIS_STATUS_SUCCESS)
-        goto Failed;
-
-    Status = WdiStartDataPath(Adapter);
+    if (Status == NDIS_STATUS_SUCCESS)
+        Status = WdiStartDataPath(Adapter);
+    WdiTraceStep(Step, Status);
     if (Status != NDIS_STATUS_SUCCESS)
         goto Failed;
 
     Step = WdiInitCreatePort;
     Status = WdiCreatePort(Adapter, WDI_OPERATION_MODE_STA, NDIS_DEFAULT_PORT_NUMBER);
+    WdiTraceStep(Step, Status);
     if (Status != NDIS_STATUS_SUCCESS)
         goto Failed;
 
@@ -644,11 +584,13 @@ WdiInitializeAdapter(
 
     Step = WdiInitAttributes;
     Status = WdiSetGeneralAttributes(Adapter);
+    WdiTraceStep(Step, Status);
     if (Status != NDIS_STATUS_SUCCESS)
         goto Failed;
 
     Step = WdiInitStartOperation;
     Status = WdiStartOperation(Adapter);
+    WdiTraceStep(Step, Status);
     if (Status != NDIS_STATUS_SUCCESS)
         goto Failed;
 

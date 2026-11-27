@@ -435,7 +435,7 @@ WdiTxSendPause(
     UNREFERENCED_PARAMETER(NdisMiniportDataPathHandle);
     UNREFERENCED_PARAMETER(ExTidBitmask);
 
-    DPRINT("Transmit paused, port %u peer %u reason 0x%x\n", PortId, PeerId, TxPauseReason);
+    DPRINT1("Transmit paused, port %u peer %u reason 0x%x\n", PortId, PeerId, TxPauseReason);
 }
 
 static
@@ -451,7 +451,7 @@ WdiTxSendRestart(
     UNREFERENCED_PARAMETER(NdisMiniportDataPathHandle);
     UNREFERENCED_PARAMETER(ExTidBitmask);
 
-    DPRINT("Transmit restarted, port %u peer %u reason 0x%x\n", PortId, PeerId, TxRestartReason);
+    DPRINT1("Transmit restarted, port %u peer %u reason 0x%x\n", PortId, PeerId, TxRestartReason);
 }
 
 static

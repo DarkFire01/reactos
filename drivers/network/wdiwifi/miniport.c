@@ -229,6 +229,84 @@ WdiDeregisterDriver(
     ExFreePoolWithTag(Miniport, WDI_TAG);
 }
 
+/* WDI messages go to the IHV as method OIDs */
+
+/* These go down as direct OIDs */
+static
+BOOLEAN
+WdiIsDirectMessage(
+    _In_ UINT16 MessageId)
+{
+    switch (MessageId)
+    {
+        case WDI_TASK_P2P_SEND_RESPONSE_ACTION_FRAME:
+        case WDI_TASK_SEND_AP_ASSOCIATION_RESPONSE:
+        case WDI_SET_FAST_BSS_TRANSITION_PARAMETERS:
+        case WDI_SET_SAE_AUTH_PARAMS:
+            return TRUE;
+
+        default:
+            return FALSE;
+    }
+}
+
+_Use_decl_annotations_
+VOID
+NTAPI
+WdiSendOidRequest(
+    PWDI_ADAPTER Adapter,
+    PWDI_REQUEST Request)
+{
+    PNDIS_MINIPORT_DRIVER_CHARACTERISTICS Ihv = &Adapter->Miniport->Ndis;
+    PNDIS_OID_REQUEST Oid = &Request->Oid;
+    NDIS_STATUS Status;
+
+    /* The request revision follows what the miniport was built for */
+    Oid->Header.Type = NDIS_OBJECT_TYPE_OID_REQUEST;
+    if (Ihv->MajorNdisVersion > 6 || (Ihv->MajorNdisVersion == 6 && Ihv->MinorNdisVersion >= 50))
+    {
+        Oid->Header.Revision = NDIS_OID_REQUEST_REVISION_2;
+        Oid->Header.Size = NDIS_SIZEOF_OID_REQUEST_REVISION_2;
+    }
+    else
+    {
+        Oid->Header.Revision = NDIS_OID_REQUEST_REVISION_1;
+        Oid->Header.Size = NDIS_SIZEOF_OID_REQUEST_REVISION_1;
+    }
+    Oid->RequestType = NdisRequestMethod;
+    Oid->RequestId = Oid;
+    Oid->DATA.METHOD_INFORMATION.Oid = WDI_DEFINE_OID(Request->MessageId);
+    Oid->DATA.METHOD_INFORMATION.InformationBuffer = Request->Buffer;
+    Oid->DATA.METHOD_INFORMATION.InputBufferLength = Request->InputLength;
+    Oid->DATA.METHOD_INFORMATION.OutputBufferLength = Request->BufferLength;
+
+    if (WdiIsDirectMessage(Request->MessageId))
+        Status = WdiGlobals.Ndis.InvokeDirectOidRequest(Adapter->MiniportAdapterHandle, Oid);
+    else
+        Status = WdiGlobals.Ndis.InvokeOidRequest(Adapter->MiniportAdapterHandle, Oid);
+
+    DPRINT1("WDI message %u OID returned 0x%x\n", Request->MessageId, Status);
+
+    if (Status != NDIS_STATUS_PENDING)
+        WdiOidRequestComplete(Adapter, Oid, Status);
+}
+
+_Use_decl_annotations_
+VOID
+NTAPI
+WdiOidRequestComplete(
+    PWDI_ADAPTER Adapter,
+    PNDIS_OID_REQUEST OidRequest,
+    NDIS_STATUS Status)
+{
+    UNREFERENCED_PARAMETER(Adapter);
+
+    WdiCompleteRequest(CONTAINING_RECORD(OidRequest, WDI_REQUEST, Oid),
+                       Status,
+                       OidRequest->DATA.METHOD_INFORMATION.BytesWritten,
+                       OidRequest->DATA.METHOD_INFORMATION.BytesNeeded);
+}
+
 /* The NDIS miniport handlers */
 
 static
@@ -256,6 +334,7 @@ WdiMpInitialize(
     Adapter->Miniport = Miniport;
     Adapter->MiniportAdapterHandle = MiniportAdapterHandle;
     Adapter->PeerVersion = Miniport->Wdi.WdiVersion;
+    Adapter->SendRequest = WdiSendOidRequest;
 
     KeAcquireSpinLock(&WdiGlobals.ListLock, &OldIrql);
     InsertTailList(&WdiGlobals.Adapters, &Adapter->Link);
@@ -393,7 +472,119 @@ WdiMpRestart(
     return NDIS_STATUS_PENDING;
 }
 
-/* Requests from above; native 802.11 OIDs are not translated yet */
+/* Power OIDs; WiFiCx gets these from its own power callbacks instead */
+
+static
+BOOLEAN
+WdiOidHasPort(
+    _In_ PWDI_ADAPTER Adapter,
+    _In_ NDIS_PORT_NUMBER PortNumber)
+{
+    ULONG i;
+
+    for (i = 0; i < RTL_NUMBER_OF(Adapter->Ports); i++)
+    {
+        if (Adapter->Ports[i].InUse && Adapter->Ports[i].NdisPortNumber == PortNumber)
+            return TRUE;
+    }
+
+    return FALSE;
+}
+
+/* OID_PNP_SET_POWER is set only, and succeeds whatever the device says */
+static
+NDIS_STATUS
+WdiOidSetPower(
+    _In_ PWDI_ADAPTER Adapter,
+    _In_ PNDIS_OID_REQUEST OidRequest)
+{
+    PNDIS_DEVICE_POWER_STATE State = OidRequest->DATA.SET_INFORMATION.InformationBuffer;
+
+    switch (OidRequest->RequestType)
+    {
+        case NdisRequestSetInformation:
+            break;
+
+        case NdisRequestQueryInformation:
+        case NdisRequestQueryStatistics:
+        case NdisRequestMethod:
+            return NDIS_STATUS_INVALID_STATE;
+
+        default:
+            return NDIS_STATUS_NOT_SUPPORTED;
+    }
+
+    OidRequest->DATA.SET_INFORMATION.BytesRead = 0;
+    if (OidRequest->DATA.SET_INFORMATION.InformationBufferLength < sizeof(*State))
+    {
+        OidRequest->DATA.SET_INFORMATION.BytesNeeded = sizeof(*State);
+        return NDIS_STATUS_BUFFER_OVERFLOW;
+    }
+
+    if (!WdiOidHasPort(Adapter, OidRequest->PortNumber))
+        return NDIS_STATUS_INVALID_STATE;
+
+    WdiSetPower(Adapter, *State, Adapter->PmParametersValid, FALSE);
+    return NDIS_STATUS_SUCCESS;
+}
+
+/* OID_PM_PARAMETERS holds what the station wakes on, armed when any of it is set */
+static
+NDIS_STATUS
+WdiOidPmParameters(
+    _In_ PWDI_ADAPTER Adapter,
+    _In_ PNDIS_OID_REQUEST OidRequest)
+{
+    PNDIS_PM_PARAMETERS Parameters = OidRequest->DATA.QUERY_INFORMATION.InformationBuffer;
+    ULONG Length = OidRequest->DATA.QUERY_INFORMATION.InformationBufferLength;
+    BOOLEAN Set;
+
+    switch (OidRequest->RequestType)
+    {
+        case NdisRequestSetInformation:
+            Set = TRUE;
+            OidRequest->DATA.SET_INFORMATION.BytesRead = 0;
+            break;
+
+        case NdisRequestQueryInformation:
+        case NdisRequestQueryStatistics:
+            Set = FALSE;
+            OidRequest->DATA.QUERY_INFORMATION.BytesWritten = 0;
+            break;
+
+        case NdisRequestMethod:
+            return NDIS_STATUS_INVALID_STATE;
+
+        default:
+            return NDIS_STATUS_NOT_SUPPORTED;
+    }
+
+    if (Length < sizeof(*Parameters))
+    {
+        OidRequest->DATA.QUERY_INFORMATION.BytesNeeded = sizeof(*Parameters);
+        return NDIS_STATUS_BUFFER_OVERFLOW;
+    }
+
+    if (OidRequest->PortNumber != NDIS_DEFAULT_PORT_NUMBER)
+        return NDIS_STATUS_NOT_SUPPORTED;
+
+    if (!Set)
+    {
+        RtlCopyMemory(Parameters, &Adapter->PmParameters, sizeof(*Parameters));
+        OidRequest->DATA.QUERY_INFORMATION.BytesWritten = sizeof(*Parameters);
+        OidRequest->DATA.QUERY_INFORMATION.BytesNeeded = sizeof(*Parameters);
+        return NDIS_STATUS_SUCCESS;
+    }
+
+    RtlCopyMemory(&Adapter->PmParameters, Parameters, sizeof(Adapter->PmParameters));
+    Adapter->PmParametersValid = (Parameters->EnabledWoLPacketPatterns != 0 ||
+                                  Parameters->EnabledProtocolOffloads != 0 ||
+                                  Parameters->WakeUpFlags != 0 ||
+                                  Parameters->MediaSpecificWakeUpEvents != 0);
+    return NDIS_STATUS_SUCCESS;
+}
+
+/* Requests from above */
 
 static
 NDIS_STATUS
@@ -407,7 +598,18 @@ WdiMpOidRequest(
     if (Adapter == NULL)
         return NDIS_STATUS_FAILURE;
 
-    return WdiHandleOidRequest(Adapter, OidRequest);
+    /* The OID sits at the same place for every request type */
+    switch (OidRequest->DATA.QUERY_INFORMATION.Oid)
+    {
+        case OID_PNP_SET_POWER:
+            return WdiOidSetPower(Adapter, OidRequest);
+
+        case OID_PM_PARAMETERS:
+            return WdiOidPmParameters(Adapter, OidRequest);
+
+        default:
+            return WdiHandleOidRequest(Adapter, OidRequest);
+    }
 }
 
 static
@@ -560,7 +762,12 @@ WdiOpenAdapterComplete(
     PWDI_ADAPTER Adapter = WdiFindAdapterByHandle(MiniportAdapterHandle);
 
     if (Adapter == NULL)
+    {
+        DPRINT1("OpenAdapter completion 0x%x for unknown adapter %p\n", CompletionStatus, MiniportAdapterHandle);
         return;
+    }
+
+    DPRINT1("OpenAdapter completed (0x%x)\n", CompletionStatus);
 
     Adapter->OpenCloseStatus = CompletionStatus;
     KeSetEvent(&Adapter->OpenCloseDone, IO_NO_INCREMENT, FALSE);
@@ -576,7 +783,12 @@ WdiCloseAdapterComplete(
     PWDI_ADAPTER Adapter = WdiFindAdapterByHandle(MiniportAdapterHandle);
 
     if (Adapter == NULL)
+    {
+        DPRINT1("CloseAdapter completion 0x%x for unknown adapter %p\n", CompletionStatus, MiniportAdapterHandle);
         return;
+    }
+
+    DPRINT1("CloseAdapter completed (0x%x)\n", CompletionStatus);
 
     Adapter->OpenCloseStatus = CompletionStatus;
     KeSetEvent(&Adapter->OpenCloseDone, IO_NO_INCREMENT, FALSE);

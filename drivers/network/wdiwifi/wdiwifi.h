@@ -121,7 +121,7 @@ typedef struct _WDI_PORT
     WDI_MAC_ADDRESS Address;
 } WDI_PORT, *PWDI_PORT;
 
-/* A WDI message sent as a method OID. The request outlives a waiter that gave up on it */
+/* A WDI message on its way to the device. The request outlives a waiter that gave up on it */
 typedef struct _WDI_REQUEST
 {
     NDIS_OID_REQUEST Oid;
@@ -129,13 +129,27 @@ typedef struct _WDI_REQUEST
     KEVENT Done;
     LONG State;
     NDIS_STATUS Status;
+    UINT16 MessageId;
+    ULONG InputLength;
+    ULONG BytesWritten;
+    ULONG BytesNeeded;
     ULONG BufferLength;
     UCHAR Buffer[ANYSIZE_ARRAY];
 } WDI_REQUEST, *PWDI_REQUEST;
 
+/* Hands a request to the device; the transport finishes it with WdiCompleteRequest */
+typedef
+VOID
+NTAPI
+WDI_SEND_REQUEST(
+    _In_ struct _WDI_ADAPTER *Adapter,
+    _In_ PWDI_REQUEST Request);
+typedef WDI_SEND_REQUEST *PWDI_SEND_REQUEST;
+
 #define WDI_REQUEST_PENDING                 0
 #define WDI_REQUEST_COMPLETED               1
 #define WDI_REQUEST_ABANDONED               2
+#define WDI_REQUEST_DROPPED                 3
 
 /* The beacon or probe response body a scan keeps for a network. A connect
    hands it back whole, so the miniport can build the association from it */
@@ -204,9 +218,15 @@ typedef struct _WDI_ADAPTER
     KEVENT OpenCloseDone;
     NDIS_STATUS OpenCloseStatus;
 
-    /* One command at a time; a task also waits for the indication ending it */
+    /* One command at a time, and one task at a time; a task holds the device
+       only until its command is answered, then waits for its ending indication */
+    PWDI_SEND_REQUEST SendRequest;
     KEVENT CommandLock;
+    KEVENT TaskLockout;
     LONG NextTransactionId;
+
+    /* Commands or tasks that never came back; never cleared until the device restarts */
+    LONG HungCommands;
     KSPIN_LOCK TaskLock;
     BOOLEAN TaskArmed;
     UINT32 TaskTransactionId;
@@ -269,6 +289,16 @@ typedef struct _WDI_ADAPTER
     /* The AP once a peer for it exists */
     BOOLEAN Connected;
     WDI_MAC_ADDRESS ConnectedBssid;
+
+    /* What the station wakes on in the next sleep, valid when the OS armed any */
+    BOOLEAN PmParametersValid;
+    NDIS_PM_PARAMETERS PmParameters;
+
+    /* The station left its AP for a sleep and goes back to it on resume */
+    BOOLEAN ReconnectAtResume;
+
+    /* A WiFiCx client powers its hardware from its own WDF callbacks and gets no power command */
+    BOOLEAN ClientPowersDevice;
 } WDI_ADAPTER, *PWDI_ADAPTER;
 
 /* Frames the IHV allocates metadata for, the metadata sits after this header */
@@ -295,6 +325,7 @@ WdiFindAdapterByContext(
 
 NDIS_HOOK_REGISTER_WDI_DRIVER WdiRegisterDriver;
 NDIS_HOOK_DEREGISTER_WDI_DRIVER WdiDeregisterDriver;
+WDI_SEND_REQUEST WdiSendOidRequest;
 
 /* adapter.c */
 
@@ -334,6 +365,19 @@ WdiFreeMessage(
 
 VOID
 NTAPI
+WdiCompleteRequest(
+    _In_ PWDI_REQUEST Request,
+    _In_ NDIS_STATUS Status,
+    _In_ ULONG BytesWritten,
+    _In_ ULONG BytesNeeded);
+
+VOID
+NTAPI
+WdiDropRequest(
+    _In_ PWDI_REQUEST Request);
+
+VOID
+NTAPI
 WdiOidRequestComplete(
     _In_ PWDI_ADAPTER Adapter,
     _In_ PNDIS_OID_REQUEST OidRequest,
@@ -341,9 +385,30 @@ WdiOidRequestComplete(
 
 VOID
 NTAPI
+WdiReceiveIndication(
+    _In_ PWDI_ADAPTER Adapter,
+    _In_ UINT16 MessageId,
+    _In_reads_bytes_(Length) PVOID Buffer,
+    _In_ ULONG Length);
+
+VOID
+NTAPI
 WdiIndication(
     _In_ PWDI_ADAPTER Adapter,
     _In_ PNDIS_STATUS_INDICATION StatusIndication);
+
+/* config.c */
+
+VOID
+NTAPI
+WdiReadKnobs(
+    _In_ PWDI_ADAPTER Adapter);
+
+BOOLEAN
+NTAPI
+WdiReadConfiguredAddress(
+    _In_ PWDI_ADAPTER Adapter,
+    _Out_ PWDI_MAC_ADDRESS Address);
 
 /* tlv.c */
 
@@ -449,6 +514,21 @@ WdiIndicateDisassociation(
     _In_ PWDI_ADAPTER Adapter,
     _In_ PCWDI_MAC_ADDRESS Bssid,
     _In_ ULONG Reason);
+
+NDIS_STATUS
+NTAPI
+WdiStartConnect(
+    _In_ PWDI_ADAPTER Adapter);
+
+/* power.c */
+
+NDIS_STATUS
+NTAPI
+WdiSetPower(
+    _In_ PWDI_ADAPTER Adapter,
+    _In_ NDIS_DEVICE_POWER_STATE State,
+    _In_ BOOLEAN ArmedForWake,
+    _In_ BOOLEAN SelectiveSuspend);
 
 /* scan.c */
 

@@ -13,6 +13,9 @@
 /* A response too big for its buffer is retried with what the miniport asked for */
 #define WDI_MAX_RESIZES                     2
 
+/* Event log code for a command or task the device never answered */
+#define WDI_ERROR_CODE_COMMAND_HUNG         0xC000138A
+
 _Use_decl_annotations_
 VOID
 NTAPI
@@ -20,9 +23,11 @@ WdiInitializeCommands(
     PWDI_ADAPTER Adapter)
 {
     KeInitializeEvent(&Adapter->CommandLock, SynchronizationEvent, TRUE);
+    KeInitializeEvent(&Adapter->TaskLockout, SynchronizationEvent, TRUE);
     KeInitializeSpinLock(&Adapter->TaskLock);
     KeInitializeEvent(&Adapter->TaskDone, NotificationEvent, FALSE);
     Adapter->NextTransactionId = 0;
+    Adapter->HungCommands = 0;
 }
 
 _Use_decl_annotations_
@@ -35,25 +40,6 @@ WdiFreeMessage(
         ExFreePoolWithTag(Message->Buffer, WDI_TAG);
 
     RtlZeroMemory(Message, sizeof(*Message));
-}
-
-/* These go down as direct OIDs */
-static
-BOOLEAN
-WdiIsDirectMessage(
-    _In_ UINT16 MessageId)
-{
-    switch (MessageId)
-    {
-        case WDI_TASK_P2P_SEND_RESPONSE_ACTION_FRAME:
-        case WDI_TASK_SEND_AP_ASSOCIATION_RESPONSE:
-        case WDI_SET_FAST_BSS_TRANSITION_PARAMETERS:
-        case WDI_SET_SAE_AUTH_PARAMS:
-            return TRUE;
-
-        default:
-            return FALSE;
-    }
 }
 
 static
@@ -83,7 +69,6 @@ WdiBuildRequest(
     _In_ ULONG TlvLength,
     _In_ ULONG OutputLength)
 {
-    PNDIS_MINIPORT_DRIVER_CHARACTERISTICS Ihv = &Adapter->Miniport->Ndis;
     PWDI_MESSAGE_HEADER Header;
     PWDI_REQUEST Request;
 
@@ -94,6 +79,8 @@ WdiBuildRequest(
     RtlZeroMemory(Request, FIELD_OFFSET(WDI_REQUEST, Buffer[sizeof(*Header)]));
     Request->Adapter = Adapter;
     Request->State = WDI_REQUEST_PENDING;
+    Request->MessageId = MessageId;
+    Request->InputLength = sizeof(*Header) + TlvLength;
     Request->BufferLength = OutputLength;
     KeInitializeEvent(&Request->Done, NotificationEvent, FALSE);
 
@@ -103,41 +90,37 @@ WdiBuildRequest(
     if (TlvLength != 0)
         RtlCopyMemory(Header + 1, Tlvs, TlvLength);
 
-    /* The request revision follows what the miniport was built for */
-    Request->Oid.Header.Type = NDIS_OBJECT_TYPE_OID_REQUEST;
-    if (Ihv->MajorNdisVersion > 6 || (Ihv->MajorNdisVersion == 6 && Ihv->MinorNdisVersion >= 50))
-    {
-        Request->Oid.Header.Revision = NDIS_OID_REQUEST_REVISION_2;
-        Request->Oid.Header.Size = NDIS_SIZEOF_OID_REQUEST_REVISION_2;
-    }
-    else
-    {
-        Request->Oid.Header.Revision = NDIS_OID_REQUEST_REVISION_1;
-        Request->Oid.Header.Size = NDIS_SIZEOF_OID_REQUEST_REVISION_1;
-    }
-    Request->Oid.RequestType = NdisRequestMethod;
-    Request->Oid.RequestId = &Request->Oid;
-    Request->Oid.DATA.METHOD_INFORMATION.Oid = WDI_DEFINE_OID(MessageId);
-    Request->Oid.DATA.METHOD_INFORMATION.InformationBuffer = Request->Buffer;
-    Request->Oid.DATA.METHOD_INFORMATION.InputBufferLength = sizeof(*Header) + TlvLength;
-    Request->Oid.DATA.METHOD_INFORMATION.OutputBufferLength = OutputLength;
-
     return Request;
 }
 
+/**
+ * @brief
+ * Finishes a request the transport sent, waking its sender.
+ *
+ * @param[in] Request
+ * The request.
+ *
+ * @param[in] Status
+ * How the device took it.
+ *
+ * @param[in] BytesWritten
+ * The response length in the request buffer.
+ *
+ * @param[in] BytesNeeded
+ * What the response needs when the buffer was short.
+ */
 _Use_decl_annotations_
 VOID
 NTAPI
-WdiOidRequestComplete(
-    PWDI_ADAPTER Adapter,
-    PNDIS_OID_REQUEST OidRequest,
-    NDIS_STATUS Status)
+WdiCompleteRequest(
+    PWDI_REQUEST Request,
+    NDIS_STATUS Status,
+    ULONG BytesWritten,
+    ULONG BytesNeeded)
 {
-    PWDI_REQUEST Request = CONTAINING_RECORD(OidRequest, WDI_REQUEST, Oid);
-
-    UNREFERENCED_PARAMETER(Adapter);
-
     Request->Status = Status;
+    Request->BytesWritten = BytesWritten;
+    Request->BytesNeeded = BytesNeeded;
     if (InterlockedCompareExchange(&Request->State, WDI_REQUEST_COMPLETED, WDI_REQUEST_PENDING) == WDI_REQUEST_ABANDONED)
     {
         /* Whoever sent it stopped waiting, so nobody else frees it */
@@ -146,6 +129,53 @@ WdiOidRequestComplete(
     }
 
     KeSetEvent(&Request->Done, IO_NO_INCREMENT, FALSE);
+}
+
+/**
+ * @brief
+ * Gives up on a request the transport will never finish. Its sender is not
+ * woken; it times the request out and frees it then.
+ */
+_Use_decl_annotations_
+VOID
+NTAPI
+WdiDropRequest(
+    PWDI_REQUEST Request)
+{
+    if (InterlockedCompareExchange(&Request->State, WDI_REQUEST_DROPPED, WDI_REQUEST_PENDING) == WDI_REQUEST_ABANDONED)
+        ExFreePoolWithTag(Request, WDI_TAG);
+}
+
+/* Logs a command or task that never came back. The count stays up until the adapter goes */
+static
+VOID
+WdiNoteHang(
+    _In_ PWDI_ADAPTER Adapter,
+    _In_ UINT16 MessageId,
+    _In_ UINT32 TransactionId)
+{
+    NdisWriteErrorLogEntry(Adapter->MiniportAdapterHandle, WDI_ERROR_CODE_COMMAND_HUNG, 2, MessageId, TransactionId);
+    InterlockedIncrement(&Adapter->HungCommands);
+}
+
+/* What a device that hung once is no longer asked to do */
+static
+BOOLEAN
+WdiRefusedAfterHang(
+    _In_ UINT16 MessageId)
+{
+    switch (MessageId)
+    {
+        case WDI_TASK_SCAN:
+        case WDI_TASK_CONNECT:
+        case WDI_TASK_CREATE_PORT:
+        case WDI_SET_CONNECTION_QUALITY:
+        case WDI_GET_BSS_ENTRY_LIST:
+            return TRUE;
+
+        default:
+            return FALSE;
+    }
 }
 
 static
@@ -202,8 +232,9 @@ WdiCopyMessage(
 
 /**
  * @brief
- * Sends one WDI message as a method OID and waits for its response. A task
- * also waits for the indication with its transaction id, which ends it.
+ * Sends one WDI message through the adapter's transport and waits for its
+ * response. A task also waits for the indication with its transaction id,
+ * which ends it.
  *
  * @param[in] Adapter
  * The adapter.
@@ -228,8 +259,8 @@ WdiCopyMessage(
  * The caller frees it with WdiFreeMessage.
  *
  * @return
- * How the message went: the OID status when that failed, otherwise the
- * status in the response or completion header.
+ * How the message went: the transport status when that failed, otherwise
+ * the status in the response or completion header.
  */
 _Use_decl_annotations_
 NDIS_STATUS
@@ -250,6 +281,8 @@ WdiSendCommand(
     ULONG OutputLength;
     ULONG Written;
     ULONG Resizes = 0;
+    BOOLEAN HoldingDevice;
+    LONG Prior;
 
     PAGED_CODE();
 
@@ -259,7 +292,17 @@ WdiSendCommand(
     if (Adapter->ShutDown != 0)
         return STATUS_UNSUCCESSFUL;
 
+    if (Adapter->HungCommands != 0 && WdiRefusedAfterHang(MessageId))
+    {
+        DPRINT1("WDI message %u refused, %ld commands hung\n", MessageId, Adapter->HungCommands);
+        return NDIS_STATUS_DEVICE_FAILED;
+    }
+
+    if (Task)
+        KeWaitForSingleObject(&Adapter->TaskLockout, Executive, KernelMode, FALSE, NULL);
+
     KeWaitForSingleObject(&Adapter->CommandLock, Executive, KernelMode, FALSE, NULL);
+    HoldingDevice = TRUE;
 
     OutputLength = max((ULONG)sizeof(WDI_MESSAGE_HEADER) + TlvLength, WDI_MIN_RESPONSE_LENGTH);
 
@@ -277,34 +320,37 @@ WdiSendCommand(
         if (Task)
             WdiArmTask(Adapter, TRUE, TransactionId, PortId);
 
-        DPRINT("Sending WDI message %u, transaction %lu\n", MessageId, TransactionId);
+        DPRINT1("Sending WDI %s %u, port %u, transaction %lu, %lu TLV bytes, %lu output bytes\n",
+                Task ? "task" : "message", MessageId, PortId, TransactionId, TlvLength, OutputLength);
 
-        if (WdiIsDirectMessage(MessageId))
-            Status = WdiGlobals.Ndis.InvokeDirectOidRequest(Adapter->MiniportAdapterHandle, &Request->Oid);
-        else
-            Status = WdiGlobals.Ndis.InvokeOidRequest(Adapter->MiniportAdapterHandle, &Request->Oid);
+        Adapter->SendRequest(Adapter, Request);
 
-        if (Status != NDIS_STATUS_PENDING)
-            WdiOidRequestComplete(Adapter, &Request->Oid, Status);
-
-        if (!WdiWait(&Request->Done, Adapter->CommandTimeout) &&
-            InterlockedCompareExchange(&Request->State, WDI_REQUEST_ABANDONED, WDI_REQUEST_PENDING) == WDI_REQUEST_PENDING)
+        if (!WdiWait(&Request->Done, Adapter->CommandTimeout))
         {
-            DPRINT1("WDI message %u timed out after %lu ms\n", MessageId, Adapter->CommandTimeout);
-            NdisWriteErrorLogEntry(Adapter->MiniportAdapterHandle, NDIS_ERROR_CODE_HARDWARE_FAILURE, 2, MessageId, TransactionId);
-            WdiArmTask(Adapter, FALSE, 0, 0);
-            Status = NDIS_STATUS_DEVICE_FAILED;
-            goto Done;
+            /* A dropped request is the sender's to free; an abandoned one, the transport's */
+            Prior = InterlockedCompareExchange(&Request->State, WDI_REQUEST_ABANDONED, WDI_REQUEST_PENDING);
+            if (Prior == WDI_REQUEST_PENDING || Prior == WDI_REQUEST_DROPPED)
+            {
+                DPRINT1("WDI message %u timed out after %lu ms\n", MessageId, Adapter->CommandTimeout);
+                WdiNoteHang(Adapter, MessageId, TransactionId);
+                if (Prior == WDI_REQUEST_DROPPED)
+                    ExFreePoolWithTag(Request, WDI_TAG);
+                WdiArmTask(Adapter, FALSE, 0, 0);
+                Status = NDIS_STATUS_DEVICE_FAILED;
+                goto Done;
+            }
         }
 
         Status = Request->Status;
+        DPRINT1("WDI message %u completed 0x%x, %lu written, %lu needed\n",
+                MessageId, Status, Request->BytesWritten, Request->BytesNeeded);
         if ((Status == NDIS_STATUS_BUFFER_OVERFLOW ||
              Status == NDIS_STATUS_INVALID_LENGTH ||
              Status == NDIS_STATUS_BUFFER_TOO_SHORT) &&
-            Request->Oid.DATA.METHOD_INFORMATION.BytesNeeded > OutputLength &&
+            Request->BytesNeeded > OutputLength &&
             Resizes++ < WDI_MAX_RESIZES)
         {
-            OutputLength = Request->Oid.DATA.METHOD_INFORMATION.BytesNeeded;
+            OutputLength = Request->BytesNeeded;
             ExFreePoolWithTag(Request, WDI_TAG);
             WdiArmTask(Adapter, FALSE, 0, 0);
             continue;
@@ -322,7 +368,7 @@ WdiSendCommand(
     }
     else
     {
-        Written = min(Request->Oid.DATA.METHOD_INFORMATION.BytesWritten, Request->BufferLength);
+        Written = min(Request->BytesWritten, Request->BufferLength);
         if (Written < sizeof(*Header))
         {
             DPRINT1("WDI message %u answered with %lu bytes\n", MessageId, Written);
@@ -352,10 +398,14 @@ WdiSendCommand(
 
     ExFreePoolWithTag(Request, WDI_TAG);
 
+    /* The device took the task; other commands, a cancel among them, may go while it runs */
+    KeSetEvent(&Adapter->CommandLock, IO_NO_INCREMENT, FALSE);
+    HoldingDevice = FALSE;
+
     if (!WdiWait(&Adapter->TaskDone, Adapter->TaskTimeout))
     {
         DPRINT1("WDI task %u did not finish in %lu ms\n", MessageId, Adapter->TaskTimeout);
-        NdisWriteErrorLogEntry(Adapter->MiniportAdapterHandle, NDIS_ERROR_CODE_HARDWARE_FAILURE, 2, MessageId, TransactionId);
+        WdiNoteHang(Adapter, MessageId, TransactionId);
         WdiArmTask(Adapter, FALSE, 0, 0);
         Status = NDIS_STATUS_DEVICE_FAILED;
         goto Done;
@@ -380,21 +430,13 @@ Done:
     if (Status != NDIS_STATUS_SUCCESS)
         DPRINT1("WDI message %u failed (0x%x)\n", MessageId, Status);
 
-    KeSetEvent(&Adapter->CommandLock, IO_NO_INCREMENT, FALSE);
+    if (HoldingDevice)
+        KeSetEvent(&Adapter->CommandLock, IO_NO_INCREMENT, FALSE);
+    if (Task)
+        KeSetEvent(&Adapter->TaskLockout, IO_NO_INCREMENT, FALSE);
     return Status;
 }
 
-/**
- * @brief
- * Takes a WDI indication from the miniport. The one ending the pending
- * task is copied for its sender; the rest are not acted on yet.
- *
- * @param[in] Adapter
- * The adapter.
- *
- * @param[in] StatusIndication
- * The indication, a WDI header and TLVs in its status buffer.
- */
 /* Tells the protocols the 802.11 link came up or went down, the way the
    Native WiFi side turns a connection into an Ethernet-style link state */
 static
@@ -406,6 +448,10 @@ WdiIndicateLinkState(
 {
     NDIS_LINK_STATE LinkState;
     NDIS_STATUS_INDICATION Indication;
+
+    /* No adapter yet to report the link on */
+    if (Adapter->MiniportAdapterHandle == NULL)
+        return;
 
     RtlZeroMemory(&LinkState, sizeof(LinkState));
     LinkState.Header.Type = NDIS_OBJECT_TYPE_DEFAULT;
@@ -428,30 +474,44 @@ WdiIndicateLinkState(
     NdisMIndicateStatusEx(Adapter->MiniportAdapterHandle, &Indication);
 }
 
+/**
+ * @brief
+ * Takes a WDI indication from the device. The one ending the pending
+ * task is copied for its sender; the rest are not acted on yet.
+ *
+ * @param[in] Adapter
+ * The adapter.
+ *
+ * @param[in] MessageId
+ * The indication.
+ *
+ * @param[in] Buffer
+ * A WDI header and the TLVs after it.
+ *
+ * @param[in] Length
+ * The buffer length.
+ */
 _Use_decl_annotations_
 VOID
 NTAPI
-WdiIndication(
+WdiReceiveIndication(
     PWDI_ADAPTER Adapter,
-    PNDIS_STATUS_INDICATION StatusIndication)
+    UINT16 MessageId,
+    PVOID Buffer,
+    ULONG Length)
 {
-    PWDI_MESSAGE_HEADER Header = StatusIndication->StatusBuffer;
-    UINT16 MessageId = (UINT16)StatusIndication->StatusCode;
+    PWDI_MESSAGE_HEADER Header = Buffer;
     BOOLEAN Ends = FALSE;
     KIRQL OldIrql;
 
-    if (StatusIndication->StatusBufferSize < sizeof(*Header) || Header == NULL)
+    if (Length < sizeof(*Header) || Header == NULL)
     {
-        DPRINT1("WDI indication %u with %lu bytes dropped\n", MessageId, StatusIndication->StatusBufferSize);
+        DPRINT1("WDI indication %u with %lu bytes dropped\n", MessageId, Length);
         return;
     }
 
     if (MessageId == WDI_INDICATION_BSS_ENTRY_LIST)
-    {
-        WdiRecordBssList(Adapter,
-                         (const UCHAR *)(Header + 1),
-                         StatusIndication->StatusBufferSize - sizeof(*Header));
-    }
+        WdiRecordBssList(Adapter, (const UCHAR *)(Header + 1), Length - sizeof(*Header));
 
     /* A finished connection or a disconnection moves the reported link state */
     if (MessageId == WDI_INDICATION_CONNECT_COMPLETE)
@@ -467,17 +527,33 @@ WdiIndication(
         /* Without a copy the sender still hears the task ended, and fails it */
         Adapter->TaskArmed = FALSE;
         Ends = TRUE;
-        WdiCopyMessage(&Adapter->TaskResult,
-                       MessageId,
-                       StatusIndication->StatusBuffer,
-                       StatusIndication->StatusBufferSize);
+        WdiCopyMessage(&Adapter->TaskResult, MessageId, Buffer, Length);
         KeSetEvent(&Adapter->TaskDone, IO_NO_INCREMENT, FALSE);
     }
     KeReleaseSpinLock(&Adapter->TaskLock, OldIrql);
 
-    if (!Ends && MessageId != WDI_INDICATION_BSS_ENTRY_LIST)
+    if (Ends)
     {
-        DPRINT1("Unsolicited WDI indication %u, port %u, transaction %lu\n",
-                MessageId, Header->PortId, Header->TransactionId);
+        DPRINT1("WDI indication %u ends the task, port %u, transaction %lu, status 0x%x, %lu bytes\n",
+                MessageId, Header->PortId, Header->TransactionId, Header->Status, Length);
     }
+    else if (MessageId != WDI_INDICATION_BSS_ENTRY_LIST)
+    {
+        DPRINT1("Unsolicited WDI indication %u, port %u, transaction %lu, status 0x%x, %lu bytes\n",
+                MessageId, Header->PortId, Header->TransactionId, Header->Status, Length);
+    }
+}
+
+/* An NDIS status indication carries the message id in its code and the message in its buffer */
+_Use_decl_annotations_
+VOID
+NTAPI
+WdiIndication(
+    PWDI_ADAPTER Adapter,
+    PNDIS_STATUS_INDICATION StatusIndication)
+{
+    WdiReceiveIndication(Adapter,
+                         (UINT16)StatusIndication->StatusCode,
+                         StatusIndication->StatusBuffer,
+                         StatusIndication->StatusBufferSize);
 }
