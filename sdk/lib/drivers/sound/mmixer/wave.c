@@ -198,34 +198,54 @@ MMixerGetAudioPinDataRanges(
     return Status;
 }
 
-MIXER_STATUS
-MMixerFindAudioDataRange(
-    PKSMULTIPLE_ITEM MultipleItem,
-    PKSDATARANGE_AUDIO * OutDataRangeAudio)
+/* The entry as a PCM range, or NULL when it is something else */
+static
+PKSDATARANGE_AUDIO
+NTAPI
+MMixerGetPcmDataRange(
+    _In_ PKSDATARANGE DataRange)
 {
-    ULONG Index;
-    PKSDATARANGE_AUDIO DataRangeAudio;
-    PKSDATARANGE DataRange;
-
-    DataRange = (PKSDATARANGE) (MultipleItem + 1);
-    for(Index = 0; Index < MultipleItem->Count; Index++)
+    if (DataRange->FormatSize < sizeof(KSDATARANGE_AUDIO))
+        return NULL;
+    if (!IsEqualGUIDAligned(&DataRange->MajorFormat, &KSDATAFORMAT_TYPE_AUDIO) ||
+        !IsEqualGUIDAligned(&DataRange->SubFormat, &KSDATAFORMAT_SUBTYPE_PCM) ||
+        !IsEqualGUIDAligned(&DataRange->Specifier, &KSDATAFORMAT_SPECIFIER_WAVEFORMATEX))
     {
-        if (DataRange->FormatSize >= sizeof(KSDATARANGE))
-        {
-            DataRangeAudio = (PKSDATARANGE_AUDIO)DataRange;
-            if (IsEqualGUIDAligned(&DataRange->MajorFormat, &KSDATAFORMAT_TYPE_AUDIO) &&
-                IsEqualGUIDAligned(&DataRange->SubFormat, &KSDATAFORMAT_SUBTYPE_PCM) &&
-                IsEqualGUIDAligned(&DataRange->Specifier, &KSDATAFORMAT_SPECIFIER_WAVEFORMATEX))
-            {
-                DPRINT1("Min Sample %u Max Sample %u Min Bits %u Max Bits %u Max Channel %u\n", DataRangeAudio->MinimumSampleFrequency, DataRangeAudio->MaximumSampleFrequency,
-                                                         DataRangeAudio->MinimumBitsPerSample, DataRangeAudio->MaximumBitsPerSample, DataRangeAudio->MaximumChannels);
-                *OutDataRangeAudio = (PKSDATARANGE_AUDIO)DataRange;
-                return MM_STATUS_SUCCESS;
-            }
-        }
-        DataRange = (PKSDATARANGE)((ULONG_PTR)DataRange + DataRange->FormatSize);
+        return NULL;
     }
-    return MM_STATUS_UNSUCCESSFUL;
+    return (PKSDATARANGE_AUDIO)DataRange;
+}
+
+/* The next entry of a data range list; entries start on eight byte boundaries */
+static
+PKSDATARANGE
+NTAPI
+MMixerGetNextDataRange(
+    _In_ PKSDATARANGE DataRange)
+{
+    return (PKSDATARANGE)((ULONG_PTR)DataRange + ((DataRange->FormatSize + 7) & ~7));
+}
+
+/* Whether a pin offers PCM at all; bridge pins carry analog ranges only */
+static
+BOOLEAN
+NTAPI
+MMixerHasPcmDataRange(
+    _In_ PKSMULTIPLE_ITEM MultipleItem)
+{
+    PKSDATARANGE DataRange = (PKSDATARANGE)(MultipleItem + 1);
+    PUCHAR End = (PUCHAR)MultipleItem + MultipleItem->Size;
+    ULONG Index;
+
+    for (Index = 0; Index < MultipleItem->Count; Index++)
+    {
+        if ((PUCHAR)(DataRange + 1) > End || DataRange->FormatSize < sizeof(KSDATARANGE))
+            break;
+        if (MMixerGetPcmDataRange(DataRange))
+            return TRUE;
+        DataRange = MMixerGetNextDataRange(DataRange);
+    }
+    return FALSE;
 }
 
 MIXER_STATUS
@@ -294,11 +314,12 @@ MMixerOpenWavePin(
     return MixerStatus;
 }
 
-VOID
-MMixerCheckFormat(
-    IN PKSDATARANGE_AUDIO DataRangeAudio,
-    IN LPWAVE_INFO WaveInfo,
-    IN ULONG bInput)
+/* The wave formats one PCM range covers, as WAVE_FORMAT_ bits */
+static
+ULONG
+NTAPI
+MMixerGetRangeFormats(
+    _In_ PKSDATARANGE_AUDIO DataRangeAudio)
 {
     ULONG Index, SampleFrequency;
     ULONG Result = 0;
@@ -335,14 +356,61 @@ MMixerCheckFormat(
         }
     }
 
-    if (bInput)
-        WaveInfo->u.InCaps.dwFormats = Result;
-    else
-        WaveInfo->u.OutCaps.dwFormats = Result;
-
-    DPRINT("Format %lx bInput %u\n", Result, bInput);
+    return Result;
 }
 
+/* Fills the formats and channels of a wave device from every PCM range of its pin */
+static
+VOID
+NTAPI
+MMixerCheckFormat(
+    _In_ PKSMULTIPLE_ITEM MultipleItem,
+    _In_ ULONG PinId,
+    _Inout_ LPWAVE_INFO WaveInfo,
+    _In_ ULONG bInput)
+{
+    PKSDATARANGE DataRange = (PKSDATARANGE)(MultipleItem + 1);
+    PUCHAR End = (PUCHAR)MultipleItem + MultipleItem->Size;
+    PKSDATARANGE_AUDIO DataRangeAudio;
+    ULONG Index, Formats = 0, Channels = 0;
+
+    for (Index = 0; Index < MultipleItem->Count; Index++)
+    {
+        if ((PUCHAR)(DataRange + 1) > End || DataRange->FormatSize < sizeof(KSDATARANGE))
+            break;
+
+        DataRangeAudio = MMixerGetPcmDataRange(DataRange);
+        if (DataRangeAudio)
+        {
+            DPRINT1("Pin %lu Min Sample %u Max Sample %u Min Bits %u Max Bits %u Max Channel %u\n", PinId,
+                    DataRangeAudio->MinimumSampleFrequency, DataRangeAudio->MaximumSampleFrequency,
+                    DataRangeAudio->MinimumBitsPerSample, DataRangeAudio->MaximumBitsPerSample, DataRangeAudio->MaximumChannels);
+            Formats |= MMixerGetRangeFormats(DataRangeAudio);
+            Channels = max(Channels, DataRangeAudio->MaximumChannels);
+        }
+        DataRange = MMixerGetNextDataRange(DataRange);
+    }
+
+    /* the caps carry a channel count in a WORD */
+    Channels = min(Channels, 0xFFFFUL);
+    if (bInput)
+    {
+        WaveInfo->u.InCaps.dwFormats = Formats;
+        WaveInfo->u.InCaps.wChannels = (WORD)Channels;
+    }
+    else
+    {
+        WaveInfo->u.OutCaps.dwFormats = Formats;
+        WaveInfo->u.OutCaps.wChannels = (WORD)Channels;
+    }
+
+    DPRINT("Format %lx bInput %u\n", Formats, bInput);
+}
+
+/*
+ * Creates the wave device of a converter node. Of the pins found next to it, the first that
+ * offers PCM is the one streamed through; bridge pins in the same list are passed over.
+ */
 MIXER_STATUS
 MMixerInitializeWaveInfo(
     IN PMIXER_CONTEXT MixerContext,
@@ -351,27 +419,44 @@ MMixerInitializeWaveInfo(
     IN LPWSTR DeviceName,
     IN ULONG bWaveIn,
     IN ULONG PinCount,
-    IN PULONG Pins)
+    IN PULONG Pins,
+    OUT PULONG OutPinId)
 {
     MIXER_STATUS Status;
-    PKSMULTIPLE_ITEM MultipleItem;
-    PKSDATARANGE_AUDIO DataRangeAudio;
+    PKSMULTIPLE_ITEM MultipleItem = NULL;
     LPWAVE_INFO WaveInfo;
+    ULONG Index;
+
+    for (Index = 0; Index < PinCount; Index++)
+    {
+        Status = MMixerGetAudioPinDataRanges(MixerContext, MixerData->hDevice, Pins[Index], &MultipleItem);
+        if (Status != MM_STATUS_SUCCESS)
+        {
+            DPRINT1("Pin %lu bWaveIn %lu has no data ranges, Status %x\n", Pins[Index], bWaveIn, Status);
+            continue;
+        }
+
+        if (MMixerHasPcmDataRange(MultipleItem))
+            break;
+
+        DPRINT1("Pin %lu bWaveIn %lu has no PCM among %lu data ranges\n", Pins[Index], bWaveIn, MultipleItem->Count);
+        MixerContext->Free(MultipleItem);
+        MultipleItem = NULL;
+    }
+
+    if (Index == PinCount)
+        return MM_STATUS_UNSUCCESSFUL;
 
     WaveInfo = (LPWAVE_INFO)MixerContext->Alloc(sizeof(WAVE_INFO));
     if (!WaveInfo)
-        return MM_STATUS_NO_MEMORY;
-
-    if (PinCount > 1)
     {
-        /* FIXME support multiple pins for wave device */
-        DPRINT1("Implement support for multiple pins\n");
-        //ASSERT(PinCount == 1);
+        MixerContext->Free(MultipleItem);
+        return MM_STATUS_NO_MEMORY;
     }
 
     /* initialize wave info */
     WaveInfo->DeviceId = MixerData->DeviceId;
-    WaveInfo->PinId = Pins[0];
+    WaveInfo->PinId = Pins[Index];
 
     /* sanity check */
     ASSERT(wcslen(DeviceName) < MAXPNAMELEN);
@@ -400,37 +485,8 @@ MMixerInitializeWaveInfo(
         WaveInfo->u.OutCaps.vDriverVersion = 1;
     }
 
-    /* get audio pin data ranges */
-    Status = MMixerGetAudioPinDataRanges(MixerContext, MixerData->hDevice, Pins[0], &MultipleItem);
-    if (Status != MM_STATUS_SUCCESS)
-    {
-        /* failed to get audio pin data ranges */
-        MixerContext->Free(WaveInfo);
-        return MM_STATUS_UNSUCCESSFUL;
-    }
-
-    /* find an KSDATARANGE_AUDIO range */
-    Status = MMixerFindAudioDataRange(MultipleItem, &DataRangeAudio);
-    if (Status != MM_STATUS_SUCCESS)
-    {
-        /* failed to find audio pin data range */
-        MixerContext->Free(MultipleItem);
-        MixerContext->Free(WaveInfo);
-        return MM_STATUS_UNSUCCESSFUL;
-    }
-
-    /* store channel count */
-    if (bWaveIn)
-    {
-        WaveInfo->u.InCaps.wChannels = DataRangeAudio->MaximumChannels;
-    }
-    else
-    {
-       WaveInfo->u.OutCaps.wChannels = DataRangeAudio->MaximumChannels;
-    }
-
-    /* get all supported formats */
-    MMixerCheckFormat(DataRangeAudio, WaveInfo, bWaveIn);
+    /* get all supported formats and the channel count */
+    MMixerCheckFormat(MultipleItem, Pins[Index], WaveInfo, bWaveIn);
 
     /* free dataranges buffer */
     MixerContext->Free(MultipleItem);
@@ -446,6 +502,7 @@ MMixerInitializeWaveInfo(
         MixerList->WaveOutListCount++;
     }
 
+    *OutPinId = Pins[Index];
     return MM_STATUS_SUCCESS;
 }
 

@@ -621,8 +621,9 @@ MMixerGetUpOrDownStreamPins(
     PULONG Pins;
     PPIN Pin;
 
-    /* sanity check */
-    ASSERT(TopologyNode->Visited == FALSE);
+    /* a node reached over a second path has been walked already */
+    if (TopologyNode->Visited)
+        return;
 
     if (bUpStream)
     {
@@ -652,8 +653,9 @@ MMixerGetUpOrDownStreamPins(
         /* get pin */
         Pin = &Topology->TopologyPins[Pins[Index]];
 
-        /* pin should not have been visited */
-        ASSERT(Pin->Visited == FALSE);
+        /* a pin seen from another node is listed once */
+        if (Pin->Visited)
+            continue;
         ASSERT(Pins[Index] == Pin->PinId);
 
         /* FIXME support Pin -> Pin connections in iteration */
@@ -754,8 +756,8 @@ MMixerGetUpOrDownstreamNodes(
         TopologyNodes = TopologyNode->NodeConnectedTo;
     }
 
-    /* sanity check */
-    ASSERT(TopologyNode->Visited == FALSE);
+    /* mark node as visited */
+    TopologyNode->Visited = TRUE;
 
     /* add all connected nodes */
     for(Index = 0; Index < TopologyNodesCount; Index++)
@@ -763,11 +765,9 @@ MMixerGetUpOrDownstreamNodes(
         /* get node */
         Node = TopologyNodes[Index];
 
-        /* node should not have been visited */
-        ASSERT(Node->Visited == FALSE);
-
-        /* mark node as visited */
-        TopologyNode->Visited = TRUE;
+        /* a node reached over a second path is listed once */
+        if (Node->Visited)
+            continue;
 
         /* add them to node array */
         MMixerAddPinIndexToArray(MixerContext, Node->NodeIndex, Topology->TopologyNodesCount, OutNodeCount, OutNodes);
@@ -959,6 +959,21 @@ MMixerGetNextNodesFromPinIndex(
 
     /* store topology nodes count */
     *OutNodesCount = TopologyNodesCount;
+}
+
+/* The number of nodes a pin takes its signal from, or with bUpStream FALSE hands it to */
+ULONG
+NTAPI
+MMixerGetPinNodeCount(
+    _In_ PTOPOLOGY Topology,
+    _In_ ULONG PinIndex,
+    _In_ ULONG bUpStream)
+{
+    ASSERT(PinIndex < Topology->TopologyPinsCount);
+
+    if (bUpStream)
+        return Topology->TopologyPins[PinIndex].NodesConnectedFromCount;
+    return Topology->TopologyPins[PinIndex].NodesConnectedToCount;
 }
 
 VOID

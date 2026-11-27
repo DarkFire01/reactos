@@ -340,7 +340,8 @@ MMixerInitializeWaveInfo(
     IN LPWSTR DeviceName,
     IN ULONG bWaveIn,
     IN ULONG PinCount,
-    IN PULONG Pins);
+    IN PULONG Pins,
+    OUT PULONG OutPinId);
 
 MIXER_STATUS
 MMixerAddEvent(
@@ -430,6 +431,13 @@ MMixerGetNextNodesFromPinIndex(
     IN ULONG bUpStream,
     OUT PULONG OutNodesCount,
     OUT PULONG OutNodes);
+
+ULONG
+NTAPI
+MMixerGetPinNodeCount(
+    _In_ PTOPOLOGY Topology,
+    _In_ ULONG PinIndex,
+    _In_ ULONG bUpStream);
 
 MIXER_STATUS
 MMixerAllocateTopologyPinArray(

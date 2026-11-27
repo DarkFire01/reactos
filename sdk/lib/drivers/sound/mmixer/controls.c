@@ -263,7 +263,7 @@ MMixerCreateDestinationLine(
     DestinationLine->Line.Target.wPid = MixerInfo->MixCaps.wPid;
     DestinationLine->Line.Target.vDriverVersion = MixerInfo->MixCaps.vDriverVersion;
 
-    ASSERT(MixerInfo->MixCaps.szPname[MAXPNAMELEN-1] == 0);
+    MixerInfo->MixCaps.szPname[MAXPNAMELEN-1] = 0;
     wcscpy(DestinationLine->Line.Target.szPname, MixerInfo->MixCaps.szPname);
 
     /* initialize extra line */
@@ -572,7 +572,7 @@ MMixerGetChannelCountEnhanced(
                 if (Header->Flags & KSPROPERTY_MEMBER_FLAG_BASICSUPPORT_MULTICHANNEL)
                 {
                     /* found enhanced flag */
-                    ASSERT(Header->MembersCount > 1);
+                    ASSERT(Header->MembersCount >= 1);
 
                     /* store channel count */
                     *MaxChannels = Header->MembersCount;
@@ -687,6 +687,10 @@ MMixerAddMixerControlsToMixerLineByNodeIndexArray(
 
         /* query node type */
         NodeType = MMixerGetNodeTypeFromTopology(Topology, Nodes[Index]);
+
+        /* converters, sums and the like on the path have no control to offer */
+        if (!MMixerGetControlTypeFromTopologyNode(NodeType))
+            continue;
 
         if (IsEqualGUIDAligned(NodeType, &KSNODETYPE_VOLUME))
         {
@@ -1020,7 +1024,7 @@ MMixerAddMixerSourceLines(
     IN ULONG DestinationLineID,
     IN ULONG LineTerminator)
 {
-    PULONG AllNodes, AllPins, AllPinNodes;
+    PULONG AllNodes, AllPins, AllPinNodes = NULL;
     ULONG AllNodesCount, AllPinsCount, AllPinNodesCount;
     ULONG Index, SubIndex, PinId, CurNode, bConnected;
     MIXER_STATUS Status;
@@ -1065,6 +1069,16 @@ MMixerAddMixerSourceLines(
     DPRINT("LineTerminator %lu\n", LineTerminator);
     DPRINT("PinCount %lu\n", AllPinsCount);
     DPRINT("AllNodesCount %lu\n", AllNodesCount);
+
+    /* a path that starts at the terminator has no source lines */
+    if (AllPinsCount == 0)
+    {
+        MixerContext->Free(AllNodes);
+        if (AllPinNodes)
+            MixerContext->Free(AllPinNodes);
+        MixerContext->Free(AllPins);
+        return MM_STATUS_SUCCESS;
+    }
 
     /* now construct the source lines which are attached to the destination line */
     Index = AllPinsCount;
@@ -1291,6 +1305,17 @@ MMixerHandleTopologyFilter(
             /* return error code */
             return Status;
         }
+
+        /*
+         * On a filter that holds the whole render path, as USB audio does, the pin after the
+         * DAC is the end of that path and so the destination itself.
+         */
+        if (PinsCount == 0 && MMixerGetPinNodeCount(Topology, Pin, FALSE) == 0 &&
+            MMixerGetPinNodeCount(Topology, Pin, TRUE) != 0)
+        {
+            Pins[PinsCount++] = Pin;
+        }
+
         /* HACK:
         * some topologies do not have strict boundaries
         * WorkArround: remove all pin ids which have a physical connection
@@ -1299,10 +1324,16 @@ MMixerHandleTopologyFilter(
         MMixerApplyOutputFilterHack(MixerContext, MixerData, MixerData->hDevice, &PinsCount, Pins);
 
         /* sanity checks */
-        ASSERT(PinsCount != 0);
         if (PinsCount != 1)
         {
             DPRINT1("MMixerHandlePhysicalConnection Expected 1 pin but got %lu\n", PinsCount);
+        }
+
+        /* No end pin means there is no line to build */
+        if (PinsCount == 0)
+        {
+            MixerContext->Free(Pins);
+            return MM_STATUS_UNSUCCESSFUL;
         }
 
         /* create destination line */
@@ -1380,7 +1411,7 @@ MMixerHandlePhysicalConnection(
     DPRINT("Name %S, Pin %lu bInput %lu\n", OutConnection->SymbolicLinkName, OutConnection->Pin, bInput);
 
     /* sanity check */
-    ASSERT(MixerData->MixerInfo == NULL || MixerData->MixerInfo == MixerInfo);
+    //ASSERT(MixerData->MixerInfo == NULL || MixerData->MixerInfo == MixerInfo);
 
     /* associate with mixer */
     MixerData->MixerInfo = MixerInfo;
@@ -1495,6 +1526,76 @@ MMixerHandlePhysicalConnection(
     return Status;
 }
 
+/*
+ * Builds the mixer lines of a wave device from the bridge pin at the far end of its converter:
+ * downstream of a DAC, upstream of an ADC.
+ */
+static
+MIXER_STATUS
+NTAPI
+MMixerBuildWaveLines(
+    _In_ PMIXER_CONTEXT MixerContext,
+    _In_ PMIXER_LIST MixerList,
+    _In_ LPMIXER_DATA MixerData,
+    _Inout_ LPMIXER_INFO MixerInfo,
+    _In_ PTOPOLOGY Topology,
+    _In_ ULONG NodeIndex,
+    _In_ ULONG bInputMixer,
+    _In_ ULONG WavePin)
+{
+    PKSPIN_PHYSICALCONNECTION OutConnection;
+    MIXER_STATUS Status;
+    ULONG PinsFound = 0, BridgePin;
+    PULONG Pins;
+
+    Status = MMixerAllocateTopologyPinArray(MixerContext, Topology, &Pins);
+    if (Status != MM_STATUS_SUCCESS)
+        return Status;
+
+    MMixerGetAllUpOrDownstreamPinsFromNodeIndex(MixerContext, Topology, NodeIndex, bInputMixer, &PinsFound, Pins);
+    BridgePin = Pins[0];
+    MixerContext->Free(Pins);
+
+    if (PinsFound == 0)
+    {
+        DPRINT1("Node %lu bInputMixer %lu has no bridge pin\n", NodeIndex, bInputMixer);
+        return MM_STATUS_UNSUCCESSFUL;
+    }
+
+    /* there should be exactly one bridge pin */
+    if (PinsFound != 1)
+        DPRINT1("Node %lu bInputMixer %lu has %lu bridge pins, using pin %lu\n", NodeIndex, bInputMixer, PinsFound, BridgePin);
+
+    DPRINT("BridgePin %lu bInputMixer %lu\n", BridgePin, bInputMixer);
+
+    /* does the pin have a physical connection */
+    Status = MMixerGetPhysicalConnection(MixerContext, MixerData->hDevice, BridgePin, &OutConnection);
+    if (Status == MM_STATUS_SUCCESS)
+    {
+        /* mark pin as reserved */
+        MMixerSetTopologyPinReserved(Topology, BridgePin);
+
+        /* topology on the topoloy filter */
+        Status = MMixerHandlePhysicalConnection(MixerContext, MixerList, MixerData, MixerInfo, bInputMixer, OutConnection);
+
+        /* free physical connection data */
+        MixerContext->Free(OutConnection);
+        return Status;
+    }
+
+    /*
+     * The topology is on the same filter. When the recording path begins at the bridge pin,
+     * as on USB audio, nothing lies upstream of it, so the line is read back from the wave pin.
+     */
+    if (bInputMixer && MMixerGetPinNodeCount(Topology, BridgePin, TRUE) == 0)
+    {
+        MMixerSetTopologyPinReserved(Topology, BridgePin);
+        return MMixerHandleTopologyFilter(MixerContext, MixerList, MixerData, MixerInfo, bInputMixer, WavePin);
+    }
+
+    return MMixerHandleTopologyFilter(MixerContext, MixerList, MixerData, MixerInfo, bInputMixer, BridgePin);
+}
+
 MIXER_STATUS
 MMixerInitializeFilter(
     IN PMIXER_CONTEXT MixerContext,
@@ -1508,9 +1609,8 @@ MMixerInitializeFilter(
 {
     ULONG Index;
     MIXER_STATUS Status;
-    PKSPIN_PHYSICALCONNECTION OutConnection;
     ULONG * Pins;
-    ULONG PinsFound;
+    ULONG PinsFound, WavePin;
     ULONG NewMixerInfo = FALSE;
 
     if (MixerInfo == NULL)
@@ -1560,7 +1660,16 @@ MMixerInitializeFilter(
      * which has a ADC / DAC nodetype in its path
      */
     Status = MMixerAllocateTopologyPinArray(MixerContext, Topology, &Pins);
-    ASSERT(Status == MM_STATUS_SUCCESS);
+    if (Status != MM_STATUS_SUCCESS)
+    {
+        if (NewMixerInfo)
+        {
+            MixerContext->Free(MixerInfo);
+            MixerData->MixerInfo = NULL;
+            *OutMixerInfo = NULL;
+        }
+        return Status;
+    }
 
     /* now get all sink / source pins, which are attached to the ADC / DAC node
      * For sink pins (wave out) search up stream
@@ -1570,19 +1679,18 @@ MMixerInitializeFilter(
     PinsFound = 0;
     MMixerGetAllUpOrDownstreamPinsFromNodeIndex(MixerContext, Topology, NodeIndex, !bInputMixer, &PinsFound, Pins);
 
-    /* if there is no pin found, we have a broken topology */
-    ASSERT(PinsFound != 0);
-
-    /* now create a wave info struct */
-    Status = MMixerInitializeWaveInfo(MixerContext, MixerList, MixerData, MixerInfo->MixCaps.szPname, bInputMixer, PinsFound, Pins);
+    /* now create a wave info struct for the first of them that streams PCM */
+    Status = MMixerInitializeWaveInfo(MixerContext, MixerList, MixerData, MixerInfo->MixCaps.szPname, bInputMixer, PinsFound, Pins, &WavePin);
     if (Status != MM_STATUS_SUCCESS)
     {
+        DPRINT1("MMixerInitializeWaveInfo node %lu bInputMixer %lu pins %lu failed with %x\n", NodeIndex, bInputMixer, PinsFound, Status);
+
         /* failed to create wave info struct */
         if (NewMixerInfo)
         {
-            DPRINT1("MMixerInitializeWaveInfo failed with %x\n", Status);
             MixerContext->Free(MixerInfo);
             MixerData->MixerInfo = NULL;
+            *OutMixerInfo = NULL;
         }
         MixerContext->Free(Pins);
         return Status;
@@ -1593,60 +1701,19 @@ MMixerInitializeFilter(
     {
         MMixerSetTopologyPinReserved(Topology, Pins[Index]);
     }
-
-    if (bInputMixer)
-    {
-        /* pre create the mixer destination line for input mixers */
-        Status = MMixerBuildMixerDestinationLine(MixerContext, MixerInfo, MixerData->hDevice, Pins[0], bInputMixer);
-
-        if (Status != MM_STATUS_SUCCESS)
-        {
-            /* failed to create mixer destination line */
-            return Status;
-        }
-    }
-
-    /* now get the bridge pin which is at the end of node path
-     * For sink pins (wave out) search down stream
-     * For source pins (wave in) search up stream
-     */
     MixerContext->Free(Pins);
-    Status = MMixerAllocateTopologyPinArray(MixerContext, Topology, &Pins);
-    ASSERT(Status == MM_STATUS_SUCCESS);
 
-    PinsFound = 0;
-    MMixerGetAllUpOrDownstreamPinsFromNodeIndex(MixerContext, Topology, NodeIndex, bInputMixer, &PinsFound, Pins);
-
-    /* if there is no pin found, we have a broken topology */
-    ASSERT(PinsFound != 0);
-
-    /* there should be exactly one bridge pin */
-    ASSERT(PinsFound == 1);
-
-    DPRINT("BridgePin %lu bInputMixer %lu\n", Pins[0], bInputMixer);
-
-    /* does the pin have a physical connection */
-    Status = MMixerGetPhysicalConnection(MixerContext, MixerData->hDevice, Pins[0], &OutConnection);
+    /* pre create the mixer destination line for input mixers */
+    Status = MM_STATUS_SUCCESS;
+    if (bInputMixer)
+        Status = MMixerBuildMixerDestinationLine(MixerContext, MixerInfo, MixerData->hDevice, WavePin, bInputMixer);
 
     if (Status == MM_STATUS_SUCCESS)
-    {
-        /* mark pin as reserved */
-        MMixerSetTopologyPinReserved(Topology, Pins[0]);
+        Status = MMixerBuildWaveLines(MixerContext, MixerList, MixerData, MixerInfo, Topology, NodeIndex, bInputMixer, WavePin);
 
-        /* topology on the topoloy filter */
-        Status = MMixerHandlePhysicalConnection(MixerContext, MixerList, MixerData, MixerInfo, bInputMixer, OutConnection);
-
-        /* free physical connection data */
-        MixerContext->Free(OutConnection);
-    }
-    else
-    {
-        /* topology is on the same filter */
-        Status = MMixerHandleTopologyFilter(MixerContext, MixerList, MixerData, MixerInfo, bInputMixer, Pins[0]);
-    }
-
-    /* free pins */
-    MixerContext->Free(Pins);
+    /* the wave device is there either way */
+    if (Status != MM_STATUS_SUCCESS)
+        DPRINT1("Wave pin %lu bInputMixer %lu has no mixer lines, Status %x\n", WavePin, bInputMixer, Status);
 
     if (NewMixerInfo)
     {
@@ -1657,7 +1724,7 @@ MMixerInitializeFilter(
     }
 
     /* done */
-    return Status;
+    return MM_STATUS_SUCCESS;
 }
 
 VOID
@@ -1699,6 +1766,10 @@ MMixerHandleAlternativeMixers(
             continue;
         }
 
+        /* a pin no node feeds, such as a stream or bridge input, ends no line */
+        if (MMixerGetPinNodeCount(Topology, Index, TRUE) == 0)
+            continue;
+
         /* build the destination line */
         Status = MMixerBuildMixerDestinationLine(MixerContext, MixerData->MixerInfo, MixerData->hDevice, Index, TRUE);
         if (Status != MM_STATUS_SUCCESS)
@@ -1733,6 +1804,37 @@ MMixerHandleAlternativeMixers(
     }
 }
 
+/*
+ * Tries each node of a converter type in turn until one gives a wave device, so a converter
+ * whose path has no PCM pin, such as one behind a stream without formats, hides no later one.
+ */
+static
+MIXER_STATUS
+NTAPI
+MMixerSetupConverter(
+    _In_ PMIXER_CONTEXT MixerContext,
+    _In_ PMIXER_LIST MixerList,
+    _In_ LPMIXER_DATA MixerData,
+    _In_ PTOPOLOGY Topology,
+    _In_ const GUID *NodeType,
+    _In_ ULONG bInputMixer,
+    _Inout_ LPMIXER_INFO *MixerInfo)
+{
+    MIXER_STATUS Status = MM_STATUS_UNSUCCESSFUL;
+    ULONG NodeIndex;
+
+    for (NodeIndex = 0; NodeIndex < Topology->TopologyNodesCount; NodeIndex++)
+    {
+        if (!IsEqualGUIDAligned(NodeType, &Topology->TopologyNodes[NodeIndex].NodeType))
+            continue;
+
+        Status = MMixerInitializeFilter(MixerContext, MixerList, MixerData, *MixerInfo, Topology, NodeIndex, bInputMixer, MixerInfo);
+        if (Status == MM_STATUS_SUCCESS)
+            break;
+    }
+    return Status;
+}
+
 MIXER_STATUS
 MMixerSetupFilter(
     IN PMIXER_CONTEXT MixerContext,
@@ -1742,7 +1844,6 @@ MMixerSetupFilter(
 {
     MIXER_STATUS Status = MM_STATUS_SUCCESS;
     PTOPOLOGY Topology;
-    ULONG NodeIndex;
     LPMIXER_INFO MixerInfo = NULL;
 
     /* check if topology has already been built */
@@ -1766,41 +1867,13 @@ MMixerSetupFilter(
         Topology = MixerData->Topology;
     }
 
-    /* check if the filter has an wave out node */
-    NodeIndex = MMixerGetNodeIndexFromGuid(Topology, &KSNODETYPE_DAC);
-    if (NodeIndex != MAXULONG)
-    {
-        /* it has */
-        Status = MMixerInitializeFilter(MixerContext, MixerList, MixerData, NULL, Topology, NodeIndex, FALSE, &MixerInfo);
+    /* the first wave out node that gives a wave device is used, then the first wave in node */
+    if (MMixerSetupConverter(MixerContext, MixerList, MixerData, Topology, &KSNODETYPE_DAC, FALSE, &MixerInfo) == MM_STATUS_SUCCESS)
+        (*DeviceCount)++;
 
-        /* check for success */
-        if (Status == MM_STATUS_SUCCESS)
-        {
-            /* increment mixer count */
-            (*DeviceCount)++;
-        }
-        else
-        {
-            /* reset mixer info in case of error */
-            MixerInfo = NULL;
-        }
-    }
-
-    /* check if the filter has an wave in node */
-    NodeIndex = MMixerGetNodeIndexFromGuid(Topology, &KSNODETYPE_ADC);
-    if (NodeIndex != MAXULONG)
-    {
-        /* it has */
-        Status = MMixerInitializeFilter(MixerContext, MixerList, MixerData, MixerInfo, Topology, NodeIndex, TRUE, &MixerInfo);
-
-        /* check for success */
-        if (Status == MM_STATUS_SUCCESS)
-        {
-            /* increment mixer count */
-            (*DeviceCount)++;
-        }
-
-    }
+    Status = MMixerSetupConverter(MixerContext, MixerList, MixerData, Topology, &KSNODETYPE_ADC, TRUE, &MixerInfo);
+    if (Status == MM_STATUS_SUCCESS)
+        (*DeviceCount)++;
 
     /* TODO: apply hacks for Wave source line */
 
