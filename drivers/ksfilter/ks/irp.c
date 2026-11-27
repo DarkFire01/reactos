@@ -671,6 +671,24 @@ KsStreamIo(
     return Status;
 }
 
+/* Completing an IRP unlocks every MDL it carries, so a failed probe must not leave unlocked ones behind */
+static
+VOID
+KspFreeStreamMdls(
+    _Inout_ PIRP Irp)
+{
+    PMDL Mdl;
+
+    while ((Mdl = Irp->MdlAddress) != NULL)
+    {
+        Irp->MdlAddress = Mdl->Next;
+
+        if (Mdl->MdlFlags & MDL_PAGES_LOCKED)
+            MmUnlockPages(Mdl);
+        IoFreeMdl(Mdl);
+    }
+}
+
 /*
     @implemented
 */
@@ -816,6 +834,9 @@ ProbeMdl:
                         /* Exception, get the error code */
                         Status = _SEH2_GetExceptionCode();
                     } _SEH2_END;
+
+                    if (!NT_SUCCESS(Status))
+                        KspFreeStreamMdls(Irp);
                 }
             }
             return Status;
@@ -934,6 +955,7 @@ ProbeMdl:
         if (!NT_SUCCESS(Status))
         {
             DPRINT("Status %x\n", Status);
+            KspFreeStreamMdls(Irp);
             return Status;
         }
         else
