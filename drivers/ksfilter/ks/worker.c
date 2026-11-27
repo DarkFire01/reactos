@@ -207,6 +207,7 @@ KsDecrementCountedWorker(
 
     /* get ks worker implementation */
     KsWorker = (PKSIWORKER)Worker;
+    ASSERT(KsWorker->Counter > 0);
     /* decrement counter */
     Counter = InterlockedDecrement(&KsWorker->Counter);
     /* return result */

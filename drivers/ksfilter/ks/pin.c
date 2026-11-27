@@ -1251,8 +1251,9 @@ KsGetPinFromIrp(
     Pin = (PKSPIN)ObjectHeader->ObjectType;
     Header = (PKSBASIC_HEADER)((ULONG_PTR)Pin - sizeof(KSBASIC_HEADER));
 
-    /* sanity check */
-    ASSERT(Header->Type == KsObjectTypePin);
+    /* The IRP may be aimed at a filter or another object */
+    if (Header->Type != KsObjectTypePin)
+        return NULL;
 
     /* return object type */
     return Pin;
@@ -1904,8 +1905,14 @@ IKsPin_DispatchKsStream(
 
     DPRINT("IKsPin_DispatchKsStream\n");
 
-    /* FIXME handle reset states */
-    ASSERT(This->Pin.ResetState == KSRESET_END);
+    /* A pin being flushed takes no new data */
+    if (This->Pin.ResetState != KSRESET_END)
+    {
+        Irp->IoStatus.Status = STATUS_DEVICE_NOT_READY;
+        Irp->IoStatus.Information = 0;
+        CompleteRequest(Irp, IO_NO_INCREMENT);
+        return STATUS_DEVICE_NOT_READY;
+    }
 
     /* get current stack location */
     IoStack = IoGetCurrentIrpStackLocation(Irp);
@@ -1983,8 +1990,9 @@ IKsPin_DispatchKsStream(
 
         DPRINT("IKsPin_DispatchKsStream IrpCount %lu\n", This->IrpCount);
 
-        /* start the processing loop */
-        KsIncrementCountedWorker(This->PinWorker);
+        /* Such pins only process when the driver asks through KsPinAttemptProcessing */
+        if (!(This->Pin.Descriptor->Flags & KSPIN_FLAG_DO_NOT_INITIATE_PROCESSING))
+            KsIncrementCountedWorker(This->PinWorker);
 
         Status = STATUS_PENDING;
     }
@@ -2025,6 +2033,61 @@ IKsPin_DispatchKsStream(
     return Status;
 }
 
+/* Starts or ends a flush of the pin's queued data */
+static
+NTSTATUS
+IKsPin_DispatchResetState(
+    _In_ PIRP Irp,
+    _In_ IKsPinImpl * This)
+{
+    PKSFILTER Filter;
+    KSRESET ResetValue;
+    NTSTATUS Status;
+
+    Status = KsAcquireResetValue(Irp, &ResetValue);
+    if (NT_SUCCESS(Status))
+    {
+        KeWaitForSingleObject(This->BasicHeader.ControlMutex, Executive, KernelMode, FALSE, NULL);
+
+        if (ResetValue == KSRESET_BEGIN && This->Pin.ResetState == KSRESET_END)
+        {
+            This->Pin.ResetState = KSRESET_BEGIN;
+
+            if (This->PinWorker)
+            {
+                KeWaitForSingleObject(&This->ProcessingMutex, Executive, KernelMode, FALSE, NULL);
+                KspFlushFrames(This);
+                if (This->Pin.Descriptor->Dispatch && This->Pin.Descriptor->Dispatch->Reset)
+                    This->Pin.Descriptor->Dispatch->Reset(&This->Pin);
+                KeReleaseMutex(&This->ProcessingMutex, FALSE);
+            }
+            else
+            {
+                KsCancelIo(&This->IrpList, &This->IrpListLock);
+
+                Filter = This->Filter->lpVtbl->GetStruct(This->Filter);
+                if (Filter->Descriptor->Dispatch && Filter->Descriptor->Dispatch->Reset)
+                    Filter->Descriptor->Dispatch->Reset(Filter);
+            }
+        }
+        else if (ResetValue == KSRESET_END)
+        {
+            This->Pin.ResetState = KSRESET_END;
+        }
+        else if (ResetValue != KSRESET_BEGIN)
+        {
+            Status = STATUS_INVALID_PARAMETER;
+        }
+
+        KeReleaseMutex(This->BasicHeader.ControlMutex, FALSE);
+    }
+
+    Irp->IoStatus.Status = Status;
+    Irp->IoStatus.Information = 0;
+    CompleteRequest(Irp, IO_NO_INCREMENT);
+    return Status;
+}
+
 NTSTATUS
 NTAPI
 IKsPin_DispatchDeviceIoControl(
@@ -2060,6 +2123,10 @@ IKsPin_DispatchDeviceIoControl(
     {
         /* handle ks stream packets */
         return IKsPin_DispatchKsStream(DeviceObject, Irp, This);
+    }
+    else if (IoStack->Parameters.DeviceIoControl.IoControlCode == IOCTL_KS_RESET_STATE)
+    {
+        return IKsPin_DispatchResetState(Irp, This);
     }
 
     /* get property from input buffer */
@@ -2628,8 +2695,7 @@ KspCreatePin(
         {
             /* failed to add process pin */
             KsFreeObjectBag((KSOBJECT_BAG)This->Pin.Bag);
-            KsFreeObjectHeader(&This->ObjectHeader);
-            FreeItem(This);
+            KsFreeObjectHeader(This->ObjectHeader);
             FreeItem(CreateItem);
             /* return failure code */
             return Status;
@@ -2649,8 +2715,7 @@ KspCreatePin(
         {
             DPRINT("Failed to register Worker %lx\n", Status);
             KsFreeObjectBag((KSOBJECT_BAG)This->Pin.Bag);
-            KsFreeObjectHeader(&This->ObjectHeader);
-            FreeItem(This);
+            KsFreeObjectHeader(This->ObjectHeader);
             FreeItem(CreateItem);
             return Status;
         }
@@ -2677,8 +2742,8 @@ KspCreatePin(
     }
 
 
-    /* does the driver have a pin dispatch */
-    if (Descriptor->Dispatch && Descriptor->Dispatch->Create)
+    /* does the driver have a pin dispatch, a rejected format fails the create */
+    if (NT_SUCCESS(Status) && Descriptor->Dispatch && Descriptor->Dispatch->Create)
     {
         /*  now inform the driver to create a new pin */
         Status = Descriptor->Dispatch->Create(&This->Pin, Irp);
@@ -2692,9 +2757,13 @@ KspCreatePin(
     {
         /* failed to create pin, release resources */
         IKsFilter_RemovePin(Filter->lpVtbl->GetStruct(Filter), &This->Pin);
+        if (This->PinWorker)
+            KsUnregisterWorker(This->PinWorker);
         KsFreeObjectBag((KSOBJECT_BAG)This->Pin.Bag);
+
+        /* The object header holds the pin's reference and frees it */
         KsFreeObjectHeader((KSOBJECT_HEADER)This->ObjectHeader);
-        FreeItem(This);
+        FreeItem(CreateItem);
 
         /* return failure code */
         return Status;
