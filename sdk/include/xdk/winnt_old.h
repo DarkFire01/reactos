@@ -591,6 +591,7 @@
 #define MEM_TOP_DOWN       0x100000
 #define MEM_WRITE_WATCH       0x200000 /* 98/Me */
 #define MEM_PHYSICAL       0x400000
+#define MEM_RESET_UNDO    0x1000000
 #define MEM_4MB_PAGES    0x80000000
 #define MEM_IMAGE        SEC_IMAGE
 #define MEM_EXTENDED_PARAMETER_GRAPHICS            0x00000001  

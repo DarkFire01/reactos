@@ -6257,10 +6257,10 @@ NtAllocateVirtualMemory(IN HANDLE ProcessHandle,
     }
 
     /* Check for valid Allocation Types */
-    if ((AllocationType & ~(MEM_COMMIT | MEM_RESERVE | MEM_RESET | MEM_PHYSICAL |
+    if ((AllocationType & ~(MEM_COMMIT | MEM_RESERVE | MEM_RESET | MEM_RESET_UNDO | MEM_PHYSICAL |
                     MEM_TOP_DOWN | MEM_WRITE_WATCH | MEM_LARGE_PAGES | MEM_ROTATE)))
     {
-        DPRINT1("Invalid Allocation Type\n");
+        DPRINT1("Invalid Allocation Type 0x%lx\n", AllocationType);
         return STATUS_INVALID_PARAMETER_5;
     }
 
@@ -6281,7 +6281,7 @@ NtAllocateVirtualMemory(IN HANDLE ProcessHandle,
     }
 
     /* Check for at least one of these Allocation Types to be set */
-    if (!(AllocationType & (MEM_COMMIT | MEM_RESERVE | MEM_RESET)))
+    if (!(AllocationType & (MEM_COMMIT | MEM_RESERVE | MEM_RESET | MEM_RESET_UNDO)))
     {
         DPRINT1("No memory allocation base type\n");
         return STATUS_INVALID_PARAMETER_5;
@@ -6291,6 +6291,13 @@ NtAllocateVirtualMemory(IN HANDLE ProcessHandle,
     if ((AllocationType & MEM_RESET) && (AllocationType != MEM_RESET))
     {
         DPRINT1("Invalid use of MEM_RESET\n");
+        return STATUS_INVALID_PARAMETER_5;
+    }
+
+    /* So is MEM_RESET_UNDO */
+    if ((AllocationType & MEM_RESET_UNDO) && (AllocationType != MEM_RESET_UNDO))
+    {
+        DPRINT1("Invalid use of MEM_RESET_UNDO\n");
         return STATUS_INVALID_PARAMETER_5;
     }
 
@@ -6636,6 +6643,13 @@ NtAllocateVirtualMemory(IN HANDLE ProcessHandle,
     {
         /// @todo HACK: pretend success
         DPRINT("MEM_RESET not supported\n");
+        Status = STATUS_SUCCESS;
+        goto FailPath;
+    }
+
+    /* MEM_RESET never discards anything, so the contents are always still there */
+    if (AllocationType == MEM_RESET_UNDO)
+    {
         Status = STATUS_SUCCESS;
         goto FailPath;
     }
