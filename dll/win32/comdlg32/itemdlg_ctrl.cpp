@@ -26,6 +26,7 @@ WINE_DEFAULT_DEBUG_CHANNEL(commdlg);
 
 static
 BOOL
+WINAPI
 KindHasItems(
     _In_ CUSTOM_KIND Kind)
 {
@@ -177,6 +178,7 @@ CFileOpenSave::_FreeControls()
 
 static
 HWND
+WINAPI
 CreateChild(
     _In_ HWND hwndParent,
     _In_ PCWSTR pszClass,

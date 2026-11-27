@@ -13,6 +13,7 @@ WINE_DEFAULT_DEBUG_CHANNEL(commdlg);
 
 static
 BOOL
+WINAPI
 IsWildName(
     _In_ PCWSTR pszName)
 {
@@ -21,6 +22,7 @@ IsWildName(
 
 static
 BOOL
+WINAPI
 IsContainer(
     _In_ SFGAOF sfgao)
 {
@@ -30,6 +32,7 @@ IsContainer(
 
 static
 HRESULT
+WINAPI
 GetItemAttributes(
     _In_ IShellItem *psi,
     _In_ SFGAOF sfgaoMask,

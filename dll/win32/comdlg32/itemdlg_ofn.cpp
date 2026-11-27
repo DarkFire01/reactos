@@ -24,6 +24,7 @@ static const WCHAR s_szFirstDirKey[] =
 
 static
 FILEOPENDIALOGOPTIONS
+WINAPI
 OptionsFromFlags(
     _In_ DWORD dwFlags)
 {
@@ -59,6 +60,7 @@ OptionsFromFlags(
 /* Builds the type list from the double null terminated filter strings */
 static
 HRESULT
+WINAPI
 SetTypesFromFilter(
     _In_ IFileDialog *pfd,
     _In_opt_ PCWSTR pszFilter,
@@ -107,6 +109,7 @@ SetTypesFromFilter(
 
 static
 void
+WINAPI
 SetInitialLocation(
     _In_ CFileOpenSave *pfos,
     _In_ LPOPENFILENAMEW ofn)
@@ -174,6 +177,7 @@ SetInitialLocation(
 /* Writes the chosen names back the way OPENFILENAME describes them */
 static
 BOOL
+WINAPI
 StoreResults(
     _In_ IShellItemArray *psia,
     _Inout_ LPOPENFILENAMEW ofn)
@@ -299,6 +303,7 @@ Cleanup:
  */
 static
 BOOL
+WINAPI
 ShowItemDialogW(
     _Inout_ LPOPENFILENAMEW ofn,
     _In_ BOOL fSave,
@@ -389,6 +394,7 @@ Done:
 
 static
 PWSTR
+WINAPI
 DupAnsiMulti(
     _In_opt_ PCSTR psz)
 {
@@ -413,6 +419,7 @@ DupAnsiMulti(
 
 static
 PWSTR
+WINAPI
 DupAnsi(
     _In_opt_ PCSTR psz)
 {
@@ -431,6 +438,7 @@ DupAnsi(
 
 static
 BOOL
+WINAPI
 ShowItemDialogA(
     _Inout_ LPOPENFILENAMEA ofnA,
     _In_ BOOL fSave,

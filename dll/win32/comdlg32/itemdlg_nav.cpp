@@ -45,6 +45,7 @@ static const VIEW_MODE_ENTRY s_rgViewModes[] =
 
 static
 const VIEW_MODE_ENTRY *
+WINAPI
 FindViewMode(
     _In_ FOLDERVIEWMODE fvm,
     _In_ int iIconSize)
@@ -1404,6 +1405,7 @@ CFileOpenSave::_OnNotify(
 
 static
 void
+WINAPI
 GetToolbarButtonScreenRect(
     _In_ HWND hwndToolbar,
     _In_ UINT idCommand,

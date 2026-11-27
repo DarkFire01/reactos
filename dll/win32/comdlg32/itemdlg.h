@@ -953,6 +953,7 @@ private:
 };
 
 HRESULT
+WINAPI
 CreateFileOpenSave(
     _In_ BOOL fSave,
     _Outptr_ CFileOpenSave **ppfos);
@@ -960,6 +961,7 @@ CreateFileOpenSave(
 /* Small helpers shared by the item dialog sources */
 
 HRESULT
+WINAPI
 ItemDlg_SetString(
     _Inout_ PWSTR *ppszDest,
     _In_opt_ PCWSTR pszSrc);
@@ -990,10 +992,12 @@ ItemDlg_Assign(
 }
 
 PWSTR
+WINAPI
 ItemDlg_LoadString(
     _In_ UINT ids);
 
 HRESULT
+__cdecl
 ItemDlg_FormatString(
     _In_ UINT ids,
     _Outptr_ PWSTR *ppsz,

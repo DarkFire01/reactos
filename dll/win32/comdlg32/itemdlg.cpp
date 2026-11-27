@@ -50,6 +50,7 @@ WINE_DEFAULT_DEBUG_CHANNEL(commdlg);
 #define CY_MINI_PANEL           182
 
 HRESULT
+WINAPI
 ItemDlg_SetString(
     _Inout_ PWSTR *ppszDest,
     _In_opt_ PCWSTR pszSrc)
@@ -69,6 +70,7 @@ ItemDlg_SetString(
 }
 
 PWSTR
+WINAPI
 ItemDlg_LoadString(
     _In_ UINT ids)
 {
@@ -86,6 +88,7 @@ ItemDlg_LoadString(
 }
 
 HRESULT
+__cdecl
 ItemDlg_FormatString(
     _In_ UINT ids,
     _Outptr_ PWSTR *ppsz,
@@ -110,6 +113,7 @@ ItemDlg_FormatString(
 }
 
 HRESULT
+WINAPI
 CreateFileOpenSave(
     _In_ BOOL fSave,
     _Outptr_ CFileOpenSave **ppfos)
@@ -120,6 +124,7 @@ CreateFileOpenSave(
 
 static
 HRESULT
+WINAPI
 CreateDialogObject(
     _In_ BOOL fSave,
     _In_opt_ IUnknown *pUnkOuter,
