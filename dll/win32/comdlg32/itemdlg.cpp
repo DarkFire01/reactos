@@ -284,6 +284,8 @@ CFileOpenSave::QueryInterface(
         punk = static_cast<IShellSearchTarget *>(this);
     else if (IsEqualIID(riid, IID_INameSpaceTreeControlEvents))
         punk = static_cast<INameSpaceTreeControlEvents *>(this);
+    else if (IsEqualIID(riid, IID_IExplorerPaneVisibility))
+        punk = static_cast<IExplorerPaneVisibility *>(this);
 
     *ppv = punk;
     if (!punk)
@@ -1036,8 +1038,11 @@ CFileOpenSave::QueryService(
         return E_POINTER;
     *ppv = NULL;
 
-    if (IsEqualGUID(guidService, SID_SExplorerBrowserFrame))
+    if (IsEqualGUID(guidService, SID_SExplorerBrowserFrame) || IsEqualGUID(guidService, SID_ExplorerPaneVisibility) ||
+        IsEqualGUID(guidService, SID_SCommDlgBrowser) || IsEqualGUID(guidService, IID_IFileDialogPrivate))
+    {
         return QueryInterface(riid, ppv);
+    }
 
     if (IsEqualGUID(guidService, IID_IFolderView) && _psv)
         return _psv->QueryInterface(riid, ppv);
@@ -1442,9 +1447,6 @@ CFileOpenSave::_OnInitDialog()
             return FALSE;
         }
     }
-    _CreateCommandBar();
-    _CreateNavPane();
-
     _hwndGrip = CreateWindowExW(0, WC_SCROLLBARW, NULL,
                                 WS_CHILD | WS_VISIBLE | WS_CLIPSIBLINGS | SBS_SIZEBOX | SBS_SIZEBOXBOTTOMRIGHTALIGN,
                                 0, 0, GetSystemMetrics(SM_CXVSCROLL), GetSystemMetrics(SM_CYHSCROLL),
@@ -1506,6 +1508,10 @@ CFileOpenSave::_OnInitDialog()
         EndDialog(_hwnd, IDCANCEL);
         return FALSE;
     }
+
+    /* The browser frame carries the pane and the commands, the dialog draws them only without it */
+    if (!_BrowserHasFrame())
+        _CreateFallbackPanes();
 
     if (_pszFileName)
         _SetEditText(_pszFileName);
@@ -1843,7 +1849,7 @@ CFileOpenSave::_Layout()
     /* Browser area: command bar, navigation pane and the item view */
     if (!_fMini)
     {
-        int cyCmd = _Scale(CY_COMMANDBAR);
+        int cyCmd = _hwndCmdBar ? _Scale(CY_COMMANDBAR) : 0;
         int yView = yBrowserTop + cyCmd;
         int xView = _hwndTree ? _cxNavPane + _Scale(CX_SPLITTER) : 0;
         RECT rcView;
@@ -2049,7 +2055,7 @@ CFileOpenSave::_PaintBackground(
     GetClientRect(_hwnd, &rc);
     FillRect(hdc, &rc, GetSysColorBrush(COLOR_3DFACE));
 
-    if (_fMini || IsRectEmpty(&_rcBrowser))
+    if (_fMini || IsRectEmpty(&_rcBrowser) || !_hwndCmdBar)
         return;
 
     /* The command bar and the splitter are drawn on the window color */

@@ -78,8 +78,8 @@ CFileOpenSave::_CreateBrowser()
         return hr;
     }
 
-    /* The dialog keeps its own history for the navigation bar */
-    _peb->SetOptions((EXPLORER_BROWSER_OPTIONS)(EBO_NOTRAVELLOG | EBO_NOWRAPPERWINDOW | EBO_NOBORDER));
+    /* Frames as Windows asks for them; the dialog keeps its own history for the navigation bar */
+    _peb->SetOptions((EXPLORER_BROWSER_OPTIONS)(EBO_SHOWFRAMES | EBO_NOTRAVELLOG | EBO_NOWRAPPERWINDOW | EBO_NOBORDER));
 
     fs.ViewMode = FVM_DETAILS;
     fs.fFlags = FWF_SHOWSELALWAYS | FWF_NOWEBVIEW;
@@ -96,6 +96,53 @@ CFileOpenSave::_CreateBrowser()
     _peb->SetPropertyBag(L"ComDlg");
     _peb->Advise(static_cast<IExplorerBrowserEvents *>(this), &_dwEbCookie);
     IUnknown_SetSite(_peb, static_cast<IServiceProvider *>(this));
+    return S_OK;
+}
+
+/* Whether the browser put its view in a frame with its own navigation pane and commands */
+BOOL
+CFileOpenSave::_BrowserHasFrame()
+{
+    IViewFrameHost *pvfh;
+    IUnknown *pvf = NULL;
+
+    if (!_peb || FAILED(_peb->QueryInterface(IID_IViewFrameHost, (void **)&pvfh)))
+        return FALSE;
+
+    if (SUCCEEDED(pvfh->GetViewFrame(&pvf)) && pvf)
+        pvf->Release();
+    pvfh->Release();
+    return pvf != NULL;
+}
+
+void
+CFileOpenSave::_CreateFallbackPanes()
+{
+    _CreateCommandBar();
+    _CreateNavPane();
+    _UpdateCommandBar();
+    _SyncTreeSelection();
+    _Layout();
+}
+
+/* IExplorerPaneVisibility, the panes the browser frame shows */
+
+HRESULT
+STDMETHODCALLTYPE
+CFileOpenSave::GetPaneState(
+    _In_ REFEXPLORERPANE ep,
+    _Out_ EXPLORERPANESTATE *peps)
+{
+    if (!peps || !ep)
+        return E_POINTER;
+    *peps = EPS_DONTCARE;
+
+    if (IsEqualGUID(*ep, EP_NavPane))
+        *peps = EPS_FORCE;
+    else if (IsEqualGUID(*ep, EP_QueryPane) || IsEqualGUID(*ep, EP_AdvQueryPane) || IsEqualGUID(*ep, EP_DetailsPane))
+        *peps = (EXPLORERPANESTATE)(EPS_DEFAULT_OFF | EPS_FORCE);
+    else if (IsEqualGUID(*ep, EP_PreviewPane) && (_fos & FOS_FORCEPREVIEWPANEON))
+        *peps = (EXPLORERPANESTATE)(EPS_DEFAULT_ON | EPS_FORCE);
     return S_OK;
 }
 

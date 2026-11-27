@@ -124,6 +124,19 @@ struct IShellSearchTarget : public IUnknown
     STDMETHOD(Exit)() PURE;
 };
 
+/* The service the browser frame looks for to know it is inside a file dialog */
+DEFINE_GUID(IID_IFileDialogPrivate, 0xAC92FFC5, 0xF0E9, 0x455A, 0x90, 0x6B, 0x4A, 0x83, 0xE7, 0x4A, 0x80, 0x3B);
+
+/* What the explorer browser answers with when it hosts its view in a frame */
+DEFINE_GUID(IID_IViewFrameHost, 0xD3B1CAF5, 0xEC4F, 0x4B2E, 0xBC, 0xB0, 0x60, 0xD7, 0x15, 0xC9, 0x3C, 0xB2);
+
+struct IViewFrameHost : public IOleWindow
+{
+    STDMETHOD(GetViewFrame)(
+        _COM_Outptr_ IUnknown **ppvf) PURE;
+    STDMETHOD(RefreshViewFrame)() PURE;
+};
+
 /* Kinds of controls added through IFileDialogCustomize */
 typedef enum _CUSTOM_KIND
 {
@@ -217,7 +230,8 @@ class CFileOpenSave :
     public IInputObjectSite,
     public IShellNavigationTarget,
     public IShellSearchTarget,
-    public INameSpaceTreeControlEvents
+    public INameSpaceTreeControlEvents,
+    public IExplorerPaneVisibility
 {
 public:
     CFileOpenSave(
@@ -565,6 +579,11 @@ public:
         _In_ IUnknown *pSearchScope) override;
     STDMETHOD(Exit)() override;
 
+    // IExplorerPaneVisibility
+    STDMETHOD(GetPaneState)(
+        _In_ REFEXPLORERPANE ep,
+        _Out_ EXPLORERPANESTATE *peps) override;
+
     // INameSpaceTreeControlEvents
     STDMETHOD(OnItemClick)(
         _In_ IShellItem *psi,
@@ -705,6 +724,8 @@ private:
     void _CreateFallbackNavBar();
     void _CreateNavPane();
     void _CreateCommandBar();
+    BOOL _BrowserHasFrame();
+    void _CreateFallbackPanes();
     HRESULT _NavigateTo(
         _In_ PCIDLIST_ABSOLUTE pidl,
         _In_ BOOL fHistory);
