@@ -248,12 +248,68 @@ EtwpReenableStackWalkApc(
 /* mm/ARM3/procsup.c */
 NTSTATUS NTAPI MmGrowKernelStackEx(IN PVOID StackPointer, IN ULONG GrowSize);
 
+#ifdef _M_AMD64
+/* ke/amd64/trap.S */
+VOID NTAPI KiCallOnKernelStack(PEXPAND_STACK_CALLOUT Callout, PVOID Parameter, PVOID StackTop);
+
 /**
- * @brief Calls a routine on a stack with at least a given amount of room.
+ * @brief
+ * Runs a callout on a freshly allocated large kernel stack. The caller's
+ * frames stay where they are, only the stack limits follow the switch.
+ */
+static
+NTSTATUS
+KiExpandOnNewStack(
+    _In_ PKTHREAD Thread,
+    _In_ PEXPAND_STACK_CALLOUT Callout,
+    _In_opt_ PVOID Parameter,
+    _In_ SIZE_T Size)
+{
+    PVOID OldStackBase = Thread->StackBase;
+    ULONG_PTR OldStackLimit = Thread->StackLimit;
+    BOOLEAN OldLargeStack = Thread->LargeStack;
+    PVOID NewStackBase;
+    NTSTATUS Status;
+    ULONG Eflags;
+
+    NewStackBase = MmCreateKernelStack(TRUE, 0);
+    if (NewStackBase == NULL)
+        return STATUS_NO_MEMORY;
+
+    Eflags = __readeflags();
+    _disable();
+    Thread->StackBase = NewStackBase;
+    Thread->StackLimit = (ULONG_PTR)NewStackBase - KERNEL_LARGE_STACK_COMMIT;
+    Thread->LargeStack = TRUE;
+    __writeeflags(Eflags);
+
+    /* Commit what was asked for up front, the callout may not be able to fault it in */
+    Status = STATUS_SUCCESS;
+    if (Size > KERNEL_LARGE_STACK_COMMIT)
+        Status = MmGrowKernelStackEx(NewStackBase, (ULONG)Size);
+
+    if (NT_SUCCESS(Status))
+        KiCallOnKernelStack(Callout, Parameter, NewStackBase);
+
+    Eflags = __readeflags();
+    _disable();
+    Thread->StackBase = OldStackBase;
+    Thread->StackLimit = OldStackLimit;
+    Thread->LargeStack = OldLargeStack;
+    __writeeflags(Eflags);
+
+    MmDeleteKernelStack(NewStackBase, TRUE);
+    return Status;
+}
+#endif
+
+/**
+ * @brief
+ * Calls a routine on a stack with at least a given amount of room.
  *
- * @remarks The routine runs on the current stack. A thread with a large kernel stack
- * (every GUI thread) only has part of it committed, so the rest gets committed first
- * when the room asked for is not there yet. Other threads cannot grow, they just call.
+ * @remarks A large stack with the room reserved is grown in place. Otherwise
+ * the routine runs on a new large stack, like Windows does for the threads that
+ * load and start drivers.
  */
 NTSTATUS
 NTAPI
@@ -266,32 +322,52 @@ KeExpandKernelStackAndCalloutEx(
 {
     PKTHREAD Thread = KeGetCurrentThread();
     ULONG_PTR StackPointer = (ULONG_PTR)&Thread;
-    static LONG Reported;
     NTSTATUS Status;
 
     UNREFERENCED_PARAMETER(Wait);
     UNREFERENCED_PARAMETER(Context);
 
-    if (Size > KERNEL_LARGE_STACK_SIZE)
+    if (Size > KERNEL_LARGE_STACK_SIZE - (PAGE_SIZE / 2))
         return STATUS_INVALID_PARAMETER_3;
 
-    if (StackPointer - Thread->StackLimit < Size)
+    if (StackPointer - Thread->StackLimit >= Size)
     {
-        if (Thread->LargeStack && KeGetCurrentIrql() < DISPATCH_LEVEL)
-        {
-            Status = MmGrowKernelStackEx((PVOID)StackPointer, (ULONG)Size);
-            if (!NT_SUCCESS(Status))
-                return Status;
-        }
-        else if (InterlockedExchange(&Reported, 1) == 0)
-        {
-            DPRINT1("KeExpandKernelStackAndCalloutEx: 0x%Ix bytes asked for, only 0x%Ix left in thread %p\n",
-                    Size, StackPointer - Thread->StackLimit, Thread);
-        }
+        Callout(Parameter);
+        return STATUS_SUCCESS;
     }
 
+    /* Room left in the reserved part of a large stack only needs committing */
+    if (Thread->LargeStack &&
+        ((ULONG_PTR)Thread->StackBase - KERNEL_LARGE_STACK_SIZE) + Size <= StackPointer)
+    {
+        Status = MmGrowKernelStackEx((PVOID)StackPointer, (ULONG)Size);
+        if (!NT_SUCCESS(Status))
+            return Status;
+
+        Callout(Parameter);
+        return STATUS_SUCCESS;
+    }
+
+#ifdef _M_AMD64
+    return KiExpandOnNewStack(Thread, Callout, Parameter, Size);
+#else
     Callout(Parameter);
     return STATUS_SUCCESS;
+#endif
+}
+
+/**
+ * @brief
+ * KeExpandKernelStackAndCalloutEx with a wait allowed and no context.
+ */
+NTSTATUS
+NTAPI
+KeExpandKernelStackAndCallout(
+    _In_ PEXPAND_STACK_CALLOUT Callout,
+    _In_opt_ PVOID Parameter,
+    _In_ SIZE_T Size)
+{
+    return KeExpandKernelStackAndCalloutEx(Callout, Parameter, Size, TRUE, NULL);
 }
 
 /* Memory partitions never exist, so there is no object type for them */

@@ -625,7 +625,7 @@
 @ stdcall KeEnterCriticalRegion() _KeEnterCriticalRegion
 @ stdcall KeEnterGuardedRegion() _KeEnterGuardedRegion
 @ stdcall KeEnterKernelDebugger()
-;@ stdcall -arch=x86_64 KeExpandKernelStackAndCallout(ptr ptr double)
+@ stdcall KeExpandKernelStackAndCallout(ptr ptr long)
 @ stdcall KeFindConfigurationEntry(ptr long long ptr)
 @ stdcall KeFindConfigurationNextEntry(ptr long long ptr ptr)
 @ stdcall KeFlushEntireTb(long long)

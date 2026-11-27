@@ -1377,6 +1377,35 @@ FUNC KeSwitchKernelStack
 
 ENDFUNC
 
+/*!
+ * VOID
+ * KiCallOnKernelStack(
+ *     PEXPAND_STACK_CALLOUT Callout,
+ *     PVOID Parameter,
+ *     PVOID StackTop);
+ *
+ * Runs the callout with RSP at StackTop, then comes back to the caller's stack.
+ */
+PUBLIC KiCallOnKernelStack
+FUNC KiCallOnKernelStack
+    push rbp
+    .pushreg rbp
+    mov rbp, rsp
+    .setframe rbp, 0
+    .endprolog
+
+    /* StackTop is page aligned, so the call below keeps the usual alignment */
+    mov rsp, r8
+    sub rsp, 32
+    mov rax, rcx
+    mov rcx, rdx
+    call rax
+
+    mov rsp, rbp
+    pop rbp
+    ret
+ENDFUNC
+
 
 
 
