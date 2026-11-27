@@ -898,10 +898,12 @@ NdisOpenConfigurationKeyByIndex(
     ULONG KeyInformationLength;
     OBJECT_ATTRIBUTES KeyAttributes;
     PMINIPORT_CONFIGURATION_CONTEXT ConfigurationContext;
+    /* The configuration handle is our context, its registry key is inside */
+    HANDLE ParentKey = ((PMINIPORT_CONFIGURATION_CONTEXT)ConfigurationHandle)->Handle;
 
     *KeyHandle = NULL;
 
-    *Status = ZwEnumerateKey(ConfigurationHandle, Index, KeyBasicInformation, NULL, 0, &KeyInformationLength);
+    *Status = ZwEnumerateKey(ParentKey, Index, KeyBasicInformation, NULL, 0, &KeyInformationLength);
     if(*Status != STATUS_BUFFER_TOO_SMALL && *Status != STATUS_BUFFER_OVERFLOW && *Status != STATUS_SUCCESS)
     {
         NDIS_DbgPrint(MIN_TRACE, ("ZwEnumerateKey failed (%x)\n", *Status));
@@ -919,7 +921,7 @@ NdisOpenConfigurationKeyByIndex(
         return;
     }
 
-    *Status = ZwEnumerateKey(ConfigurationHandle, Index, KeyBasicInformation, KeyInformation,
+    *Status = ZwEnumerateKey(ParentKey, Index, KeyBasicInformation, KeyInformation,
         KeyInformationLength + sizeof(KEY_BASIC_INFORMATION), &KeyInformationLength);
 
     if(*Status != STATUS_SUCCESS)
@@ -934,7 +936,7 @@ NdisOpenConfigurationKeyByIndex(
     wcsncpy(KeyName->Buffer, KeyInformation->Name, KeyName->MaximumLength/sizeof(WCHAR));
     KeyName->Length = (USHORT)min(KeyInformation->NameLength, KeyName->MaximumLength);
 
-    InitializeObjectAttributes(&KeyAttributes, KeyName, OBJ_CASE_INSENSITIVE | OBJ_KERNEL_HANDLE, ConfigurationHandle, NULL);
+    InitializeObjectAttributes(&KeyAttributes, KeyName, OBJ_CASE_INSENSITIVE | OBJ_KERNEL_HANDLE, ParentKey, NULL);
 
     ConfigurationContext = AllocateConfigurationContext(&KeyAttributes);
     ExFreePoolWithTag(KeyInformation, TAG_CONFIG);
@@ -979,7 +981,9 @@ NdisOpenConfigurationKeyByName(
 
     *KeyHandle = NULL;
 
-    InitializeObjectAttributes(&KeyAttributes, KeyName, OBJ_CASE_INSENSITIVE | OBJ_KERNEL_HANDLE, ConfigurationHandle, 0);
+    /* The configuration handle is our context, its registry key is inside */
+    InitializeObjectAttributes(&KeyAttributes, KeyName, OBJ_CASE_INSENSITIVE | OBJ_KERNEL_HANDLE,
+                               ((PMINIPORT_CONFIGURATION_CONTEXT)ConfigurationHandle)->Handle, 0);
 
     ConfigurationContext = AllocateConfigurationContext(&KeyAttributes);
     if(!ConfigurationContext)
