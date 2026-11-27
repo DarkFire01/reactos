@@ -362,3 +362,75 @@ CmUnRegisterCallback(IN LARGE_INTEGER Cookie)
 
     return STATUS_UNSUCCESSFUL;
 }
+
+/**
+ * @brief
+ * Identifies the registry key behind a key object a callback was given.
+ *
+ * @param[in] Cookie
+ * The cookie the callback was registered with.
+ *
+ * @param[in] Object
+ * The key object.
+ *
+ * @param[out] ObjectID
+ * Optionally receives a value that is the same for every object of the key.
+ *
+ * @param[out] ObjectName
+ * Optionally receives the key's full name. The registry owns it, and it
+ * stays valid for as long as the key is in use.
+ *
+ * @return
+ * STATUS_SUCCESS, STATUS_INVALID_PARAMETER for something that is not a key
+ * object, or STATUS_INSUFFICIENT_RESOURCES when the name cannot be built.
+ */
+NTSTATUS
+NTAPI
+CmCallbackGetKeyObjectID(
+    _In_ PLARGE_INTEGER Cookie,
+    _In_ PVOID Object,
+    _Out_opt_ PULONG_PTR ObjectID,
+    _Outptr_opt_ PCUNICODE_STRING *ObjectName)
+{
+    PCM_KEY_BODY KeyBody = Object;
+    PCM_KEY_CONTROL_BLOCK Kcb;
+    PUNICODE_STRING Name;
+    PUNICODE_STRING Cached;
+
+    PAGED_CODE();
+
+    if (Cookie == NULL || KeyBody == NULL || KeyBody->Type != CM_KEY_BODY_TYPE)
+        return STATUS_INVALID_PARAMETER;
+
+    /* Every handle to a key shares its KCB, which is what makes it an identity */
+    Kcb = KeyBody->KeyControlBlock;
+    if (ObjectID != NULL)
+        *ObjectID = (ULONG_PTR)Kcb;
+
+    if (ObjectName == NULL)
+        return STATUS_SUCCESS;
+
+    Name = Kcb->FullKCBName;
+    if (Name == NULL)
+    {
+        CmpLockRegistry();
+        CmpAcquireKcbLockShared(Kcb);
+        Name = CmpConstructName(Kcb);
+        CmpReleaseKcbLock(Kcb);
+        CmpUnlockRegistry();
+
+        if (Name == NULL)
+            return STATUS_INSUFFICIENT_RESOURCES;
+
+        /* Whoever loses the race to publish the name drops its own copy */
+        Cached = InterlockedCompareExchangePointer((PVOID *)&Kcb->FullKCBName, Name, NULL);
+        if (Cached != NULL)
+        {
+            ExFreePoolWithTag(Name, TAG_CM);
+            Name = Cached;
+        }
+    }
+
+    *ObjectName = Name;
+    return STATUS_SUCCESS;
+}

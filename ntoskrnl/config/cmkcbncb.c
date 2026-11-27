@@ -724,6 +724,7 @@ CmpCreateKeyControlBlock(IN PHHIVE Hive,
     Kcb->ConvKey = ConvKey;
     Kcb->DelayedCloseIndex = CmpDelayedCloseSize;
     Kcb->InDelayClose = 0;
+    Kcb->FullKCBName = NULL;
     ASSERT_KCB_VALID(Kcb);
 
     /* Check if we have two hash entires */

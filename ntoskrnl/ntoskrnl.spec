@@ -41,6 +41,7 @@
 @ stdcall CcUnpinRepinnedBcb(ptr long ptr)
 @ stdcall CcWaitForCurrentLazyWriterActivity()
 @ stdcall CcZeroData(ptr ptr ptr long)
+@ stdcall -version=0x600+ CmCallbackGetKeyObjectID(ptr ptr ptr ptr)
 @ stdcall CmRegisterCallback(ptr ptr ptr)
 @ stdcall -version=0x600+ CmRegisterCallbackEx(ptr ptr ptr ptr ptr ptr)
 @ stdcall CmUnRegisterCallback(long long)

@@ -60,6 +60,13 @@ CmpFreeKeyControlBlock(IN PCM_KEY_CONTROL_BLOCK Kcb)
     ASSERT(IsListEmpty(&Kcb->KeyBodyListHead) == TRUE);
     for (i = 0; i < 4; i++) ASSERT(Kcb->KeyBodyArray[i] == NULL);
 
+    /* A name handed to registry callbacks lives as long as the KCB */
+    if (Kcb->FullKCBName != NULL)
+    {
+        ExFreePoolWithTag(Kcb->FullKCBName, TAG_CM);
+        Kcb->FullKCBName = NULL;
+    }
+
     /* Check if it wasn't privately allocated */
     if (!Kcb->PrivateAlloc)
     {
