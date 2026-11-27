@@ -34,21 +34,3 @@ diff -pudN e:\wine\dlls\comdlg32/cdlg32.c e:\reactos\dll\win32\comdlg32/cdlg32.c
  }
 +
 +#endif /* Win 7 */
-diff -pudN e:\wine\dlls\comdlg32/itemdlg.c e:\reactos\dll\win32\comdlg32/itemdlg.c
---- e:\wine\dlls\comdlg32/itemdlg.c	2016-08-14 19:11:13 +0100
-+++ e:\reactos\dll\win32\comdlg32/itemdlg.c	2016-08-15 16:16:18 +0100
-@@ -18,6 +18,8 @@
-  * Foundation, Inc., 51 Franklin St, Fifth Floor, Boston, MA 02110-1301, USA
-  */
- 
-+#ifndef __REACTOS__ /* Win 7 */
-+
- #include <stdarg.h>
- 
- #define COBJMACROS
-@@ -4659,3 +4661,5 @@ HRESULT FileSaveDialog_Constructor(IUnkn
- {
-     return FileDialog_constructor(pUnkOuter, riid, ppv, ITEMDLG_TYPE_SAVE);
- }
-+
-+#endif /* Win 7 */

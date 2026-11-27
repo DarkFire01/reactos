@@ -26,13 +26,13 @@
 /* Common dialogs implementation globals */
 #define COMDLG32_Atom   MAKEINTATOM(0xa000)     /* MS uses this one to identify props */
 
-extern HINSTANCE COMDLG32_hInstance;
+EXTERN_C HINSTANCE COMDLG32_hInstance;
 #ifdef __REACTOS__
 extern CRITICAL_SECTION COMDLG32_OpenFileLock DECLSPEC_HIDDEN;
 #endif
-extern HANDLE COMDLG32_hActCtx;
+EXTERN_C HANDLE COMDLG32_hActCtx;
 
-void	COMDLG32_SetCommDlgExtendedError(DWORD err);
+EXTERN_C void COMDLG32_SetCommDlgExtendedError(DWORD err);
 LPVOID	COMDLG32_AllocMem(int size) __WINE_ALLOC_SIZE(1);
 
 /* Find/Replace local definitions */
@@ -161,6 +161,54 @@ typedef struct {
 #define IDS_SELECT_FOLDER 1206
 #define IDS_FONT_SIZE_INPUT 1207
 
+/* Common item dialog */
+#define IDC_FILENAME_COMBO          cmb13
+#define IDS_ITEMDLG_OPEN            1210
+#define IDS_ITEMDLG_OPENTITLE       1211
+#define IDS_ITEMDLG_FILENAME        1212
+#define IDS_ITEMDLG_FOLDER          1213
+#define IDS_ITEMDLG_FILETYPE        1214
+#define IDS_ITEMDLG_SAVETYPE        1215
+#define IDS_ITEMDLG_HIDEFOLDERS     1216
+#define IDS_ITEMDLG_BROWSEFOLDERS   1217
+#define IDS_ITEMDLG_ORGANIZE        1218
+#define IDS_ITEMDLG_NEWFOLDER       1219
+#define IDS_ITEMDLG_CHANGEVIEW      1220
+#define IDS_ITEMDLG_SEARCHPROMPT    1221
+#define IDS_ITEMDLG_CONFIRMSAVE     1222
+#define IDS_ITEMDLG_OVERWRITE       1223
+#define IDS_ITEMDLG_NOTFOUND        1224
+#define IDS_ITEMDLG_PATHNOTFOUND    1225
+#define IDS_ITEMDLG_CREATEPROMPT    1226
+#define IDS_ITEMDLG_READONLY        1227
+#define IDS_ITEMDLG_INVALIDNAME     1228
+#define IDS_ITEMDLG_OPENREADONLY    1229
+#define IDS_ITEMDLG_NOTFILESYSTEM   1230
+#define IDS_ITEMDLG_BACK            1231
+#define IDS_ITEMDLG_FORWARD         1232
+#define IDS_ITEMDLG_UP              1233
+
+#define IDM_ITEMDLG_ORGANIZEMENU    1240
+#define IDM_ITEMDLG_VIEWMENU        1241
+
+#define IDM_ORG_CUT                 0x5101
+#define IDM_ORG_COPY                0x5102
+#define IDM_ORG_PASTE               0x5103
+#define IDM_ORG_SELECTALL           0x5104
+#define IDM_ORG_DELETE              0x5105
+#define IDM_ORG_RENAME              0x5106
+#define IDM_ORG_PROPERTIES          0x5107
+#define IDM_ORG_CLOSE               0x5108
+
+#define IDM_VIEW_EXTRALARGE         0x5201
+#define IDM_VIEW_LARGE              0x5202
+#define IDM_VIEW_MEDIUM             0x5203
+#define IDM_VIEW_SMALL              0x5204
+#define IDM_VIEW_LIST               0x5205
+#define IDM_VIEW_DETAILS            0x5206
+#define IDM_VIEW_TILES              0x5207
+#define IDM_VIEW_CONTENT            0x5208
+
 #define IDS_FAKEDOCTEXT  1300
 
 #include "windef.h"
@@ -173,8 +221,8 @@ typedef struct {
 #include "shellapi.h"
 
 /* Constructors */
-HRESULT FileOpenDialog_Constructor(IUnknown *pUnkOuter, REFIID riid, void **ppv);
-HRESULT FileSaveDialog_Constructor(IUnknown *pUnkOuter, REFIID riid, void **ppv);
+EXTERN_C HRESULT FileOpenDialog_Constructor(IUnknown *pUnkOuter, REFIID riid, void **ppv);
+EXTERN_C HRESULT FileSaveDialog_Constructor(IUnknown *pUnkOuter, REFIID riid, void **ppv);
 
 /* Shared helper functions */
 void COMDLG32_GetCanonicalPath(PCIDLIST_ABSOLUTE pidlAbsCurrent, LPWSTR lpstrFile, LPWSTR lpstrPathAndFile);

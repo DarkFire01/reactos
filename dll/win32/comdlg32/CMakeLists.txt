@@ -13,7 +13,10 @@ list(APPEND SOURCE
     filedlgbrowser.c
     finddlg.c
     fontdlg.c
-    itemdlg.c
+    itemdlg.cpp
+    itemdlg_ctrl.cpp
+    itemdlg_name.cpp
+    itemdlg_nav.cpp
     printdlg.c
     precomp.h
     ${CMAKE_CURRENT_BINARY_DIR}/comdlg32_stubs.c)
@@ -28,8 +31,12 @@ if(DLL_EXPORT_VERSION GREATER_EQUAL 0x600)
     add_idl_reg_scripts(comdlg32 registry comdlg32_classes.idl)
 endif()
 target_link_libraries(comdlg32 uuid wine wine_dll_register wine_dll_canunload oldnames)
-add_delay_importlibs(comdlg32 ole32)
+add_delay_importlibs(comdlg32 ole32 propsys)
 add_importlibs(comdlg32 shell32 shlwapi comctl32 winspool user32 gdi32 advapi32 msvcrt kernel32 ntdll)
 add_pch(comdlg32 precomp.h SOURCE)
 add_cd_file(TARGET comdlg32 DESTINATION reactos/system32 FOR all)
+if(DLL_EXPORT_VERSION GREATER_EQUAL 0x600)
+    # The live image builds its registry from inf files and never runs DllRegisterServer
+    add_registry_inf(comdlg32_reg.inf)
+endif()
 set_wine_module_FIXME(comdlg32) # CORE-5743: No ARRAY_SIZE and CONST_VTABLE

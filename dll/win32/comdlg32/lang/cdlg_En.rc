@@ -498,25 +498,80 @@ FONT 8, "MS Shell Dlg"
     PUSHBUTTON "&Help", pshHelp, 310, 215, 54, 14
 }
 
-NEWFILEOPENV3ORD DIALOG 0, 0, 440, 300
-STYLE DS_SHELLFONT | DS_MODALFRAME | DS_CONTEXTHELP | WS_VISIBLE | WS_POPUP | WS_CAPTION | WS_SYSMENU | WS_CLIPCHILDREN |
-      WS_THICKFRAME
+NEWFILEOPENV3ORD DIALOG 0, 0, 430, 260
+STYLE DS_SHELLFONT | DS_MODALFRAME | WS_POPUP | WS_CAPTION | WS_SYSMENU | WS_CLIPCHILDREN | WS_THICKFRAME
 CAPTION "Open"
 FONT 8, "MS Shell Dlg"
 {
-    LTEXT           "File name:", IDC_FILENAMESTATIC, 160, 240, 60, 9, SS_RIGHT | WS_CLIPSIBLINGS
-    EDITTEXT        IDC_FILENAME, 226, 240, 100, 12,  WS_CHILD | WS_VISIBLE | WS_TABSTOP | WS_CLIPSIBLINGS | ES_AUTOHSCROLL
-
-    LTEXT           "Files of type:", IDC_FILETYPESTATIC, 160, 256, 60, 9, SS_RIGHT | WS_CLIPSIBLINGS
-    COMBOBOX        IDC_FILETYPE, 226, 256, 100, 60,  WS_CHILD | WS_VISIBLE | WS_TABSTOP | WS_VSCROLL |
+    LTEXT           "File name:", IDC_FILENAMESTATIC, 4, 222, 60, 9, SS_RIGHT | WS_CLIPSIBLINGS
+    CONTROL         "", IDC_FILENAME_COMBO, "ComboBoxEx32", WS_CHILD | WS_VISIBLE | WS_TABSTOP | WS_VSCROLL |
+                    WS_CLIPSIBLINGS | CBS_DROPDOWN | CBS_AUTOHSCROLL, 70, 220, 200, 150
+    LTEXT           "Files of type:", IDC_FILETYPESTATIC, 4, 238, 60, 9, SS_RIGHT | WS_CLIPSIBLINGS
+    COMBOBOX        IDC_FILETYPE, 280, 220, 100, 100, WS_CHILD | WS_VISIBLE | WS_TABSTOP | WS_VSCROLL |
                     WS_CLIPSIBLINGS | CBS_HASSTRINGS | CBS_DROPDOWNLIST
+    DEFPUSHBUTTON   "&Open", IDOK, 320, 240, 50, 14, WS_GROUP | WS_CLIPSIBLINGS
+    PUSHBUTTON      "Cancel", IDCANCEL, 375, 240, 50, 14, WS_CLIPSIBLINGS
+    PUSHBUTTON      "&Help", pshHelp, 265, 240, 50, 14, WS_CLIPSIBLINGS | NOT WS_VISIBLE
+}
 
-    DEFPUSHBUTTON   "&Open",  IDOK,     350, 240, 32, 14, WS_GROUP | WS_CLIPSIBLINGS
+STRINGTABLE
+{
+    IDS_ITEMDLG_OPEN            "&Open"
+    IDS_ITEMDLG_OPENTITLE       "Open"
+    IDS_ITEMDLG_FILENAME        "File &name:"
+    IDS_ITEMDLG_FOLDER          "Folder:"
+    IDS_ITEMDLG_FILETYPE        "Files of &type:"
+    IDS_ITEMDLG_SAVETYPE        "Save as &type:"
+    IDS_ITEMDLG_HIDEFOLDERS     "Hide Folders"
+    IDS_ITEMDLG_BROWSEFOLDERS   "Browse Folders"
+    IDS_ITEMDLG_ORGANIZE        "Organize"
+    IDS_ITEMDLG_NEWFOLDER       "New folder"
+    IDS_ITEMDLG_CHANGEVIEW      "Change your view."
+    IDS_ITEMDLG_SEARCHPROMPT    "Search %s"
+    IDS_ITEMDLG_CONFIRMSAVE     "Confirm Save As"
+    IDS_ITEMDLG_OVERWRITE       "%s already exists.\nDo you want to replace it?"
+    IDS_ITEMDLG_NOTFOUND        "%s\nFile not found.\nCheck the file name and try again."
+    IDS_ITEMDLG_PATHNOTFOUND    "%s\nPath does not exist.\nCheck the path and try again."
+    IDS_ITEMDLG_CREATEPROMPT    "%s\nThis file does not exist.\nDo you want to create it?"
+    IDS_ITEMDLG_READONLY        "%s\nThis file is set to read-only.\nTry again with a different file name."
+    IDS_ITEMDLG_INVALIDNAME     "%s\nThe file name is not valid."
+    IDS_ITEMDLG_OPENREADONLY    "Open as &read-only"
+    IDS_ITEMDLG_NOTFILESYSTEM   "%s\nYou can't open this location using this program.\nPlease try a different location."
+    IDS_ITEMDLG_BACK            "Back"
+    IDS_ITEMDLG_FORWARD         "Forward"
+    IDS_ITEMDLG_UP              "Up"
+}
 
-    /* drop-down menu for open button */
-    CONTROL         "6", psh1, "Button", WS_CHILD | WS_CLIPSIBLINGS | WS_GROUP | WS_TABSTOP |
-                    BS_CHECKBOX | BS_PUSHLIKE, 342, 240, 8, 14
+IDM_ITEMDLG_ORGANIZEMENU MENU
+{
+    POPUP ""
+    {
+        MENUITEM "Cu&t", IDM_ORG_CUT
+        MENUITEM "&Copy", IDM_ORG_COPY
+        MENUITEM "&Paste", IDM_ORG_PASTE
+        MENUITEM SEPARATOR
+        MENUITEM "Select &all", IDM_ORG_SELECTALL
+        MENUITEM SEPARATOR
+        MENUITEM "&Delete", IDM_ORG_DELETE
+        MENUITEM "Rena&me", IDM_ORG_RENAME
+        MENUITEM SEPARATOR
+        MENUITEM "P&roperties", IDM_ORG_PROPERTIES
+        MENUITEM SEPARATOR
+        MENUITEM "&Close", IDM_ORG_CLOSE
+    }
+}
 
-    PUSHBUTTON      "Cancel", IDCANCEL, 395, 240, 40, 14, WS_CLIPSIBLINGS
-    PUSHBUTTON      "&Help",  pshHelp,  350, 272, 40, 14, WS_CLIPSIBLINGS
+IDM_ITEMDLG_VIEWMENU MENU
+{
+    POPUP ""
+    {
+        MENUITEM "E&xtra large icons", IDM_VIEW_EXTRALARGE
+        MENUITEM "&Large icons", IDM_VIEW_LARGE
+        MENUITEM "M&edium icons", IDM_VIEW_MEDIUM
+        MENUITEM "&Small icons", IDM_VIEW_SMALL
+        MENUITEM "L&ist", IDM_VIEW_LIST
+        MENUITEM "&Details", IDM_VIEW_DETAILS
+        MENUITEM "&Tiles", IDM_VIEW_TILES
+        MENUITEM "Co&ntent", IDM_VIEW_CONTENT
+    }
 }

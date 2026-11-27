@@ -1,0 +1,10 @@
+; Common item dialog classes, as the comdlg32 registration writes them
+; For the live image, which never runs DllRegisterServer
+[AddReg]
+HKCR,"CLSID",,0x00000010
+HKCR,"CLSID\{DC1C5A9C-E88A-4DDE-A5A1-60F82A20AEF7}","",0x00000000,"File Open Dialog"
+HKCR,"CLSID\{DC1C5A9C-E88A-4DDE-A5A1-60F82A20AEF7}\InProcServer32","",0x00020000,"%SystemRoot%\system32\comdlg32.dll"
+HKCR,"CLSID\{DC1C5A9C-E88A-4DDE-A5A1-60F82A20AEF7}\InProcServer32","ThreadingModel",0x00000000,"Apartment"
+HKCR,"CLSID\{C0B4E2F3-BA21-4773-8DBA-335EC946EB8B}","",0x00000000,"File Save Dialog"
+HKCR,"CLSID\{C0B4E2F3-BA21-4773-8DBA-335EC946EB8B}\InProcServer32","",0x00020000,"%SystemRoot%\system32\comdlg32.dll"
+HKCR,"CLSID\{C0B4E2F3-BA21-4773-8DBA-335EC946EB8B}\InProcServer32","ThreadingModel",0x00000000,"Apartment"
