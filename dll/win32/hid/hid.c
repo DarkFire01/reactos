@@ -45,7 +45,7 @@ NTAPI
 AllocFunction(
     IN ULONG ItemSize)
 {
-    return LocalAlloc(LHND, ItemSize);
+    return LocalAlloc(LPTR, ItemSize);
 }
 
 VOID
@@ -307,7 +307,7 @@ HidD_GetPreparsedData(IN HANDLE HidDeviceObject,
     return FALSE;
   }
 
-  *PreparsedData = LocalAlloc(LHND, hci.DescriptorSize);
+  *PreparsedData = LocalAlloc(LPTR, hci.DescriptorSize);
   if(*PreparsedData == NULL)
   {
     SetLastError(ERROR_NOT_ENOUGH_MEMORY);
