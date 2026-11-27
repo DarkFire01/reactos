@@ -57,6 +57,13 @@ typedef V1_ENUM enum _DOT11_CIPHER_ALGORITHM {
     DOT11_CIPHER_ALGO_TKIP            = 0x02,
     DOT11_CIPHER_ALGO_CCMP            = 0x04,
     DOT11_CIPHER_ALGO_WEP104          = 0x05,
+    DOT11_CIPHER_ALGO_BIP             = 0x06,
+    DOT11_CIPHER_ALGO_GCMP            = 0x08,
+    DOT11_CIPHER_ALGO_GCMP_256        = 0x09,
+    DOT11_CIPHER_ALGO_CCMP_256        = 0x0a,
+    DOT11_CIPHER_ALGO_BIP_GMAC_128    = 0x0b,
+    DOT11_CIPHER_ALGO_BIP_GMAC_256    = 0x0c,
+    DOT11_CIPHER_ALGO_BIP_CMAC_256    = 0x0d,
     DOT11_CIPHER_ALGO_WPA_USE_GROUP   = 0x100,
     DOT11_CIPHER_ALGO_RSN_USE_GROUP   = 0x100,
     DOT11_CIPHER_ALGO_WEP             = 0x101,
@@ -64,7 +71,46 @@ typedef V1_ENUM enum _DOT11_CIPHER_ALGORITHM {
     DOT11_CIPHER_ALGO_IHV_END         = 0xffffffff
 } DOT11_CIPHER_ALGORITHM /* HACK: WIDL is broken, *PDOT11_CIPHER_ALGORITHM */;
 
+/* AKM suite selectors: the OUI sits in the low three bytes and the suite type in the high byte */
+#define RSNA_OUI_PREFIX 0xac0f00
+#define AKM_FROM_TYPE(_prefix, _akm) ((_prefix) + ((_akm) << 24))
+
+typedef V1_ENUM enum {
+    rsna_akm_none                   = AKM_FROM_TYPE(RSNA_OUI_PREFIX, 0),
+    rsna_akm_1x                     = AKM_FROM_TYPE(RSNA_OUI_PREFIX, 1),
+    rsna_akm_psk                    = AKM_FROM_TYPE(RSNA_OUI_PREFIX, 2),
+    rsna_akm_ft_1x_sha256           = AKM_FROM_TYPE(RSNA_OUI_PREFIX, 3),
+    rsna_akm_ft_psk_sha256          = AKM_FROM_TYPE(RSNA_OUI_PREFIX, 4),
+    rsna_akm_1x_sha256              = AKM_FROM_TYPE(RSNA_OUI_PREFIX, 5),
+    rsna_akm_psk_sha256             = AKM_FROM_TYPE(RSNA_OUI_PREFIX, 6),
+    rsna_akm_tdls_sha256            = AKM_FROM_TYPE(RSNA_OUI_PREFIX, 7),
+    rsna_akm_sae_pmk256             = AKM_FROM_TYPE(RSNA_OUI_PREFIX, 8),
+    rsna_akm_ft_sae_pmk256          = AKM_FROM_TYPE(RSNA_OUI_PREFIX, 9),
+    rsna_akm_peerkey_sha256         = AKM_FROM_TYPE(RSNA_OUI_PREFIX, 10),
+    rsna_akm_1x_suite_b_sha256      = AKM_FROM_TYPE(RSNA_OUI_PREFIX, 11),
+    rsna_akm_1x_suite_b_sha384      = AKM_FROM_TYPE(RSNA_OUI_PREFIX, 12),
+    rsna_akm_ft_1x_sha384_cmp_256   = AKM_FROM_TYPE(RSNA_OUI_PREFIX, 13),
+    rsna_akm_fils_1x_sha256         = AKM_FROM_TYPE(RSNA_OUI_PREFIX, 14),
+    rsna_akm_fils_1x_sha384         = AKM_FROM_TYPE(RSNA_OUI_PREFIX, 15),
+    rsna_akm_ft_fils_1x_sha256      = AKM_FROM_TYPE(RSNA_OUI_PREFIX, 16),
+    rsna_akm_ft_fils_sha384         = AKM_FROM_TYPE(RSNA_OUI_PREFIX, 17),
+    rsna_akm_owe                    = AKM_FROM_TYPE(RSNA_OUI_PREFIX, 18),
+    rsna_akm_ft_psk_sha384          = AKM_FROM_TYPE(RSNA_OUI_PREFIX, 19),
+    rsna_akm_psk_sha384             = AKM_FROM_TYPE(RSNA_OUI_PREFIX, 20),
+    /* Suite type 21 is unassigned */
+    rsna_akm_ft_1x_sha384           = AKM_FROM_TYPE(RSNA_OUI_PREFIX, 22),
+    rsna_akm_1x_sha384              = AKM_FROM_TYPE(RSNA_OUI_PREFIX, 23),
+    rsna_akm_sae_pmk384             = AKM_FROM_TYPE(RSNA_OUI_PREFIX, 24),
+    rsna_akm_ft_sae_pmk384          = AKM_FROM_TYPE(RSNA_OUI_PREFIX, 25),
+    rsna_akm_max                    = rsna_akm_ft_sae_pmk384
+} RSNA_AKM_SUITE;
+
 /* Types */
+
+typedef struct DOT11_AUTH_CIPHER_PAIR {
+    DOT11_AUTH_ALGORITHM AuthAlgoId;
+    DOT11_CIPHER_ALGORITHM CipherAlgoId;
+} DOT11_AUTH_CIPHER_PAIR, *PDOT11_AUTH_CIPHER_PAIR;
 
 #if defined(__midl) || defined(__WIDL__)
 typedef struct _DOT11_MAC_ADDRESS {
