@@ -49,3 +49,22 @@ DUIFrame_CreateCommonLayoutModifier(
 {
     return CommonLayoutModifier_CreateInstance(riid, ppv);
 }
+
+EXTERN_C
+HRESULT
+WINAPI
+DUIFrame_GetLayoutDefinition(
+    _In_ PCIDLIST_ABSOLUTE pidl,
+    _In_opt_ HWND hwnd,
+    _COM_Outptr_ IUnknown **ppfld)
+{
+    IFrameLayoutDefinition *pfld;
+    HRESULT hr;
+
+    /* The caller hands the pointer straight back to IViewFrame::SetLayoutDefinition */
+    *ppfld = NULL;
+    hr = GetLayoutDefinitionAllowRedirect(GLR_DEFAULT, pidl, hwnd, GUID_NULL, &pfld);
+    if (SUCCEEDED(hr))
+        *ppfld = pfld;
+    return hr;
+}

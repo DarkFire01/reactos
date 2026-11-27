@@ -16,11 +16,20 @@ WINE_DEFAULT_DEBUG_CHANNEL(shell);
 #define TRAVEL_NONE                 0x7FFFFFFF
 #define MAX_TRAVEL_ENTRIES          64
 
+/* IViewFrame modes and flags of the frame contract */
+#define VIEWFRAME_MODE_HOSTEDINDIALOG   0x2
+#define VIEWFRAME_SKIPLAYOUTUPDATE      0x1
+#define VIEWFRAME_REASON_NORMAL         0x0
+
 CExplorerBrowser::CExplorerBrowser() :
     m_hwndParent(NULL),
     m_hwndHost(NULL),
     m_hwndMessage(NULL),
     m_hwndView(NULL),
+    m_hwndFrame(NULL),
+    m_pvf(NULL),
+    m_fFrameFailed(FALSE),
+    m_ppbBrowser(NULL),
     m_Options(EBO_NONE),
     m_psv(NULL),
     m_psf(NULL),
@@ -50,6 +59,8 @@ CExplorerBrowser::~CExplorerBrowser()
     Destroy();
     CoTaskMemFree(m_pszEmptyText);
     CoTaskMemFree(m_pszPropertyBag);
+    if (m_ppbBrowser)
+        m_ppbBrowser->Release();
     if (m_punkSite)
         m_punkSite->Release();
 }
@@ -71,8 +82,13 @@ CExplorerBrowser::s_HostWndProc(
             break;
 
         case WM_SIZE:
-            if (pThis && hwnd == pThis->m_hwndHost && pThis->m_hwndView)
-                MoveWindow(pThis->m_hwndView, 0, 0, LOWORD(lParam), HIWORD(lParam), TRUE);
+            if (pThis && hwnd == pThis->m_hwndHost)
+            {
+                HWND hwndChild = pThis->m_hwndFrame ? pThis->m_hwndFrame : pThis->m_hwndView;
+
+                if (hwndChild)
+                    MoveWindow(hwndChild, 0, 0, LOWORD(lParam), HIWORD(lParam), TRUE);
+            }
             return 0;
 
         case WM_SETFOCUS:
@@ -146,6 +162,8 @@ HRESULT
 STDMETHODCALLTYPE
 CExplorerBrowser::Destroy()
 {
+    _DestroyFrame();
+
     if (m_psv)
     {
         m_psv->UIActivate(SVUIA_DEACTIVATE);
@@ -201,10 +219,12 @@ CExplorerBrowser::Destroy()
 void
 CExplorerBrowser::_PositionView()
 {
-    if (m_hwndHost || !m_hwndView)
+    HWND hwnd = m_hwndFrame ? m_hwndFrame : m_hwndView;
+
+    if (m_hwndHost || !hwnd)
         return;
 
-    SetWindowPos(m_hwndView, NULL, m_rc.left, m_rc.top, m_rc.right - m_rc.left, m_rc.bottom - m_rc.top,
+    SetWindowPos(hwnd, NULL, m_rc.left, m_rc.top, m_rc.right - m_rc.left, m_rc.bottom - m_rc.top,
                  SWP_NOZORDER | SWP_NOACTIVATE);
 }
 
@@ -214,7 +234,7 @@ CExplorerBrowser::SetRect(
     _Inout_opt_ HDWP *phdwp,
     _In_ RECT rcBrowser)
 {
-    HWND hwnd = m_hwndHost ? m_hwndHost : m_hwndView;
+    HWND hwnd = m_hwndHost ? m_hwndHost : (m_hwndFrame ? m_hwndFrame : m_hwndView);
 
     m_rc = rcBrowser;
     if (!hwnd)
@@ -666,6 +686,14 @@ CExplorerBrowser::_Navigate(
 
     _FireViewCreated(psvNew);
 
+    /* With frames the view goes into the DirectUI frame, without them it stands alone */
+    if (_WantsFrame() && FAILED(_AttachToFrame(pidl, psvNew, hwndNew)))
+    {
+        SetParent(hwndNew, m_hwndHost ? m_hwndHost : m_hwndParent);
+        _DestroyFrame();
+        m_fFrameFailed = TRUE;
+    }
+
     if (m_hwndView)
     {
         HWND hwndFocus = GetFocus();
@@ -683,8 +711,14 @@ CExplorerBrowser::_Navigate(
     m_psv = psvNew;
     m_hwndView = hwndNew;
     _PositionView();
-    ShowWindow(m_hwndView, SW_SHOW);
+    if (!m_hwndFrame)
+        ShowWindow(m_hwndView, SW_SHOW);
     m_psv->UIActivate(fHadFocus ? SVUIA_ACTIVATE_FOCUS : SVUIA_ACTIVATE_NOFOCUS);
+    if (m_pvf)
+    {
+        m_pvf->UIActivateVF(fHadFocus ? SVUIA_ACTIVATE_FOCUS : SVUIA_ACTIVATE_NOFOCUS, VIEWFRAME_REASON_NORMAL);
+        ShowWindow(m_hwndFrame, SW_SHOW);
+    }
     if (fHadFocus)
         SetFocus(m_hwndView);
     _ApplyEmptyText();
@@ -1097,6 +1131,19 @@ CExplorerBrowser::QueryService(
     if (IsEqualGUID(guidService, IID_IFolderView))
         return m_psv ? m_psv->QueryInterface(riid, ppv) : E_NOINTERFACE;
 
+#ifdef SHELL32_DUIFRAME
+    /* Settings the frame keeps for as long as this browser lives */
+    if (IsEqualGUID(guidService, SID_PerBrowserPropertyBag))
+    {
+        if (!m_ppbBrowser &&
+            FAILED(SHCreatePropertyBagOnMemory(STGM_READWRITE, IID_PPV_ARG(IPropertyBag, &m_ppbBrowser))))
+        {
+            return E_OUTOFMEMORY;
+        }
+        return m_ppbBrowser->QueryInterface(riid, ppv);
+    }
+#endif
+
     if (m_punkSite)
         return IUnknown_QueryService(m_punkSite, guidService, riid, ppv);
     return E_NOINTERFACE;
@@ -1173,6 +1220,8 @@ STDMETHODCALLTYPE
 CExplorerBrowser::TranslateAcceleratorIO(
     _In_ MSG *pmsg)
 {
+    if (m_pvf && m_pvf->TranslateAcceleratorVF(pmsg) == S_OK)
+        return S_OK;
     if (!m_psv)
         return S_FALSE;
     return m_psv->TranslateAccelerator(pmsg);
@@ -1194,4 +1243,133 @@ CExplorerBrowser::SetFilter(
         m_pFilter->Release();
     m_pFilter = pFilter;
     return S_OK;
+}
+
+/* IViewFrameHost and the DirectUI frame */
+
+HRESULT
+STDMETHODCALLTYPE
+CExplorerBrowser::GetViewFrame(
+    _COM_Outptr_ IViewFrame **ppvf)
+{
+    if (!ppvf)
+        return E_POINTER;
+
+    *ppvf = m_pvf;
+    if (!m_pvf)
+        return E_FAIL;
+
+    m_pvf->AddRef();
+    return S_OK;
+}
+
+HRESULT
+STDMETHODCALLTYPE
+CExplorerBrowser::RefreshViewFrame()
+{
+#ifdef SHELL32_DUIFRAME
+    IUnknown *punkLayout;
+    HRESULT hr;
+
+    if (!m_pvf || !m_pidlCurrent)
+        return S_FALSE;
+
+    hr = DUIFrame_GetLayoutDefinition(m_pidlCurrent, m_hwndParent, &punkLayout);
+    if (SUCCEEDED(hr))
+    {
+        hr = m_pvf->SetLayoutDefinition(punkLayout);
+        punkLayout->Release();
+    }
+    return hr;
+#else
+    return S_FALSE;
+#endif
+}
+
+/* Frames are drawn by DirectUI, without it the view is shown on its own */
+BOOL
+CExplorerBrowser::_WantsFrame()
+{
+#ifdef SHELL32_DUIFRAME
+    static LONG s_lDirectUI = -1;
+
+    if (!(m_Options & EBO_SHOWFRAMES) || m_fFrameFailed)
+        return FALSE;
+
+    if (s_lDirectUI < 0)
+        InterlockedExchange(&s_lDirectUI, (LoadLibraryW(L"duser.dll") && LoadLibraryW(L"dui70.dll")) ? 1 : 0);
+    return s_lDirectUI == 1;
+#else
+    return FALSE;
+#endif
+}
+
+HRESULT
+CExplorerBrowser::_AttachToFrame(
+    _In_ PCIDLIST_ABSOLUTE pidl,
+    _In_ IShellView *psv,
+    _In_ HWND hwndView)
+{
+#ifdef SHELL32_DUIFRAME
+    IUnknown *punkLayout;
+    HRESULT hr;
+
+    if (!m_pvf)
+    {
+        RECT rc;
+
+        if (m_hwndHost)
+            GetClientRect(m_hwndHost, &rc);
+        else
+            rc = m_rc;
+
+        hr = DUIFrame_CreateViewFrame(IID_IViewFramePrivate, (void **)&m_pvf);
+        if (FAILED(hr))
+            return hr;
+
+        hr = m_pvf->CreateFrameWindow(static_cast<IViewFrameHost *>(this), &rc, &m_hwndFrame);
+        if (FAILED(hr))
+            return hr;
+
+        /* Hosted inside another window, the way the common dialogs use it */
+        m_pvf->SetMode(VIEWFRAME_MODE_HOSTEDINDIALOG);
+    }
+
+    hr = m_pvf->SetShellView(psv, hwndView, static_cast<IServiceProvider *>(this), VIEWFRAME_SKIPLAYOUTUPDATE);
+    if (FAILED(hr))
+        return hr;
+
+    hr = DUIFrame_GetLayoutDefinition(pidl, m_hwndParent, &punkLayout);
+    if (SUCCEEDED(hr))
+    {
+        hr = m_pvf->SetLayoutDefinition(punkLayout);
+        punkLayout->Release();
+    }
+    return hr;
+#else
+    UNREFERENCED_PARAMETER(pidl);
+    UNREFERENCED_PARAMETER(psv);
+    UNREFERENCED_PARAMETER(hwndView);
+    return E_NOTIMPL;
+#endif
+}
+
+void
+CExplorerBrowser::_DestroyFrame()
+{
+    if (!m_pvf)
+        return;
+
+    m_pvf->DestroyFrameWindow();
+    m_pvf->Release();
+    m_pvf = NULL;
+    m_hwndFrame = NULL;
+
+    /* The view stands on its own again */
+    if (m_hwndView)
+    {
+        SetParent(m_hwndView, m_hwndHost ? m_hwndHost : m_hwndParent);
+        _PositionView();
+        ShowWindow(m_hwndView, SW_SHOW);
+    }
 }

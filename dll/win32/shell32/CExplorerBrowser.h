@@ -14,6 +14,50 @@ typedef struct _EXPLORER_BROWSER_SINK
     IExplorerBrowserEvents *pebe;
 } EXPLORER_BROWSER_SINK;
 
+/* The DirectUI view frame built in duiframe, reached only through its COM contract */
+struct DECLSPEC_UUID("12E418EB-5C72-4B3E-BF6B-7CF6AEE4A1E5") DECLSPEC_NOVTABLE
+IViewFrame : public IUnknown
+{
+    STDMETHOD(IsLayoutSupported)(
+        _In_ IUnknown *pfld) PURE;
+    STDMETHOD(SetLayoutDefinition)(
+        _In_opt_ IUnknown *pfld) PURE;
+    STDMETHOD(CreateFrameWindow)(
+        _In_ IUnknown *pvfh,
+        _In_ const RECT *prc,
+        _Out_ HWND *phwnd) PURE;
+    STDMETHOD(DestroyFrameWindow)() PURE;
+    STDMETHOD(SetShellView)(
+        _In_ IShellView *psv,
+        _In_ HWND hwnd,
+        _In_ IUnknown *punkSite,
+        _In_ DWORD dwFlags) PURE;
+    STDMETHOD(UIActivateVF)(
+        _In_ UINT uState,
+        _In_ DWORD dwReason) PURE;
+    STDMETHOD(TranslateAcceleratorVF)(
+        _In_ MSG *pmsg) PURE;
+    STDMETHOD(TranslateAcceleratorGlobalVF)(
+        _In_ MSG *pmsg) PURE;
+    STDMETHOD(SetMode)(
+        _In_ DWORD dwMode) PURE;
+};
+
+struct DECLSPEC_UUID("D3B1CAF5-EC4F-4B2E-BCB0-60D715C93CB2") DECLSPEC_NOVTABLE
+IViewFrameHost : public IOleWindow
+{
+    STDMETHOD(GetViewFrame)(
+        _COM_Outptr_ IViewFrame **ppvf) PURE;
+    STDMETHOD(RefreshViewFrame)() PURE;
+};
+
+#ifdef SHELL32_DUIFRAME
+EXTERN_C const GUID SID_PerBrowserPropertyBag;
+#endif
+
+static const IID IID_IViewFramePrivate = __uuidof(IViewFrame);
+static const IID IID_IViewFrameHostPrivate = __uuidof(IViewFrameHost);
+
 class CExplorerBrowser :
     public CComCoClass<CExplorerBrowser, &CLSID_ExplorerBrowser>,
     public CComObjectRootEx<CComMultiThreadModelNoCS>,
@@ -23,7 +67,8 @@ class CExplorerBrowser :
     public IServiceProvider,
     public IObjectWithSite,
     public IInputObject,
-    public IFolderFilterSite
+    public IFolderFilterSite,
+    public IViewFrameHost
 {
 public:
     CExplorerBrowser();
@@ -170,6 +215,11 @@ public:
     STDMETHOD(SetFilter)(
         _In_ IUnknown *punk) override;
 
+    // IViewFrameHost
+    STDMETHOD(GetViewFrame)(
+        _COM_Outptr_ IViewFrame **ppvf) override;
+    STDMETHOD(RefreshViewFrame)() override;
+
     DECLARE_REGISTRY_RESOURCEID(IDR_EXPLORERBROWSER)
     DECLARE_NOT_AGGREGATABLE(CExplorerBrowser)
     DECLARE_PROTECT_FINAL_CONSTRUCT()
@@ -185,6 +235,7 @@ public:
         COM_INTERFACE_ENTRY_IID(IID_IObjectWithSite, IObjectWithSite)
         COM_INTERFACE_ENTRY_IID(IID_IInputObject, IInputObject)
         COM_INTERFACE_ENTRY_IID(IID_IFolderFilterSite, IFolderFilterSite)
+        COM_INTERFACE_ENTRY_IID(IID_IViewFrameHostPrivate, IViewFrameHost)
     END_COM_MAP()
 
 private:
@@ -215,6 +266,12 @@ private:
         _In_ REFIID riid,
         _COM_Outptr_ void **ppv);
     void _RunQueuedNavigation();
+    BOOL _WantsFrame();
+    HRESULT _AttachToFrame(
+        _In_ PCIDLIST_ABSOLUTE pidl,
+        _In_ IShellView *psv,
+        _In_ HWND hwndView);
+    void _DestroyFrame();
 
     void _FireNavigationPending(
         _In_ PCIDLIST_ABSOLUTE pidl,
@@ -230,6 +287,10 @@ private:
     HWND m_hwndHost;
     HWND m_hwndMessage;
     HWND m_hwndView;
+    HWND m_hwndFrame;
+    IViewFrame *m_pvf;
+    BOOL m_fFrameFailed;
+    IPropertyBag *m_ppbBrowser;
     RECT m_rc;
     FOLDERSETTINGS m_fs;
     EXPLORER_BROWSER_OPTIONS m_Options;

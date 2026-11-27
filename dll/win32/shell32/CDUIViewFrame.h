@@ -34,6 +34,15 @@ DUIFrame_CreateCommonLayoutModifier(
     _In_ REFIID riid,
     _COM_Outptr_ void **ppv);
 
+/* Layout of the frame for a location, an IFrameLayoutDefinition pointer */
+EXTERN_C
+HRESULT
+WINAPI
+DUIFrame_GetLayoutDefinition(
+    _In_ PCIDLIST_ABSOLUTE pidl,
+    _In_opt_ HWND hwnd,
+    _COM_Outptr_ IUnknown **ppfld);
+
 EXTERN_C const CLSID CLSID_DUIShellViewFrame;
 EXTERN_C const CLSID CLSID_CommonLayoutDefinition;
 EXTERN_C const CLSID CLSID_CommonLayoutModifier;
