@@ -1,0 +1,101 @@
+; USBVIDEO.INF
+
+; Installation of USB Video Class devices
+
+[Version]
+Signature  = "$Windows NT$"
+;Signature  = "$ReactOS$"
+LayoutFile = layout.inf
+Class      = Image
+ClassGUID  = {6bdd1fc6-810f-11d0-bec7-08002be2092f}
+Provider   = %ReactOS%
+DriverVer  = 11/27/2026,1.00.0.0
+
+[DestinationDirs]
+DefaultDestDir = 12
+
+[Manufacturer]
+%ReactOS% = GenericMfg
+
+[ControlFlags]
+ExcludeFromSelect = *
+
+[GenericMfg]
+%USB\CLASS_0E.DeviceDesc% = USBVideo, USB\CLASS_0E
+
+;------------------------------ USB VIDEO -------------------------------
+
+[USBVideo.NT]
+Include = ks.inf
+Needs = KS.Registration
+CopyFiles = USBVideo.CopyFiles
+AddReg = USBVideo.AddReg, USBVideo.TopologyNodes
+
+[USBVideo.CopyFiles]
+usbvideo.sys
+
+[USBVideo.AddReg]
+HKR,,Driver,,usbvideo.sys
+
+[USBVideo.TopologyNodes]
+HKLM,%MediaCategories%\%GUID.VideoStreaming%,Name,,%Node.VideoStreaming%
+HKLM,%MediaCategories%\%GUID.VideoStreaming%,Display,1,00,00,00,00
+HKLM,%MediaCategories%\%GUID.VideoInputTerminal%,Name,,%Node.VideoInputTerminal%
+HKLM,%MediaCategories%\%GUID.VideoInputTerminal%,Display,1,00,00,00,00
+HKLM,%MediaCategories%\%GUID.VideoOutputTerminal%,Name,,%Node.VideoOutputTerminal%
+HKLM,%MediaCategories%\%GUID.VideoOutputTerminal%,Display,1,00,00,00,00
+HKLM,%MediaCategories%\%GUID.VideoSelector%,Name,,%Node.VideoSelector%
+HKLM,%MediaCategories%\%GUID.VideoSelector%,Display,1,00,00,00,00
+HKLM,%MediaCategories%\%GUID.VideoProcessing%,Name,,%Node.VideoProcessing%
+HKLM,%MediaCategories%\%GUID.VideoProcessing%,Display,1,00,00,00,00
+HKLM,%MediaCategories%\%GUID.VideoCameraTerminal%,Name,,%Node.VideoCameraTerminal%
+HKLM,%MediaCategories%\%GUID.VideoCameraTerminal%,Display,1,00,00,00,00
+
+[USBVideo.NT.Interfaces]
+AddInterface = %KSCATEGORY_CAPTURE%,"GLOBAL",USBVideo.Interface
+AddInterface = %KSCATEGORY_VIDEO%,"GLOBAL",USBVideo.Interface
+
+[USBVideo.Interface]
+AddReg = USBVideo.Interface.AddReg
+
+[USBVideo.Interface.AddReg]
+HKR,,CLSID,,%Proxy.CLSID%
+HKR,,FriendlyName,,%USB\CLASS_0E.DeviceDesc%
+
+[USBVideo.NT.Services]
+AddService = usbvideo, 0x00000002, usbvideo_Service_Inst
+
+[usbvideo_Service_Inst]
+DisplayName   = %usbvideo.SvcDesc%
+ServiceType   = 1
+StartType     = 3
+ErrorControl  = 1
+ServiceBinary = %12%\usbvideo.sys
+
+;-------------------------------- STRINGS -------------------------------
+
+[Strings]
+; Non-localizable
+ReactOS            = "ReactOS Project"
+Proxy.CLSID        = "{17CCA71B-ECD7-11D0-B908-00A0C9223196}"
+KSCATEGORY_CAPTURE = "{65E8773D-8F56-11D0-A3B9-00A0C9223196}"
+KSCATEGORY_VIDEO   = "{6994AD05-93EF-11D0-A3CC-00A0C9223196}"
+MediaCategories    = "SYSTEM\CurrentControlSet\Control\MediaCategories"
+
+GUID.VideoStreaming      = "{DFF229E1-F70F-11D0-B917-00A0C9223196}"
+GUID.VideoInputTerminal  = "{DFF229E2-F70F-11D0-B917-00A0C9223196}"
+GUID.VideoOutputTerminal = "{DFF229E3-F70F-11D0-B917-00A0C9223196}"
+GUID.VideoSelector       = "{DFF229E4-F70F-11D0-B917-00A0C9223196}"
+GUID.VideoProcessing     = "{DFF229E5-F70F-11D0-B917-00A0C9223196}"
+GUID.VideoCameraTerminal = "{DFF229E6-F70F-11D0-B917-00A0C9223196}"
+
+; Localizable
+USB\CLASS_0E.DeviceDesc = "USB Video Device"
+usbvideo.SvcDesc        = "USB Video Driver"
+
+Node.VideoStreaming      = "Video Streaming"
+Node.VideoInputTerminal  = "Video Input Terminal"
+Node.VideoOutputTerminal = "Video Output Terminal"
+Node.VideoSelector       = "Video Selector"
+Node.VideoProcessing     = "Video Processing"
+Node.VideoCameraTerminal = "Video Camera Terminal"

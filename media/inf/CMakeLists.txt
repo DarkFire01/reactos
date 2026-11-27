@@ -31,6 +31,7 @@ list(APPEND INF_FILES
     usb.inf
     usbhub3.inf
     usbport.inf
+    usbvideo.inf
     usbxhci.inf
     volume.inf
     wdma_usb.inf
