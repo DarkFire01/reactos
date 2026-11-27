@@ -47,7 +47,8 @@ static    LPWINE_TIMERENTRY 	TIME_TimersList;
 static    HANDLE                TIME_hKillEvent;
 static    HANDLE                TIME_hWakeEvent;
 static    BOOL                  TIME_TimeToDie = TRUE;
-static    LARGE_INTEGER         TIME_qpcFreq;
+/* Performance counter ticks per millisecond, set once and never cleared */
+static    LONGLONG              TIME_qpcTicksPerMs;
 
 /*
  * Some observations on the behavior of winmm on Windows.
@@ -293,7 +294,7 @@ MMRESULT WINAPI timeGetSystemTime(LPMMTIME lpTime, UINT wSize)
 
     if (wSize >= sizeof(*lpTime)) {
 	lpTime->wType = TIME_MS;
-	lpTime->u.ms = GetTickCount();
+	lpTime->u.ms = timeGetTime();
 
     }
 
@@ -425,13 +426,6 @@ MMRESULT WINAPI timeBeginPeriod(UINT wPeriod)
     if (wPeriod < MMSYSTIME_MININTERVAL || wPeriod > MMSYSTIME_MAXINTERVAL)
         return TIMERR_NOCANDO;
 
-    /*  High resolution timer requested, use QPC */
-    if (wPeriod <= 5 && TIME_qpcFreq.QuadPart == 0)
-    {
-        if (QueryPerformanceFrequency(&TIME_qpcFreq))
-            TIME_qpcFreq.QuadPart /= 1000;
-    }
-
     if (wPeriod > MMSYSTIME_MININTERVAL)
     {
         WARN("Stub; we set our timer resolution at minimum\n");
@@ -448,10 +442,6 @@ MMRESULT WINAPI timeEndPeriod(UINT wPeriod)
     if (wPeriod < MMSYSTIME_MININTERVAL || wPeriod > MMSYSTIME_MAXINTERVAL)
         return TIMERR_NOCANDO;
 
-    /*  High resolution timer no longer requested, stop using QPC */
-    if (wPeriod <= 5 && TIME_qpcFreq.QuadPart != 0)
-        TIME_qpcFreq.QuadPart = 0;
-
     if (wPeriod > MMSYSTIME_MININTERVAL)
     {
         WARN("Stub; we set our timer resolution at minimum\n");
@@ -466,6 +456,8 @@ MMRESULT WINAPI timeEndPeriod(UINT wPeriod)
 DWORD WINAPI timeGetTime(void)
 {
     LARGE_INTEGER perfCount;
+    LARGE_INTEGER frequency;
+    LONGLONG ticksPerMs = TIME_qpcTicksPerMs;
 #if defined(COMMENTOUTPRIORTODELETING)
     DWORD       count;
 
@@ -475,12 +467,18 @@ DWORD WINAPI timeGetTime(void)
     if (pFnReleaseThunkLock) pFnReleaseThunkLock(&count);
     if (pFnRestoreThunkLock) pFnRestoreThunkLock(count);
 #endif
-    /* Use QPC if a high-resolution timer was requested (<= 5ms) */
-    if (TIME_qpcFreq.QuadPart != 0)
+
+    /* One clock whatever period is in effect, so the time never jumps; the
+       period only ever changed precision, not where the count comes from */
+    if (ticksPerMs == 0)
     {
-        QueryPerformanceCounter(&perfCount);
-        return (DWORD)(perfCount.QuadPart / TIME_qpcFreq.QuadPart);
+        if (!QueryPerformanceFrequency(&frequency) || frequency.QuadPart < 1000)
+            return GetTickCount();
+
+        ticksPerMs = frequency.QuadPart / 1000;
+        TIME_qpcTicksPerMs = ticksPerMs;
     }
-    /* Otherwise continue using GetTickCount */
-    return GetTickCount();
+
+    QueryPerformanceCounter(&perfCount);
+    return (DWORD)(perfCount.QuadPart / ticksPerMs);
 }
