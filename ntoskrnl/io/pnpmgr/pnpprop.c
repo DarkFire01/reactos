@@ -66,6 +66,7 @@ typedef struct _PIP_PROP_NAME
 typedef enum _PIP_PROP_SOURCE
 {
     PipSourceKeyValue,
+    PipSourceDriverKeyValue,
     PipSourceRegistryProperty,
     PipSourceDeviceNode,
     PipSourceInterface
@@ -125,6 +126,12 @@ static const PIP_BUILTIN_PROPERTY PipDeviceBuiltins[] =
     { &DEVPKEY_Device_UpperFilters,   DEVPROP_TYPE_STRING_LIST, PipSourceKeyValue,         0,                        REGSTR_VAL_UPPERFILTERS,         REG_MULTI_SZ },
     { &DEVPKEY_Device_LowerFilters,   DEVPROP_TYPE_STRING_LIST, PipSourceKeyValue,         0,                        REGSTR_VAL_LOWERFILTERS,         REG_MULTI_SZ },
     { &DEVPKEY_Device_DebuggerSafe,   DEVPROP_TYPE_UINT32,      PipSourceKeyValue,         0,                        L"DebuggerSafe",                 REG_DWORD },
+
+    /* Installed driver details, kept in the device's software key */
+    { &DEVPKEY_Device_DriverVersion,    DEVPROP_TYPE_STRING,    PipSourceDriverKeyValue,   PIP_PROP_READ_ONLY,       L"DriverVersion",                REG_SZ },
+    { &DEVPKEY_Device_DriverInfPath,    DEVPROP_TYPE_STRING,    PipSourceDriverKeyValue,   PIP_PROP_READ_ONLY,       L"InfPath",                      REG_SZ },
+    { &DEVPKEY_Device_DriverInfSection, DEVPROP_TYPE_STRING,    PipSourceDriverKeyValue,   PIP_PROP_READ_ONLY,       L"InfSection",                   REG_SZ },
+    { &DEVPKEY_Device_DriverProvider,   DEVPROP_TYPE_STRING,    PipSourceDriverKeyValue,   PIP_PROP_READ_ONLY,       L"ProviderName",                 REG_SZ },
 
     { &DEVPKEY_NAME,                  DEVPROP_TYPE_STRING,      PipSourceDeviceNode,       PIP_PROP_READ_ONLY,       NULL, PipFieldName },
     { &DEVPKEY_Device_InstanceId,     DEVPROP_TYPE_STRING,      PipSourceDeviceNode,       PIP_PROP_READ_ONLY,       NULL, PipFieldInstanceId },
@@ -1296,6 +1303,32 @@ PiPropReadKeyValue(
 
 static
 NTSTATUS
+PiPropReadDriverKeyValue(
+    _In_ PPIP_PROP_OBJECT Object,
+    _In_ PCWSTR ValueName,
+    _In_ ULONG RegType,
+    _In_ DEVPROPTYPE Type,
+    _Outptr_result_bytebuffer_maybenull_(*BlobSize) PVOID *Blob,
+    _Out_ PULONG BlobSize)
+{
+    HANDLE DriverKey;
+    NTSTATUS Status;
+
+    if (!Object->Pdo)
+        return STATUS_OBJECT_NAME_NOT_FOUND;
+
+    /* A device without an installed driver has no software key, so the property is simply absent */
+    Status = IoOpenDeviceRegistryKey(Object->Pdo, PLUGPLAY_REGKEY_DRIVER, KEY_QUERY_VALUE, &DriverKey);
+    if (!NT_SUCCESS(Status))
+        return STATUS_OBJECT_NAME_NOT_FOUND;
+
+    Status = PiPropReadRegistryValue(DriverKey, ValueName, RegType, Type, Blob, BlobSize);
+    ZwClose(DriverKey);
+    return Status;
+}
+
+static
+NTSTATUS
 PiPropReadDeviceRegistryProperty(
     _In_ PPIP_PROP_OBJECT Object,
     _In_ const PIP_BUILTIN_PROPERTY *Builtin,
@@ -1520,6 +1553,14 @@ PiPropReadBuiltin(
                                       Builtin->Type,
                                       Blob,
                                       BlobSize);
+
+        case PipSourceDriverKeyValue:
+            return PiPropReadDriverKeyValue(Object,
+                                            Builtin->ValueName,
+                                            Builtin->Selector,
+                                            Builtin->Type,
+                                            Blob,
+                                            BlobSize);
 
         case PipSourceRegistryProperty:
             return PiPropReadDeviceRegistryProperty(Object, Builtin, Blob, BlobSize);
