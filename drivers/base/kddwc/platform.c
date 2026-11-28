@@ -176,7 +176,7 @@ KdDwcReadDsdtHeader(
  * @brief Picks the SoC by name, or by what its firmware's ACPI tables call it.
  *
  * @param[in] LoaderBlock
- * The loader block, for the ACPI tables.
+ * The loader block, for the ACPI tables. NULL once the HAL has found them itself.
  *
  * @param[in] Name
  * A SoC name from the command line, or NULL to look at the ACPI tables.
@@ -213,7 +213,8 @@ KdDwcFindPlatform(
         return NULL;
     }
 
-    if (LoaderBlock == NULL)
+    /* The ARM64 HAL keeps its own copy of the root table, so a caller without the loader block still finds them */
+    if (KdGetAcpiTablePhase0 == NULL)
         return NULL;
 
     /* Qualcomm firmware gives its static tables a generic ID, only the DSDT names the SoC */
