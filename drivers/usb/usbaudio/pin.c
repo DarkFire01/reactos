@@ -710,6 +710,39 @@ UsbAudioRingWrite(
     PinContext->RingCount += Length;
 }
 
+/* Prints what capture did over the last second and starts the next one; the pin lock must be held */
+static
+VOID
+UsbAudioReportCapture(
+    _Inout_ PPIN_CONTEXT PinContext)
+{
+    ULONGLONG Now = KeQueryInterruptTime();
+
+    if (!PinContext->StatsSince)
+    {
+        PinContext->StatsSince = Now;
+        return;
+    }
+    if (Now - PinContext->StatsSince < 10000000)
+        return;
+
+    DPRINT1("usbaudio capture: %lu transfers (%lu failed, last 0x%lx), packets %lu ok %lu bad (last 0x%lx) %lu empty, "
+            "%lu bytes in, %lu out, ring %lu, pending %ld\n",
+            PinContext->StatsTransfers, PinContext->StatsFailedTransfers, PinContext->StatsLastStatus,
+            PinContext->StatsPackets, PinContext->StatsBadPackets, PinContext->StatsLastPacketStatus,
+            PinContext->StatsEmptyPackets, PinContext->StatsBytes, PinContext->StatsDelivered,
+            PinContext->RingCount, PinContext->Pending);
+
+    PinContext->StatsSince = Now;
+    PinContext->StatsTransfers = 0;
+    PinContext->StatsFailedTransfers = 0;
+    PinContext->StatsPackets = 0;
+    PinContext->StatsBadPackets = 0;
+    PinContext->StatsEmptyPackets = 0;
+    PinContext->StatsBytes = 0;
+    PinContext->StatsDelivered = 0;
+}
+
 NTSTATUS
 NTAPI
 UsbAudioCaptureComplete(
@@ -727,18 +760,35 @@ UsbAudioCaptureComplete(
 
     /* Packets that failed or came back empty leave a gap the client is told about */
     KeAcquireSpinLock(&PinContext->Lock, &OldIrql);
+    PinContext->StatsTransfers++;
     for (Index = 0; NT_SUCCESS(Irp->IoStatus.Status) && Index < Urb->NumberOfPackets; Index++)
     {
         Length = min(Urb->IsoPacket[Index].Length, (ULONG)PinContext->Format->MaximumPacketSize);
         if (!USBD_SUCCESS(Urb->IsoPacket[Index].Status) || !Length)
         {
+            if (!USBD_SUCCESS(Urb->IsoPacket[Index].Status))
+            {
+                PinContext->StatsBadPackets++;
+                PinContext->StatsLastPacketStatus = Urb->IsoPacket[Index].Status;
+            }
+            else
+            {
+                PinContext->StatsEmptyPackets++;
+            }
             PinContext->Discontinuity = TRUE;
             continue;
         }
         UsbAudioRingWrite(PinContext, Transfer->Buffer + Urb->IsoPacket[Index].Offset, Length);
+        PinContext->StatsPackets++;
+        PinContext->StatsBytes += Length;
     }
     if (!NT_SUCCESS(Irp->IoStatus.Status))
+    {
         PinContext->Discontinuity = TRUE;
+        PinContext->StatsFailedTransfers++;
+        PinContext->StatsLastStatus = Irp->IoStatus.Status;
+    }
+    UsbAudioReportCapture(PinContext);
     KeReleaseSpinLock(&PinContext->Lock, OldIrql);
 
     /* A failed transfer goes back too, unless the device is gone or the pipe was aborted */
@@ -930,6 +980,11 @@ PinCaptureProcess(
     ULONG Copy, Chunk;
     KIRQL OldIrql;
 
+    /* Reports even when the device has stopped returning transfers */
+    KeAcquireSpinLock(&PinContext->Lock, &OldIrql);
+    UsbAudioReportCapture(PinContext);
+    KeReleaseSpinLock(&PinContext->Lock, OldIrql);
+
     Leading = KsPinGetLeadingEdgeStreamPointer(Pin, KSSTREAM_POINTER_STATE_LOCKED);
     while (Leading)
     {
@@ -955,6 +1010,7 @@ PinCaptureProcess(
         RtlCopyMemory(Leading->OffsetOut.Data + Chunk, PinContext->Ring, Copy - Chunk);
         PinContext->RingRead = (PinContext->RingRead + Copy) % PinContext->RingSize;
         PinContext->RingCount -= Copy;
+        PinContext->StatsDelivered += Copy;
         if (PinContext->Discontinuity)
         {
             Leading->StreamHeader->OptionsFlags |= KSSTREAM_HEADER_OPTIONSF_DATADISCONTINUITY;
@@ -1346,6 +1402,7 @@ USBAudioPinSetDeviceState(
 
         KeAcquireSpinLock(&PinContext->Lock, &OldIrql);
         PinContext->Streaming = TRUE;
+        PinContext->StatsSince = 0;
         KeReleaseSpinLock(&PinContext->Lock, OldIrql);
 
         if (!Capture)

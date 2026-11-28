@@ -446,6 +446,17 @@ typedef struct
     ULONG RingRead;                                              /* capture: read offset */
     ULONG RingCount;                                             /* capture: bytes in the ring */
     BOOLEAN Discontinuity;                                       /* capture: audio was lost before the next byte */
+
+    ULONGLONG StatsSince;                                        /* capture: start of the reported second */
+    ULONG StatsTransfers;                                        /* capture: transfers back from the device */
+    ULONG StatsFailedTransfers;                                  /* capture: of those, failed as a whole */
+    ULONG StatsPackets;                                          /* capture: packets with data */
+    ULONG StatsBadPackets;                                       /* capture: packets with an error status */
+    ULONG StatsEmptyPackets;                                     /* capture: packets that came back empty */
+    ULONG StatsBytes;                                            /* capture: bytes put in the ring */
+    ULONG StatsDelivered;                                        /* capture: bytes handed to the client */
+    NTSTATUS StatsLastStatus;                                    /* capture: status of the last failed transfer */
+    USBD_STATUS StatsLastPacketStatus;                           /* capture: status of the last bad packet */
 }PIN_CONTEXT, *PPIN_CONTEXT;
 
 /* A MIDI pin: one cable of the device, in either direction */
