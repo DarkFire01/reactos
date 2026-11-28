@@ -1391,6 +1391,26 @@ VOID
 NTAPI
 MmFreeLoaderBlock(IN PLOADER_PARAMETER_BLOCK LoaderBlock);
 
+/** @brief Does this SKU run more than one interactive session? It does when Session Manager starts more than one. */
+static
+CODE_SEG("INIT")
+BOOLEAN
+ExpIsMultiSessionSku(VOID)
+{
+    RTL_QUERY_REGISTRY_TABLE QueryTable[2];
+    ULONG Sessions = 0;
+    NTSTATUS Status;
+
+    RtlZeroMemory(QueryTable, sizeof(QueryTable));
+    QueryTable[0].Flags = RTL_QUERY_REGISTRY_DIRECT | RTL_QUERY_REGISTRY_REQUIRED | RTL_QUERY_REGISTRY_TYPECHECK;
+    QueryTable[0].Name = L"NumberOfInitialSessions";
+    QueryTable[0].EntryContext = &Sessions;
+    QueryTable[0].DefaultType = (REG_DWORD << RTL_QUERY_REGISTRY_TYPECHECK_SHIFT) | REG_DWORD;
+
+    Status = RtlQueryRegistryValues(RTL_REGISTRY_CONTROL, L"Session Manager", QueryTable, NULL, NULL);
+    return NT_SUCCESS(Status) && (Sessions > 1);
+}
+
 CODE_SEG("INIT")
 VOID
 NTAPI
@@ -1760,6 +1780,10 @@ Phase1InitializationDiscard(IN PVOID Context)
 
     /* Initialize the Registry */
     if (!CmInitSystem1()) KeBugCheck(CONFIG_INITIALIZATION_FAILED);
+
+    /* Components such as dxgkrnl pick their defaults by whether the SKU runs several sessions */
+    if (ExpIsMultiSessionSku())
+        SharedUserData->SharedDataFlags |= SHARED_GLOBAL_FLAGS_MULTI_SESSION_SKU;
 
     /* Initialize Prefetcher */
     CcPfInitializePrefetcher();
