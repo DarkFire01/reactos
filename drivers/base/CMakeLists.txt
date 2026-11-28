@@ -10,6 +10,7 @@ add_subdirectory(kdusb)
 if(ARCH STREQUAL "arm64")
     add_subdirectory(kddwc)
     add_subdirectory(kdchipidea)
+    add_subdirectory(kd_8003_5143)
 endif()
 
 if(_WINKD_)
