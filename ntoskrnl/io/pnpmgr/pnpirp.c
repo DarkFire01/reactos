@@ -223,12 +223,13 @@ static const PCWSTR PnpWatchDisplayModules[] =
 };
 
 /*
- * qcdxkm850.sys 26.18.10790 logs into three rings of 40 byte records in its image, an event
- * code at +36 and five arguments from +16. Nothing else reports why its start failed.
+ * qcdxkm850.sys logs into three rings of 40 byte records in its image, an event code at +36
+ * and five arguments from +16. Nothing else reports why its start failed. Builds are told
+ * apart by image size, each keeps its rings at its own offsets.
  */
-#define PNP_WATCH_QCDX_IMAGE_SIZE   0x417000
 #define PNP_WATCH_QCDX_RECORD       40
 #define PNP_WATCH_QCDX_SHOWN        48
+#define PNP_WATCH_QCDX_RINGS        3
 
 typedef struct _PNP_WATCH_QCDX_RING
 {
@@ -238,11 +239,31 @@ typedef struct _PNP_WATCH_QCDX_RING
     PCSTR Name;
 } PNP_WATCH_QCDX_RING;
 
-static const PNP_WATCH_QCDX_RING PnpWatchQcdxRings[] =
+typedef struct _PNP_WATCH_QCDX_BUILD
 {
-    { 0x1ADB80, 0x1ADB9C, 0x1ADBE4, "error" },
-    { 0x1ADBF0, 0x1ADC04, 0x1ADB7C, "warning" },
-    { 0x1ADC10, 0x1ADBD0, 0x1ADC00, "info" }
+    ULONG ImageSize;
+    PCSTR Version;
+    PNP_WATCH_QCDX_RING Rings[PNP_WATCH_QCDX_RINGS];
+} PNP_WATCH_QCDX_BUILD;
+
+static const PNP_WATCH_QCDX_BUILD PnpWatchQcdxBuilds[] =
+{
+    {
+        0x415000, "23.18.9280",
+        {
+            { 0x190B70, 0x190B88, 0x190BC4, "error" },
+            { 0x190BF0, 0x190BB0, 0x190BE0, "warning" },
+            { 0x190BD0, 0x190BE4, 0x190AE8, "info" }
+        }
+    },
+    {
+        0x417000, "26.18.10790",
+        {
+            { 0x1ADB80, 0x1ADB9C, 0x1ADBE4, "error" },
+            { 0x1ADBF0, 0x1ADC04, 0x1ADB7C, "warning" },
+            { 0x1ADC10, 0x1ADBD0, 0x1ADC00, "info" }
+        }
+    }
 };
 
 /* SDM845 Adreno 630 clock controller and GMU, read when qcdxkm850.sys gives up */
@@ -477,6 +498,7 @@ PnpWatchDumpQcdxLog(VOID)
 {
     UNICODE_STRING QcdxName = RTL_CONSTANT_STRING(L"qcdxkm850.sys");
     PLDR_DATA_TABLE_ENTRY LdrEntry, Qcdx = NULL;
+    PNP_WATCH_QCDX_BUILD const *Build = NULL;
     PNP_WATCH_QCDX_RING const *Ring;
     PULONG Record;
     PUCHAR Base, Records;
@@ -495,16 +517,23 @@ PnpWatchDumpQcdxLog(VOID)
         }
     }
 
+    for (r = 0; Qcdx && r < RTL_NUMBER_OF(PnpWatchQcdxBuilds); r++)
+    {
+        if (PnpWatchQcdxBuilds[r].ImageSize == Qcdx->SizeOfImage)
+            Build = &PnpWatchQcdxBuilds[r];
+    }
+
     if (!Qcdx)
         DbgPrint("PNPWATCH: qcdxkm850.sys is not loaded\n");
-    else if (Qcdx->SizeOfImage != PNP_WATCH_QCDX_IMAGE_SIZE)
-        DbgPrint("PNPWATCH: qcdxkm850.sys is another build, its log is not read\n");
+    else if (!Build)
+        DbgPrint("PNPWATCH: qcdxkm850.sys is an unknown build, its log is not read\n");
     else
     {
+        DbgPrint("PNPWATCH: qcdxkm850.sys %s\n", Build->Version);
         Base = Qcdx->DllBase;
-        for (r = 0; r < RTL_NUMBER_OF(PnpWatchQcdxRings); r++)
+        for (r = 0; r < PNP_WATCH_QCDX_RINGS; r++)
         {
-            Ring = &PnpWatchQcdxRings[r];
+            Ring = &Build->Rings[r];
             Records = *(PUCHAR *)(Base + Ring->RecordsRva);
             Capacity = *(PULONG)(Base + Ring->CapacityRva);
             Written = *(PULONG)(Base + Ring->WrittenRva);
@@ -945,6 +974,9 @@ PnpWatchGpuTraceThread(
     DbgPrint("GPUTRACE: done after %lu lines\n", Lines);
     for (Block = 0; Block < PnpWatchGpuBlockCount; Block++)
         MmUnmapIoSpace(Va[Block], Sizes[Block]);
+
+    /* A start that looks fine can still leave the panel dark, so show what qcdx logged meanwhile */
+    PnpWatchDumpQcdxLog();
 }
 
 static VOID
