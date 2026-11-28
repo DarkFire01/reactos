@@ -292,14 +292,12 @@ EnqueueWaveHeader(
             DUMP_WAVEHDR_QUEUE(SoundDeviceInstance);
 
             /* Only do wave streaming when the stream has not been paused */
+            /* A buffer added while recording goes to the device at once, as one added while playing does */
             if (SoundDeviceInstance->LegacyStreaming &&
                 SoundDeviceInstance->bPaused == FALSE &&
                 SoundDeviceInstance->bClosed == FALSE)
             {
-                if (DeviceType == WAVE_OUT_DEVICE_TYPE)
-                {
-                    DoWaveStreaming(SoundDeviceInstance);
-                }
+                DoWaveStreaming(SoundDeviceInstance);
             }
         }
     }
