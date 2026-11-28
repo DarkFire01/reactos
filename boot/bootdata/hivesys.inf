@@ -1950,6 +1950,7 @@ HKLM,"SYSTEM\CurrentControlSet\Control\GroupOrderList","Video Save", 0x00000001,
 HKLM,"SYSTEM\CurrentControlSet\Control\Session Manager","BootExecute", 0x00010000, \
  "autocheck autochk"
 HKLM,"SYSTEM\CurrentControlSet\Control\Session Manager","GlobalFlag", 0x00010003, 0x00000000
+HKLM,"SYSTEM\CurrentControlSet\Control\Session Manager","NumberOfInitialSessions", 0x00010001, 0x00000002
 HKLM,"SYSTEM\CurrentControlSet\Control\Session Manager","ObjectDirectories",0x00010000, \
  "\Windows", \
  "\RPC Control"
