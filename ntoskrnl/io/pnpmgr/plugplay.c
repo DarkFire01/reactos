@@ -1028,12 +1028,15 @@ IopDeviceStatus(PPLUGPLAY_CONTROL_STATUS_DATA StatusData)
             DeviceProblem = DeviceNode->Problem;
             break;
 
+        /* User mode only gets to change the problem a devnode reports */
         case PNP_SET_DEVICE_STATUS:
-            DPRINT1("Set status data is NOT SUPPORTED\n");
+            if (DeviceStatus & DN_HAS_PROBLEM)
+                PiSetDevNodeProblem(DeviceNode, DeviceProblem);
             break;
 
         case PNP_CLEAR_DEVICE_STATUS:
-            DPRINT1("FIXME: Clear status data!\n");
+            if (DeviceStatus & DN_HAS_PROBLEM)
+                PiClearDevNodeProblem(DeviceNode);
             break;
     }
 
