@@ -1,0 +1,5 @@
+@ stdcall DllInitialize(ptr)
+@ stdcall DllUnload()
+@ stdcall NpdBrokerAcquireWithTimeout(ptr long)
+@ stdcall NpdBrokerInitialize(long ptr)
+@ stdcall NpdBrokerUninitialize(ptr)
