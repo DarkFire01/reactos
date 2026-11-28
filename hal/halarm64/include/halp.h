@@ -324,6 +324,14 @@ HalpSetupPciDeviceForDebugging(
     _In_opt_ PVOID LoaderBlock,
     _Inout_ PDEBUG_DEVICE_DESCRIPTOR PciDevice);
 
+/* kddbg2.c */
+CODE_SEG("INIT")
+NTSTATUS
+NTAPI
+HalpSetupDebugDevice(
+    _In_opt_ PVOID LoaderBlock,
+    _Inout_ PDEBUG_DEVICE_DESCRIPTOR Device);
+
 CODE_SEG("INIT")
 NTSTATUS
 NTAPI

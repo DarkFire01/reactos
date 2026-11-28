@@ -67,7 +67,7 @@ HalInitializeProcessor(
         KdGetAcpiTablePhase0 = HalAcpiGetTable;
         KdMapPhysicalMemory64 = HalpKdMapPhysicalMemory;
         KdUnmapVirtualAddress = HalpUnmapVirtualAddress;
-        KdSetupPciDeviceForDebugging = HalpSetupPciDeviceForDebugging;
+        KdSetupPciDeviceForDebugging = HalpSetupDebugDevice;
         KdGetPciDataByOffset = HalpGetPciDataByOffset;
         KdSetPciDataByOffset = HalpSetPciDataByOffset;
         KdReleasePciDeviceforDebugging = HalpReleasePciDeviceForDebugging;

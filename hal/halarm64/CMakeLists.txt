@@ -17,6 +17,7 @@ list(APPEND SOURCE
     generic/halinit.c
     generic/halpnp.c
     generic/irql.c
+    generic/kddbg2.c
     generic/memory.c
     generic/misc.c
     generic/mp.c
