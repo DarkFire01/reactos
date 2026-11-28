@@ -1356,6 +1356,13 @@ typedef struct _POP_CONTROL_SWITCH
     PDEVICE_OBJECT DeviceObject;
     PIRP Irp;
 
+    /*
+     * Set while the owning driver holds Irp, cleared by the completion routine. Removal
+     * cancels an outstanding IRP instead of freeing it; IrpLock orders the two.
+     */
+    KSPIN_LOCK IrpLock;
+    BOOLEAN IrpOutstanding;
+
     /* The type of switch (power, sleep buttons or lid) */
     POP_SWITCH_TYPE SwitchType;
 

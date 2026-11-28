@@ -306,9 +306,10 @@ PopControlSwitchCleanup(
     NT_ASSERT(Entry != NULL);
     RemoveEntryList(Entry);
 
-    /* If this control switch was processing an IRP, free it  */
+    /* Free a completed IRP; one the driver still holds would be completed after the free */
     Irp = ControlSwitch->Irp;
-    if (Irp)
+    ASSERT(!ControlSwitch->IrpOutstanding);
+    if (Irp && !ControlSwitch->IrpOutstanding)
     {
         IoFreeIrp(Irp);
     }
@@ -372,9 +373,16 @@ PopControlSwitchIrpCompletion(
     PPOP_DEVICE_POLICY_WORKITEM_DATA WorkItemData;
     PPOP_CONTROL_SWITCH ControlSwitch = (PPOP_CONTROL_SWITCH)Context;
 
+    KIRQL OldIrql;
+
     /* We do not care about these as we already have them in the control switch */
     UNREFERENCED_PARAMETER(DeviceObject);
     UNREFERENCED_PARAMETER(Irp);
+
+    /* The driver is done with the IRP, from here on only the power manager may free it */
+    KeAcquireSpinLock(&ControlSwitch->IrpLock, &OldIrql);
+    ControlSwitch->IrpOutstanding = FALSE;
+    KeReleaseSpinLock(&ControlSwitch->IrpLock, OldIrql);
 
     /* Check if our I/O request has succeeded */
     Status = ControlSwitch->Irp->IoStatus.Status;
@@ -553,6 +561,8 @@ PopCreateControlSwitch(
      */
     InitializeListHead(&LocalControlSwitch->Link);
     LocalControlSwitch->Irp = NULL;
+    KeInitializeSpinLock(&LocalControlSwitch->IrpLock);
+    LocalControlSwitch->IrpOutstanding = FALSE;
     LocalControlSwitch->Flags |= POP_CS_INITIALIZING;
     LocalControlSwitch->Mode = POP_CS_NO_MODE;
     LocalControlSwitch->DeviceObject = DeviceObject;
@@ -619,6 +629,7 @@ PopControlSwitchHandler(
     PDEVICE_OBJECT DeviceObject;
     PPOP_CONTROL_SWITCH ControlSwitch;
     PPOP_DEVICE_POLICY_WORKITEM_DATA WorkItemData = (PPOP_DEVICE_POLICY_WORKITEM_DATA)Parameter;
+    KIRQL OldIrql;
 
     PAGED_CODE();
 
@@ -721,7 +732,10 @@ DispatchIrp:
      * so that when the ACPI driver returns back our IRP the completion handler will
      * further process the CS operation event.
      */
+    KeAcquireSpinLock(&ControlSwitch->IrpLock, &OldIrql);
     ControlSwitch->Irp = Irp;
+    ControlSwitch->IrpOutstanding = TRUE;
+    KeReleaseSpinLock(&ControlSwitch->IrpLock, OldIrql);
     IoSetCompletionRoutine(Irp,
                            PopControlSwitchIrpCompletion,
                            ControlSwitch,

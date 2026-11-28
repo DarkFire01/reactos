@@ -187,9 +187,15 @@ PopRemovePolicyDevice(
             return STATUS_NOT_FOUND;
         }
 
+        /*
+         * Either the driver still holds the switch IRP and completes it on removal, or a
+         * handler is already queued for the switch. Both reach the handler, which tears the
+         * switch down once; a second handler from here would free it twice.
+         */
         ControlSwitch->Flags |= POP_CS_CLEANUP;
-        PolicyData = ControlSwitch;
-        PolicyWorkerRoutine = PopControlSwitchHandler;
+        PopFreePool(PolicyWorkItemData, TAG_PO_POLICY_DEVICE_WORKITEM_DATA);
+        ObDereferenceObject(PolicyDeviceObject);
+        return STATUS_SUCCESS;
     }
     else if (PolicyDeviceType == PolicyDeviceMemory)
     {
