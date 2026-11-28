@@ -730,7 +730,12 @@ static const INFORMATION_CLASS_INFO PsThreadInfoClass[] =
     /* ThreadPowerThrottlingState */
     IQS_NONE,
     /* ThreadWorkloadClass */
-    IQS_NONE,
+    IQS_SAME
+    (
+        ULONG,
+        ULONG,
+        ICIF_SET
+    ),
     /* ThreadCreateStateChange */
     IQS_NONE,
     /* ThreadApplyStateChange */

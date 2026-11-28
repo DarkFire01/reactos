@@ -3340,6 +3340,48 @@ NtSetInformationThread(
             break;
         }
 
+        case ThreadWorkloadClass:
+        {
+            ULONG WorkloadClass;
+
+            if (ThreadInformationLength != sizeof(ULONG))
+            {
+                Status = STATUS_INFO_LENGTH_MISMATCH;
+                break;
+            }
+
+            _SEH2_TRY
+            {
+                WorkloadClass = *(PULONG)ThreadInformation;
+            }
+            _SEH2_EXCEPT(EXCEPTION_EXECUTE_HANDLER)
+            {
+                Status = _SEH2_GetExceptionCode();
+                _SEH2_YIELD(break);
+            }
+            _SEH2_END;
+
+            /* Only the default and graphics classes exist */
+            if (WorkloadClass > 1)
+            {
+                Status = STATUS_INVALID_PARAMETER;
+                break;
+            }
+
+            Status = ObReferenceObjectByHandle(ThreadHandle,
+                                               THREAD_SET_LIMITED_INFORMATION,
+                                               PsThreadType,
+                                               PreviousMode,
+                                               (PVOID*)&Thread,
+                                               NULL);
+            if (!NT_SUCCESS(Status))
+                break;
+
+            /* The scheduler has no per class tuning yet, so the class is accepted and not kept */
+            ObDereferenceObject(Thread);
+            break;
+        }
+
         case ThreadBreakOnTermination:
         {
             ULONG Break;
