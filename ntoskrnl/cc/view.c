@@ -1431,6 +1431,7 @@ CcRosInitializeFileCache (
     KIRQL OldIrql;
     BOOLEAN Allocated;
     PROS_SHARED_CACHE_MAP SharedCacheMap;
+    PPRIVATE_CACHE_MAP NewPrivateMap = NULL;
 
     DPRINT("CcRosInitializeFileCache(FileObject 0x%p)\n", FileObject);
 
@@ -1537,7 +1538,12 @@ CcRosInitializeFileCache (
         InsertTailList(&SharedCacheMap->PrivateList, &PrivateMap->PrivateLinks);
         KeReleaseSpinLockFromDpcLevel(&SharedCacheMap->CacheMapLock);
 
-        FileObject->PrivateCacheMap = PrivateMap;
+        /* A new cache map is only handed out once its section exists, so a file system that
+           tests PrivateCacheMap never maps through a cache map that has no section yet */
+        if (Allocated)
+            NewPrivateMap = PrivateMap;
+        else
+            FileObject->PrivateCacheMap = PrivateMap;
         SharedCacheMap->OpenCount++;
     }
 
@@ -1570,6 +1576,13 @@ CcRosInitializeFileCache (
 
         if (!NT_SUCCESS(Status))
         {
+            /* The release finds what to undo through the file object */
+            if (NewPrivateMap != NULL)
+            {
+                OldIrql = KeAcquireQueuedSpinLock(LockQueueMasterLock);
+                FileObject->PrivateCacheMap = NewPrivateMap;
+                KeReleaseQueuedSpinLock(LockQueueMasterLock, OldIrql);
+            }
             CcRosReleaseFileCache(FileObject);
             return Status;
         }
@@ -1578,6 +1591,8 @@ CcRosInitializeFileCache (
 
         InsertTailList(&CcCleanSharedCacheMapList, &SharedCacheMap->SharedCacheMapLinks);
         SharedCacheMap->Flags &= ~SHARED_CACHE_MAP_IN_CREATION;
+        if (NewPrivateMap != NULL)
+            FileObject->PrivateCacheMap = NewPrivateMap;
 
         if (SharedCacheMap->CreateEvent)
         {
