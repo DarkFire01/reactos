@@ -3365,7 +3365,7 @@ CMobileUI::AppMessage(
 
         case AppMsgRequest:
         {
-            static PCWSTR const Allowed[] = { L"theme:", L"theme.next", L"status.refresh", L"home" };
+            static PCWSTR const Allowed[] = { L"theme:", L"theme.next", L"status.refresh", L"home", L"desktop" };
             WCHAR Request[APP_TEXT_MAX];
 
             /* Only a short list of shell commands is open to apps */

@@ -122,6 +122,9 @@ public:
     FLOAT m_InitialScale;
     BOOL m_Windowed = FALSE;
 
+    /* Set by the desktop command; Explorer starts once the shell has torn down */
+    BOOL m_ToDesktop = FALSE;
+
 private:
     static
     LRESULT
@@ -867,6 +870,13 @@ CShellHost::ExecuteCommand(
         return;
     }
 
+    if (_wcsicmp(Command, L"desktop") == 0)
+    {
+        m_ToDesktop = TRUE;
+        DestroyWindow(m_Window);
+        return;
+    }
+
     if (_wcsicmp(Command, L"reload") == 0)
     {
         ReloadAll();
@@ -1310,6 +1320,90 @@ CShellHost::Run(
     return S_OK;
 }
 
+#define DESKTOP_WAIT_MS 15000
+#define DESKTOP_POLL_MS 100
+
+/**
+ * @brief
+ * Starts Explorer as the desktop shell for the rest of this session.
+ *
+ * Explorer only builds the taskbar and desktop when Winlogon names it as the shell,
+ * so the value points at it until Explorer owns the shell window, then goes back.
+ **/
+static
+VOID
+StartDesktop(VOID)
+{
+    static const WCHAR WinlogonKey[] = L"Software\\Microsoft\\Windows NT\\CurrentVersion\\Winlogon";
+    static const WCHAR Explorer[] = L"explorer.exe";
+    WCHAR Saved[MAX_PATH];
+    WCHAR Path[MAX_PATH];
+    DWORD SavedSize = sizeof(Saved);
+    DWORD SavedType = REG_SZ;
+    BOOL HaveSaved = FALSE;
+    STARTUPINFOW Startup = { sizeof(Startup) };
+    PROCESS_INFORMATION Process;
+    HKEY Key = NULL;
+    DWORD Waited;
+    LSTATUS Result;
+
+    Result = RegOpenKeyExW(HKEY_LOCAL_MACHINE, WinlogonKey, 0, KEY_QUERY_VALUE | KEY_SET_VALUE, &Key);
+    if (Result == ERROR_SUCCESS)
+    {
+        Result = RegQueryValueExW(Key, L"Shell", NULL, &SavedType, reinterpret_cast<PBYTE>(Saved), &SavedSize);
+        HaveSaved = (Result == ERROR_SUCCESS);
+
+        /* A value that cannot be read back could not be restored either, so leave it alone */
+        if (Result != ERROR_SUCCESS && Result != ERROR_FILE_NOT_FOUND)
+        {
+            RegCloseKey(Key);
+            Key = NULL;
+        }
+    }
+
+    if (Key)
+    {
+        Result = RegSetValueExW(Key, L"Shell", 0, REG_SZ, reinterpret_cast<const BYTE *>(Explorer), sizeof(Explorer));
+        if (Result != ERROR_SUCCESS)
+            OutputDebugStringW(L"MobileShell: could not name Explorer as the shell, it opens as a window\n");
+    }
+    else
+    {
+        OutputDebugStringW(L"MobileShell: Winlogon key not usable, Explorer opens as a window\n");
+    }
+
+    if (!GetWindowsDirectoryW(Path, ARRAYSIZE(Path)) ||
+        FAILED(StringCchCatW(Path, ARRAYSIZE(Path), L"\\explorer.exe")) ||
+        !CreateProcessW(Path, NULL, NULL, NULL, FALSE, 0, NULL, NULL, &Startup, &Process))
+    {
+        OutputDebugStringW(L"MobileShell: Explorer failed to start\n");
+    }
+    else
+    {
+        /* Explorer reads the value before it claims the shell window */
+        for (Waited = 0; Waited < DESKTOP_WAIT_MS && !GetShellWindow(); Waited += DESKTOP_POLL_MS)
+        {
+            if (WaitForSingleObject(Process.hProcess, DESKTOP_POLL_MS) == WAIT_OBJECT_0)
+                break;
+        }
+        if (!GetShellWindow())
+            OutputDebugStringW(L"MobileShell: Explorer did not take the shell window in time\n");
+
+        CloseHandle(Process.hThread);
+        CloseHandle(Process.hProcess);
+    }
+
+    if (Key)
+    {
+        /* The next logon starts the mobile shell again */
+        if (HaveSaved)
+            RegSetValueExW(Key, L"Shell", 0, SavedType, reinterpret_cast<const BYTE *>(Saved), SavedSize);
+        else
+            RegDeleteValueW(Key, L"Shell");
+        RegCloseKey(Key);
+    }
+}
+
 INT
 WINAPI
 wWinMain(
@@ -1360,6 +1454,9 @@ wWinMain(
         StringCchPrintfW(Text, ARRAYSIZE(Text), L"The shell failed to start (0x%08lX).", Status);
         MessageBoxW(NULL, Text, L"ReactOS Mobile", MB_ICONERROR);
     }
+
+    if (Host.m_ToDesktop)
+        StartDesktop();
 
     CoUninitialize();
     return SUCCEEDED(Status) ? 0 : 1;

@@ -127,6 +127,13 @@
           <Text Content="See and stop running programs" Font="@Caption" Foreground="@AppSubText"/>
         </Element>
       </Element>
+      <Element Layout="Row" Height="@SettingsCellHeight" Padding="12,0,12,0" Command="desktop" Selectable="true" Momentary="true" SelectedBackground="@ListPressed">
+        <Text Content="&#xE8A7;" Font="@ListGlyph" Foreground="@AccentText" Width="40"/>
+        <Element Layout="Stack" Width="*" VAlign="Center">
+          <Text Content="Exit to desktop"/>
+          <Text Content="Close ReactOS Mobile and start Explorer" Font="@Caption" Foreground="@AppSubText"/>
+        </Element>
+      </Element>
   </Element>
 
   <Element Name="PageConnections" Scroll="true" Height="*" Layout="Stack" Padding="0,4,0,8" ScrollBarBrush="@Transparent" ScrollThumbBrush="@ScrollThumb" ScrollBarWidth="3" Visible="false">

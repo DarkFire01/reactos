@@ -65,7 +65,7 @@ add_cd_file(TARGET mobileui DESTINATION ${MOBILESHELL_DESTINATION} FOR all)
 add_executable(mobileshell phoneshellui/main.cpp uixrender/wicguids.c)
 set_module_type(mobileshell win32gui UNICODE)
 mobileshell_cpp(mobileshell)
-add_importlibs(mobileshell mshellmsg uixrender d3d11 dwmapi user32 gdi32 ole32 shell32 shlwapi xmllite msvcrt kernel32 ntdll)
+add_importlibs(mobileshell mshellmsg uixrender d3d11 dwmapi user32 gdi32 ole32 shell32 advapi32 shlwapi xmllite msvcrt kernel32 ntdll)
 add_cd_file(TARGET mobileshell DESTINATION ${MOBILESHELL_DESTINATION} FOR all)
 
 # Apps, each its own process over appclient

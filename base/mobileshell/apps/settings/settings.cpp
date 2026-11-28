@@ -1491,6 +1491,10 @@ CSettingsApp::OnCommand(
         RefreshThemes();
         Request(Command);
     }
+    else if (_wcsicmp(Command, L"desktop") == 0)
+    {
+        Request(Command);
+    }
     else
     {
         CAppClient::OnCommand(Command);
