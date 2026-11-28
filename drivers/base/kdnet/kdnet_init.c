@@ -10,6 +10,7 @@
 #include <ndk/haltypes.h>
 #include <ndk/halfuncs.h>
 #include <reactos/kdnetextensibility.h>
+#include <drivers/acpi/acpi.h>
 #include "kdnet_net.h"
 NTSTATUS NTAPI KdDebuggerInitialize0(_In_opt_ PLOADER_PARAMETER_BLOCK LoaderBlock);
 NTSTATUS NTAPI KdDebuggerInitialize1(_In_opt_ PLOADER_PARAMETER_BLOCK LoaderBlock);
@@ -397,6 +398,67 @@ KdNetParseBusParams(
             ++Position;
     }
 }
+/**
+ * @brief Looks for a network debug device in the DBG2 table.
+ *
+ * A device found there is described by its DBG2 port type and subtype instead of
+ * a PCI location, and the HAL sets it up from the table entry.
+ *
+ * @param[in] LoaderBlock
+ * The loader block, for the ACPI tables.
+ *
+ * @param[out] PortSubtype
+ * Receives the subtype of the first network device listed.
+ *
+ * @return TRUE when DBG2 lists a network device.
+ */
+static
+BOOLEAN
+KdNetFindDbg2Device(
+    _In_opt_ PLOADER_PARAMETER_BLOCK LoaderBlock,
+    _Out_ PUSHORT PortSubtype)
+{
+    PDBG2_DEVICE_INFO Device;
+    PDBG2_TABLE Dbg2;
+    PUCHAR Current, End;
+    BOOLEAN Found;
+    ULONG Index;
+
+    if (!KdGetAcpiTablePhase0)
+        return FALSE;
+
+    Dbg2 = KdGetAcpiTablePhase0(LoaderBlock, DBG2_SIGNATURE);
+    if (!Dbg2 || Dbg2->Header.Length < sizeof(*Dbg2))
+        return FALSE;
+
+    End = (PUCHAR)Dbg2 + Dbg2->Header.Length;
+    Current = (PUCHAR)Dbg2 + Dbg2->DeviceInfoOffset;
+    Found = FALSE;
+
+    for (Index = 0; Index < Dbg2->DeviceInfoCount; Index++)
+    {
+        Device = (PDBG2_DEVICE_INFO)Current;
+        if (Current + sizeof(*Device) > End ||
+            Device->Length < sizeof(*Device) ||
+            Current + Device->Length > End)
+        {
+            break;
+        }
+
+        if (Device->PortType == DBG2_PORT_TYPE_NET)
+        {
+            *PortSubtype = Device->PortSubtype;
+            Found = TRUE;
+            break;
+        }
+
+        Current += Device->Length;
+    }
+
+    /* Left mapped: the x86 HALs hand out their cached copy of the table */
+    return Found;
+}
+
 static KDNET_EXTENSIBILITY_EXPORTS g_KdNetExtExports;
 static DEBUG_DEVICE_DESCRIPTOR g_KdNetDeviceDescriptor;
 static KDNET_SHARED_DATA g_KdNetSharedData;
@@ -464,8 +526,19 @@ KdNetInitializePhase0(_In_opt_ PLOADER_PARAMETER_BLOCK LoaderBlock)
     {
         CHAR BusParams[64];
         ULONG Bus, Device, Function;
+        USHORT PortSubtype;
 
-        if (LoaderOptions != NULL &&
+        if ((LoaderOptions == NULL || !KdNetHasFlagCI(LoaderOptions, "BUSPARAMS")) &&
+            KdNetFindDbg2Device(LoaderBlock, &PortSubtype))
+        {
+            /* A device the firmware lists for debugging, such as a USB device controller */
+            g_KdNetDeviceDescriptor.NameSpace = KdNameSpaceACPI;
+            g_KdNetDeviceDescriptor.PortType = DBG2_PORT_TYPE_NET;
+            g_KdNetDeviceDescriptor.PortSubtype = PortSubtype;
+            if (FrLdrDbgPrint)
+                FrLdrDbgPrint("kdnet: DBG2 network device, subtype 0x%04x\n", PortSubtype);
+        }
+        else if (LoaderOptions != NULL &&
             KdNetReadTokenCI(LoaderOptions, "BUSPARAMS", BusParams, sizeof(BusParams)))
         {
             KdNetParseBusParams(BusParams, &Bus, &Device, &Function);
@@ -607,8 +680,10 @@ KdNetInitializePhase0(_In_opt_ PLOADER_PARAMETER_BLOCK LoaderBlock)
              * an e1000 these are CTRL(0x00)/STATUS(0x08)/EECD(0x10). Reads only:
              * the device belongs to the extension, which resets and configures
              * it from a known state, and a reset issued from here would land
-             * while nothing can service what the device does in response. */
-            for (_bar = 0; _bar < MAXIMUM_DEBUG_BARS; _bar++)
+             * while nothing can service what the device does in response.
+             * A DBG2 device is left alone: its clocks may still be off. */
+            for (_bar = 0; _bar < MAXIMUM_DEBUG_BARS &&
+                           g_KdNetDeviceDescriptor.NameSpace != KdNameSpaceACPI; _bar++)
             {
                 PUCHAR _va;
 
