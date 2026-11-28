@@ -4004,7 +4004,14 @@ co_IntCalculateSnapPosition(PWND Wnd, UINT Edge, OUT RECT *Pos)
 {
     POINT maxs, mint, maxt;
     UINT width, height;
-    UserSystemParametersInfo(SPI_GETWORKAREA, 0, Pos, 0); /* FIXME: MultiMon of PWND */
+    PMONITOR pMonitor;
+
+    /* A window snaps within the work area of the monitor it is on */
+    pMonitor = UserMonitorFromRect((PRECTL)&Wnd->rcWindow, MONITOR_DEFAULTTONEAREST);
+    if (pMonitor != NULL)
+        *Pos = pMonitor->rcWork;
+    else
+        UserSystemParametersInfo(SPI_GETWORKAREA, 0, Pos, 0);
 
     co_WinPosGetMinMaxInfo(Wnd, &maxs, NULL, &mint, &maxt);
     width = Pos->right - Pos->left;
@@ -4018,7 +4025,7 @@ co_IntCalculateSnapPosition(PWND Wnd, UINT Edge, OUT RECT *Pos)
         height = min(Pos->bottom - Pos->top, maxs.y);
         break;
     case HTLEFT:
-        Pos->right = width;
+        Pos->right = Pos->left + width;
         break;
     case HTRIGHT:
         Pos->left = Pos->right - width;

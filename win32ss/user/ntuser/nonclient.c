@@ -150,18 +150,40 @@ NC_GetSysPopupPos(PWND Wnd, RECT *Rect)
     }
 }
 
+/** @brief Does a monitor show this point of the desktop? Leaves the thread's last error alone. */
+static
+BOOL
+IsMonitorAt(
+    _In_ LONG x,
+    _In_ LONG y)
+{
+    RECTL rc = { x, y, x + 1, y + 1 };
+
+    return IntGetMonitorFromRect(&rc, MONITOR_DEFAULTTONULL) != NULL;
+}
+
 static UINT
 GetSnapActivationPoint(PWND Wnd, POINT pt)
 {
     // TODO: SPI_GETMOUSEDOCKTHRESHOLD
-    RECT wa;
+    RECT wa, rcMonitor;
+    PMONITOR pMonitor;
     if (!GetSnapSetting(bDockMoving))
         return HTNOWHERE;
-    UserSystemParametersInfo(SPI_GETWORKAREA, 0, &wa, 0); /* FIXME: MultiMon of PWND */
 
-    if (pt.x <= wa.left) return HTLEFT;
-    if (pt.x >= wa.right-1) return HTRIGHT;
-    if (pt.y <= wa.top) return HTTOP; /* Maximize */
+    /* The edges of the monitor under the pointer snap, but only where no other monitor carries on */
+    pMonitor = UserMonitorFromPoint(pt, MONITOR_DEFAULTTONEAREST);
+    if (pMonitor == NULL)
+        return HTNOWHERE;
+    wa = pMonitor->rcWork;
+    rcMonitor = pMonitor->rcMonitor;
+
+    if (pt.x <= wa.left && !IsMonitorAt(rcMonitor.left - 1, pt.y))
+        return HTLEFT;
+    if (pt.x >= wa.right - 1 && !IsMonitorAt(rcMonitor.right, pt.y))
+        return HTRIGHT;
+    if (pt.y <= wa.top && !IsMonitorAt(pt.x, rcMonitor.top - 1))
+        return HTTOP; /* Maximize */
     return HTNOWHERE;
 }
 
@@ -355,14 +377,11 @@ DefWndDoSizeMove(PWND pwnd, WORD wParam)
    }
    else
    {
-      if (!(ExStyle & WS_EX_TOPMOST))
-      {
-        UserSystemParametersInfo(SPI_GETWORKAREA, 0, &mouseRect, 0);
-      }
-      else
-      {
-        RECTL_vSetRect(&mouseRect, 0, 0, UserGetSystemMetrics(SM_CXSCREEN), UserGetSystemMetrics(SM_CYSCREEN));
-      }
+      /* A top level window follows the pointer onto any monitor of the desktop */
+      mouseRect.left = UserGetSystemMetrics(SM_XVIRTUALSCREEN);
+      mouseRect.top = UserGetSystemMetrics(SM_YVIRTUALSCREEN);
+      mouseRect.right = mouseRect.left + UserGetSystemMetrics(SM_CXVIRTUALSCREEN);
+      mouseRect.bottom = mouseRect.top + UserGetSystemMetrics(SM_CYVIRTUALSCREEN);
       unmodRect = sizingRect;
    }
 
