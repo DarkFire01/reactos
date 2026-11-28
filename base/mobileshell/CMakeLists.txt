@@ -26,12 +26,12 @@ function(mobileshell_cpp _target)
 endfunction()
 
 # Message session
-spec2def(coremessaging.dll coremessaging/coremessaging.spec ADD_IMPORTLIB)
-add_library(coremessaging MODULE coremessaging/session.cpp ${CMAKE_CURRENT_BINARY_DIR}/coremessaging.def)
-set_module_type(coremessaging win32dll UNICODE)
-mobileshell_cpp(coremessaging)
-add_importlibs(coremessaging msvcrt kernel32 ntdll)
-add_cd_file(TARGET coremessaging DESTINATION ${MOBILESHELL_DESTINATION} FOR all)
+spec2def(mshellmsg.dll coremessaging/mshellmsg.spec ADD_IMPORTLIB)
+add_library(mshellmsg MODULE coremessaging/session.cpp ${CMAKE_CURRENT_BINARY_DIR}/mshellmsg.def)
+set_module_type(mshellmsg win32dll UNICODE)
+mobileshell_cpp(mshellmsg)
+add_importlibs(mshellmsg msvcrt kernel32 ntdll)
+add_cd_file(TARGET mshellmsg DESTINATION ${MOBILESHELL_DESTINATION} FOR all)
 
 # UIX runtime and co-render engine
 spec2def(uixrender.dll uixrender/uixrender.spec ADD_IMPORTLIB)
@@ -65,7 +65,7 @@ add_cd_file(TARGET mobileui DESTINATION ${MOBILESHELL_DESTINATION} FOR all)
 add_executable(mobileshell phoneshellui/main.cpp uixrender/wicguids.c)
 set_module_type(mobileshell win32gui UNICODE)
 mobileshell_cpp(mobileshell)
-add_importlibs(mobileshell coremessaging uixrender d3d11 dwmapi user32 gdi32 ole32 shell32 shlwapi xmllite msvcrt kernel32 ntdll)
+add_importlibs(mobileshell mshellmsg uixrender d3d11 dwmapi user32 gdi32 ole32 shell32 shlwapi xmllite msvcrt kernel32 ntdll)
 add_cd_file(TARGET mobileshell DESTINATION ${MOBILESHELL_DESTINATION} FOR all)
 
 # Apps, each its own process over appclient
