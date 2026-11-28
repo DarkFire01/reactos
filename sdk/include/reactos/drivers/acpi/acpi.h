@@ -313,6 +313,7 @@ typedef struct _DBG2_DEVICE_INFO
 #include <poppack.h>
 
 #define DBG2_PORT_TYPE_SERIAL           0x8000
+#define DBG2_PORT_TYPE_NET              0x8003
 
 #define DBG2_SERIAL_16550               0x0000
 #define DBG2_SERIAL_16550_SUBSET        0x0001
