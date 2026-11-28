@@ -224,6 +224,7 @@ dinput8.dll      = 1,,,,,,x,2,,,,1,2
 dsound.dll       = 1,,,,,,x,2,,,,1,2
 dwrite.dll       = 1,,,,,,x,2,,,,1,2
 dxilconv.dll     = 1,,,,,,x,2,,,,1,2
+d3dcompiler_47.dll = 1,,,,,,,2,,,,1,2
 rtworkq.dll      = 1,,,,,,,2,,,,1,2
 mfplat.dll       = 1,,,,,,,2,,,,1,2
 mf.dll           = 1,,,,,,,2,,,,1,2
