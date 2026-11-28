@@ -24,7 +24,9 @@ PARC_DISK_SIGNATURE_EX ArcGetDiskInfo(ULONG Index);
 BOOLEAN IsAcpiPresent(VOID);
 
 #ifdef UEFIBOOT
+#include <drivers/acpi/acpi.h>
 PVOID UefiGetSmbiosEntryPoint(_Out_opt_ PULONG Length);
+BOOLEAN UefiGetDebugNetPort(_Out_ PUSHORT Subtype);
 #endif
 
 extern HEADLESS_LOADER_BLOCK LoaderRedirectionInformation;
@@ -592,6 +594,44 @@ LoadModule(
     return BaseAddress;
 }
 
+/**
+ * @brief Loads the KDNET extensibility module for the network debug device DBG2 lists.
+ *
+ * The module is named after the DBG2 port type and subtype, as in kd_8003_5143.dll,
+ * and goes into the module list as kdstub.dll, the name kdnet imports it by.
+ * Without a DBG2 network device nothing is loaded and kdstub.dll resolves as usual.
+ */
+static
+PVOID
+WinLdrLoadKdExtension(
+    _Inout_ PLOADER_PARAMETER_BLOCK LoaderBlock,
+    _In_ PCSTR DirPath,
+    _Out_ PLDR_DATA_TABLE_ENTRY* Dte)
+{
+#ifdef UEFIBOOT
+    CHAR ExtensionName[MAX_PATH];
+    USHORT Subtype;
+
+    *Dte = NULL;
+    if (!UefiGetDebugNetPort(&Subtype))
+        return NULL;
+
+    RtlStringCbPrintfA(ExtensionName, sizeof(ExtensionName), "kd_%04x_%04x.dll",
+                       DBG2_PORT_TYPE_NET, Subtype);
+
+    return LoadModule(&LoaderBlock->LoadOrderListHead,
+                      DirPath, ExtensionName,
+                      "kdstub.dll", LoaderSystemCode,
+                      Dte, 42);
+#else
+    UNREFERENCED_PARAMETER(LoaderBlock);
+    UNREFERENCED_PARAMETER(DirPath);
+
+    *Dte = NULL;
+    return NULL;
+#endif
+}
+
 #ifdef _M_IX86
 static
 BOOLEAN
@@ -764,8 +804,8 @@ LoadWindowsCore(IN USHORT OperatingSystemVersion,
     BOOLEAN Success;
     PCSTR Option;
     ULONG OptionLength;
-    PVOID KernelBase, HalBase, KdDllBase = NULL, BootVidBase = NULL;
-    PLDR_DATA_TABLE_ENTRY HalDTE, KdDllDTE = NULL, BootVidDTE = NULL;
+    PVOID KernelBase, HalBase, KdDllBase = NULL, BootVidBase = NULL, KdExtBase = NULL;
+    PLDR_DATA_TABLE_ENTRY HalDTE, KdDllDTE = NULL, BootVidDTE = NULL, KdExtDTE = NULL;
     PCSTR ModuleName;
     CHAR DirPath[MAX_PATH];
     CHAR HalFileName[MAX_PATH];
@@ -1015,6 +1055,10 @@ LoadWindowsCore(IN USHORT OperatingSystemVersion,
                 ERR("LoadModule('%s') failed\n", KdDllName);
             }
         }
+
+        /* The network transport drives its device through the extension for it */
+        if (KdDllBase && _stricmp(KdDllName, "kdnet.dll") == 0)
+            KdExtBase = WinLdrLoadKdExtension(LoaderBlock, DirPath, &KdExtDTE);
     }
 
     /* Load the correct Boot Video Driver */
@@ -1060,6 +1104,13 @@ LoadWindowsCore(IN USHORT OperatingSystemVersion,
     Success = PeLdrScanImportDescriptorTable(&LoaderBlock->LoadOrderListHead, DirPath, HalDTE);
     if (!Success)
         goto Quit;
+    if (KdExtDTE)
+    {
+        ModuleName = "kdstub.dll";
+        Success = PeLdrScanImportDescriptorTable(&LoaderBlock->LoadOrderListHead, DirPath, KdExtDTE);
+        if (!Success)
+            goto Quit;
+    }
     if (KdDllDTE)
     {
         ModuleName = KdDllName;
@@ -1086,6 +1137,11 @@ Quit:
             PeLdrFreeDataTableEntry(BootVidDTE);
         if (BootVidBase) // Optional
             MmFreeMemory(BootVidBase);
+
+        if (KdExtDTE)
+            PeLdrFreeDataTableEntry(KdExtDTE);
+        if (KdExtBase) // Optional
+            MmFreeMemory(KdExtBase);
 
         if (KdDllDTE)
             PeLdrFreeDataTableEntry(KdDllDTE);

@@ -202,6 +202,50 @@ UefiGetDebugSerialPort(
 }
 
 /**
+ * @brief Finds the first network debug device the firmware lists in DBG2.
+ *
+ * @param[out] Subtype
+ * Receives its port subtype, which names the KDNET extensibility module for it.
+ */
+BOOLEAN
+UefiGetDebugNetPort(
+    _Out_ PUSHORT Subtype)
+{
+    PDBG2_DEVICE_INFO Device;
+    PDBG2_TABLE Dbg2;
+    PUCHAR Current, End;
+    ULONG Index;
+
+    Dbg2 = (PDBG2_TABLE)UefiFindAcpiTable(DBG2_SIGNATURE);
+    if ((Dbg2 == NULL) || (Dbg2->Header.Length < sizeof(*Dbg2)))
+        return FALSE;
+
+    End = (PUCHAR)Dbg2 + Dbg2->Header.Length;
+    Current = (PUCHAR)Dbg2 + Dbg2->DeviceInfoOffset;
+
+    for (Index = 0; Index < Dbg2->DeviceInfoCount; Index++)
+    {
+        Device = (PDBG2_DEVICE_INFO)Current;
+        if ((Current + sizeof(*Device) > End) ||
+            (Device->Length < sizeof(*Device)) ||
+            (Current + Device->Length > End))
+        {
+            break;
+        }
+
+        if (Device->PortType == DBG2_PORT_TYPE_NET)
+        {
+            *Subtype = Device->PortSubtype;
+            return TRUE;
+        }
+
+        Current += Device->Length;
+    }
+
+    return FALSE;
+}
+
+/**
  * @brief
  * Adds up the bytes of an SMBIOS anchor, which is built to sum to zero.
  *

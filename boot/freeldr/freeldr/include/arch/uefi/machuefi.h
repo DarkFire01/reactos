@@ -69,6 +69,10 @@ UefiGetDebugSerialPort(
     _Out_ PUSHORT Subtype,
     _Out_ PULONG64 Address);
 
+BOOLEAN
+UefiGetDebugNetPort(
+    _Out_ PUSHORT Subtype);
+
 PVOID
 UefiGetSmbiosEntryPoint(
     _Out_opt_ PULONG Length);
