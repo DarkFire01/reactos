@@ -207,8 +207,10 @@ HalpMatchDebuggingDevice(
     {
         if (PciDevice->DeviceID == 0xFFFF && PciDevice->VendorID == 0xFFFF)
         {
+            /* An extension may widen the match to any subclass with 0xFF */
             if (PciDevice->BaseClass == PciConfig->BaseClass &&
-                PciDevice->SubClass == PciConfig->SubClass)
+                (PciDevice->SubClass == 0xFF ||
+                 PciDevice->SubClass == PciConfig->SubClass))
             {
                 if (PciDevice->ProgIf == 0xFF ||
                     PciDevice->ProgIf == PciConfig->ProgIf)
