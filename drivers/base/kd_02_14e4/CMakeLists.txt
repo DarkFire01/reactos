@@ -12,6 +12,10 @@ list(APPEND SOURCE
     bnx2.c
     bnx2x.c
     bnxt.c
+    bnxthw.c
+    bnxthwrm.c
+    bnxtnic.c
+    bnxt.h
     kdbcm.h
     tg3.h)
 
