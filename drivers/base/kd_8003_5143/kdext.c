@@ -153,7 +153,7 @@ KdInitializeLibrary(
     Exports->KdGetPacketLength = Kd5143GetPacketLength;
     Exports->KdGetHardwareContextSize = Kd5143GetHardwareContextSize;
 
-    Status = Kd5143DwcInitializeLibrary(LoaderOptions);
+    Status = Kd5143UdcInitializeLibrary(LoaderOptions);
     if (!NT_SUCCESS(Status))
         return Status;
 

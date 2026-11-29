@@ -152,7 +152,9 @@ static BOOLEAN UsbFnForcedEemOption = FALSE;
 static USBFN_BOUNCE_RING UsbFnTxBounce;
 static USBFN_BOUNCE_RING UsbFnRxBounce;
 
+#ifndef KD5143_MTU3
 static PCSTR UsbFnSocName;
+#endif
 
 /* DESCRIPTORS ****************************************************************/
 
@@ -499,7 +501,7 @@ UsbFnTransferRx(
     PUSBFN_TRANSFER Transfer = &UsbFn.Transfers[Index];
 
     Transfer->State = TransferQueued;
-    if (UsbFn.Connected && NT_SUCCESS(Kd5143DwcTransfer(1, FALSE, Transfer->Buffer, KD5143_BUFFER_BYTES)))
+    if (UsbFn.Connected && NT_SUCCESS(Kd5143UdcTransfer(1, FALSE, Transfer->Buffer, KD5143_BUFFER_BYTES)))
         Transfer->State = TransferBusy;
 }
 
@@ -514,7 +516,7 @@ UsbFnTransferTx(
 {
     PUSBFN_TRANSFER Transfer = &UsbFn.Transfers[Index];
 
-    if (!UsbFn.Connected || !NT_SUCCESS(Kd5143DwcTransfer(1, TRUE, Transfer->Buffer, Length)))
+    if (!UsbFn.Connected || !NT_SUCCESS(Kd5143UdcTransfer(1, TRUE, Transfer->Buffer, Length)))
     {
         if (Transfer->Submissions == 0)
         {
@@ -538,10 +540,13 @@ UsbFnSendZeroLengthIfNeeded(
 {
     USHORT PacketSize;
 
+    if (Kd5143UdcSendsZeroLength())
+        return;
+
     if (Length == 0 || UsbFn.BusSpeed == KD5143_SPEED_UNKNOWN || UsbFn.Transfers[Index].State != TransferBusy)
         return;
 
-    PacketSize = Kd5143DwcMaxPacket(UsbFn.BusSpeed, 2);
+    PacketSize = Kd5143UdcMaxPacket(UsbFn.BusSpeed, 2);
     if (PacketSize != 0 && (Length & (PacketSize - 1)) == 0)
         UsbFnTransferTx(Index, 0);
 }
@@ -566,6 +571,22 @@ UsbFnCompleteTx(
     }
 }
 
+/* The MTU3 class revision sets the endpoints up once per configuration */
+static
+NTSTATUS
+UsbFnEnableEndpoints(VOID)
+{
+#ifdef KD5143_MTU3
+    if (UsbFn.Configured)
+    {
+        Kd5143Trace(KD5143_MODULE ": already configured\n");
+        return STATUS_SUCCESS;
+    }
+#endif
+
+    return Kd5143UdcConfigureEndpoints(UsbFnConfiguration, UsbFnConfigurationLength());
+}
+
 /**
  * @brief Enables the data endpoints and gives the controller every receive buffer.
  *
@@ -584,7 +605,7 @@ UsbFnConfigure(VOID)
     UsbFn.ReassemblyLength = 0;
     UsbFn.OpenTx = -1;
 
-    Status = Kd5143DwcConfigureEndpoints(UsbFnConfiguration, UsbFnConfigurationLength());
+    Status = UsbFnEnableEndpoints();
     if (!NT_SUCCESS(Status))
         return Status;
 
@@ -642,7 +663,7 @@ UsbFnCheckRestart(
         UsbFn.RestartRequested = TRUE;
         UsbFn.LinkDown = FALSE;
         UsbFn.LinkUp = FALSE;
-        Kd5143Trace("kd_8003_5143: host connected, restarting the network\n");
+        Kd5143Trace(KD5143_MODULE ": host connected, restarting the network\n");
     }
 
     if (!WasConnected && UsbFn.Connected)
@@ -680,7 +701,7 @@ UsbFnEventHandler(
         return STATUS_SUCCESS;
     }
 
-    Status = Kd5143DwcPoll(&Event);
+    Status = Kd5143UdcPoll(&Event);
     if (!NT_SUCCESS(Status))
         return Status;
 
@@ -724,7 +745,7 @@ UsbFnEventHandler(
             break;
 
         case Kd5143EventReset:
-            Kd5143Trace("kd_8003_5143: reset\n");
+            Kd5143Trace(KD5143_MODULE ": reset\n");
             UsbFn.Attached = TRUE;
             UsbFn.Configured = FALSE;
             UsbFn.Connected = FALSE;
@@ -733,7 +754,7 @@ UsbFnEventHandler(
             break;
 
         case Kd5143EventDetach:
-            Kd5143Trace("kd_8003_5143: detach\n");
+            Kd5143Trace(KD5143_MODULE ": detach\n");
             UsbFn.Attached = FALSE;
             UsbFn.Configured = FALSE;
             UsbFn.Connected = FALSE;
@@ -749,17 +770,31 @@ UsbFnEventHandler(
             UsbFnSelectDescriptors(Event.Length);
             UsbFnSetBulkPacketSize(Event.Length);
             UsbFn.BusSpeed = Event.Length;
+#ifdef KD5143_MTU3
+            /* A speed means the link is up again */
+            UsbFn.LinkDown = FALSE;
+            UsbFn.LinkUp = TRUE;
+            UsbFn.Attached = TRUE;
+#endif
             break;
 
         case Kd5143EventLinkDown:
-            Kd5143Trace("kd_8003_5143: cable disconnected\n");
+            Kd5143Trace(KD5143_MODULE ": cable disconnected\n");
             UsbFn.LinkDown = TRUE;
             UsbFn.LinkUp = FALSE;
+#ifdef KD5143_MTU3
+            UsbFn.Attached = FALSE;
+            UsbFn.Configured = FALSE;
+#endif
             break;
 
         case Kd5143EventLinkUp:
-            Kd5143Trace("kd_8003_5143: cable connected\n");
+            Kd5143Trace(KD5143_MODULE ": cable connected\n");
             UsbFn.LinkUp = TRUE;
+#ifdef KD5143_MTU3
+            UsbFn.LinkDown = FALSE;
+            UsbFn.Attached = TRUE;
+#endif
             break;
 
         default:
@@ -808,7 +843,7 @@ UsbFnControlStage(
 
     UsbFn.Ep0Busy = TRUE;
     UsbFn.Ep0Length = 0;
-    Status = Kd5143DwcTransfer(0, In, UsbFn.Transfers[0].Buffer, Length);
+    Status = Kd5143UdcTransfer(0, In, UsbFn.Transfers[0].Buffer, Length);
     if (!NT_SUCCESS(Status))
     {
         UsbFn.Ep0Busy = FALSE;
@@ -827,11 +862,21 @@ UsbFnControlStage(
     }
 
     if (UsbFn.Ep0Busy)
-        Kd5143Trace("kd_8003_5143: control transfer still active, giving it up\n");
+        Kd5143Trace(KD5143_MODULE ": control transfer still active, giving it up\n");
 
     UsbFn.Ep0Busy = FALSE;
     return STATUS_UNSUCCESSFUL;
 }
+
+/*
+ * Status stages: the Synopsys build runs them as transfers of their own, the
+ * MTU3 controller answers them itself once the data stage is through.
+ */
+#ifdef KD5143_MTU3
+#define UsbFnStatusStage(In)    STATUS_SUCCESS
+#else
+#define UsbFnStatusStage(In)    UsbFnControlStage((In), 0)
+#endif
 
 /* Sends a data stage, then takes the status stage */
 static
@@ -851,7 +896,7 @@ UsbFnWriteEp0(
             return Status;
     }
 
-    return UsbFnControlStage(FALSE, 0);
+    return UsbFnStatusStage(FALSE);
 }
 
 /* Takes an optional data stage, then sends the status stage */
@@ -875,7 +920,7 @@ UsbFnReadEp0(
             Kd5143CopyMemory(Data, UsbFn.Transfers[0].Buffer, *Length);
     }
 
-    return UsbFnControlStage(TRUE, 0);
+    return UsbFnStatusStage(TRUE);
 }
 
 static
@@ -883,7 +928,7 @@ NTSTATUS
 UsbFnStallEp0(
     _In_ UCHAR RequestType)
 {
-    return Kd5143DwcSetStall(0, (RequestType & 0x80) == 0, TRUE);
+    return Kd5143UdcSetStall(0, (RequestType & 0x80) == 0, TRUE);
 }
 
 static
@@ -929,7 +974,7 @@ UsbFnGetDescriptor(
     switch (Setup[3])
     {
         case 1:
-            Kd5143Trace("kd_8003_5143: %s mode\n", UsbFn.Eem ? "EEM" : "VirtEth");
+            Kd5143Trace(KD5143_MODULE ": %s mode\n", UsbFn.Eem ? "EEM" : "VirtEth");
             Descriptor = UsbFnDevice;
             Length = Descriptor[0];
             break;
@@ -976,13 +1021,33 @@ UsbFnGetDescriptor(
     return UsbFnWriteEp0(Descriptor, min(Length, (ULONG)Requested));
 }
 
+/* SET_SEL carries six bytes of exit latencies, the MTU3 controller takes them itself */
+static
+NTSTATUS
+UsbFnSetExitLatency(
+    _In_reads_(8) const UCHAR *Setup)
+{
+#ifdef KD5143_MTU3
+    UNREFERENCED_PARAMETER(Setup);
+
+    return STATUS_SUCCESS;
+#else
+    UCHAR Latency[6];
+    ULONG Length = sizeof(Latency);
+    NTSTATUS Status;
+
+    Status = UsbFnReadEp0(Latency, &Length);
+    if (!NT_SUCCESS(Status))
+        UsbFnStallEp0(Setup[0]);
+    return Status;
+#endif
+}
+
 static
 NTSTATUS
 UsbFnDeviceRequest(
     _In_reads_(8) const UCHAR *Setup)
 {
-    UCHAR Latency[6];
-    ULONG Length;
     NTSTATUS Status;
 
     switch (Setup[1])
@@ -1010,7 +1075,7 @@ UsbFnDeviceRequest(
 
         case 0x09:
             UsbFn.Configuration = Setup[2];
-            Status = Kd5143DwcConfigureEndpoints(UsbFnConfiguration, UsbFnConfigurationLength());
+            Status = UsbFnEnableEndpoints();
             if (!NT_SUCCESS(Status))
             {
                 UsbFnStallEp0(Setup[0]);
@@ -1027,11 +1092,7 @@ UsbFnDeviceRequest(
             return STATUS_SUCCESS;
 
         case 0x30:
-            Length = sizeof(Latency);
-            Status = UsbFnReadEp0(Latency, &Length);
-            if (!NT_SUCCESS(Status))
-                UsbFnStallEp0(Setup[0]);
-            return Status;
+            return UsbFnSetExitLatency(Setup);
 
         case 0x31:
             return UsbFnReadEp0(NULL, NULL);
@@ -1053,7 +1114,7 @@ UsbFnEndpointRequest(
     switch (Setup[1])
     {
         case 0x00:
-            Status = Kd5143DwcIsStalled(Endpoint, In) ? 1 : 0;
+            Status = Kd5143UdcIsStalled(Endpoint, In) ? 1 : 0;
             return UsbFnWriteEp0(&Status, sizeof(Status));
 
         case 0x01:
@@ -1061,7 +1122,7 @@ UsbFnEndpointRequest(
             if (UsbFnWord(&Setup[2]) != 0)
                 break;
 
-            Result = Kd5143DwcSetStall(Endpoint, In, Setup[1] == 0x03);
+            Result = Kd5143UdcSetStall(Endpoint, In, Setup[1] == 0x03);
             if (NT_SUCCESS(Result))
                 Result = UsbFnReadEp0(NULL, NULL);
             return Result;
@@ -1100,7 +1161,7 @@ UsbFnInterfaceClassRequest(
             {
                 if (Value == 0)
                 {
-                    Kd5143Trace("kd_8003_5143: EEM mode was not set by SET_CONTROL_LINE_STATE\n");
+                    Kd5143Trace(KD5143_MODULE ": EEM mode was not set by SET_CONTROL_LINE_STATE\n");
                     return STATUS_UNSUCCESSFUL;
                 }
 
@@ -1147,7 +1208,7 @@ UsbFnSetupPacket(
     UCHAR Type = Setup[0] & 0x60;
     UCHAR Recipient = Setup[0] & 0x03;
 
-    Kd5143Trace("kd_8003_5143: SETUP %02x.%02x.%04x.%04x.%04x\n",
+    Kd5143Trace(KD5143_MODULE ": SETUP %02x.%02x.%04x.%04x.%04x\n",
                 Setup[0], Setup[1], UsbFnWord(&Setup[2]), UsbFnWord(&Setup[4]), UsbFnWord(&Setup[6]));
 
     if (Type == 0x00 && Recipient == 0)
@@ -1185,11 +1246,13 @@ UsbFnStart(VOID)
     UsbFn.OpenTx = -1;
     UsbFn.CurrentRx = -1;
 
+#ifndef KD5143_MTU3
     Status = Kd5143PowerUp((PCHAR)UsbFnSocName);
     if (!NT_SUCCESS(Status))
         return Status;
+#endif
 
-    Status = Kd5143DwcStart(UsbFn.KdNet->Device, UsbFn.Dma);
+    Status = Kd5143UdcStart(UsbFn.KdNet->Device, UsbFn.Dma);
     if (!NT_SUCCESS(Status))
         return Status;
 
@@ -1233,7 +1296,7 @@ UsbFnWaitForConnection(VOID)
         Waited += 100;
     }
 
-    Kd5143Trace("kd_8003_5143: connect status 0x%lx, connected %u\n", Status, UsbFn.Connected);
+    Kd5143Trace(KD5143_MODULE ": connect status 0x%lx, connected %u\n", Status, UsbFn.Connected);
     return Status;
 }
 
@@ -1273,7 +1336,7 @@ UsbFnEemValid(
 
     if (Length - EEM_HEADER_BYTES < EEM_CRC_BYTES)
     {
-        Kd5143Trace("kd_8003_5143: EEM packet too short for CRC: Length=%lu\n", Length);
+        Kd5143Trace(KD5143_MODULE ": EEM packet too short for CRC: Length=%lu\n", Length);
         return FALSE;
     }
 
@@ -1683,6 +1746,11 @@ UsbFnPacketAddress(
     ULONG Index = HANDLE_INDEX(Handle & ~HANDLE_FLAGS);
     ULONG Slot = HANDLE_PACKET(Handle);
 
+#ifdef KD5143_MTU3
+    if (!NT_SUCCESS(UsbFnProcessEvents()))
+        return NULL;
+#endif
+
     if (Index == HANDLE_REASSEMBLED)
         return &UsbFn.Reassembly[EEM_HEADER_BYTES];
 
@@ -1700,6 +1768,11 @@ UsbFnPacketLength(
 {
     ULONG Index = HANDLE_INDEX(Handle & ~HANDLE_FLAGS);
     ULONG Slot = HANDLE_PACKET(Handle);
+
+#ifdef KD5143_MTU3
+    if (!NT_SUCCESS(UsbFnProcessEvents()))
+        return 0;
+#endif
 
     if (Index == HANDLE_REASSEMBLED)
         return UsbFn.ReassemblyLength - EEM_OVERHEAD;
@@ -1748,7 +1821,7 @@ Kd5143UsbFnInitializeLibrary(
     _In_opt_ PCHAR LoaderOptions,
     _Inout_ struct _DEBUG_DEVICE_DESCRIPTOR *Device)
 {
-    Device->Memory.Length = sizeof(KD5143_DMA);
+    Device->Memory.Length = KD5143_MEMORY_BYTES;
     Device->Memory.Cached = FALSE;
     Device->Memory.Aligned = TRUE;
 
@@ -1772,7 +1845,9 @@ Kd5143UsbFnInitializeLibrary(
         UsbFnForcedEemOption = TRUE;
     }
 
+#ifndef KD5143_MTU3
     UsbFnSocName = Kd5143FindOption(LoaderOptions, "DWCSOC=");
+#endif
     return STATUS_SUCCESS;
 }
 
@@ -1783,7 +1858,28 @@ Kd5143GetHardwareContextSize(
 {
     UNREFERENCED_PARAMETER(Device);
 
-    return sizeof(KD5143_DMA);
+    return KD5143_CONTEXT_BYTES;
+}
+
+/* High and SuperSpeed look like a 100 Mbit full duplex link to kdnet, the rest like 10 Mbit */
+static
+VOID
+UsbFnReportLink(
+    _Inout_ PKDNET_SHARED_DATA KdNet)
+{
+    if (UsbFn.BusSpeed == KD5143_SPEED_HIGH || UsbFn.BusSpeed == KD5143_SPEED_SUPER)
+    {
+        KdNet->LinkSpeed = 100;
+        KdNet->LinkDuplex = 1;
+    }
+    else
+    {
+        KdNet->LinkSpeed = 10;
+        KdNet->LinkDuplex = 0;
+    }
+
+    if (KdNet->LinkState != NULL)
+        *KdNet->LinkState = 1;
 }
 
 /**
@@ -1867,25 +1963,15 @@ Kd5143InitializeController(
         Status = UsbFnEventHandler(FALSE, &Idle);
         if (!NT_SUCCESS(Status))
         {
-            Kd5143DwcStop();
+            Kd5143UdcStop();
             UsbFn.Started = FALSE;
             return Status;
         }
     }
 
-    if (UsbFn.BusSpeed == KD5143_SPEED_HIGH || UsbFn.BusSpeed == KD5143_SPEED_SUPER)
-    {
-        KdNet->LinkSpeed = 100;
-        KdNet->LinkDuplex = 1;
-    }
-    else
-    {
-        KdNet->LinkSpeed = 10;
-        KdNet->LinkDuplex = 0;
-    }
-
-    if (KdNet->LinkState != NULL)
-        *KdNet->LinkState = 1;
+#ifndef KD5143_MTU3
+    UsbFnReportLink(KdNet);
+#endif
 
     Status = UsbFnWaitForConnection();
     if (NT_SUCCESS(Status))
@@ -1900,6 +1986,11 @@ Kd5143InitializeController(
         else
             KdNet->Flags &= ~KDX_FORCE_DHCP_OFF;
     }
+
+#ifdef KD5143_MTU3
+    /* This class revision reports the link once the host had its chance to connect */
+    UsbFnReportLink(KdNet);
+#endif
 
     KdNet->RestartKdnet = 0;
     return Status;
@@ -1926,12 +2017,12 @@ Kd5143ShutdownController(
             break;
     }
 
-    Kd5143DwcStop();
+    Kd5143UdcStop();
     UsbFn.Started = FALSE;
 
     if (UsbFn.RestartRequested)
     {
-        Kd5143Trace("kd_8003_5143: USB restart done\n");
+        Kd5143Trace(KD5143_MODULE ": USB restart done\n");
         UsbFn.RestartRequested = FALSE;
         UsbFn.Initialized = FALSE;
     }
@@ -1953,7 +2044,7 @@ Kd5143GetTxPacket(
 
     if (UsbFnRingFull(&UsbFnTxBounce))
     {
-        Kd5143Trace("kd_8003_5143: the transmit queue is full\n");
+        Kd5143Trace(KD5143_MODULE ": the transmit queue is full\n");
         KdNetErrorString = (PWCHAR)L"Unable to get a Tx packet.";
         return STATUS_IO_TIMEOUT;
     }
@@ -2050,7 +2141,7 @@ Kd5143ReleaseRxPacket(
     if (UsbFnRxBounce.Tail == UsbFnRxBounce.Head)
     {
         KdNetErrorString = (PWCHAR)L"Unable to release a transfer (Queue is empty).";
-        Kd5143Trace("kd_8003_5143: unable to release a transfer, the queue is empty\n");
+        Kd5143Trace(KD5143_MODULE ": unable to release a transfer, the queue is empty\n");
         return;
     }
 
@@ -2058,7 +2149,7 @@ Kd5143ReleaseRxPacket(
     if (UsbFnRxBounce.Tail == Handle)
     {
         KdNetErrorString = (PWCHAR)L"This transfer has been already released";
-        Kd5143Trace("kd_8003_5143: this transfer has been already released\n");
+        Kd5143Trace(KD5143_MODULE ": this transfer has been already released\n");
         return;
     }
 

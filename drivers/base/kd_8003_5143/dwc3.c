@@ -743,7 +743,7 @@ DwcTransferDone(
  */
 NTSTATUS
 NTAPI
-Kd5143DwcInitializeLibrary(
+Kd5143UdcInitializeLibrary(
     _In_opt_ PCHAR LoaderOptions)
 {
     PCSTR Option;
@@ -774,7 +774,7 @@ Kd5143DwcInitializeLibrary(
  */
 NTSTATUS
 NTAPI
-Kd5143DwcStart(
+Kd5143UdcStart(
     _In_ struct _DEBUG_DEVICE_DESCRIPTOR *Device,
     _In_ PKD5143_DMA Dma)
 {
@@ -807,7 +807,7 @@ Kd5143DwcStart(
  */
 NTSTATUS
 NTAPI
-Kd5143DwcStop(VOID)
+Kd5143UdcStop(VOID)
 {
     ULONG64 Start, Frequency;
     ULONG Count;
@@ -843,7 +843,7 @@ Kd5143DwcStop(VOID)
  */
 NTSTATUS
 NTAPI
-Kd5143DwcPoll(
+Kd5143UdcPoll(
     _Out_ PKD5143_EVENT Event)
 {
     ULONG Entry, Used, State;
@@ -930,7 +930,7 @@ Kd5143DwcPoll(
  */
 NTSTATUS
 NTAPI
-Kd5143DwcConfigureEndpoints(
+Kd5143UdcConfigureEndpoints(
     _In_reads_bytes_(Length) const UCHAR *Configuration,
     _In_ ULONG Length)
 {
@@ -981,7 +981,7 @@ DwcWaitForStatusStage(VOID)
 
     for (Waited = 0; Waited < STATUS_WAIT_US; Waited += STATUS_WAIT_STEP_US)
     {
-        Kd5143DwcPoll(&Ignored);
+        Kd5143UdcPoll(&Ignored);
         if (Dwc.StatusReady)
             break;
 
@@ -1006,7 +1006,7 @@ DwcWaitForStatusStage(VOID)
  */
 NTSTATUS
 NTAPI
-Kd5143DwcTransfer(
+Kd5143UdcTransfer(
     _In_ UCHAR Endpoint,
     _In_ BOOLEAN In,
     _In_ PUCHAR Buffer,
@@ -1087,7 +1087,7 @@ Kd5143DwcTransfer(
  */
 NTSTATUS
 NTAPI
-Kd5143DwcSetStall(
+Kd5143UdcSetStall(
     _In_ UCHAR Endpoint,
     _In_ BOOLEAN In,
     _In_ BOOLEAN Stall)
@@ -1107,7 +1107,7 @@ Kd5143DwcSetStall(
 /* The stall state is not tracked, as in the Windows driver, so no endpoint reads as halted */
 BOOLEAN
 NTAPI
-Kd5143DwcIsStalled(
+Kd5143UdcIsStalled(
     _In_ UCHAR Endpoint,
     _In_ BOOLEAN In)
 {
@@ -1125,7 +1125,7 @@ Kd5143DwcIsStalled(
  */
 USHORT
 NTAPI
-Kd5143DwcMaxPacket(
+Kd5143UdcMaxPacket(
     _In_ ULONG BusSpeed,
     _In_ UCHAR Type)
 {
@@ -1142,4 +1142,12 @@ Kd5143DwcMaxPacket(
     }
 
     return 0;
+}
+
+/* The class layer adds the zero length packet itself, the controller has no such flag */
+BOOLEAN
+NTAPI
+Kd5143UdcSendsZeroLength(VOID)
+{
+    return FALSE;
 }

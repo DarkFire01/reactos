@@ -76,6 +76,44 @@ typedef struct _KD5143_EVENT
     UCHAR Setup[8];
 } KD5143_EVENT, *PKD5143_EVENT;
 
+#ifdef KD5143_MTU3
+
+/*
+ * Built for the MediaTek MTU3 controller (kd_8003_10de). Windows pairs it with
+ * an older class revision: the controller finishes control status stages and
+ * sends zero length packets itself, and the link events count differently.
+ */
+
+#define KD5143_MODULE                       "kd_8003_10de"
+
+/* GPDs in each endpoint's queue, one queue slot per endpoint index */
+#define KD5143_QUEUE_GPDS                   32
+
+/* One general purpose descriptor of the queue manager */
+typedef struct _KD5143_GPD
+{
+    ULONG Flags;
+    ULONG Next;
+    ULONG Buffer;
+    ULONG Length;
+} KD5143_GPD, *PKD5143_GPD;
+
+/* The block the controller does DMA into, kept in the hardware context */
+typedef struct _KD5143_DMA
+{
+    KD5143_GPD Queues[KD5143_ENDPOINTS][KD5143_QUEUE_GPDS];
+    UCHAR Buffers[KD5143_BUFFER_COUNT][KD5143_BUFFER_BYTES];
+} KD5143_DMA, *PKD5143_DMA;
+
+/* The controller keeps its own state right after the DMA block */
+#define KD5143_CONTROLLER_BYTES             2744
+#define KD5143_MEMORY_BYTES                 (sizeof(KD5143_DMA) + KD5143_CONTROLLER_BYTES)
+#define KD5143_CONTEXT_BYTES                0x72000
+
+#else
+
+#define KD5143_MODULE                       "kd_8003_5143"
+
 /* One TRB as the controller reads it */
 typedef struct _KD5143_TRB
 {
@@ -94,36 +132,41 @@ typedef struct _KD5143_DMA
     UCHAR Setup[PAGE_SIZE];
 } KD5143_DMA, *PKD5143_DMA;
 
-/* dwc3.c */
+#define KD5143_MEMORY_BYTES                 sizeof(KD5143_DMA)
+#define KD5143_CONTEXT_BYTES                sizeof(KD5143_DMA)
+
+#endif
+
+/* The USB device controller: dwc3.c, or mtu3.c in kd_8003_10de */
 NTSTATUS
 NTAPI
-Kd5143DwcInitializeLibrary(
+Kd5143UdcInitializeLibrary(
     _In_opt_ PCHAR LoaderOptions);
 
 NTSTATUS
 NTAPI
-Kd5143DwcStart(
+Kd5143UdcStart(
     _In_ struct _DEBUG_DEVICE_DESCRIPTOR *Device,
     _In_ PKD5143_DMA Dma);
 
 NTSTATUS
 NTAPI
-Kd5143DwcStop(VOID);
+Kd5143UdcStop(VOID);
 
 NTSTATUS
 NTAPI
-Kd5143DwcPoll(
+Kd5143UdcPoll(
     _Out_ PKD5143_EVENT Event);
 
 NTSTATUS
 NTAPI
-Kd5143DwcConfigureEndpoints(
+Kd5143UdcConfigureEndpoints(
     _In_reads_bytes_(Length) const UCHAR *Configuration,
     _In_ ULONG Length);
 
 NTSTATUS
 NTAPI
-Kd5143DwcTransfer(
+Kd5143UdcTransfer(
     _In_ UCHAR Endpoint,
     _In_ BOOLEAN In,
     _In_ PUCHAR Buffer,
@@ -131,22 +174,26 @@ Kd5143DwcTransfer(
 
 NTSTATUS
 NTAPI
-Kd5143DwcSetStall(
+Kd5143UdcSetStall(
     _In_ UCHAR Endpoint,
     _In_ BOOLEAN In,
     _In_ BOOLEAN Stall);
 
 BOOLEAN
 NTAPI
-Kd5143DwcIsStalled(
+Kd5143UdcIsStalled(
     _In_ UCHAR Endpoint,
     _In_ BOOLEAN In);
 
 USHORT
 NTAPI
-Kd5143DwcMaxPacket(
+Kd5143UdcMaxPacket(
     _In_ ULONG BusSpeed,
     _In_ UCHAR Type);
+
+BOOLEAN
+NTAPI
+Kd5143UdcSendsZeroLength(VOID);
 
 /* power.c */
 NTSTATUS
