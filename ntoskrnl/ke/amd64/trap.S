@@ -10,6 +10,7 @@
 #include <asm.inc>
 #include <ksamd64.inc>
 #include <trapamd64.inc>
+#include "internal/stacksize.h"
 
 EXTERN KiDispatchException:PROC
 EXTERN KeBugCheckWithTf:PROC

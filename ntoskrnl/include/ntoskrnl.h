@@ -123,20 +123,7 @@
 #define PtrOffset(B,O) ((ULONG)((ULONG_PTR)(O) - (ULONG_PTR)(B)))
 #endif
 
-/* Unoptimized code needs about twice the stack the Windows sizes allow for */
-#if defined(__UNOPTIMIZED__) || (defined(__GNUC__) && !defined(__OPTIMIZE__))
-#undef KERNEL_STACK_SIZE
-#undef KERNEL_LARGE_STACK_COMMIT
-#if defined(_M_AMD64)
-#define KERNEL_STACK_SIZE           0xC000
-#elif defined(_M_ARM64)
-#define KERNEL_STACK_SIZE           0x10000
-#else
-#define KERNEL_STACK_SIZE           0x6000
-#endif
-/* Large stacks keep the Windows size, the amd64 stack slots hold no more */
-#define KERNEL_LARGE_STACK_COMMIT   KERNEL_STACK_SIZE
-#endif
+#include "internal/stacksize.h"
 
 /* MAX_PATH is a Win32 concept, it doesn't belong in the kernel */
 #define MAX_WIN32_PATH 260
