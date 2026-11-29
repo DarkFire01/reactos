@@ -1,6 +1,7 @@
 
 add_subdirectory(afd)
 add_subdirectory(dd)
+add_subdirectory(fwpkclnt)
 add_subdirectory(knetpwrdepbroker)
 add_subdirectory(ndis)
 add_subdirectory(ndisuio)
