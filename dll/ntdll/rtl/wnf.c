@@ -29,6 +29,11 @@ typedef struct _RTLP_WNF_NAME
     ULONG References;
 } RTLP_WNF_NAME, *PRTLP_WNF_NAME;
 
+typedef
+VOID
+(NTAPI *PRTLP_WNF_COMPLETION)(
+    _In_opt_ PVOID Context);
+
 typedef struct _RTLP_WNF_SUBSCRIPTION
 {
     LIST_ENTRY Link;
@@ -38,7 +43,18 @@ typedef struct _RTLP_WNF_SUBSCRIPTION
     WNF_CHANGE_STAMP ChangeStamp;
     ULONG References;
     BOOLEAN Unsubscribed;
+    PRTLP_WNF_COMPLETION Completion;
+    PVOID CompletionContext;
+    HANDLE DoneEvent;
 } RTLP_WNF_SUBSCRIPTION, *PRTLP_WNF_SUBSCRIPTION;
+
+/* What is left to do after a subscription went away, outside the lock */
+typedef struct _RTLP_WNF_RELEASE
+{
+    PRTLP_WNF_COMPLETION Completion;
+    PVOID CompletionContext;
+    HANDLE DoneEvent;
+} RTLP_WNF_RELEASE, *PRTLP_WNF_RELEASE;
 
 #define RTLP_WNF_DESCRIPTOR_SIZE \
     ((ULONG)ALIGN_UP_BY(sizeof(WNF_DELIVERY_DESCRIPTOR), sizeof(ULONGLONG)) + WNF_MAXIMUM_DATA_SIZE)
@@ -91,18 +107,34 @@ RtlpWnfDereferenceName(
     RtlFreeHeap(RtlGetProcessHeap(), 0, Name);
 }
 
-/* Caller holds the lock */
+/* Caller holds the lock and runs what Release asks for once it dropped it */
 static
 VOID
 RtlpWnfDereferenceSubscription(
-    _In_ PRTLP_WNF_SUBSCRIPTION Subscription)
+    _In_ PRTLP_WNF_SUBSCRIPTION Subscription,
+    _Inout_ PRTLP_WNF_RELEASE Release)
 {
     if (--Subscription->References)
         return;
 
+    Release->Completion = Subscription->Completion;
+    Release->CompletionContext = Subscription->CompletionContext;
+    Release->DoneEvent = Subscription->DoneEvent;
+
     RemoveEntryList(&Subscription->Link);
     RtlpWnfDereferenceName(Subscription->Name);
     RtlFreeHeap(RtlGetProcessHeap(), 0, Subscription);
+}
+
+static
+VOID
+RtlpWnfFinishRelease(
+    _In_ PRTLP_WNF_RELEASE Release)
+{
+    if (Release->Completion)
+        Release->Completion(Release->CompletionContext);
+    if (Release->DoneEvent)
+        NtSetEvent(Release->DoneEvent, NULL);
 }
 
 /**
@@ -117,6 +149,7 @@ RtlpWnfDeliver(
 {
     const VOID *Data = (PUCHAR)Descriptor + Descriptor->StateDataOffset;
     PRTLP_WNF_SUBSCRIPTION Subscription;
+    RTLP_WNF_RELEASE Release;
     PLIST_ENTRY Link, Next;
     PRTLP_WNF_NAME Name;
 
@@ -158,7 +191,19 @@ RtlpWnfDeliver(
 
         RtlAcquireSRWLockExclusive(&RtlpWnfLock);
         Next = Link->Flink;
-        RtlpWnfDereferenceSubscription(Subscription);
+
+        /* The last reference may go here when the callback was unsubscribed meanwhile */
+        RtlZeroMemory(&Release, sizeof(Release));
+        RtlpWnfDereferenceSubscription(Subscription, &Release);
+        if (Release.Completion || Release.DoneEvent)
+        {
+            RtlReleaseSRWLockExclusive(&RtlpWnfLock);
+            RtlpWnfFinishRelease(&Release);
+            RtlAcquireSRWLockExclusive(&RtlpWnfLock);
+
+            /* The list may have changed meanwhile, those already called are skipped by their stamp */
+            Next = Name->Subscriptions.Flink;
+        }
     }
 
     RtlpWnfDereferenceName(Name);
@@ -347,6 +392,44 @@ Quit:
     return Status;
 }
 
+/* Ends a subscription, the completion and the event fire once nothing uses it any more */
+static
+NTSTATUS
+RtlpWnfUnsubscribe(
+    _In_ PRTLP_WNF_SUBSCRIPTION Subscription,
+    _In_opt_ PRTLP_WNF_COMPLETION Completion,
+    _In_opt_ PVOID CompletionContext,
+    _In_opt_ HANDLE DoneEvent)
+{
+    RTLP_WNF_RELEASE Release;
+    NTSTATUS Status = STATUS_SUCCESS;
+
+    RtlZeroMemory(&Release, sizeof(Release));
+
+    RtlAcquireSRWLockExclusive(&RtlpWnfLock);
+    if (Completion)
+    {
+        Subscription->Completion = Completion;
+        Subscription->CompletionContext = CompletionContext;
+    }
+    if (DoneEvent)
+        Subscription->DoneEvent = DoneEvent;
+
+    if (Subscription->Unsubscribed)
+    {
+        Status = STATUS_UNSUCCESSFUL;
+    }
+    else
+    {
+        Subscription->Unsubscribed = TRUE;
+        RtlpWnfDereferenceSubscription(Subscription, &Release);
+    }
+    RtlReleaseSRWLockExclusive(&RtlpWnfLock);
+
+    RtlpWnfFinishRelease(&Release);
+    return Status;
+}
+
 /**
  * @brief
  * Ends a subscription. A callback already running for it is not waited for,
@@ -360,25 +443,86 @@ NTAPI
 RtlUnsubscribeWnfStateChangeNotification(
     _In_ PVOID Subscription)
 {
-    PRTLP_WNF_SUBSCRIPTION UserSubscription = Subscription;
-    NTSTATUS Status = STATUS_SUCCESS;
-
-    if (!UserSubscription)
+    if (!Subscription)
         return STATUS_INVALID_PARAMETER;
 
-    RtlAcquireSRWLockExclusive(&RtlpWnfLock);
-    if (UserSubscription->Unsubscribed)
-    {
-        Status = STATUS_UNSUCCESSFUL;
-    }
-    else
-    {
-        UserSubscription->Unsubscribed = TRUE;
-        RtlpWnfDereferenceSubscription(UserSubscription);
-    }
-    RtlReleaseSRWLockExclusive(&RtlpWnfLock);
+    return RtlpWnfUnsubscribe(Subscription, NULL, NULL, NULL);
+}
 
-    return Status;
+/**
+ * @brief
+ * Ends a subscription and calls back once a callback still running for it
+ * has returned.
+ *
+ * @param[in] Callback
+ * Called with @p Context when the subscription is gone.
+ *
+ * @return
+ * STATUS_ALREADY_REGISTERED when a completion callback was set before.
+ */
+NTSTATUS
+NTAPI
+RtlUnsubscribeWnfNotificationWithCompletionCallback(
+    _In_ PVOID Subscription,
+    _In_ PRTLP_WNF_COMPLETION Callback,
+    _In_opt_ PVOID Context)
+{
+    PRTLP_WNF_SUBSCRIPTION UserSubscription = Subscription;
+
+    if (!UserSubscription || !Callback)
+        return STATUS_INVALID_PARAMETER;
+
+    if (UserSubscription->Completion)
+        return STATUS_ALREADY_REGISTERED;
+
+    return RtlpWnfUnsubscribe(UserSubscription, Callback, Context, NULL);
+}
+
+/**
+ * @brief Ends a subscription and waits until a callback still running for it has returned.
+ * @remarks Must not be called from a callback of the same subscription.
+ */
+NTSTATUS
+NTAPI
+RtlUnsubscribeWnfNotificationWaitForCompletion(
+    _In_ PVOID Subscription)
+{
+    HANDLE Event;
+
+    if (!NT_SUCCESS(NtCreateEvent(&Event, EVENT_ALL_ACCESS, NULL, NotificationEvent, FALSE)))
+    {
+        RtlpWnfUnsubscribe(Subscription, NULL, NULL, NULL);
+        return STATUS_SUCCESS;
+    }
+
+    RtlpWnfUnsubscribe(Subscription, NULL, NULL, Event);
+    NtWaitForSingleObject(Event, FALSE, NULL);
+    NtClose(Event);
+    return STATUS_SUCCESS;
+}
+
+/**
+ * @brief Reads the current data of a state name and hands it to a callback.
+ * @return The status of the query when it fails, what the callback returns otherwise.
+ */
+NTSTATUS
+NTAPI
+RtlQueryWnfStateData(
+    _Out_ PWNF_CHANGE_STAMP ChangeStamp,
+    _In_ WNF_STATE_NAME StateName,
+    _In_ PWNF_USER_CALLBACK Callback,
+    _In_opt_ PVOID CallbackContext,
+    _In_opt_ PWNF_TYPE_ID TypeId)
+{
+    UCHAR Buffer[WNF_MAXIMUM_DATA_SIZE];
+    ULONG Size = sizeof(Buffer);
+    NTSTATUS Status;
+
+    Status = NtQueryWnfStateData(&StateName, TypeId, NULL, ChangeStamp, Buffer, &Size);
+    if (!NT_SUCCESS(Status))
+        return Status;
+
+    return Callback(StateName, *ChangeStamp, TypeId, CallbackContext, Buffer, Size);
 }
 
 /* EOF */

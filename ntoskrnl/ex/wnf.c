@@ -274,13 +274,15 @@ ZwUpdateWnfStateData(
 }
 
 /**
- * @brief Reads the data last published under a state name.
+ * @brief Reads the data last published under a state name, the buffers are trusted.
  *
- * @remarks A name nothing has published to reads as empty, with change stamp 0.
+ * @remarks
+ * A name nothing has published to reads as empty, with change stamp 0. Kernel
+ * callers of ZwQueryWnfStateData reach it through NtQueryWnfStateData.
  */
+static
 NTSTATUS
-NTAPI
-ZwQueryWnfStateData(
+ExpWnfQueryStateData(
     _In_ const VOID *StateName,
     _In_opt_ LPCGUID TypeId,
     _In_opt_ const VOID *ExplicitScope,
@@ -836,6 +838,90 @@ NtUnsubscribeWnfStateChange(
 
     ExpWnfFreeUserSubscription(UserSubscription);
     return STATUS_SUCCESS;
+}
+
+/**
+ * @brief Reads the data last published under a state name.
+ *
+ * @return
+ * STATUS_BUFFER_TOO_SMALL when the data does not fit, @p BufferSize then
+ * holds the size it needs.
+ */
+NTSTATUS
+NTAPI
+NtQueryWnfStateData(
+    _In_ PCWNF_STATE_NAME StateName,
+    _In_opt_ PCWNF_TYPE_ID TypeId,
+    _In_opt_ const VOID *ExplicitScope,
+    _Out_ PWNF_CHANGE_STAMP ChangeStamp,
+    _Out_writes_bytes_to_opt_(*BufferSize, *BufferSize) PVOID Buffer,
+    _Inout_ PULONG BufferSize)
+{
+    KPROCESSOR_MODE PreviousMode = ExGetPreviousMode();
+    ULONG Size, Available, Stamp = 0;
+    ULONGLONG Name;
+    PVOID Data = NULL;
+    NTSTATUS Status;
+
+    PAGED_CODE();
+
+    UNREFERENCED_PARAMETER(TypeId);
+    UNREFERENCED_PARAMETER(ExplicitScope);
+
+    Status = ExpWnfCaptureName(StateName, PreviousMode, &Name);
+    if (!NT_SUCCESS(Status))
+        return Status;
+
+    if (!ChangeStamp || !BufferSize)
+        return STATUS_INVALID_PARAMETER;
+
+    _SEH2_TRY
+    {
+        if (PreviousMode != KernelMode)
+        {
+            ProbeForWriteUlong(BufferSize);
+            ProbeForWriteUlong(ChangeStamp);
+        }
+
+        Size = *BufferSize;
+        if (Buffer && Size && PreviousMode != KernelMode)
+            ProbeForWrite(Buffer, Size, sizeof(UCHAR));
+    }
+    _SEH2_EXCEPT(EXCEPTION_EXECUTE_HANDLER)
+    {
+        _SEH2_YIELD(return _SEH2_GetExceptionCode());
+    }
+    _SEH2_END;
+
+    if (!Buffer)
+        Size = 0;
+
+    Available = min(Size, EXP_WNF_MAX_DATA_SIZE);
+    if (Available)
+    {
+        Data = ExAllocatePoolWithTag(PagedPool, Available, TAG_WNF);
+        if (!Data)
+            return STATUS_INSUFFICIENT_RESOURCES;
+    }
+
+    Status = ExpWnfQueryStateData(&Name, NULL, NULL, &Stamp, Data, &Available);
+
+    _SEH2_TRY
+    {
+        *ChangeStamp = Stamp;
+        *BufferSize = Available;
+        if (NT_SUCCESS(Status) && Available)
+            RtlCopyMemory(Buffer, Data, Available);
+    }
+    _SEH2_EXCEPT(EXCEPTION_EXECUTE_HANDLER)
+    {
+        Status = _SEH2_GetExceptionCode();
+    }
+    _SEH2_END;
+
+    if (Data)
+        ExFreePoolWithTag(Data, TAG_WNF);
+    return Status;
 }
 
 /**
