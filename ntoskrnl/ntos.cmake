@@ -11,6 +11,11 @@ add_definitions(
     -D_NTSYSTEM_
     -DNTDDI_VERSION=0x05020400)
 
+# The kernel doubles its stacks when it is built without optimization
+if(MSVC AND (NOT CMAKE_BUILD_TYPE STREQUAL "Release") AND (OPTIMIZE STREQUAL "4"))
+    add_definitions(-D__UNOPTIMIZED__)
+endif()
+
 list(APPEND SOURCE
     ${REACTOS_SOURCE_DIR}/ntoskrnl/cc/cacheman.c
     ${REACTOS_SOURCE_DIR}/ntoskrnl/cc/copy.c
