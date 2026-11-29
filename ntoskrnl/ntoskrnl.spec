@@ -178,6 +178,7 @@
 @ fastcall ExTryAcquirePushLockSharedEx(ptr long)
 @ stdcall ExUnregisterCallback(ptr)
 @ stdcall -version=0xA00+ ExUnregisterExtension(ptr)
+@ stdcall -version=0xA00+ ExUpdateLicenseData(long ptr)
 @ stdcall ExUuidCreate(ptr)
 @ stdcall ExVerifySuite(long)
 @ fastcall ExWaitForRundownProtectionRelease(ptr) ExfWaitForRundownProtectionRelease
