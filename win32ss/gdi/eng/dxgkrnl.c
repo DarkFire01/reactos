@@ -994,6 +994,10 @@ DlpHasDriverlessDisplay(
         {
             return TRUE;
         }
+
+        /* The root device the basic display driver reports counts too, whatever its class */
+        if (DlpIsBasicDisplayRoot(DeviceObject))
+            return TRUE;
     }
 
     return FALSE;
