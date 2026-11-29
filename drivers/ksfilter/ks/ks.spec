@@ -14,6 +14,7 @@
 @ stdcall KoDeviceInitialize(ptr)
 @ stdcall KoDriverInitialize(ptr ptr ptr)
 @ stdcall KoRelease(ptr)
+@ stdcall KsAcquireCachedMdl(int128 ptr long ptr ptr)
 @ stdcall KsAcquireControl(ptr)
 @ stdcall KsAcquireDevice(ptr)
 @ stdcall KsAcquireDeviceSecurityLock(ptr long)

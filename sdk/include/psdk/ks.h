@@ -5041,6 +5041,18 @@ _IRQL_requires_max_(PASSIVE_LEVEL)
 KSDDKAPI
 NTSTATUS
 NTAPI
+KsAcquireCachedMdl(
+  _In_ const GUID Guid,
+  _In_ PVOID Buffer,
+  _In_ ULONG Length,
+  _Out_ PMDL *MdlAddr,
+  _Out_ PVOID *ReleaseContext);
+
+_Must_inspect_result_
+_IRQL_requires_max_(PASSIVE_LEVEL)
+KSDDKAPI
+NTSTATUS
+NTAPI
 KsReleaseCachedMdl(
   _In_ REFGUID Guid,
   _In_ PMDL MdlAddr,

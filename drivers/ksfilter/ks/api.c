@@ -1916,6 +1916,34 @@ KsDeviceRegisterThermalDispatch(
 }
 
 /**
+ * @brief Takes an MDL from the cache of the pin the GUID names.
+ *
+ * @return
+ * STATUS_INVALID_PARAMETER for a missing argument, and for every pin, since
+ * the pins of this KS keep no MDL cache.
+ */
+KSDDKAPI
+NTSTATUS
+NTAPI
+KsAcquireCachedMdl(
+    _In_ const GUID Guid,
+    _In_ PVOID Buffer,
+    _In_ ULONG Length,
+    _Out_ PMDL *MdlAddr,
+    _Out_ PVOID *ReleaseContext)
+{
+    UNREFERENCED_PARAMETER(Guid);
+    UNREFERENCED_PARAMETER(Buffer);
+    UNREFERENCED_PARAMETER(Length);
+
+    *MdlAddr = NULL;
+    *ReleaseContext = NULL;
+
+    /* Bad arguments and pins without a cache fail the same way */
+    return STATUS_INVALID_PARAMETER;
+}
+
+/**
  * @brief Gives back an MDL from the cache a frame source was handed.
  * @return STATUS_INVALID_PARAMETER, this KS hands out no cached MDLs, so none can come back.
  */
