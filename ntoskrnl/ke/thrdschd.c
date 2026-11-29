@@ -756,6 +756,25 @@ KiSwapThread(IN PKTHREAD CurrentThread,
         }
     }
 
+#ifdef CONFIG_SMP
+    /*
+     * Waiting here for a thread another processor is still switching away from can deadlock,
+     * since that processor may be waiting for this thread. The idle thread runs it once it is free.
+     */
+    if ((NextThread != CurrentThread) &&
+        (NextThread != Prcb->IdleThread) &&
+        (*(volatile BOOLEAN *)&NextThread->SwapBusy))
+    {
+        ASSERT(Prcb->NextThread == NULL);
+        NextThread->State = Standby;
+        Prcb->NextThread = NextThread;
+
+        NextThread = Prcb->IdleThread;
+        Prcb->CurrentThread = NextThread;
+        NextThread->State = Running;
+    }
+#endif
+
     /* Sanity check and release the PRCB */
     ASSERT(CurrentThread != Prcb->IdleThread);
     KiReleasePrcbLock(Prcb);
