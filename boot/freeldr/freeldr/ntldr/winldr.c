@@ -23,10 +23,11 @@ PARC_DISK_SIGNATURE_EX ArcGetDiskInfo(ULONG Index);
 
 BOOLEAN IsAcpiPresent(VOID);
 
-#ifdef UEFIBOOT
 #include <drivers/acpi/acpi.h>
+#ifdef UEFIBOOT
 PVOID UefiGetSmbiosEntryPoint(_Out_opt_ PULONG Length);
 BOOLEAN UefiGetDebugNetPort(_Out_ PUSHORT Subtype);
+PDESCRIPTION_HEADER UefiFindAcpiTable(_In_ ULONG Signature);
 #endif
 
 extern HEADLESS_LOADER_BLOCK LoaderRedirectionInformation;
@@ -595,41 +596,207 @@ LoadModule(
 }
 
 /**
- * @brief Loads the KDNET extensibility module for the network debug device DBG2 lists.
+ * @brief Reads the first dwords of a PCI function's configuration space.
  *
- * The module is named after the DBG2 port type and subtype, as in kd_8003_5143.dll,
- * and goes into the module list as kdstub.dll, the name kdnet imports it by.
- * Without a DBG2 network device nothing is loaded and kdstub.dll resolves as usual.
+ * Goes through the MCFG window when the firmware has one, the same way the HAL
+ * does, and through configuration mechanism 1 otherwise.
+ *
+ * @return FALSE when no configuration access reaches the function.
+ */
+static
+BOOLEAN
+WinLdrReadPciConfig(
+    _In_ ULONG Bus,
+    _In_ ULONG Device,
+    _In_ ULONG Function,
+    _Out_writes_(Count) PULONG Buffer,
+    _In_ ULONG Count)
+{
+    ULONG Index;
+#ifdef UEFIBOOT
+    PMCFG_ALLOCATION Window, End;
+    volatile ULONG *Config;
+    PMCFG_TABLE Mcfg;
+
+    Mcfg = (PMCFG_TABLE)UefiFindAcpiTable(MCFG_SIGNATURE);
+    if ((Mcfg != NULL) && (Mcfg->Header.Length >= sizeof(*Mcfg)))
+    {
+        End = (PMCFG_ALLOCATION)((PUCHAR)Mcfg + Mcfg->Header.Length);
+        for (Window = Mcfg->Allocation; Window + 1 <= End; Window++)
+        {
+            if ((Window->PciSegmentGroup != 0) ||
+                (Bus < Window->StartBusNumber) ||
+                (Bus > Window->EndBusNumber))
+            {
+                continue;
+            }
+
+            Config = (volatile ULONG *)(ULONG_PTR)(Window->BaseAddress +
+                                                   ((ULONG64)(Bus - Window->StartBusNumber) << 20) +
+                                                   (Device << 15) + (Function << 12));
+            for (Index = 0; Index < Count; Index++)
+                Buffer[Index] = Config[Index];
+
+            return TRUE;
+        }
+
+        return FALSE;
+    }
+#endif
+
+#if defined(_M_IX86) || defined(_M_AMD64)
+    for (Index = 0; Index < Count; Index++)
+    {
+        WRITE_PORT_ULONG((PULONG)0xCF8,
+                         0x80000000 | (Bus << 16) | (Device << 11) | (Function << 8) | (Index * 4));
+        Buffer[Index] = READ_PORT_ULONG((PULONG)0xCFC);
+    }
+
+    return TRUE;
+#else
+    UNREFERENCED_PARAMETER(Bus);
+    UNREFERENCED_PARAMETER(Device);
+    UNREFERENCED_PARAMETER(Function);
+    UNREFERENCED_PARAMETER(Buffer);
+    UNREFERENCED_PARAMETER(Count);
+    return FALSE;
+#endif
+}
+
+/**
+ * @brief Finds the PCI function kdnet is going to debug through.
+ *
+ * Without a location the first function of class 02 subclass 00 is taken, in the
+ * order the HAL scans, so both pick the same device.
+ *
+ * @param[in] Location
+ * The BUSPARAMS value, or NULL to search by class.
+ *
+ * @param[out] Config
+ * Receives the first four dwords of the function's configuration space.
+ */
+static
+BOOLEAN
+WinLdrFindDebugPciDevice(
+    _In_opt_ PCSTR Location,
+    _Out_writes_(4) PULONG Config)
+{
+    ULONG Field[3] = { 0, 0, 0 };
+    ULONG Bus, Device, Function, Index;
+
+    if (Location != NULL)
+    {
+        for (Index = 0; Index < RTL_NUMBER_OF(Field); Index++)
+        {
+            while ((*Location >= '0') && (*Location <= '9'))
+                Field[Index] = (Field[Index] * 10) + (*Location++ - '0');
+
+            if (*Location != '.')
+                break;
+
+            Location++;
+        }
+
+        if ((Index < 2) || (Field[0] > 0xFF) || (Field[1] >= 32) || (Field[2] >= 8))
+            return FALSE;
+
+        if (!WinLdrReadPciConfig(Field[0], Field[1], Field[2], Config, 4))
+            return FALSE;
+
+        return ((Config[0] & 0xFFFF) != 0xFFFF) && ((Config[0] & 0xFFFF) != 0);
+    }
+
+    for (Bus = 0; Bus < 0xFF; Bus++)
+    {
+        for (Device = 0; Device < 32; Device++)
+        {
+            for (Function = 0; Function < 8; Function++)
+            {
+                if (!WinLdrReadPciConfig(Bus, Device, Function, Config, 4) ||
+                    ((Config[0] & 0xFFFF) == 0xFFFF) ||
+                    ((Config[0] & 0xFFFF) == 0))
+                {
+                    if (Function == 0)
+                        break;
+
+                    continue;
+                }
+
+                /* Header type 0 only, class 02 subclass 00 */
+                if ((((Config[3] >> 16) & 0x7F) == 0) && ((Config[2] >> 16) == 0x0200))
+                    return TRUE;
+            }
+        }
+    }
+
+    return FALSE;
+}
+
+/**
+ * @brief Loads the KDNET extensibility module for the debug device.
+ *
+ * Named the way winload names it: kd_<class>_<vendor>.dll for a PCI device,
+ * kd_<port type>_<subtype>.dll for a DBG2 device and kdnet_uart16550.dll for
+ * BUSPARAMS=COMn. An xHCI controller has no module. The module goes into the
+ * module list as kdstub.dll, the name kdnet imports it by; when it is missing
+ * kdstub.dll resolves as usual.
  */
 static
 PVOID
 WinLdrLoadKdExtension(
     _Inout_ PLOADER_PARAMETER_BLOCK LoaderBlock,
     _In_ PCSTR DirPath,
+    _In_ PCSTR BootOptions,
     _Out_ PLDR_DATA_TABLE_ENTRY* Dte)
 {
-#ifdef UEFIBOOT
     CHAR ExtensionName[MAX_PATH];
+    CHAR Location[32];
+    PCSTR Option;
+    ULONG OptionLength;
+    ULONG Config[4];
+#ifdef UEFIBOOT
     USHORT Subtype;
+#endif
 
     *Dte = NULL;
-    if (!UefiGetDebugNetPort(&Subtype))
+    Location[0] = ANSI_NULL;
+
+    Option = NtLdrGetOptionEx(BootOptions, "BUSPARAMS=", &OptionLength);
+    if ((Option != NULL) && (OptionLength > 10))
+    {
+        RtlStringCbCopyNA(Location, sizeof(Location), Option + 10, OptionLength - 10);
+    }
+
+    if (_strnicmp(Location, "COM", 3) == 0)
+    {
+        RtlStringCbCopyA(ExtensionName, sizeof(ExtensionName), "kdnet_uart16550.dll");
+    }
+#ifdef UEFIBOOT
+    else if ((Location[0] == ANSI_NULL) && UefiGetDebugNetPort(&Subtype))
+    {
+        RtlStringCbPrintfA(ExtensionName, sizeof(ExtensionName), "kd_%04x_%04x.dll",
+                           DBG2_PORT_TYPE_NET, Subtype);
+    }
+#endif
+    else if (WinLdrFindDebugPciDevice((Location[0] != ANSI_NULL) ? Location : NULL, Config))
+    {
+        /* xHCI debug goes through kdnet's own USB3 path */
+        if ((Config[2] >> 8) == 0x0C0330)
+            return NULL;
+
+        RtlStringCbPrintfA(ExtensionName, sizeof(ExtensionName), "kd_%02x_%04x.dll",
+                           (UCHAR)(Config[2] >> 24), (USHORT)Config[0]);
+    }
+    else
+    {
         return NULL;
+    }
 
-    RtlStringCbPrintfA(ExtensionName, sizeof(ExtensionName), "kd_%04x_%04x.dll",
-                       DBG2_PORT_TYPE_NET, Subtype);
-
+    TRACE("KDNET extension %s\n", ExtensionName);
     return LoadModule(&LoaderBlock->LoadOrderListHead,
                       DirPath, ExtensionName,
                       "kdstub.dll", LoaderSystemCode,
                       Dte, 42);
-#else
-    UNREFERENCED_PARAMETER(LoaderBlock);
-    UNREFERENCED_PARAMETER(DirPath);
-
-    *Dte = NULL;
-    return NULL;
-#endif
 }
 
 #ifdef _M_IX86
@@ -1058,7 +1225,7 @@ LoadWindowsCore(IN USHORT OperatingSystemVersion,
 
         /* The network transport drives its device through the extension for it */
         if (KdDllBase && _stricmp(KdDllName, "kdnet.dll") == 0)
-            KdExtBase = WinLdrLoadKdExtension(LoaderBlock, DirPath, &KdExtDTE);
+            KdExtBase = WinLdrLoadKdExtension(LoaderBlock, DirPath, BootOptions, &KdExtDTE);
     }
 
     /* Load the correct Boot Video Driver */
