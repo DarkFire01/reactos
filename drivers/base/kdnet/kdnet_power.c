@@ -33,7 +33,7 @@ KdD3Transition(VOID)
             *KdNetSharedData.LinkState = 0;
 
         if (KdNetExtensibilityExports->KdShutdownController && KdNetHardwareContext)
-            KdNetExtensibilityExports->KdShutdownController(KdNetHardwareContext);
+            KdNetExtensibilityExports->KdShutdownController(KdNetSharedData.Hardware);
     }
 
     return STATUS_SUCCESS;

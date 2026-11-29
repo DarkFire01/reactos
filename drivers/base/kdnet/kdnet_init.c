@@ -12,6 +12,7 @@
 #include <reactos/kdnetextensibility.h>
 #include <drivers/acpi/acpi.h>
 #include "kdnet_net.h"
+#include "kdnet_serial.h"
 NTSTATUS NTAPI KdDebuggerInitialize0(_In_opt_ PLOADER_PARAMETER_BLOCK LoaderBlock);
 NTSTATUS NTAPI KdDebuggerInitialize1(_In_opt_ PLOADER_PARAMETER_BLOCK LoaderBlock);
 extern PDEBUG_NET_DATA      KdNetData;
@@ -398,6 +399,45 @@ KdNetParseBusParams(
             ++Position;
     }
 }
+/* BUSPARAMS=COMn: the port number and line rate for the serial transport */
+static ULONG KdNetComPort;
+static ULONG KdNetBaudRate;
+
+/* A legacy UART has no BAR to carry the context, kdnet supplies it */
+static DECLSPEC_ALIGN(PAGE_SIZE) UCHAR KdNetComContext[ROUND_TO_PAGES(64) + KDNET_SERIAL_AREA_SIZE];
+
+/**
+ * @brief Describes the legacy COM port BUSPARAMS named.
+ *
+ * Gives the port its standard I/O base as BAR 0 and claims it for the debugger,
+ * the same ports Windows assigns to COM1 through COM4.
+ */
+static
+NTSTATUS
+KdNetSetupComPort(
+    _Inout_ PDEBUG_DEVICE_DESCRIPTOR Device)
+{
+    static const USHORT ComPortBase[] = { 0x3F8, 0x2F8, 0x3E8, 0x2E8 };
+
+    if (KdNetComPort == 0 || KdNetComPort > RTL_NUMBER_OF(ComPortBase))
+        return STATUS_UNSUCCESSFUL;
+
+    if (Device->Memory.Length > sizeof(KdNetComContext))
+        return STATUS_INSUFFICIENT_RESOURCES;
+
+    Device->Memory.VirtualAddress = KdNetComContext;
+    Device->Memory.Start.QuadPart = 0;
+
+    Device->BaseAddress[0].TranslatedAddress = (PUCHAR)(ULONG_PTR)ComPortBase[KdNetComPort - 1];
+    Device->BaseAddress[0].Length = 8;
+    Device->BaseAddress[0].Type = CmResourceTypePort;
+    Device->BaseAddress[0].Valid = TRUE;
+    Device->Configured = TRUE;
+
+    KdComPortInUse = Device->BaseAddress[0].TranslatedAddress;
+    return STATUS_SUCCESS;
+}
+
 /**
  * @brief Looks for a network debug device in the DBG2 table.
  *
@@ -539,6 +579,23 @@ KdNetInitializePhase0(_In_opt_ PLOADER_PARAMETER_BLOCK LoaderBlock)
                 FrLdrDbgPrint("kdnet: DBG2 network device, subtype 0x%04x\n", PortSubtype);
         }
         else if (LoaderOptions != NULL &&
+                 KdNetReadTokenCI(LoaderOptions, "BUSPARAMS", BusParams, sizeof(BusParams)) &&
+                 _strnicmp(BusParams, "COM", 3) == 0)
+        {
+            /* KDNET over a legacy UART, kdnet_uart16550 drives it */
+            g_KdNetDeviceDescriptor.NameSpace = KdNameSpaceNone;
+            g_KdNetDeviceDescriptor.PortType = DBG2_PORT_TYPE_SERIAL;
+            g_KdNetDeviceDescriptor.PortSubtype = 0;
+            KdNetComPort = 0;
+            KdNetParseUlongDec(&BusParams[3], &KdNetComPort);
+
+            KdNetBaudRate = 115200;
+            if (KdNetReadTokenCI(LoaderOptions, "BAUDRATE", BusParams, sizeof(BusParams)))
+                KdNetParseUlongDec(BusParams, &KdNetBaudRate);
+            if (FrLdrDbgPrint)
+                FrLdrDbgPrint("kdnet: serial transport on COM%lu\n", KdNetComPort);
+        }
+        else if (LoaderOptions != NULL &&
             KdNetReadTokenCI(LoaderOptions, "BUSPARAMS", BusParams, sizeof(BusParams)))
         {
             KdNetParseBusParams(BusParams, &Bus, &Device, &Function);
@@ -639,7 +696,9 @@ KdNetInitializePhase0(_In_opt_ PLOADER_PARAMETER_BLOCK LoaderBlock)
         g_KdNetDeviceDescriptor.Memory.Length = ROUND_TO_PAGES(ctxSize);
 
         Status = STATUS_NOT_SUPPORTED;
-        if (KdSetupPciDeviceForDebugging)
+        if (g_KdNetDeviceDescriptor.NameSpace == KdNameSpaceNone)
+            Status = KdNetSetupComPort(&g_KdNetDeviceDescriptor);
+        else if (KdSetupPciDeviceForDebugging)
             Status = KdSetupPciDeviceForDebugging((PVOID)LoaderBlock, &g_KdNetDeviceDescriptor);
 
         if (FrLdrDbgPrint)
@@ -713,12 +772,17 @@ KdNetInitializePhase0(_In_opt_ PLOADER_PARAMETER_BLOCK LoaderBlock)
 
         RtlZeroMemory(&g_KdNetSharedData, sizeof(g_KdNetSharedData));
         g_KdNetSharedData.Hardware = g_KdNetHardwareContext;
+        if (KdNetSerialMode)
+        {
+            g_KdNetSharedData.Hardware = KdNetSerialPrepareContext(g_KdNetHardwareContext,
+                                                                   &g_KdNetDeviceDescriptor);
+        }
         g_KdNetSharedData.Device = &g_KdNetDeviceDescriptor;
         g_KdNetSharedData.TargetMacAddress = g_KdNetTargetMac;
         g_KdNetSharedData.LinkSpeed = 0;
         g_KdNetSharedData.LinkDuplex = 0;
         g_KdNetSharedData.LinkState = &g_KdNetLinkState;
-        g_KdNetSharedData.SerialBaudRate = 0;
+        g_KdNetSharedData.SerialBaudRate = KdNetBaudRate;
         g_KdNetSharedData.Flags = 0;
         g_KdNetSharedData.RestartKdnet = 0;
 

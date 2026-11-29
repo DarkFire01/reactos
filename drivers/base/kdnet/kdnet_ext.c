@@ -18,6 +18,7 @@
  */
 
 #include "kdnet.h"
+#include "kdnet_serial.h"
 
 #include <ndk/haltypes.h>
 #include <ndk/halfuncs.h>
@@ -625,6 +626,40 @@ KdNetInitializeExtensibility(
     if (!NT_SUCCESS(Status))
         return Status;
 
+    if (ExtensibilityExports->KdInitializeController == NULL ||
+        ExtensibilityExports->KdShutdownController == NULL ||
+        ExtensibilityExports->KdSetHibernateRange == NULL ||
+        ExtensibilityExports->KdGetHardwareContextSize == NULL)
+    {
+        return STATUS_INVALID_PARAMETER;
+    }
+
+    /* A serial extension moves bytes, kdnet frames the packets itself */
+    if (ExtensibilityExports->KdReadSerialByte != NULL)
+    {
+        Status = KdNetSerialAttach(ExtensibilityExports);
+        if (!NT_SUCCESS(Status))
+            return Status;
+    }
+    else if (ExtensibilityExports->KdWriteSerialByte != NULL ||
+             ExtensibilityExports->KdGetRxPacket == NULL ||
+             ExtensibilityExports->KdReleaseRxPacket == NULL ||
+             ExtensibilityExports->KdGetTxPacket == NULL ||
+             ExtensibilityExports->KdSendTxPacket == NULL ||
+             ExtensibilityExports->KdGetPacketAddress == NULL ||
+             ExtensibilityExports->KdGetPacketLength == NULL)
+    {
+        return STATUS_INVALID_PARAMETER;
+    }
+
     KdNetExtensibilityExports = ExtensibilityExports;
     return STATUS_SUCCESS;
+}
+
+VOID
+NTAPI
+KdNetStall(
+    _In_ ULONG Microseconds)
+{
+    KdNetStallExecutionProcessor(Microseconds);
 }

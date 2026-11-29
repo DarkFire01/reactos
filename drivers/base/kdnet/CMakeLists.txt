@@ -9,6 +9,7 @@ list(APPEND SOURCE
     kdnet_net.c
     kdnet_packet.c
     kdnet_power.c
+    kdnet_serial.c
     )
 
 if(ARCH STREQUAL "i386" OR ARCH STREQUAL "amd64")
