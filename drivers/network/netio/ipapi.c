@@ -32,10 +32,21 @@ typedef struct _NETIO_IF_SNAPSHOT
     UCHAR Description[NETIO_IF_DESCR_MAX];
 } NETIO_IF_SNAPSHOT, *PNETIO_IF_SNAPSHOT;
 
+typedef enum _NETIO_NOTIFY_KIND
+{
+    NetioNotifyAddress,
+    NetioNotifyInterface
+} NETIO_NOTIFY_KIND;
+
 typedef struct _NETIO_ADDRESS_NOTIFY
 {
+    NETIO_NOTIFY_KIND Kind;
     ADDRESS_FAMILY Family;
-    PUNICAST_IPADDRESS_CHANGE_CALLBACK Callback;
+    union
+    {
+        PUNICAST_IPADDRESS_CHANGE_CALLBACK Callback;
+        PIPINTERFACE_CHANGE_CALLBACK InterfaceCallback;
+    };
     PVOID CallerContext;
     KTIMER Timer;
     KDPC Dpc;
@@ -45,8 +56,42 @@ typedef struct _NETIO_ADDRESS_NOTIFY
     BOOLEAN Cancelled;
     BOOLEAN InitialPending;
     ULONG KnownCount;
-    IPAddrEntry *Known;
+    union
+    {
+        IPAddrEntry *Known;
+        PNETIO_IF_SNAPSHOT KnownInterfaces;
+    };
 } NETIO_ADDRESS_NOTIFY, *PNETIO_ADDRESS_NOTIFY;
+
+/* The route row the stack reads and writes, RFC 1213 order */
+typedef struct _NETIO_ROUTE_ENTRY
+{
+    ULONG Dest;
+    ULONG Index;
+    ULONG Metric1;
+    ULONG Metric2;
+    ULONG Metric3;
+    ULONG Metric4;
+    ULONG Gateway;
+    ULONG Type;
+    ULONG Proto;
+    ULONG Age;
+    ULONG Mask;
+    ULONG Metric5;
+    ULONG Info;
+} NETIO_ROUTE_ENTRY, *PNETIO_ROUTE_ENTRY;
+
+#define NETIO_ROUTE_LIMIT       128
+#define NETIO_ROUTE_DELETE      2
+#define NETIO_ROUTE_ADD         3
+
+/* What IOCTL_SET_IP_ADDRESS takes */
+typedef struct _NETIO_SET_ADDRESS
+{
+    ULONG Index;
+    ULONG Address;
+    ULONG Mask;
+} NETIO_SET_ADDRESS, *PNETIO_SET_ADDRESS;
 
 static
 NTSTATUS
@@ -592,33 +637,173 @@ NetiopReportChanges(
 }
 
 static
+PNETIO_IF_SNAPSHOT
+NetiopFindInterface(
+    _In_reads_(Count) PNETIO_IF_SNAPSHOT Interfaces,
+    _In_ ULONG Count,
+    _In_ ULONG Index)
+{
+    ULONG Interface;
+
+    for (Interface = 0; Interface < Count; Interface++)
+    {
+        if (Interfaces[Interface].Entry.if_index == Index)
+            return &Interfaces[Interface];
+    }
+
+    return NULL;
+}
+
+/**
+ * @brief Finds the interface a row names, by LUID when it has one, by index otherwise.
+ */
+static
+PNETIO_IF_SNAPSHOT
+NetiopFindRowInterface(
+    _In_reads_(Count) PNETIO_IF_SNAPSHOT Interfaces,
+    _In_ ULONG Count,
+    _In_ const NET_LUID *Luid,
+    _In_ NET_IFINDEX Index)
+{
+    return NetiopFindInterface(Interfaces, Count, Luid->Value ? (ULONG)Luid->Info.NetLuidIndex : Index);
+}
+
+static
+VOID
+NetiopFillIpInterfaceRow(
+    _Inout_ PMIB_IPINTERFACE_ROW Row,
+    _In_ PNETIO_IF_SNAPSHOT Interface)
+{
+    IFEntry *Entry = &Interface->Entry;
+    BOOLEAN Loopback = (Entry->if_type == NETIO_IFTYPE_LOOPBACK);
+
+    RtlZeroMemory(Row, sizeof(*Row));
+    Row->Family = AF_INET;
+    Row->InterfaceIndex = Entry->if_index;
+    Row->InterfaceLuid = NetiopLuid(Entry->if_index, Entry->if_type);
+    Row->MaxReassemblySize = MAXUSHORT;
+    Row->UseAutomaticMetric = TRUE;
+    Row->UseNeighborUnreachabilityDetection = !Loopback;
+    Row->RouterDiscoveryBehavior = RouterDiscoveryDhcp;
+    Row->DadTransmits = Loopback ? 0 : 3;
+    Row->BaseReachableTime = 30000;
+    Row->RetransmitTime = 1000;
+    Row->PathMtuDiscoveryTimeout = 600000;
+    Row->LinkLocalAddressBehavior = LinkLocalDelayed;
+    Row->LinkLocalAddressTimeout = 6000;
+    Row->ZoneIndices[ScopeLevelInterface] = Entry->if_index;
+    Row->ZoneIndices[ScopeLevelLink] = Entry->if_index;
+    Row->NlMtu = Entry->if_mtu;
+    Row->Connected = (Entry->if_operstatus >= NETIO_OPER_CONNECTED);
+    Row->SupportsNeighborDiscovery = !Loopback;
+    Row->ReachableTime = Row->BaseReachableTime;
+}
+
+static
+VOID
+NetiopReportInterfaceChanges(
+    _In_ PNETIO_ADDRESS_NOTIFY Notify,
+    _In_reads_(Count) PNETIO_IF_SNAPSHOT Current,
+    _In_ ULONG Count)
+{
+    PNETIO_IF_SNAPSHOT Known, Interface;
+    MIB_IPINTERFACE_ROW Row;
+    ULONG Index;
+
+    for (Index = 0; Index < Count && !Notify->Cancelled; Index++)
+    {
+        Interface = &Current[Index];
+        Known = NetiopFindInterface(Notify->KnownInterfaces, Notify->KnownCount, Interface->Entry.if_index);
+
+        NetiopFillIpInterfaceRow(&Row, Interface);
+        if (!Known)
+        {
+            Notify->InterfaceCallback(Notify->CallerContext, &Row, MibAddInstance);
+        }
+        else if ((Known->Entry.if_mtu != Interface->Entry.if_mtu) ||
+                 ((Known->Entry.if_operstatus >= NETIO_OPER_CONNECTED) !=
+                  (Interface->Entry.if_operstatus >= NETIO_OPER_CONNECTED)))
+        {
+            Notify->InterfaceCallback(Notify->CallerContext, &Row, MibParameterNotification);
+        }
+    }
+
+    for (Index = 0; Index < Notify->KnownCount && !Notify->Cancelled; Index++)
+    {
+        Interface = &Notify->KnownInterfaces[Index];
+        if (NetiopFindInterface(Current, Count, Interface->Entry.if_index))
+            continue;
+
+        NetiopFillIpInterfaceRow(&Row, Interface);
+        Notify->InterfaceCallback(Notify->CallerContext, &Row, MibDeleteInstance);
+    }
+}
+
+static
+VOID
+NetiopAddressPass(
+    _In_ PNETIO_ADDRESS_NOTIFY Notify)
+{
+    IPAddrEntry *Current;
+    ULONG Count;
+
+    if (!NT_SUCCESS(NetiopSnapshot(&Current, &Count, NULL, NULL)))
+        return;
+
+    Count = NetiopUsableAddresses(Current, Count);
+
+    /* Arrivals are the current ones the last pass lacked, departures the reverse */
+    NetiopReportChanges(Notify, Current, Count, Notify->Known, Notify->KnownCount, MibAddInstance);
+    NetiopReportChanges(Notify, Notify->Known, Notify->KnownCount, Current, Count, MibDeleteInstance);
+
+    if (Notify->Known)
+        ExFreePoolWithTag(Notify->Known, TAG_NETIO_MIB);
+    Notify->Known = Current;
+    Notify->KnownCount = Count;
+}
+
+static
+VOID
+NetiopInterfacePass(
+    _In_ PNETIO_ADDRESS_NOTIFY Notify)
+{
+    PNETIO_IF_SNAPSHOT Current;
+    ULONG Count;
+
+    if (!NT_SUCCESS(NetiopSnapshot(NULL, NULL, &Current, &Count)))
+        return;
+
+    NetiopReportInterfaceChanges(Notify, Current, Count);
+
+    if (Notify->KnownInterfaces)
+        ExFreePoolWithTag(Notify->KnownInterfaces, TAG_NETIO_MIB);
+    Notify->KnownInterfaces = Current;
+    Notify->KnownCount = Count;
+}
+
+static
 VOID
 NTAPI
 NetiopAddressWorker(
     _In_ PVOID Context)
 {
     PNETIO_ADDRESS_NOTIFY Notify = Context;
-    IPAddrEntry *Current;
-    ULONG Count;
 
     if (Notify->InitialPending && !Notify->Cancelled)
     {
         Notify->InitialPending = FALSE;
-        Notify->Callback(Notify->CallerContext, NULL, MibInitialNotification);
+        if (Notify->Kind == NetioNotifyInterface)
+            Notify->InterfaceCallback(Notify->CallerContext, NULL, MibInitialNotification);
+        else
+            Notify->Callback(Notify->CallerContext, NULL, MibInitialNotification);
     }
 
-    if (!Notify->Cancelled && NT_SUCCESS(NetiopSnapshot(&Current, &Count, NULL, NULL)))
+    if (!Notify->Cancelled)
     {
-        Count = NetiopUsableAddresses(Current, Count);
-
-        /* Arrivals are the current ones the last pass lacked, departures the reverse */
-        NetiopReportChanges(Notify, Current, Count, Notify->Known, Notify->KnownCount, MibAddInstance);
-        NetiopReportChanges(Notify, Notify->Known, Notify->KnownCount, Current, Count, MibDeleteInstance);
-
-        if (Notify->Known)
-            ExFreePoolWithTag(Notify->Known, TAG_NETIO_MIB);
-        Notify->Known = Current;
-        Notify->KnownCount = Count;
+        if (Notify->Kind == NetioNotifyInterface)
+            NetiopInterfacePass(Notify);
+        else
+            NetiopAddressPass(Notify);
     }
 
     InterlockedExchange(&Notify->Queued, 0);
@@ -648,11 +833,12 @@ NetiopAddressPoll(
     ExQueueWorkItem(&Notify->WorkItem, DelayedWorkQueue);
 }
 
-_IRQL_requires_max_(PASSIVE_LEVEL)
-NETIOAPI_API
-NotifyUnicastIpAddressChange(
+static
+NTSTATUS
+NetiopStartNotify(
+    _In_ NETIO_NOTIFY_KIND Kind,
     _In_ ADDRESS_FAMILY Family,
-    _In_ PUNICAST_IPADDRESS_CHANGE_CALLBACK Callback,
+    _In_ PVOID Callback,
     _In_opt_ PVOID CallerContext,
     _In_ BOOLEAN InitialNotification,
     _Inout_ HANDLE *NotificationHandle)
@@ -670,6 +856,7 @@ NotifyUnicastIpAddressChange(
     if (!Notify)
         return STATUS_INSUFFICIENT_RESOURCES;
 
+    Notify->Kind = Kind;
     Notify->Family = Family;
     Notify->Callback = Callback;
     Notify->CallerContext = CallerContext;
@@ -680,15 +867,21 @@ NotifyUnicastIpAddressChange(
     ExInitializeWorkItem(&Notify->WorkItem, NetiopAddressWorker, Notify);
 
     /* What exists now is the baseline, only later changes are reported */
-    if (NetiopFamilyHasIpv4(Family) &&
-        NT_SUCCESS(NetiopSnapshot(&Notify->Known, &Notify->KnownCount, NULL, NULL)))
+    if (NetiopFamilyHasIpv4(Family))
     {
-        Notify->KnownCount = NetiopUsableAddresses(Notify->Known, Notify->KnownCount);
+        if (Kind == NetioNotifyInterface)
+        {
+            NetiopSnapshot(NULL, NULL, &Notify->KnownInterfaces, &Notify->KnownCount);
+        }
+        else if (NT_SUCCESS(NetiopSnapshot(&Notify->Known, &Notify->KnownCount, NULL, NULL)))
+        {
+            Notify->KnownCount = NetiopUsableAddresses(Notify->Known, Notify->KnownCount);
+        }
     }
 
     *NotificationHandle = Notify;
 
-    /* IPv6 has no addresses here, so only the initial notification can come */
+    /* IPv6 has no addresses or interfaces here, so only the initial notification can come */
     if (InitialNotification)
     {
         InterlockedExchange(&Notify->Queued, 1);
@@ -703,6 +896,43 @@ NotifyUnicastIpAddressChange(
     }
 
     return STATUS_SUCCESS;
+}
+
+_IRQL_requires_max_(PASSIVE_LEVEL)
+NETIOAPI_API
+NotifyUnicastIpAddressChange(
+    _In_ ADDRESS_FAMILY Family,
+    _In_ PUNICAST_IPADDRESS_CHANGE_CALLBACK Callback,
+    _In_opt_ PVOID CallerContext,
+    _In_ BOOLEAN InitialNotification,
+    _Inout_ HANDLE *NotificationHandle)
+{
+    return NetiopStartNotify(NetioNotifyAddress,
+                             Family,
+                             (PVOID)Callback,
+                             CallerContext,
+                             InitialNotification,
+                             NotificationHandle);
+}
+
+/**
+ * @brief Calls back when an IP interface comes, goes, or its MTU or connected state changes.
+ */
+_IRQL_requires_max_(PASSIVE_LEVEL)
+NETIOAPI_API
+NotifyIpInterfaceChange(
+    _In_ ADDRESS_FAMILY Family,
+    _In_ PIPINTERFACE_CHANGE_CALLBACK Callback,
+    _In_opt_ PVOID CallerContext,
+    _In_ BOOLEAN InitialNotification,
+    _Inout_ HANDLE *NotificationHandle)
+{
+    return NetiopStartNotify(NetioNotifyInterface,
+                             Family,
+                             (PVOID)Callback,
+                             CallerContext,
+                             InitialNotification,
+                             NotificationHandle);
 }
 
 _IRQL_requires_max_(PASSIVE_LEVEL)
@@ -726,4 +956,817 @@ CancelMibChangeNotify2(
         ExFreePoolWithTag(Notify->Known, TAG_NETIO_MIB);
     ExFreePoolWithTag(Notify, TAG_NETIO_MIB);
     return STATUS_SUCCESS;
+}
+
+/* INTERFACES *****************************************************************/
+
+_IRQL_requires_max_(PASSIVE_LEVEL)
+NETIOAPI_API
+GetIfTable2(
+    _Outptr_ PMIB_IF_TABLE2 *Table)
+{
+    PNETIO_IF_SNAPSHOT Interfaces;
+    PMIB_IF_TABLE2 Result;
+    ULONG Count, Index;
+    NTSTATUS Status;
+
+    if (!Table)
+        return STATUS_INVALID_PARAMETER;
+
+    *Table = NULL;
+
+    Status = NetiopSnapshot(NULL, NULL, &Interfaces, &Count);
+    if (!NT_SUCCESS(Status))
+        return Status;
+
+    Result = ExAllocatePoolZero(NonPagedPoolNx,
+                                FIELD_OFFSET(MIB_IF_TABLE2, Table) + max(Count, 1) * sizeof(MIB_IF_ROW2),
+                                TAG_NETIO_MIB);
+    if (!Result)
+    {
+        ExFreePoolWithTag(Interfaces, TAG_NETIO_MIB);
+        return STATUS_INSUFFICIENT_RESOURCES;
+    }
+
+    for (Index = 0; Index < Count; Index++)
+        NetiopFillInterfaceRow(&Result->Table[Index], &Interfaces[Index]);
+
+    Result->NumEntries = Count;
+    *Table = Result;
+
+    ExFreePoolWithTag(Interfaces, TAG_NETIO_MIB);
+    return STATUS_SUCCESS;
+}
+
+/**
+ * @brief Hands out the GUID of the adapter under an interface.
+ * @return STATUS_NOT_FOUND for an interface without an adapter, such as loopback.
+ */
+_IRQL_requires_max_(PASSIVE_LEVEL)
+NETIOAPI_API
+ConvertInterfaceLuidToGuid(
+    _In_ const NET_LUID *InterfaceLuid,
+    _Out_ GUID *InterfaceGuid)
+{
+    PNETIO_IF_SNAPSHOT Interfaces, Interface;
+    ANSI_STRING AnsiName;
+    UNICODE_STRING Name;
+    ULONG Count, Length;
+    NTSTATUS Status;
+
+    if (!InterfaceLuid || !InterfaceGuid)
+        return STATUS_INVALID_PARAMETER;
+
+    RtlZeroMemory(InterfaceGuid, sizeof(*InterfaceGuid));
+
+    Status = NetiopSnapshot(NULL, NULL, &Interfaces, &Count);
+    if (!NT_SUCCESS(Status))
+        return Status;
+
+    Interface = NetiopFindInterface(Interfaces, Count, (ULONG)InterfaceLuid->Info.NetLuidIndex);
+    if (!Interface)
+    {
+        Status = STATUS_NOT_FOUND;
+        goto Quit;
+    }
+
+    /* The stack names an adapter interface after the GUID of its binding */
+    Length = min(Interface->Entry.if_descrlen, NETIO_IF_DESCR_MAX - 1);
+    ((PUCHAR)Interface->Entry.if_descr)[Length] = ANSI_NULL;
+    RtlInitAnsiString(&AnsiName, (PCSZ)Interface->Entry.if_descr);
+
+    Status = RtlAnsiStringToUnicodeString(&Name, &AnsiName, TRUE);
+    if (!NT_SUCCESS(Status))
+        goto Quit;
+
+    Status = RtlGUIDFromString(&Name, InterfaceGuid);
+    RtlFreeUnicodeString(&Name);
+    if (!NT_SUCCESS(Status))
+    {
+        RtlZeroMemory(InterfaceGuid, sizeof(*InterfaceGuid));
+        Status = STATUS_NOT_FOUND;
+    }
+
+Quit:
+    ExFreePoolWithTag(Interfaces, TAG_NETIO_MIB);
+    return Status;
+}
+
+/**
+ * @brief Prepares a row for SetIpInterfaceEntry, every field reads as "leave unchanged".
+ */
+VOID
+NETIOAPI_API_
+InitializeIpInterfaceEntry(
+    _Out_ PMIB_IPINTERFACE_ROW Row)
+{
+    RtlFillMemory(Row, sizeof(*Row), 0xFF);
+    Row->Family = AF_UNSPEC;
+    Row->InterfaceLuid.Value = 0;
+    Row->InterfaceIndex = 0;
+    Row->BaseReachableTime = 0;
+    Row->RetransmitTime = 0;
+    Row->PathMtuDiscoveryTimeout = 0;
+    Row->NlMtu = 0;
+}
+
+static
+NTSTATUS
+NetiopLookupIpInterface(
+    _In_ const MIB_IPINTERFACE_ROW *Row,
+    _Out_opt_ PMIB_IPINTERFACE_ROW Result)
+{
+    PNETIO_IF_SNAPSHOT Interfaces, Interface;
+    ULONG Count;
+    NTSTATUS Status;
+
+    if (!Row || ((Row->Family != AF_INET) && (Row->Family != AF_INET6)))
+        return STATUS_INVALID_PARAMETER;
+
+    if (!Row->InterfaceLuid.Value && !Row->InterfaceIndex)
+        return STATUS_INVALID_PARAMETER;
+
+    /* There is no IPv6 stack, so no interface has an IPv6 half */
+    if (Row->Family == AF_INET6)
+        return STATUS_NOT_FOUND;
+
+    Status = NetiopSnapshot(NULL, NULL, &Interfaces, &Count);
+    if (!NT_SUCCESS(Status))
+        return Status;
+
+    Interface = NetiopFindRowInterface(Interfaces, Count, &Row->InterfaceLuid, Row->InterfaceIndex);
+    if (!Interface)
+        Status = STATUS_NOT_FOUND;
+    else if (Result)
+        NetiopFillIpInterfaceRow(Result, Interface);
+
+    ExFreePoolWithTag(Interfaces, TAG_NETIO_MIB);
+    return Status;
+}
+
+_IRQL_requires_max_(PASSIVE_LEVEL)
+NETIOAPI_API
+GetIpInterfaceEntry(
+    _Inout_ PMIB_IPINTERFACE_ROW Row)
+{
+    MIB_IPINTERFACE_ROW Result;
+    NTSTATUS Status;
+
+    Status = NetiopLookupIpInterface(Row, &Result);
+    if (NT_SUCCESS(Status))
+        *Row = Result;
+
+    return Status;
+}
+
+/**
+ * @brief Changes the settable fields of an IP interface.
+ * @remarks The stack keeps none of them per interface, the interface only has to exist.
+ */
+_IRQL_requires_max_(PASSIVE_LEVEL)
+NETIOAPI_API
+SetIpInterfaceEntry(
+    _Inout_ PMIB_IPINTERFACE_ROW Row)
+{
+    return NetiopLookupIpInterface(Row, NULL);
+}
+
+_IRQL_requires_max_(PASSIVE_LEVEL)
+NETIOAPI_API
+GetIpInterfaceTable(
+    _In_ ADDRESS_FAMILY Family,
+    _Outptr_ PMIB_IPINTERFACE_TABLE *Table)
+{
+    PNETIO_IF_SNAPSHOT Interfaces = NULL;
+    PMIB_IPINTERFACE_TABLE Result;
+    ULONG Count = 0, Index;
+    NTSTATUS Status;
+
+    if (!Table || ((Family != AF_UNSPEC) && (Family != AF_INET) && (Family != AF_INET6)))
+        return STATUS_INVALID_PARAMETER;
+
+    *Table = NULL;
+
+    if (NetiopFamilyHasIpv4(Family))
+    {
+        Status = NetiopSnapshot(NULL, NULL, &Interfaces, &Count);
+        if (!NT_SUCCESS(Status))
+            return Status;
+    }
+
+    Result = ExAllocatePoolZero(NonPagedPoolNx,
+                                FIELD_OFFSET(MIB_IPINTERFACE_TABLE, Table) +
+                                max(Count, 1) * sizeof(MIB_IPINTERFACE_ROW),
+                                TAG_NETIO_MIB);
+    if (!Result)
+    {
+        Status = STATUS_INSUFFICIENT_RESOURCES;
+        goto Quit;
+    }
+
+    for (Index = 0; Index < Count; Index++)
+        NetiopFillIpInterfaceRow(&Result->Table[Index], &Interfaces[Index]);
+
+    Result->NumEntries = Count;
+    *Table = Result;
+    Status = STATUS_SUCCESS;
+
+Quit:
+    if (Interfaces)
+        ExFreePoolWithTag(Interfaces, TAG_NETIO_MIB);
+    return Status;
+}
+
+/* ADDRESSES ******************************************************************/
+
+VOID
+NETIOAPI_API_
+InitializeUnicastIpAddressEntry(
+    _Out_ PMIB_UNICASTIPADDRESS_ROW Row)
+{
+    RtlZeroMemory(Row, sizeof(*Row));
+    Row->PrefixOrigin = IpPrefixOriginUnchanged;
+    Row->SuffixOrigin = IpSuffixOriginUnchanged;
+    Row->ValidLifetime = MAXULONG;
+    Row->PreferredLifetime = MAXULONG;
+    Row->OnLinkPrefixLength = 0xFF;
+    Row->SkipAsSource = FALSE;
+}
+
+static
+ULONG
+NetiopMaskFromLength(
+    _In_ UINT8 Length)
+{
+    if (Length > 32)
+        Length = 32;
+
+    if (Length == 0)
+        return 0;
+
+    return RtlUlongByteSwap(MAXULONG << (32 - Length));
+}
+
+static
+NTSTATUS
+NetiopAddressRowInterface(
+    _In_ const MIB_UNICASTIPADDRESS_ROW *Row,
+    _Out_ PULONG Index,
+    _Out_opt_ PULONG CurrentAddress)
+{
+    PNETIO_IF_SNAPSHOT Interfaces, Interface;
+    IPAddrEntry *Addresses;
+    ULONG AddressCount, Count, Address;
+    NTSTATUS Status;
+
+    if (!Row || ((Row->Address.si_family != AF_INET) && (Row->Address.si_family != AF_INET6)))
+        return STATUS_INVALID_PARAMETER;
+
+    if (!Row->InterfaceLuid.Value && !Row->InterfaceIndex)
+        return STATUS_INVALID_PARAMETER;
+
+    if (Row->Address.si_family == AF_INET6)
+        return STATUS_NOT_SUPPORTED;
+
+    Status = NetiopSnapshot(&Addresses, &AddressCount, &Interfaces, &Count);
+    if (!NT_SUCCESS(Status))
+        return Status;
+
+    Interface = NetiopFindRowInterface(Interfaces, Count, &Row->InterfaceLuid, Row->InterfaceIndex);
+    if (!Interface)
+    {
+        Status = STATUS_NOT_FOUND;
+        goto Quit;
+    }
+
+    *Index = Interface->Entry.if_index;
+
+    if (CurrentAddress)
+    {
+        *CurrentAddress = 0;
+        for (Address = 0; Address < AddressCount; Address++)
+        {
+            if (Addresses[Address].iae_index == *Index)
+            {
+                *CurrentAddress = Addresses[Address].iae_addr;
+                break;
+            }
+        }
+    }
+
+Quit:
+    ExFreePoolWithTag(Addresses, TAG_NETIO_MIB);
+    ExFreePoolWithTag(Interfaces, TAG_NETIO_MIB);
+    return Status;
+}
+
+static
+NTSTATUS
+NetiopAddressIoctl(
+    _In_ ULONG Code,
+    _In_reads_bytes_(Size) PVOID Input,
+    _In_ ULONG Size)
+{
+    IO_STATUS_BLOCK IoStatus;
+    HANDLE Tcp;
+    NTSTATUS Status;
+
+    Status = NetiopOpenTcp(&Tcp);
+    if (!NT_SUCCESS(Status))
+        return Status;
+
+    Status = ZwDeviceIoControlFile(Tcp, NULL, NULL, NULL, &IoStatus, Code, Input, Size, Input, Size);
+    ZwClose(Tcp);
+    return Status;
+}
+
+/**
+ * @brief Gives an interface an IPv4 address.
+ * @remarks The stack keeps one address per interface, a new one replaces it.
+ */
+_IRQL_requires_max_(PASSIVE_LEVEL)
+NETIOAPI_API
+CreateUnicastIpAddressEntry(
+    _In_ const MIB_UNICASTIPADDRESS_ROW *Row)
+{
+    NETIO_SET_ADDRESS Request;
+    ULONG Index;
+    NTSTATUS Status;
+
+    Status = NetiopAddressRowInterface(Row, &Index, NULL);
+    if (!NT_SUCCESS(Status))
+        return Status;
+
+    Request.Index = Index;
+    Request.Address = Row->Address.Ipv4.sin_addr.s_addr;
+    Request.Mask = NetiopMaskFromLength(Row->OnLinkPrefixLength);
+
+    /* The stack answers an address already in use with STATUS_DUPLICATE_OBJECTID */
+    return NetiopAddressIoctl(IOCTL_SET_IP_ADDRESS, &Request, sizeof(Request));
+}
+
+_IRQL_requires_max_(PASSIVE_LEVEL)
+NETIOAPI_API
+DeleteUnicastIpAddressEntry(
+    _In_ const MIB_UNICASTIPADDRESS_ROW *Row)
+{
+    ULONG Index, Current;
+    USHORT Context;
+    NTSTATUS Status;
+
+    Status = NetiopAddressRowInterface(Row, &Index, &Current);
+    if (!NT_SUCCESS(Status))
+        return Status;
+
+    if (!Current || Current != Row->Address.Ipv4.sin_addr.s_addr)
+        return STATUS_NOT_FOUND;
+
+    Context = (USHORT)Index;
+    return NetiopAddressIoctl(IOCTL_DELETE_IP_ADDRESS, &Context, sizeof(Context));
+}
+
+/* ROUTES *********************************************************************/
+
+VOID
+NETIOAPI_API_
+InitializeIpForwardEntry(
+    _Out_ PMIB_IPFORWARD_ROW2 Row)
+{
+    RtlZeroMemory(Row, sizeof(*Row));
+    Row->SitePrefixLength = 0xFF;
+    Row->ValidLifetime = MAXULONG;
+    Row->PreferredLifetime = MAXULONG;
+    Row->Metric = MAXULONG;
+    Row->Protocol = (NL_ROUTE_PROTOCOL)MAXULONG;
+    Row->Loopback = 0xFF;
+    Row->AutoconfigureAddress = 0xFF;
+    Row->Publish = 0xFF;
+    Row->Immortal = 0xFF;
+}
+
+/**
+ * @brief Reads the routes of one IP entity. The stack keeps routes per interface.
+ */
+static
+NTSTATUS
+NetiopQueryRoutes(
+    _In_ HANDLE Tcp,
+    _In_ ULONG Instance,
+    _Outptr_result_maybenull_ PNETIO_ROUTE_ENTRY *Routes,
+    _Out_ PULONG Count)
+{
+    PNETIO_ROUTE_ENTRY Buffer;
+    ULONG Size = NETIO_ROUTE_LIMIT * sizeof(*Buffer), Returned;
+    NTSTATUS Status;
+
+    *Routes = NULL;
+    *Count = 0;
+
+    for (;;)
+    {
+        Buffer = ExAllocatePoolZero(PagedPool, Size, TAG_NETIO_MIB);
+        if (!Buffer)
+            return STATUS_INSUFFICIENT_RESOURCES;
+
+        Status = NetiopQueryTcp(Tcp, INFO_CLASS_PROTOCOL, IP_MIB_ARPTABLE_ENTRY_ID,
+                                CL_NL_ENTITY, Instance, Buffer, Size, &Returned);
+        if (!NT_SUCCESS(Status))
+        {
+            ExFreePoolWithTag(Buffer, TAG_NETIO_MIB);
+            return Status;
+        }
+
+        /* A short buffer is not an error to the stack, it just copies nothing */
+        if (Returned <= Size)
+            break;
+
+        ExFreePoolWithTag(Buffer, TAG_NETIO_MIB);
+        Size = Returned;
+    }
+
+    *Routes = Buffer;
+    *Count = Returned / sizeof(*Buffer);
+    return STATUS_SUCCESS;
+}
+
+/**
+ * @brief Lists the IP entities with the interface index each belongs to.
+ * @remarks An interface gets its interface and IP entities together, under the same instance.
+ */
+static
+NTSTATUS
+NetiopIpEntities(
+    _In_ HANDLE Tcp,
+    _Out_writes_(NETIO_ADDRESS_LIMIT) PULONG Instances,
+    _Out_writes_(NETIO_ADDRESS_LIMIT) PULONG Indexes,
+    _Out_ PULONG Count)
+{
+    NETIO_IF_SNAPSHOT Interface;
+    TDIEntityID *Entities;
+    ULONG Entity, Other, Total, Returned;
+    NTSTATUS Status;
+
+    *Count = 0;
+
+    Entities = ExAllocatePoolWithTag(PagedPool, MAX_TDI_ENTITIES * sizeof(*Entities), TAG_NETIO_MIB);
+    if (!Entities)
+        return STATUS_INSUFFICIENT_RESOURCES;
+
+    Status = NetiopQueryTcp(Tcp, INFO_CLASS_GENERIC, ENTITY_LIST_ID, GENERIC_ENTITY, 0,
+                            Entities, MAX_TDI_ENTITIES * sizeof(*Entities), &Returned);
+    if (!NT_SUCCESS(Status))
+        goto Quit;
+
+    Total = Returned / sizeof(*Entities);
+    for (Entity = 0; Entity < Total && *Count < NETIO_ADDRESS_LIMIT; Entity++)
+    {
+        if (Entities[Entity].tei_entity != CL_NL_ENTITY)
+            continue;
+
+        for (Other = 0; Other < Total; Other++)
+        {
+            if (Entities[Other].tei_entity != IF_ENTITY ||
+                Entities[Other].tei_instance != Entities[Entity].tei_instance)
+            {
+                continue;
+            }
+
+            if (NT_SUCCESS(NetiopQueryTcp(Tcp, INFO_CLASS_PROTOCOL, IF_MIB_STATS_ID, IF_ENTITY,
+                                          Entities[Other].tei_instance, &Interface,
+                                          sizeof(Interface), &Returned)) &&
+                Returned >= FIELD_OFFSET(IFEntry, if_descr))
+            {
+                Instances[*Count] = Entities[Entity].tei_instance;
+                Indexes[*Count] = Interface.Entry.if_index;
+                (*Count)++;
+            }
+            break;
+        }
+    }
+
+Quit:
+    ExFreePoolWithTag(Entities, TAG_NETIO_MIB);
+    return Status;
+}
+
+static
+VOID
+NetiopFillRouteRow(
+    _Out_ PMIB_IPFORWARD_ROW2 Row,
+    _In_ PNETIO_ROUTE_ENTRY Route,
+    _In_ ULONG Index,
+    _In_ ULONG Type)
+{
+    RtlZeroMemory(Row, sizeof(*Row));
+    Row->InterfaceIndex = Index;
+    Row->InterfaceLuid = NetiopLuid(Index, Type);
+    Row->DestinationPrefix.Prefix.si_family = AF_INET;
+    Row->DestinationPrefix.Prefix.Ipv4.sin_family = AF_INET;
+    Row->DestinationPrefix.Prefix.Ipv4.sin_addr.s_addr = Route->Dest;
+    Row->DestinationPrefix.PrefixLength = NetiopPrefixLength(Route->Mask);
+    Row->NextHop.si_family = AF_INET;
+    Row->NextHop.Ipv4.sin_family = AF_INET;
+    Row->NextHop.Ipv4.sin_addr.s_addr = Route->Gateway;
+    Row->ValidLifetime = MAXULONG;
+    Row->PreferredLifetime = MAXULONG;
+    Row->Metric = Route->Metric1;
+    Row->Protocol = RouteProtocolNetMgmt;
+    Row->Age = Route->Age;
+    Row->Origin = NlroManual;
+}
+
+_IRQL_requires_max_(PASSIVE_LEVEL)
+NETIOAPI_API
+GetIpForwardTable2(
+    _In_ ADDRESS_FAMILY Family,
+    _Outptr_ PMIB_IPFORWARD_TABLE2 *Table)
+{
+    ULONG Instances[NETIO_ADDRESS_LIMIT], Indexes[NETIO_ADDRESS_LIMIT];
+    PNETIO_ROUTE_ENTRY *Routes = NULL;
+    PNETIO_IF_SNAPSHOT Interfaces = NULL;
+    PULONG RouteCounts = NULL;
+    PMIB_IPFORWARD_TABLE2 Result;
+    ULONG EntityCount = 0, InterfaceCount = 0, Entity, Route, Total = 0;
+    HANDLE Tcp = NULL;
+    NTSTATUS Status;
+
+    if (!Table || ((Family != AF_UNSPEC) && (Family != AF_INET) && (Family != AF_INET6)))
+        return STATUS_INVALID_PARAMETER;
+
+    *Table = NULL;
+
+    if (NetiopFamilyHasIpv4(Family))
+    {
+        Status = NetiopOpenTcp(&Tcp);
+        if (!NT_SUCCESS(Status))
+            return Status;
+
+        Status = NetiopIpEntities(Tcp, Instances, Indexes, &EntityCount);
+        if (!NT_SUCCESS(Status))
+            goto Quit;
+
+        Routes = ExAllocatePoolZero(PagedPool, max(EntityCount, 1) * sizeof(*Routes), TAG_NETIO_MIB);
+        RouteCounts = ExAllocatePoolZero(PagedPool, max(EntityCount, 1) * sizeof(*RouteCounts), TAG_NETIO_MIB);
+        if (!Routes || !RouteCounts)
+        {
+            Status = STATUS_INSUFFICIENT_RESOURCES;
+            goto Quit;
+        }
+
+        for (Entity = 0; Entity < EntityCount; Entity++)
+        {
+            if (NT_SUCCESS(NetiopQueryRoutes(Tcp, Instances[Entity], &Routes[Entity], &RouteCounts[Entity])))
+                Total += RouteCounts[Entity];
+        }
+
+        NetiopSnapshot(NULL, NULL, &Interfaces, &InterfaceCount);
+    }
+
+    Result = ExAllocatePoolZero(NonPagedPoolNx,
+                                FIELD_OFFSET(MIB_IPFORWARD_TABLE2, Table) +
+                                max(Total, 1) * sizeof(MIB_IPFORWARD_ROW2),
+                                TAG_NETIO_MIB);
+    if (!Result)
+    {
+        Status = STATUS_INSUFFICIENT_RESOURCES;
+        goto Quit;
+    }
+
+    for (Entity = 0; Entity < EntityCount; Entity++)
+    {
+        for (Route = 0; Route < RouteCounts[Entity]; Route++)
+        {
+            NetiopFillRouteRow(&Result->Table[Result->NumEntries++],
+                               &Routes[Entity][Route],
+                               Indexes[Entity],
+                               Interfaces ? NetiopInterfaceType(Interfaces, InterfaceCount, Indexes[Entity]) : 0);
+        }
+    }
+
+    *Table = Result;
+    Status = STATUS_SUCCESS;
+
+Quit:
+    if (Routes)
+    {
+        for (Entity = 0; Entity < EntityCount; Entity++)
+        {
+            if (Routes[Entity])
+                ExFreePoolWithTag(Routes[Entity], TAG_NETIO_MIB);
+        }
+        ExFreePoolWithTag(Routes, TAG_NETIO_MIB);
+    }
+    if (RouteCounts)
+        ExFreePoolWithTag(RouteCounts, TAG_NETIO_MIB);
+    if (Interfaces)
+        ExFreePoolWithTag(Interfaces, TAG_NETIO_MIB);
+    if (Tcp)
+        ZwClose(Tcp);
+    return Status;
+}
+
+static
+NTSTATUS
+NetiopChangeRoute(
+    _In_ const MIB_IPFORWARD_ROW2 *Row,
+    _In_ ULONG Type)
+{
+    ULONG Instances[NETIO_ADDRESS_LIMIT], Indexes[NETIO_ADDRESS_LIMIT];
+    UCHAR Buffer[FIELD_OFFSET(TCP_REQUEST_SET_INFORMATION_EX, Buffer) + sizeof(NETIO_ROUTE_ENTRY)];
+    PTCP_REQUEST_SET_INFORMATION_EX Request = (PTCP_REQUEST_SET_INFORMATION_EX)Buffer;
+    PNETIO_ROUTE_ENTRY Route = (PNETIO_ROUTE_ENTRY)Request->Buffer;
+    PNETIO_IF_SNAPSHOT Interfaces, Interface;
+    ULONG InterfaceCount, EntityCount, Entity, Index;
+    IO_STATUS_BLOCK IoStatus;
+    HANDLE Tcp;
+    NTSTATUS Status;
+
+    if (!Row)
+        return STATUS_INVALID_PARAMETER;
+
+    if (Row->DestinationPrefix.Prefix.si_family != AF_INET &&
+        Row->DestinationPrefix.Prefix.si_family != AF_INET6)
+    {
+        return STATUS_INVALID_PARAMETER;
+    }
+
+    if (!Row->InterfaceLuid.Value && !Row->InterfaceIndex)
+        return STATUS_INVALID_PARAMETER;
+
+    if (Row->DestinationPrefix.Prefix.si_family == AF_INET6)
+        return STATUS_NOT_SUPPORTED;
+
+    if (Row->DestinationPrefix.PrefixLength > 32)
+        return STATUS_INVALID_PARAMETER;
+
+    Status = NetiopSnapshot(NULL, NULL, &Interfaces, &InterfaceCount);
+    if (!NT_SUCCESS(Status))
+        return Status;
+
+    Interface = NetiopFindRowInterface(Interfaces, InterfaceCount, &Row->InterfaceLuid, Row->InterfaceIndex);
+    Index = Interface ? Interface->Entry.if_index : 0;
+    ExFreePoolWithTag(Interfaces, TAG_NETIO_MIB);
+
+    if (!Interface)
+        return STATUS_NOT_FOUND;
+
+    Status = NetiopOpenTcp(&Tcp);
+    if (!NT_SUCCESS(Status))
+        return Status;
+
+    Status = NetiopIpEntities(Tcp, Instances, Indexes, &EntityCount);
+    if (!NT_SUCCESS(Status))
+        goto Quit;
+
+    Status = STATUS_NOT_FOUND;
+    for (Entity = 0; Entity < EntityCount; Entity++)
+    {
+        if (Indexes[Entity] == Index)
+        {
+            Status = STATUS_SUCCESS;
+            break;
+        }
+    }
+
+    if (!NT_SUCCESS(Status))
+        goto Quit;
+
+    RtlZeroMemory(Buffer, sizeof(Buffer));
+    Request->ID.toi_class = INFO_CLASS_PROTOCOL;
+    Request->ID.toi_type = INFO_TYPE_PROVIDER;
+    Request->ID.toi_id = IP_MIB_ARPTABLE_ENTRY_ID;
+    Request->ID.toi_entity.tei_entity = CL_NL_ENTITY;
+    Request->ID.toi_entity.tei_instance = Instances[Entity];
+    Request->BufferSize = sizeof(*Route);
+
+    Route->Dest = Row->DestinationPrefix.Prefix.Ipv4.sin_addr.s_addr;
+    Route->Mask = NetiopMaskFromLength(Row->DestinationPrefix.PrefixLength);
+    Route->Gateway = Row->NextHop.Ipv4.sin_addr.s_addr;
+    Route->Index = Index;
+    Route->Type = Type;
+    Route->Proto = RouteProtocolNetMgmt;
+
+    /* An unspecified metric leaves the choice to the stack */
+    Route->Metric1 = (Row->Metric == MAXULONG) ? 0 : Row->Metric;
+
+    Status = ZwDeviceIoControlFile(Tcp, NULL, NULL, NULL, &IoStatus, IOCTL_TCP_SET_INFORMATION_EX,
+                                   Buffer, sizeof(Buffer), NULL, 0);
+    if (Status == STATUS_INVALID_PARAMETER && Type == NETIO_ROUTE_DELETE)
+        Status = STATUS_NOT_FOUND;
+
+Quit:
+    ZwClose(Tcp);
+    return Status;
+}
+
+_IRQL_requires_max_(PASSIVE_LEVEL)
+NETIOAPI_API
+CreateIpForwardEntry2(
+    _In_ const MIB_IPFORWARD_ROW2 *Row)
+{
+    return NetiopChangeRoute(Row, NETIO_ROUTE_ADD);
+}
+
+_IRQL_requires_max_(PASSIVE_LEVEL)
+NETIOAPI_API
+DeleteIpForwardEntry2(
+    _In_ const MIB_IPFORWARD_ROW2 *Row)
+{
+    return NetiopChangeRoute(Row, NETIO_ROUTE_DELETE);
+}
+
+/* DNS ************************************************************************/
+
+static
+NTSTATUS
+NetiopWriteDnsValue(
+    _In_ HANDLE Key,
+    _In_ PCWSTR Name,
+    _In_ ULONG Type,
+    _In_opt_ PCWSTR String,
+    _In_ ULONG Number)
+{
+    UNICODE_STRING ValueName;
+    PCWSTR Empty = L"";
+
+    RtlInitUnicodeString(&ValueName, Name);
+
+    if (Type == REG_DWORD)
+        return ZwSetValueKey(Key, &ValueName, 0, REG_DWORD, &Number, sizeof(Number));
+
+    if (!String)
+        String = Empty;
+
+    return ZwSetValueKey(Key, &ValueName, 0, REG_SZ, (PVOID)String,
+                         (ULONG)((wcslen(String) + 1) * sizeof(WCHAR)));
+}
+
+/**
+ * @brief Stores the DNS settings of an interface where the resolver reads them.
+ *
+ * @param[in] Interface
+ * The GUID ConvertInterfaceLuidToGuid hands out for the interface.
+ *
+ * @return STATUS_INVALID_PARAMETER for a settings version other than 1 or 2.
+ */
+_IRQL_requires_max_(PASSIVE_LEVEL)
+NETIOAPI_API
+SetInterfaceDnsSettings(
+    _In_ GUID Interface,
+    _In_ const DNS_INTERFACE_SETTINGS *Settings)
+{
+    WCHAR Path[160];
+    UNICODE_STRING GuidString, KeyName;
+    OBJECT_ATTRIBUTES Attributes;
+    ULONG64 Flags;
+    HANDLE Key;
+    NTSTATUS Status;
+
+    if (!Settings ||
+        (Settings->Version != DNS_INTERFACE_SETTINGS_VERSION1 &&
+         Settings->Version != DNS_INTERFACE_SETTINGS_VERSION2))
+    {
+        return STATUS_INVALID_PARAMETER;
+    }
+
+    Flags = Settings->Flags;
+
+    Status = RtlStringFromGUID(&Interface, &GuidString);
+    if (!NT_SUCCESS(Status))
+        return Status;
+
+    RtlInitEmptyUnicodeString(&KeyName, Path, sizeof(Path));
+    RtlAppendUnicodeToString(&KeyName, L"\\Registry\\Machine\\System\\CurrentControlSet\\Services\\");
+    RtlAppendUnicodeToString(&KeyName, (Flags & DNS_SETTING_IPV6) ? L"Tcpip6" : L"Tcpip");
+    RtlAppendUnicodeToString(&KeyName, L"\\Parameters\\Interfaces\\");
+    Status = RtlAppendUnicodeStringToString(&KeyName, &GuidString);
+    RtlFreeUnicodeString(&GuidString);
+    if (!NT_SUCCESS(Status))
+        return Status;
+
+    InitializeObjectAttributes(&Attributes, &KeyName, OBJ_KERNEL_HANDLE | OBJ_CASE_INSENSITIVE, NULL, NULL);
+
+    Status = ZwCreateKey(&Key, KEY_SET_VALUE, &Attributes, 0, NULL, REG_OPTION_NON_VOLATILE, NULL);
+    if (!NT_SUCCESS(Status))
+        return Status;
+
+    if (Flags & DNS_SETTING_NAMESERVER)
+        Status = NetiopWriteDnsValue(Key, L"NameServer", REG_SZ, Settings->NameServer, 0);
+    if (NT_SUCCESS(Status) && (Flags & DNS_SETTING_SEARCHLIST))
+        Status = NetiopWriteDnsValue(Key, L"SearchList", REG_SZ, Settings->SearchList, 0);
+    if (NT_SUCCESS(Status) && (Flags & DNS_SETTING_DOMAIN))
+        Status = NetiopWriteDnsValue(Key, L"Domain", REG_SZ, Settings->Domain, 0);
+    if (NT_SUCCESS(Status) && (Flags & DNS_SETTING_PROFILE_NAMESERVER))
+        Status = NetiopWriteDnsValue(Key, L"ProfileNameServer", REG_SZ, Settings->ProfileNameServer, 0);
+    if (NT_SUCCESS(Status) && (Flags & DNS_SETTING_REGISTRATION_ENABLED))
+        Status = NetiopWriteDnsValue(Key, L"RegistrationEnabled", REG_DWORD, NULL, Settings->RegistrationEnabled);
+    if (NT_SUCCESS(Status) && (Flags & DNS_SETTING_REGISTER_ADAPTER_NAME))
+        Status = NetiopWriteDnsValue(Key, L"RegisterAdapterName", REG_DWORD, NULL, Settings->RegisterAdapterName);
+    if (NT_SUCCESS(Status) && (Flags & DNS_SETTINGS_ENABLE_LLMNR))
+        Status = NetiopWriteDnsValue(Key, L"EnableMulticast", REG_DWORD, NULL, Settings->EnableLLMNR);
+    if (NT_SUCCESS(Status) && (Flags & DNS_SETTINGS_QUERY_ADAPTER_NAME))
+        Status = NetiopWriteDnsValue(Key, L"QueryAdapterName", REG_DWORD, NULL, Settings->QueryAdapterName);
+
+    ZwClose(Key);
+    return Status;
 }

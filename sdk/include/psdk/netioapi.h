@@ -302,6 +302,97 @@ NETIOAPI_API NotifyRouteChange2(
 
 NETIOAPI_API CancelMibChangeNotify2(IN HANDLE NotificationHandle);
 
+NETIOAPI_API
+ConvertInterfaceLuidToGuid(
+    _In_ const NET_LUID *InterfaceLuid,
+    _Out_ GUID *InterfaceGuid);
+
+VOID
+NETIOAPI_API_
+InitializeIpInterfaceEntry(
+    _Out_ PMIB_IPINTERFACE_ROW Row);
+
+NETIOAPI_API
+GetIpInterfaceEntry(
+    _Inout_ PMIB_IPINTERFACE_ROW Row);
+
+NETIOAPI_API
+SetIpInterfaceEntry(
+    _Inout_ PMIB_IPINTERFACE_ROW Row);
+
+VOID
+NETIOAPI_API_
+InitializeUnicastIpAddressEntry(
+    _Out_ PMIB_UNICASTIPADDRESS_ROW Row);
+
+NETIOAPI_API
+GetUnicastIpAddressEntry(
+    _Inout_ PMIB_UNICASTIPADDRESS_ROW Row);
+
+NETIOAPI_API
+GetUnicastIpAddressTable(
+    _In_ ADDRESS_FAMILY Family,
+    _Outptr_ PMIB_UNICASTIPADDRESS_TABLE *Table);
+
+NETIOAPI_API
+CreateUnicastIpAddressEntry(
+    _In_ const MIB_UNICASTIPADDRESS_ROW *Row);
+
+NETIOAPI_API
+DeleteUnicastIpAddressEntry(
+    _In_ const MIB_UNICASTIPADDRESS_ROW *Row);
+
+VOID
+NETIOAPI_API_
+InitializeIpForwardEntry(
+    _Out_ PMIB_IPFORWARD_ROW2 Row);
+
+NETIOAPI_API
+CreateIpForwardEntry2(
+    _In_ const MIB_IPFORWARD_ROW2 *Row);
+
+NETIOAPI_API
+DeleteIpForwardEntry2(
+    _In_ const MIB_IPFORWARD_ROW2 *Row);
+
+#define DNS_INTERFACE_SETTINGS_VERSION1     0x0001
+#define DNS_INTERFACE_SETTINGS_VERSION2     0x0002
+
+#define DNS_SETTING_IPV6                    0x0001
+#define DNS_SETTING_NAMESERVER              0x0002
+#define DNS_SETTING_SEARCHLIST              0x0004
+#define DNS_SETTING_REGISTRATION_ENABLED    0x0008
+#define DNS_SETTING_REGISTER_ADAPTER_NAME   0x0010
+#define DNS_SETTING_DOMAIN                  0x0020
+#define DNS_SETTING_HOSTNAME                0x0040
+#define DNS_SETTINGS_ENABLE_LLMNR           0x0080
+#define DNS_SETTINGS_QUERY_ADAPTER_NAME     0x0100
+#define DNS_SETTING_PROFILE_NAMESERVER      0x0200
+
+typedef struct _DNS_INTERFACE_SETTINGS {
+    ULONG Version;
+    ULONG64 Flags;
+    PWSTR Domain;
+    PWSTR NameServer;
+    PWSTR SearchList;
+    ULONG RegistrationEnabled;
+    ULONG RegisterAdapterName;
+    ULONG EnableLLMNR;
+    ULONG QueryAdapterName;
+    PWSTR ProfileNameServer;
+} DNS_INTERFACE_SETTINGS, *PDNS_INTERFACE_SETTINGS;
+
+typedef struct _DNS_INTERFACE_SETTINGS_EX {
+    DNS_INTERFACE_SETTINGS SettingsV1;
+    ULONG DisableUnconstrainedQueries;
+    PWSTR SupplementalSearchList;
+} DNS_INTERFACE_SETTINGS_EX, *PDNS_INTERFACE_SETTINGS_EX;
+
+NETIOAPI_API
+SetInterfaceDnsSettings(
+    _In_ GUID Interface,
+    _In_ const DNS_INTERFACE_SETTINGS *Settings);
+
 NET_IFINDEX NETIOAPI_API_ if_nametoindex(IN PCSTR InterfaceName);
 PCHAR NETIOAPI_API_ if_indextoname(IN NET_IFINDEX InterfaceIndex,
                                    OUT PCHAR InterfaceName);
