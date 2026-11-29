@@ -113,6 +113,7 @@
 @ stdcall -stub -version=0x600+ CopyFileTransactedA(str str ptr ptr ptr long ptr)
 @ stdcall -stub -version=0x600+ CopyFileTransactedW(wstr wstr ptr ptr ptr long ptr)
 @ stdcall CopyFileW(wstr wstr long)
+@ stdcall -version=0xA00+ CopyFileFromAppW(wstr wstr long) CopyFileW
 @ stdcall CopyLZFile(long long) LZCopy
 @ stdcall CreateActCtxA(ptr)
 @ stdcall CreateActCtxW(ptr)
@@ -125,6 +126,7 @@
 @ stdcall -stub -version=0x600+ CreateDirectoryTransactedA(str str ptr ptr)
 @ stdcall -stub -version=0x600+ CreateDirectoryTransactedW(wstr wstr ptr ptr)
 @ stdcall CreateDirectoryW(wstr ptr)
+@ stdcall -version=0xA00+ CreateDirectoryFromAppW(wstr ptr) CreateDirectoryW
 @ stdcall CreateEventA(ptr long long str)
 @ stdcall -version=0x600+ CreateEventExA(ptr str long long)
 @ stdcall -version=0x600+ CreateEventExW(ptr wstr long long)
@@ -132,6 +134,7 @@
 @ stdcall CreateFiber(long ptr ptr)
 @ stdcall CreateFiberEx(long long long ptr ptr)
 @ stdcall -version=0x602+ CreateFile2(wstr long long long ptr)
+@ stdcall -version=0xA00+ CreateFile2FromAppW(wstr long long long ptr) CreateFile2
 @ stdcall CreateFileA(str long long ptr long long long)
 @ stdcall CreateFileMappingA(long ptr long long long str)
 @ stdcall -version=0x600+ CreateFileMappingNumaA(ptr ptr long long long str long)
@@ -140,6 +143,7 @@
 @ stdcall -stub -version=0x600+ CreateFileTransactedA(str long long ptr long long ptr ptr ptr ptr)
 @ stdcall -stub -version=0x600+ CreateFileTransactedW(wstr long long ptr long long ptr ptr ptr ptr)
 @ stdcall CreateFileW(wstr long long ptr long long long)
+@ stdcall -version=0xA00+ CreateFileFromAppW(wstr long long ptr long long long) CreateFileW
 @ stdcall CreateHardLinkA(str str ptr)
 @ stdcall -stub -version=0x600+ CreateHardLinkTransactedA(str str ptr ptr)
 @ stdcall -stub -version=0x600+ CreateHardLinkTransactedW(wstr wstr ptr ptr)
@@ -213,6 +217,7 @@
 @ stub -version=0x600+ DeleteFileTransactedA
 @ stub -version=0x600+ DeleteFileTransactedW
 @ stdcall DeleteFileW(wstr)
+@ stdcall -version=0xA00+ DeleteFileFromAppW(wstr) DeleteFileW
 @ stdcall -version=0x600+ DeleteProcThreadAttributeList(ptr)
 @ stdcall DeleteTimerQueue(long)
 @ stdcall DeleteTimerQueueEx(long long)
@@ -307,6 +312,7 @@
 @ stdcall FindFirstFileA(str ptr)
 @ stdcall FindFirstFileExA(str long ptr long ptr long)
 @ stdcall FindFirstFileExW(wstr long ptr long ptr long)
+@ stdcall -version=0xA00+ FindFirstFileExFromAppW(wstr long ptr long ptr long) FindFirstFileExW
 @ stub -version=0x600+ FindFirstFileNameTransactedW
 @ stub -version=0x600+ FindFirstFileNameW
 @ stub -version=0x600+ FindFirstFileTransactedA
@@ -496,6 +502,7 @@
 @ stdcall GetFileAttributesA(str)
 @ stdcall GetFileAttributesExA(str long ptr)
 @ stdcall GetFileAttributesExW(wstr long ptr)
+@ stdcall -version=0xA00+ GetFileAttributesExFromAppW(wstr long ptr) GetFileAttributesExW
 @ stub -version=0x600+ GetFileAttributesTransactedA
 @ stub -version=0x600+ GetFileAttributesTransactedW
 @ stdcall GetFileAttributesW(wstr)
@@ -905,6 +912,7 @@
 @ stub -version=0x600+ MoveFileTransactedA
 @ stub -version=0x600+ MoveFileTransactedW
 @ stdcall MoveFileW(wstr wstr)
+@ stdcall -version=0xA00+ MoveFileFromAppW(wstr wstr) MoveFileW
 @ stdcall MoveFileWithProgressA(str str ptr ptr long)
 @ stdcall MoveFileWithProgressW(wstr wstr ptr ptr long)
 @ stdcall MulDiv(long long long)
@@ -1033,6 +1041,7 @@
 @ stub -version=0x600+ RemoveDirectoryTransactedA
 @ stub -version=0x600+ RemoveDirectoryTransactedW
 @ stdcall RemoveDirectoryW(wstr)
+@ stdcall -version=0xA00+ RemoveDirectoryFromAppW(wstr) RemoveDirectoryW
 @ stdcall -version=0x602+ RemoveDllDirectory(ptr)
 @ stdcall RemoveLocalAlternateComputerNameA(str long)
 @ stdcall RemoveLocalAlternateComputerNameW(wstr long)
@@ -1042,6 +1051,7 @@
 @ stdcall ReplaceFile(wstr wstr wstr long ptr ptr) ReplaceFileW
 @ stdcall ReplaceFileA(str str str long ptr ptr)
 @ stdcall ReplaceFileW(wstr wstr wstr long ptr ptr)
+@ stdcall -version=0xA00+ ReplaceFileFromAppW(wstr wstr wstr long ptr ptr) ReplaceFileW
 @ stdcall -version=0x600+ ResolveLocaleName(wstr ptr long)
 @ stub -version=0x600+ ReplacePartitionUnit
 @ stdcall RequestDeviceWakeup(long)
@@ -1143,6 +1153,7 @@
 @ stub -version=0x600+ SetFileAttributesTransactedA
 @ stub -version=0x600+ SetFileAttributesTransactedW
 @ stdcall SetFileAttributesW(wstr long)
+@ stdcall -version=0xA00+ SetFileAttributesFromAppW(wstr long) SetFileAttributesW
 @ stdcall -version=0x600+ SetFileBandwidthReservation(ptr long long long ptr ptr)
 @ stdcall SetFileCompletionNotificationModes(ptr long)
 @ stdcall -version=0x600+ SetFileInformationByHandle(ptr long ptr long)

@@ -49,6 +49,8 @@ SET_HOSTS = {
     'api-ms-win-appmodel-runtime-l1-1-1': 'kernel.appcore.dll',
     'api-ms-win-appmodel-runtime-l1-1-2': 'kernel.appcore.dll',
     'api-ms-win-appmodel-runtime-l1-1-3': 'kernel.appcore.dll',
+    # Without app containers the FromApp calls are the plain file calls, kernel32 aliases them
+    'api-ms-win-core-file-fromapp-l1-1-0': 'kernel32.dll',
     'api-ms-win-core-localregistry-l1-1-0': 'advapi32.dll',
     'api-ms-win-core-path-l1-1-0': 'kernelbase_ros.dll',
     'api-ms-win-core-shlwapi-obsolete-l1-1-0': 'kernelbase_ros.dll',
