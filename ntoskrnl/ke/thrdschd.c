@@ -948,6 +948,7 @@ KiSetPriorityThread(IN PKTHREAD Thread,
     BOOLEAN RequestInterrupt = FALSE;
     KPRIORITY OldPriority;
     PKTHREAD NewThread;
+    UCHAR State;
     ASSERT((Priority >= 0) && (Priority <= HIGH_PRIORITY));
 
     if (Thread->Priority >= LOW_REALTIME_PRIORITY && Priority < LOW_REALTIME_PRIORITY)
@@ -959,8 +960,9 @@ KiSetPriorityThread(IN PKTHREAD Thread,
         /* Loop priority setting in case we need to start over */
         for (;;)
         {
-            /* Choose action based on thread's state */
-            if (Thread->State == Ready)
+            /* Other processors move the thread between states, so every branch below works from one read */
+            State = *(volatile UCHAR *)&Thread->State;
+            if (State == Ready)
             {
                 /* Make sure we're not on the ready queue */
                 if (!Thread->ProcessReadyQueue)
@@ -1008,7 +1010,7 @@ KiSetPriorityThread(IN PKTHREAD Thread,
                     Thread->Priority = (SCHAR)Priority;
                 }
             }
-            else if (Thread->State == Standby)
+            else if (State == Standby)
             {
                 /* Get the PRCB for the thread and lock it */
                 Processor = Thread->NextProcessor;
@@ -1048,7 +1050,7 @@ KiSetPriorityThread(IN PKTHREAD Thread,
                     continue;
                 }
             }
-            else if (Thread->State == Running)
+            else if (State == Running)
             {
                 /* Get the PRCB for the thread and lock it */
                 Processor = Thread->NextProcessor;
