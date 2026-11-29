@@ -6,6 +6,7 @@ add_subdirectory(condrv)
 add_subdirectory(kd_02_1af4)
 add_subdirectory(kd_02_8086)
 add_subdirectory(kdnet)
+add_subdirectory(kdnet_uart16550)
 add_subdirectory(kdusb)
 
 if(ARCH STREQUAL "arm64")
