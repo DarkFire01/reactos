@@ -1,0 +1,9 @@
+LIBRARY msvcp110_win.dll
+
+EXPORTS
+    ?_Syserror_map@std@@YAPEBDH@Z=MsvcpSyserrorMap
+    ?_Winerror_map@std@@YAPEBDH@Z=MsvcpWinerrorMap
+    ?_Xbad_alloc@std@@YAXXZ=msvcp_win.?_Xbad_alloc@std@@YAXXZ
+    ?_Xbad_function_call@std@@YAXXZ=msvcp_win.?_Xbad_function_call@std@@YAXXZ
+    ?_Xlength_error@std@@YAXPEBD@Z=msvcp_win.?_Xlength_error@std@@YAXPEBD@Z
+    ?_Xout_of_range@std@@YAXPEBD@Z=msvcp_win.?_Xout_of_range@std@@YAXPEBD@Z
