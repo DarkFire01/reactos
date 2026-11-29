@@ -2053,6 +2053,22 @@ IoGetRequestorProcessId(IN PIRP Irp)
     return 0;
 }
 
+/**
+ * @brief Reads the ETW activity identifier an IRP carries.
+ * @return STATUS_NOT_FOUND, no IRP here carries an activity identifier.
+ */
+NTSTATUS
+NTAPI
+IoGetActivityIdIrp(
+    _In_ PIRP Irp,
+    _Out_ LPGUID Guid)
+{
+    UNREFERENCED_PARAMETER(Irp);
+    UNREFERENCED_PARAMETER(Guid);
+
+    return STATUS_NOT_FOUND;
+}
+
 /*
  * @implemented
  */

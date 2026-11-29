@@ -19,6 +19,10 @@
 #define RTL_GLOBAL_MINOR_VERSION        8
 #define RTL_GLOBAL_QPC_BIAS             0x12
 
+#ifndef CTMF_INCLUDE_APPCONTAINER
+#define CTMF_INCLUDE_APPCONTAINER       0x00000001
+#endif
+
 /* FUNCTIONS *****************************************************************/
 
 /**
@@ -399,6 +403,90 @@ RtlCheckTokenMembership(
     if (!Token)
         ObDereferenceObject(EffectiveToken);
 
+    return STATUS_SUCCESS;
+}
+
+static
+BOOLEAN
+RtlpTokenHasSid(
+    _In_ PACCESS_TOKEN Token,
+    _In_ PSID Sid)
+{
+    PTOKEN TokenObject = (PTOKEN)Token;
+
+    if (!SepSidInTokenEx(Token, NULL, Sid, FALSE, FALSE))
+        return FALSE;
+
+    /* A restricted token grants only what its restricting SIDs grant as well */
+    if (TokenObject->RestrictedSidCount)
+        return SepSidInTokenEx(Token, NULL, Sid, FALSE, TRUE);
+
+    return TRUE;
+}
+
+/**
+ * @brief Tells whether a token grants access as a SID, the way an access check would.
+ *
+ * @param[in] TokenHandle
+ * Token to check, NULL for the effective token of the current thread.
+ *
+ * @param[in] Flags
+ * 0, or CTMF_INCLUDE_APPCONTAINER (1) to also accept the ALL APPLICATION PACKAGES group.
+ *
+ * @param[out] IsMember
+ * Receives TRUE if an ACE for the SID would grant access to the token.
+ */
+NTSTATUS
+NTAPI
+RtlCheckTokenMembershipEx(
+    _In_opt_ HANDLE TokenHandle,
+    _In_ PSID SidToCheck,
+    _In_ ULONG Flags,
+    _Out_ PBOOLEAN IsMember)
+{
+    static SID_IDENTIFIER_AUTHORITY AppPackageAuthority = SECURITY_APP_PACKAGE_AUTHORITY;
+    ULONG AllPackagesBuffer[(sizeof(SID) + sizeof(ULONG)) / sizeof(ULONG)];
+    PSID AllPackages = (PSID)AllPackagesBuffer;
+    SECURITY_IMPERSONATION_LEVEL Level;
+    PACCESS_TOKEN Token;
+    BOOLEAN EffectiveOnly;
+    TOKEN_TYPE TokenType;
+    NTSTATUS Status;
+
+    *IsMember = FALSE;
+
+    if (Flags & ~CTMF_INCLUDE_APPCONTAINER)
+        return STATUS_INVALID_PARAMETER;
+
+    if (TokenHandle)
+    {
+        Status = ObReferenceObjectByHandle(TokenHandle,
+                                           TOKEN_QUERY,
+                                           SeTokenObjectType,
+                                           ExGetPreviousMode(),
+                                           (PVOID *)&Token,
+                                           NULL);
+        if (!NT_SUCCESS(Status))
+            return Status;
+    }
+    else
+    {
+        Token = PsReferenceEffectiveToken(PsGetCurrentThread(), &TokenType, &EffectiveOnly, &Level);
+        if (!Token)
+            return STATUS_NO_TOKEN;
+    }
+
+    *IsMember = RtlpTokenHasSid(Token, SidToCheck);
+
+    if (!*IsMember && (Flags & CTMF_INCLUDE_APPCONTAINER))
+    {
+        RtlInitializeSid(AllPackages, &AppPackageAuthority, SECURITY_BUILTIN_APP_PACKAGE_RID_COUNT);
+        *RtlSubAuthoritySid(AllPackages, 0) = SECURITY_APP_PACKAGE_BASE_RID;
+        *RtlSubAuthoritySid(AllPackages, 1) = SECURITY_BUILTIN_PACKAGE_ANY_PACKAGE;
+        *IsMember = RtlpTokenHasSid(Token, AllPackages);
+    }
+
+    ObDereferenceObject(Token);
     return STATUS_SUCCESS;
 }
 
