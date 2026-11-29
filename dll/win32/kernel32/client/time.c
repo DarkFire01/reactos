@@ -636,3 +636,28 @@ QueryUnbiasedInterruptTimePrecise(OUT PULONGLONG UnbiasedTime)
     *UnbiasedTime = (ULONGLONG)InterruptTime.QuadPart;
 }
 
+/**
+ * @brief Reads the interrupt time as of the last clock tick, in 100 ns units.
+ */
+VOID
+WINAPI
+QueryInterruptTime(
+    _Out_ PULONGLONG InterruptTime)
+{
+    LARGE_INTEGER Time;
+
+    Time = KiReadSystemTime(&SharedUserData->InterruptTime);
+    *InterruptTime = (ULONGLONG)Time.QuadPart;
+}
+
+/**
+ * @brief Reads the interrupt time, the same clock QueryInterruptTime reads.
+ */
+VOID
+WINAPI
+QueryInterruptTimePrecise(
+    _Out_ PULONGLONG InterruptTime)
+{
+    QueryInterruptTime(InterruptTime);
+}
+
