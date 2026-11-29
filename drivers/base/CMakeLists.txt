@@ -25,6 +25,10 @@ if(ARCH STREQUAL "arm64")
     add_subdirectory(kd_8003_10de)
 endif()
 
+if(ARCH STREQUAL "amd64")
+    add_subdirectory(kd_0c_8086)
+endif()
+
 if(_WINKD_)
     add_subdirectory(kdcom)
     if(ARCH STREQUAL "i386" OR ARCH STREQUAL "amd64")

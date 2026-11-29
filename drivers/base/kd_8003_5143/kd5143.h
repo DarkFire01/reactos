@@ -112,7 +112,24 @@ typedef struct _KD5143_DMA
 
 #else
 
+#ifdef KD5143_PCH
+
+/*
+ * Built for the Synopsys controller of Intel PCHs (kd_0c_8086). Windows pairs it
+ * with the 19041 class revision: SuperSpeed EEM bursts, and SET_SEL taken by
+ * the controller code.
+ */
+
+#define KD5143_MODULE                       "kd_0c_8086"
+
+#else
+
 #define KD5143_MODULE                       "kd_8003_5143"
+
+/* The SoC power code of kddwc brings the controller up */
+#define KD5143_SOC_POWER
+
+#endif
 
 /* One TRB as the controller reads it */
 typedef struct _KD5143_TRB
@@ -132,8 +149,19 @@ typedef struct _KD5143_DMA
     UCHAR Setup[PAGE_SIZE];
 } KD5143_DMA, *PKD5143_DMA;
 
+#ifdef KD5143_PCH
+
+/* The controller keeps its own state right after the DMA block */
+#define KD5143_CONTROLLER_BYTES             0xC280
+#define KD5143_MEMORY_BYTES                 (sizeof(KD5143_DMA) + KD5143_CONTROLLER_BYTES)
+#define KD5143_CONTEXT_BYTES                0x87000
+
+#else
+
 #define KD5143_MEMORY_BYTES                 sizeof(KD5143_DMA)
 #define KD5143_CONTEXT_BYTES                sizeof(KD5143_DMA)
+
+#endif
 
 #endif
 
@@ -194,6 +222,20 @@ Kd5143UdcMaxPacket(
 BOOLEAN
 NTAPI
 Kd5143UdcSendsZeroLength(VOID);
+
+#ifdef KD5143_PCH
+
+/* Frame counter readings, the time base of the PCH build */
+ULONG
+NTAPI
+Kd5143UdcFrameStamp(VOID);
+
+ULONG
+NTAPI
+Kd5143UdcMicrosecondsSince(
+    _In_ ULONG Stamp);
+
+#endif
 
 /* power.c */
 NTSTATUS

@@ -52,6 +52,9 @@
 /* Bounce slots hold one frame each */
 #define BOUNCE_SLOT_BYTES               2004
 
+/* How long shutdown lets queued frames drain */
+#define SHUTDOWN_DRAIN_US               500000
+
 typedef enum _TRANSFER_STATE
 {
     TransferFree,
@@ -112,6 +115,11 @@ typedef struct _USBFN
     BOOLEAN LinkDown;
     BOOLEAN LinkUp;
 
+#ifdef KD5143_PCH
+    /* The last send was part of a SuperSpeed EEM burst, cleared by any IN transfer */
+    BOOLEAN Burst;
+#endif
+
     ULONG BusSpeed;
     UCHAR Configuration;
     USHORT DeviceStatus;
@@ -152,7 +160,7 @@ static BOOLEAN UsbFnForcedEemOption = FALSE;
 static USBFN_BOUNCE_RING UsbFnTxBounce;
 static USBFN_BOUNCE_RING UsbFnRxBounce;
 
-#ifndef KD5143_MTU3
+#ifdef KD5143_SOC_POWER
 static PCSTR UsbFnSocName;
 #endif
 
@@ -299,6 +307,7 @@ Kd5143ZeroMemory(
         To[i] = 0;
 }
 
+#ifndef KD5143_PCH
 static
 CHAR
 UsbFnUpper(
@@ -309,6 +318,7 @@ UsbFnUpper(
 
     return Character;
 }
+#endif
 
 PCSTR
 NTAPI
@@ -324,8 +334,14 @@ Kd5143FindOption(
 
     for (Current = Options; *Current != ANSI_NULL; Current++)
     {
+#ifdef KD5143_PCH
+        /* The PCH build matches the case exactly */
+        for (i = 0; Name[i] != ANSI_NULL && Current[i] == Name[i]; i++)
+            ;
+#else
         for (i = 0; Name[i] != ANSI_NULL && UsbFnUpper(Current[i]) == Name[i]; i++)
             ;
+#endif
 
         if (Name[i] == ANSI_NULL)
             return Current + i;
@@ -427,6 +443,19 @@ UsbFnBufferIndex(
     return -1;
 }
 
+#ifdef KD5143_PCH
+/*
+ * The controller window is kept right after the DMA block, as Windows keeps its
+ * controller state there. Finding it cleared means the context was lost to hibernation.
+ */
+static
+PVOID *
+UsbFnControllerMark(VOID)
+{
+    return (PVOID *)(UsbFn.Dma + 1);
+}
+#endif
+
 /* DESCRIPTOR SELECTION *******************************************************/
 
 static
@@ -516,6 +545,10 @@ UsbFnTransferTx(
 {
     PUSBFN_TRANSFER Transfer = &UsbFn.Transfers[Index];
 
+#ifdef KD5143_PCH
+    UsbFn.Burst = FALSE;
+#endif
+
     if (!UsbFn.Connected || !NT_SUCCESS(Kd5143UdcTransfer(1, TRUE, Transfer->Buffer, Length)))
     {
         if (Transfer->Submissions == 0)
@@ -596,6 +629,9 @@ static
 NTSTATUS
 UsbFnConfigure(VOID)
 {
+#ifdef KD5143_PCH
+    PUSBFN_TRANSFER Transfer;
+#endif
     ULONG Index;
     NTSTATUS Status;
 
@@ -609,6 +645,35 @@ UsbFnConfigure(VOID)
     if (!NT_SUCCESS(Status))
         return Status;
 
+#ifdef KD5143_PCH
+    /* The controller gets every transfer whether or not the host listens, the in flight count carries on */
+    for (Index = FIRST_TX_BUFFER; Index < FIRST_RX_BUFFER; Index++)
+    {
+        Transfer = &UsbFn.Transfers[Index];
+        if (Transfer->State != TransferBusy)
+            continue;
+
+        Status = Kd5143UdcTransfer(1, TRUE, Transfer->Buffer, Transfer->Length);
+        if (!NT_SUCCESS(Status))
+            return Status;
+
+        Transfer->Submissions = 1;
+        UsbFn.TxInFlight++;
+    }
+
+    for (Index = FIRST_RX_BUFFER; Index < KD5143_BUFFER_COUNT; Index++)
+    {
+        Transfer = &UsbFn.Transfers[Index];
+        if (Transfer->State != TransferQueued && Transfer->State != TransferBusy)
+            continue;
+
+        Status = Kd5143UdcTransfer(1, FALSE, Transfer->Buffer, KD5143_BUFFER_BYTES);
+        if (!NT_SUCCESS(Status))
+            return Status;
+
+        Transfer->State = TransferBusy;
+    }
+#else
     UsbFn.TxInFlight = 0;
     for (Index = FIRST_TX_BUFFER; Index < FIRST_RX_BUFFER; Index++)
     {
@@ -624,10 +689,12 @@ UsbFnConfigure(VOID)
         if (UsbFn.Transfers[Index].State == TransferQueued || UsbFn.Transfers[Index].State == TransferBusy)
             UsbFnTransferRx(Index);
     }
+#endif
 
     return STATUS_SUCCESS;
 }
 
+#ifndef KD5143_PCH
 /* The host connecting hands the receive buffers queued while nobody listened to the controller */
 static
 VOID
@@ -641,6 +708,7 @@ UsbFnArmQueuedRx(VOID)
             UsbFnTransferRx(Index);
     }
 }
+#endif
 
 /* EVENTS *********************************************************************/
 
@@ -666,8 +734,10 @@ UsbFnCheckRestart(
         Kd5143Trace(KD5143_MODULE ": host connected, restarting the network\n");
     }
 
+#ifndef KD5143_PCH
     if (!WasConnected && UsbFn.Connected)
         UsbFnArmQueuedRx();
+#endif
 }
 
 /**
@@ -844,6 +914,10 @@ UsbFnControlStage(
     UsbFn.Ep0Busy = TRUE;
     UsbFn.Ep0Length = 0;
     Status = Kd5143UdcTransfer(0, In, UsbFn.Transfers[0].Buffer, Length);
+#ifdef KD5143_PCH
+    if (In)
+        UsbFn.Burst = FALSE;
+#endif
     if (!NT_SUCCESS(Status))
     {
         UsbFn.Ep0Busy = FALSE;
@@ -1027,10 +1101,15 @@ NTSTATUS
 UsbFnSetExitLatency(
     _In_reads_(8) const UCHAR *Setup)
 {
-#ifdef KD5143_MTU3
+#if defined(KD5143_MTU3)
     UNREFERENCED_PARAMETER(Setup);
 
     return STATUS_SUCCESS;
+#elif defined(KD5143_PCH)
+    /* The controller code takes the data stage itself */
+    UNREFERENCED_PARAMETER(Setup);
+
+    return UsbFnReadEp0(NULL, NULL);
 #else
     UCHAR Latency[6];
     ULONG Length = sizeof(Latency);
@@ -1246,7 +1325,7 @@ UsbFnStart(VOID)
     UsbFn.OpenTx = -1;
     UsbFn.CurrentRx = -1;
 
-#ifndef KD5143_MTU3
+#ifdef KD5143_SOC_POWER
     Status = Kd5143PowerUp((PCHAR)UsbFnSocName);
     if (!NT_SUCCESS(Status))
         return Status;
@@ -1255,6 +1334,10 @@ UsbFnStart(VOID)
     Status = Kd5143UdcStart(UsbFn.KdNet->Device, UsbFn.Dma);
     if (!NT_SUCCESS(Status))
         return Status;
+
+#ifdef KD5143_PCH
+    *UsbFnControllerMark() = UsbFn.KdNet->Device->BaseAddress[0].TranslatedAddress;
+#endif
 
     UsbFn.Started = TRUE;
 
@@ -1414,8 +1497,14 @@ UsbFnGetEemPacket(
     if (!UsbFn.ReassemblyReady && UsbFn.ReassemblyLength != 0)
     {
         /* The header may itself have been split */
+#ifdef KD5143_PCH
+        /* The Windows module takes the new transfer's first byte as the high half here */
+        if (UsbFn.ReassemblyLength == 1)
+            Header = (USHORT)((Transfer->Buffer[0] << 8) | UsbFn.Reassembly[1]);
+#else
         if (UsbFn.ReassemblyLength == 1)
             Header = (USHORT)((UsbFn.Reassembly[0] << 8) | Data[0]);
+#endif
         else
             Header = (USHORT)((UsbFn.Reassembly[0] << 8) | UsbFn.Reassembly[1]);
     }
@@ -1518,12 +1607,66 @@ UsbFnFlushOpenTx(VOID)
     Index = (ULONG)UsbFn.OpenTx;
     UsbFn.OpenTx = -1;
 
+#ifdef KD5143_PCH
+    /* Sent as it stands, packets still out keep their hold */
+    UsbFnTransferTx(Index, UsbFn.Transfers[Index].Length);
+#else
     if (UsbFn.Transfers[Index].References != 0 && --UsbFn.Transfers[Index].References == 0)
     {
         UsbFnTransferTx(Index, UsbFn.Transfers[Index].Length);
         UsbFnSendZeroLengthIfNeeded(Index, UsbFn.Transfers[Index].Length);
     }
+#endif
 }
+
+#ifdef KD5143_PCH
+
+/* Whether the open transfer has to go out before another packet is taken */
+static
+BOOLEAN
+UsbFnOpenTxDone(
+    _In_ PUSBFN_TRANSFER Transfer)
+{
+    ULONG Room = KD5143_BUFFER_BYTES - Transfer->Length;
+
+    if (UsbFn.Burst)
+    {
+        return Transfer->References > 1 || Room <= KD5143_AGGREGATE_ROOM ||
+               Transfer->PacketIndex + 1 >= KD5143_PACKETS_PER_BUFFER;
+    }
+
+    return !UsbFn.Eem || UsbFn.TxInFlight == 0 || Transfer->References > 1 ||
+           Room <= KD5143_AGGREGATE_ROOM || Transfer->PacketIndex >= KD5143_PACKETS_PER_BUFFER;
+}
+
+/**
+ * @brief Sends a burst packet of the open transfer.
+ *
+ * The transfer goes out once it is full, no other packet holds it, or two
+ * transfers are already in flight; otherwise it keeps collecting.
+ */
+static
+VOID
+UsbFnSendBurst(
+    _In_ ULONG Index)
+{
+    PUSBFN_TRANSFER Transfer = &UsbFn.Transfers[Index];
+    ULONG Room = KD5143_BUFFER_BYTES - Transfer->Length;
+
+    if (Transfer->PacketIndex < KD5143_PACKETS_PER_BUFFER && Transfer->References > 1 &&
+        Room > KD5143_AGGREGATE_ROOM && UsbFn.TxInFlight < 2)
+    {
+        Transfer->References--;
+        return;
+    }
+
+    Transfer->References = 0;
+    UsbFnTransferTx(Index, Transfer->Length);
+    UsbFn.OpenTx = -1;
+    UsbFnSendZeroLengthIfNeeded(Index, Transfer->Length);
+}
+
+#endif
 
 /* Whether the open transfer keeps collecting packets */
 static
@@ -1555,12 +1698,32 @@ UsbFnGetTx(
     if (UsbFn.OpenTx >= 0)
     {
         Transfer = &UsbFn.Transfers[UsbFn.OpenTx];
+#ifdef KD5143_PCH
+        if (UsbFnOpenTxDone(Transfer))
+#else
         if (!UsbFnKeepCollecting(Transfer, TRUE) || Transfer->References > 1)
+#endif
         {
             Index = (ULONG)UsbFn.OpenTx;
             UsbFn.OpenTx = -1;
+#ifdef KD5143_PCH
+            if (UsbFn.Burst)
+            {
+                /* A burst transfer drops every hold and goes */
+                if (Transfer->References != 0)
+                {
+                    Transfer->References = 0;
+                    UsbFnTransferTx(Index, Transfer->Length);
+                }
+            }
+            else if (--Transfer->References == 0)
+            {
+                UsbFnTransferTx(Index, Transfer->Length);
+            }
+#else
             if (--Transfer->References == 0)
                 UsbFnTransferTx(Index, Transfer->Length);
+#endif
         }
     }
 
@@ -1618,7 +1781,14 @@ UsbFnSendTx(
     if (!NT_SUCCESS(Status))
         return Status;
 
+#ifdef KD5143_PCH
+    /* Asynchronous SuperSpeed EEM sends that are not the last one collect without waiting */
+    UsbFn.Burst = Async && UsbFn.BusSpeed == KD5143_SPEED_SUPER && UsbFn.Eem && !(Handle & TRANSMIT_LAST);
+
+    if (Index >= KD5143_BUFFER_COUNT || Slot >= KD5143_PACKETS_PER_BUFFER)
+#else
     if (Index < FIRST_TX_BUFFER || Index >= FIRST_RX_BUFFER || Slot >= KD5143_PACKETS_PER_BUFFER)
+#endif
     {
         KdBugCheckEx(KD5143_BAD_HANDLE_BUGCHECK, 1, 2, 0, 0);
         return STATUS_INVALID_PARAMETER;
@@ -1641,6 +1811,14 @@ UsbFnSendTx(
 
     Transfer->Length += Length;
 
+#ifdef KD5143_PCH
+    if (UsbFn.OpenTx == (LONG)Index && UsbFn.Burst)
+    {
+        UsbFnSendBurst(Index);
+        return STATUS_SUCCESS;
+    }
+#endif
+
     if (UsbFn.OpenTx == (LONG)Index && !UsbFnKeepCollecting(Transfer, Async))
     {
         UsbFn.OpenTx = -1;
@@ -1653,8 +1831,13 @@ UsbFnSendTx(
         UsbFnSendZeroLengthIfNeeded(Index, Transfer->Length);
     }
 
+#ifdef KD5143_PCH
+    if (!UsbFn.Configured || UsbFn.Burst)
+        return STATUS_SUCCESS;
+#else
     if (!UsbFn.Configured)
         return STATUS_SUCCESS;
+#endif
 
     for (Waited = 0; Waited < 100; Waited++)
     {
@@ -1687,8 +1870,13 @@ UsbFnGetRx(
         return STATUS_IO_TIMEOUT;
 
     /* With nothing in flight a collecting transfer would wait forever */
+#ifdef KD5143_PCH
+    if ((UsbFn.Eem && UsbFn.TxInFlight == 0) || UsbFn.Burst)
+        UsbFnFlushOpenTx();
+#else
     if (UsbFn.Eem && UsbFn.TxInFlight == 0)
         UsbFnFlushOpenTx();
+#endif
 
     if (UsbFn.Eem)
         return UsbFnGetEemPacket(Handle, Packet, Length);
@@ -1727,7 +1915,11 @@ UsbFnReleaseRx(
         return;
     }
 
+#ifdef KD5143_PCH
+    if (Index >= KD5143_BUFFER_COUNT)
+#else
     if (Index < FIRST_RX_BUFFER || Index >= KD5143_BUFFER_COUNT)
+#endif
     {
         KdBugCheckEx(KD5143_BAD_HANDLE_BUGCHECK, 1, 3, 0, 0);
         return;
@@ -1835,6 +2027,12 @@ Kd5143UsbFnInitializeLibrary(
     UsbFnEemOption = TRUE;
     UsbFnForcedEemOption = FALSE;
 
+#ifdef KD5143_PCH
+    /* Without boot options the PCH build stays on the raw bulk function */
+    if (LoaderOptions == NULL)
+        UsbFnEemOption = FALSE;
+#endif
+
     if (UsbFnHasWord(LoaderOptions, "VIRTETH"))
     {
         UsbFnEemOption = FALSE;
@@ -1845,7 +2043,7 @@ Kd5143UsbFnInitializeLibrary(
         UsbFnForcedEemOption = TRUE;
     }
 
-#ifndef KD5143_MTU3
+#ifdef KD5143_SOC_POWER
     UsbFnSocName = Kd5143FindOption(LoaderOptions, "DWCSOC=");
 #endif
     return STATUS_SUCCESS;
@@ -1896,6 +2094,15 @@ Kd5143InitializeController(
 {
     BOOLEAN Idle = FALSE;
     NTSTATUS Status;
+
+#ifdef KD5143_PCH
+    /* A running function whose context came back zeroed starts over */
+    if (UsbFn.Initialized && UsbFn.Started && UsbFn.Dma != NULL && *UsbFnControllerMark() == NULL)
+    {
+        Kd5143Trace(KD5143_MODULE ": hibernation detected\n");
+        UsbFn.Initialized = FALSE;
+    }
+#endif
 
     UsbFn.KdNet = KdNet;
     UsbFn.Bounce = Bounce;
@@ -2006,16 +2213,32 @@ NTAPI
 Kd5143ShutdownController(
     _In_ PVOID Adapter)
 {
+#ifdef KD5143_PCH
+    ULONG Stamp;
+    NTSTATUS Status;
+#else
     ULONG64 Start, Frequency;
+#endif
 
     UNREFERENCED_PARAMETER(Adapter);
 
+#ifdef KD5143_PCH
+    /* Timed by the frame counter, which stands still without a link */
+    Stamp = Kd5143UdcFrameStamp();
+    while (UsbFn.TxInFlight != 0)
+    {
+        Status = UsbFnEventHandler(FALSE, NULL);
+        if (!NT_SUCCESS(Status) || Kd5143UdcMicrosecondsSince(Stamp) > SHUTDOWN_DRAIN_US)
+            break;
+    }
+#else
     Start = KdReadCycleCounter(&Frequency);
     while (UsbFn.TxInFlight != 0 && KdReadCycleCounter(NULL) - Start < Frequency / 2)
     {
         if (!NT_SUCCESS(UsbFnEventHandler(FALSE, NULL)))
             break;
     }
+#endif
 
     Kd5143UdcStop();
     UsbFn.Started = FALSE;
@@ -2025,6 +2248,9 @@ Kd5143ShutdownController(
         Kd5143Trace(KD5143_MODULE ": USB restart done\n");
         UsbFn.RestartRequested = FALSE;
         UsbFn.Initialized = FALSE;
+#ifdef KD5143_PCH
+        UsbFn.Burst = FALSE;
+#endif
     }
 }
 

@@ -12,11 +12,16 @@
 #define DWC3_GCTL_RAMCLKSEL_MASK    0x000000C0
 #define DWC3_GCTL_RAMCLKSEL_PIPE    0x00000040
 #define DWC3_GCTL_PRTCAP_OTG        0x00001000
+#ifdef KD5143_PCH
+#define DWC3_GCTL_DEVICE_SETUP      0x00002000
+#else
 #define DWC3_GCTL_DEVICE_SETUP      0x00012000
+#endif
 #define DWC3_GUSB2PHYCFG            0xC200
 #define DWC3_GUSB2PHYCFG_HS_SETUP   0x00020000
 #define DWC3_GUSB3PIPECTL           0xC2C0
 #define DWC3_GUSB3PIPECTL_SS_SETUP  0x00000040
+#define DWC3_GUSB3PIPECTL_PHYSOFTRST 0x80000000
 #define DWC3_GEVNTADRLO             0xC400
 #define DWC3_GEVNTADRHI             0xC404
 #define DWC3_GEVNTSIZ               0xC408
@@ -24,7 +29,9 @@
 #define DWC3_GEVNTCOUNT             0xC40C
 #define DWC3_DCFG                   0xC700
 #define DWC3_DCFG_SPEED_KEEP        0xFFBFFFFC
+#define DWC3_DCFG_SPEED_MASK        0x00000003
 #define DWC3_DCFG_SPEED_SUPER       0x00000004
+#define DWC3_DCFG_LPM_CAP           0x00400000
 #define DWC3_DCFG_ADDRESS_MASK      0x000003F8
 #define DWC3_DCTL                   0xC704
 #define DWC3_DCTL_RUN_STOP          0x80000000
@@ -35,6 +42,8 @@
 #define DWC3_DEVTEN_EVENTS          0x0000025F
 #define DWC3_DSTS                   0xC70C
 #define DWC3_DSTS_SPEED_MASK        0x00000007
+#define DWC3_DSTS_SPEED_FRAMES      0x00000003
+#define DWC3_DSTS_SOFFN(Status)     (((Status) >> 3) & 0x3FFF)
 #define DWC3_DSTS_DEVCTRLHLT        0x00400000
 #define DWC3_DGCMDPAR               0xC710
 #define DWC3_DGCMD                  0xC714
@@ -44,6 +53,7 @@
 #define DWC3_DEPCMDPAR1(Ep)         (0xC804 + (Ep) * 16)
 #define DWC3_DEPCMDPAR0(Ep)         (0xC808 + (Ep) * 16)
 #define DWC3_DEPCMD(Ep)             (0xC80C + (Ep) * 16)
+#define DWC3_ENDPOINT_COMMANDS      32
 
 /* Endpoint commands */
 #define DEPCMD_SETEPCONFIG          0x0001
@@ -113,6 +123,13 @@
 #define COMMAND_DELAY_MIN_US        20
 #define COMMAND_DELAY_MAX_US        2000
 
+/* USB 3 PHY workaround of the Bay Trail device controller, a write to 0:16.0 offset 0xA0 */
+#define BYT_VENDOR_ID               0x8086
+#define BYT_DEVICE_ID               0x0F37
+#define BYT_CONFIG_ADDRESS_PORT     0xCF8
+#define BYT_CONFIG_DATA_PORT        0xCFC
+#define BYT_PHY_CONFIG_ADDRESS      0x8000B0A0
+
 /* A transfer handed to the controller, in the order its TRBs were queued */
 typedef struct _DWC3_PENDING
 {
@@ -151,6 +168,13 @@ typedef struct _DWC3_CONTROLLER
     BOOLEAN SelPending;
     ULONG SelLength;
     UCHAR Sel[6];
+
+#ifdef KD5143_PCH
+    /* The device behind the controller, for the Bay Trail workaround */
+    USHORT VendorId;
+    USHORT DeviceId;
+    KD_NAMESPACE_ENUM NameSpace;
+#endif
 
     DWC3_ENDPOINT Endpoints[KD5143_ENDPOINTS];
 } DWC3_CONTROLLER;
@@ -357,7 +381,7 @@ DwcTakeTrb(
 
     if (Endpoint->Free == 0)
     {
-        Kd5143Trace("kd_8003_5143: endpoint %lu has no free TRB\n", Physical);
+        Kd5143Trace(KD5143_MODULE ": endpoint %lu has no free TRB\n", Physical);
         return NULL;
     }
 
@@ -407,10 +431,16 @@ DwcRetireTrb(
     return Trb;
 }
 
-/* Arms the control endpoint for the next SETUP packet */
+/**
+ * @brief Points an eight byte transfer of the control OUT endpoint at the setup buffer.
+ *
+ * @param[in] Type
+ * TRB_TYPE_SETUP for the next SETUP packet.
+ */
 static
 VOID
-DwcArmSetup(VOID)
+DwcArmSetupBuffer(
+    _In_ ULONG Type)
 {
     PKD5143_TRB Trb;
     ULONG64 Address;
@@ -425,10 +455,18 @@ DwcArmSetup(VOID)
     Trb->BufferLow = (ULONG)Address;
     Trb->BufferHigh = (ULONG)(Address >> 32);
     Trb->Size = 8;
-    Trb->Control = (Trb->Control & ~TRB_TYPE_MASK) | TRB_TYPE_SETUP | TRB_LST | TRB_IOC | TRB_HWO;
+    Trb->Control = (Trb->Control & ~TRB_TYPE_MASK) | Type | TRB_LST | TRB_IOC | TRB_HWO;
 
     Address = DwcPhysical(Trb);
     DwcEndpointCommand(0, DEPCMD_STARTTRANSFER, (ULONG)(Address >> 32), (ULONG)Address, 0);
+}
+
+/* Arms the control endpoint for the next SETUP packet */
+static
+VOID
+DwcArmSetup(VOID)
+{
+    DwcArmSetupBuffer(TRB_TYPE_SETUP);
 }
 
 /**
@@ -525,6 +563,45 @@ DwcConfigureControl(
 
 /* CONTROLLER *****************************************************************/
 
+#ifdef KD5143_PCH
+
+/* Bay Trail needs a configuration write while its USB 3 PHY is held in reset */
+static
+VOID
+DwcBayTrailFixup(VOID)
+{
+    ULONG Pipe;
+
+    if (Dwc.NameSpace != KdNameSpacePCI || Dwc.VendorId != BYT_VENDOR_ID || Dwc.DeviceId != BYT_DEVICE_ID)
+        return;
+
+    Kd5143Trace(KD5143_MODULE ": Bay Trail PHY workaround\n");
+
+    Pipe = DwcRead(DWC3_GUSB3PIPECTL) | DWC3_GUSB3PIPECTL_PHYSOFTRST;
+    DwcWrite(DWC3_GUSB3PIPECTL, Pipe);
+    WRITE_PORT_ULONG((PULONG)(ULONG_PTR)BYT_CONFIG_ADDRESS_PORT, BYT_PHY_CONFIG_ADDRESS);
+    WRITE_PORT_ULONG((PULONG)(ULONG_PTR)BYT_CONFIG_DATA_PORT, 0);
+    DwcWrite(DWC3_GUSB3PIPECTL, Pipe & ~DWC3_GUSB3PIPECTL_PHYSOFTRST);
+}
+
+/* Leaves no endpoint command of an earlier owner behind */
+static
+VOID
+DwcClearEndpointCommands(VOID)
+{
+    ULONG Endpoint;
+
+    for (Endpoint = 0; Endpoint < DWC3_ENDPOINT_COMMANDS; Endpoint++)
+    {
+        DwcWrite(DWC3_DEPCMDPAR0(Endpoint), 0);
+        DwcWrite(DWC3_DEPCMDPAR1(Endpoint), 0);
+        DwcWrite(DWC3_DEPCMDPAR2(Endpoint), 0);
+        DwcWrite(DWC3_DEPCMD(Endpoint), 0);
+    }
+}
+
+#endif
+
 /**
  * @brief Soft resets the device logic and brings it back running, with the control endpoint armed.
  */
@@ -533,7 +610,9 @@ VOID
 DwcResetController(VOID)
 {
     ULONG Control;
+#ifndef KD5143_PCH
     ULONG64 Start, Frequency;
+#endif
 
     Control = DwcRead(DWC3_DCTL);
     if (Control & DWC3_DCTL_RUN_STOP)
@@ -541,13 +620,24 @@ DwcResetController(VOID)
         DwcWrite(DWC3_DCTL, Control & ~DWC3_DCTL_RUN_STOP);
         DwcWrite(DWC3_DCTL, DwcRead(DWC3_DCTL) & ~DWC3_DCTL_RUN_STOP);
 
+#ifdef KD5143_PCH
+        /* The PCH build waits for the halt as long as it takes */
+        while (!(DwcRead(DWC3_DSTS) & DWC3_DSTS_DEVCTRLHLT))
+            YieldProcessor();
+#else
         Start = KdReadCycleCounter(&Frequency);
         while (!(DwcRead(DWC3_DSTS) & DWC3_DSTS_DEVCTRLHLT) &&
                KdReadCycleCounter(NULL) - Start < Frequency)
         {
             YieldProcessor();
         }
+#endif
     }
+
+#ifdef KD5143_PCH
+    DwcBayTrailFixup();
+    DwcClearEndpointCommands();
+#endif
 
     DwcWrite(DWC3_DCTL, DwcRead(DWC3_DCTL) | DWC3_DCTL_CSFTRST);
     while (DwcRead(DWC3_DCTL) & DWC3_DCTL_CSFTRST)
@@ -565,8 +655,12 @@ DwcResetController(VOID)
     DwcWrite(DWC3_GEVNTCOUNT, DwcRead(DWC3_GEVNTCOUNT) & 0xFFFF0000);
     Dwc.EventIndex = 0;
 
-    /* SuperSpeed unless the firmware's fixups limit it */
+    /* SuperSpeed unless the firmware's fixups limit it, the PCH build also offers LPM */
+#ifdef KD5143_PCH
+    DwcWrite(DWC3_DCFG, (DwcRead(DWC3_DCFG) & ~DWC3_DCFG_SPEED_MASK) | DWC3_DCFG_LPM_CAP | DWC3_DCFG_SPEED_SUPER);
+#else
     DwcWrite(DWC3_DCFG, (DwcRead(DWC3_DCFG) & DWC3_DCFG_SPEED_KEEP) | DWC3_DCFG_SPEED_SUPER);
+#endif
     DwcWrite(DWC3_DEVTEN, DwcRead(DWC3_DEVTEN) | DWC3_DEVTEN_EVENTS);
 
     DwcEndpointCommand(0, DEPCMD_DEPSTARTCFG, 0, 0, 0);
@@ -614,7 +708,7 @@ DwcConnectDone(VOID)
             break;
     }
 
-    Kd5143Trace("kd_8003_5143: connected at speed %lu\n", Dwc.BusSpeed);
+    Kd5143Trace(KD5143_MODULE ": connected at speed %lu\n", Dwc.BusSpeed);
 
     DwcWrite(DWC3_GCTL, (DwcRead(DWC3_GCTL) & ~DWC3_GCTL_RAMCLKSEL_MASK) | RamClock);
     DwcWrite(PhyRegister, DwcRead(PhyRegister) | PhyBits);
@@ -656,6 +750,18 @@ DwcIsLinkUp(
     return Dwc.BusSpeed == KD5143_SPEED_HIGH && State == 0;
 }
 
+/* Exit latencies from SET_SEL go to the core as its periodic parameters */
+static
+VOID
+DwcSetPeriodicParameters(
+    _In_ ULONG Value)
+{
+    DwcWrite(DWC3_DGCMDPAR, Value);
+    DwcWrite(DWC3_DGCMD, (DwcRead(DWC3_DGCMD) & ~0xFF) | DWC3_DGCMD_PERIODIC_PARAMS);
+    Dwc.SelPending = FALSE;
+    Dwc.SelLength = 0;
+}
+
 /**
  * @brief Finishes the oldest transfer of an endpoint and describes it.
  *
@@ -670,7 +776,10 @@ DwcTransferDone(
     DWC3_ENDPOINT *Endpoint = &Dwc.Endpoints[Physical];
     DWC3_PENDING Pending;
     PKD5143_TRB Trb;
-    ULONG Type, Value;
+    ULONG Type;
+#ifndef KD5143_PCH
+    ULONG Value;
+#endif
 
     Trb = DwcRetireTrb(Physical);
     if (!DwcQueuePop(Endpoint, &Pending))
@@ -678,26 +787,41 @@ DwcTransferDone(
 
     if (Trb == NULL || Trb != Pending.Trb)
     {
-        Kd5143Trace("kd_8003_5143: endpoint %lu finished an unexpected TRB\n", Physical);
+        Kd5143Trace(KD5143_MODULE ": endpoint %lu finished an unexpected TRB\n", Physical);
         return FALSE;
     }
+
+    Type = Trb->Control & TRB_TYPE_MASK;
 
     if (Physical == 0 && Pending.Buffer == -1)
     {
         Kd5143CopyMemory(Event->Setup, Dwc.Dma->Setup, sizeof(Event->Setup));
 
         /* The address applies as soon as the request arrives */
-        if ((Event->Setup[0] & 0x60) == 0)
+        if ((Event->Setup[0] & 0x60) == 0 && Event->Setup[1] == 0x05)
         {
-            Value = Event->Setup[2] | (Event->Setup[3] << 8);
-            if (Event->Setup[1] == 0x05)
-                DwcSetAddress(Value);
-            else if (Event->Setup[1] == 0x30 && (Event->Setup[6] | (Event->Setup[7] << 8)) == 6)
+            DwcSetAddress(Event->Setup[2] | (Event->Setup[3] << 8));
+        }
+        else if ((Event->Setup[0] & 0x60) == 0 && Event->Setup[1] == 0x30)
+        {
+            if ((Event->Setup[6] | (Event->Setup[7] << 8)) == 6)
             {
                 Dwc.SelPending = TRUE;
                 Dwc.SelLength = 6;
+#ifdef KD5143_PCH
+                /* The latencies land in the setup buffer, the class layer only runs the status stage */
+                DwcArmSetupBuffer(TRB_TYPE_STATUS3);
+#endif
             }
         }
+#ifdef KD5143_PCH
+        else if (Type == TRB_TYPE_STATUS3 && Dwc.SelPending)
+        {
+            /* The Windows module never reads the latencies it took, it programs zero */
+            DwcSetPeriodicParameters(0);
+            return FALSE;
+        }
+#endif
 
         Event->Type = Kd5143EventSetup;
         return TRUE;
@@ -710,7 +834,10 @@ DwcTransferDone(
     Event->Length = Pending.Requested - (Trb->Size & TRB_SIZE_MASK);
     Event->Buffer = (Pending.Buffer >= 0) ? Dwc.Dma->Buffers[Pending.Buffer] : NULL;
 
-    Type = Trb->Control & TRB_TYPE_MASK;
+#ifdef KD5143_PCH
+    if (Physical < 2 && (Type == TRB_TYPE_STATUS2 || Type == TRB_TYPE_STATUS3))
+        DwcArmSetup();
+#else
     if (Physical < 2 && (Type == TRB_TYPE_STATUS2 || Type == TRB_TYPE_STATUS3) && !Dwc.SelPending)
         DwcArmSetup();
 
@@ -724,11 +851,9 @@ DwcTransferDone(
         if (Value > 0x7D)
             Value = 0;
 
-        DwcWrite(DWC3_DGCMDPAR, Value);
-        DwcWrite(DWC3_DGCMD, (DwcRead(DWC3_DGCMD) & ~0xFF) | DWC3_DGCMD_PERIODIC_PARAMS);
-        Dwc.SelPending = FALSE;
-        Dwc.SelLength = 0;
+        DwcSetPeriodicParameters(Value);
     }
+#endif
 
     return TRUE;
 }
@@ -748,17 +873,36 @@ Kd5143UdcInitializeLibrary(
 {
     PCSTR Option;
     ULONG Value = 0;
+#ifdef KD5143_PCH
+    BOOLEAN Negative;
+#endif
 
     Option = Kd5143FindOption(LoaderOptions, "SYNOPSYS_ENDPOINT_DELAY");
     if (Option == NULL || *Option != '=')
         return STATUS_SUCCESS;
 
-    for (Option++; *Option >= '0' && *Option <= '9'; Option++)
+    Option++;
+#ifdef KD5143_PCH
+    /* Read as a signed number, a negative delay ends up at the maximum */
+    while (*Option == ' ' || (*Option >= '\t' && *Option <= '\r'))
+        Option++;
+
+    Negative = (*Option == '-');
+    if (*Option == '-' || *Option == '+')
+        Option++;
+#endif
+
+    for (; *Option >= '0' && *Option <= '9'; Option++)
         Value = Value * 10 + (*Option - '0');
+
+#ifdef KD5143_PCH
+    if (Negative)
+        Value = 0 - Value;
+#endif
 
     DwcCommandDelay = min(max(Value, (ULONG)COMMAND_DELAY_MIN_US), (ULONG)COMMAND_DELAY_MAX_US);
     if (DwcCommandDelay != Value)
-        Kd5143Trace("kd_8003_5143: endpoint delay %lu held to %lu\n", Value, DwcCommandDelay);
+        Kd5143Trace(KD5143_MODULE ": endpoint delay %lu held to %lu\n", Value, DwcCommandDelay);
 
     return STATUS_SUCCESS;
 }
@@ -790,6 +934,12 @@ Kd5143UdcStart(
         Kd5143CopyMemory(DwcOemData, Device->OemData, Device->OemDataLength);
         DwcOemLength = Device->OemDataLength;
     }
+
+#ifdef KD5143_PCH
+    Dwc.VendorId = Device->VendorID;
+    Dwc.DeviceId = Device->DeviceID;
+    Dwc.NameSpace = Device->NameSpace;
+#endif
 
     Dwc.Configured = FALSE;
     Dwc.StatusWait = FALSE;
@@ -831,7 +981,7 @@ Kd5143UdcStop(VOID)
             return STATUS_UNSUCCESSFUL;
     }
 
-    Kd5143Trace("kd_8003_5143: controller halted\n");
+    Kd5143Trace(KD5143_MODULE ": controller halted\n");
     return STATUS_SUCCESS;
 }
 
@@ -915,7 +1065,14 @@ Kd5143UdcPoll(
             }
         }
 
+#ifdef KD5143_PCH
+        /* A long event running past the end restarts at the first entry */
+        Dwc.EventIndex += Used;
+        if (Dwc.EventIndex >= EVENT_ENTRIES)
+            Dwc.EventIndex = 0;
+#else
         Dwc.EventIndex = (Dwc.EventIndex + Used) % EVENT_ENTRIES;
+#endif
         DwcWrite(DWC3_GEVNTCOUNT, Used * sizeof(ULONG));
     }
 
@@ -989,7 +1146,7 @@ DwcWaitForStatusStage(VOID)
     }
 
     if (!Dwc.StatusReady)
-        Kd5143Trace("kd_8003_5143: timed out waiting for the status stage\n");
+        Kd5143Trace(KD5143_MODULE ": timed out waiting for the status stage\n");
 
     Dwc.StatusWait = FALSE;
 }
@@ -1024,7 +1181,7 @@ Kd5143UdcTransfer(
     Index = (ULONG)(Offset / KD5143_BUFFER_BYTES);
     if (Buffer < &Dwc.Dma->Buffers[0][0] || Index >= KD5143_BUFFER_COUNT || (Offset % KD5143_BUFFER_BYTES) != 0)
     {
-        Kd5143Trace("kd_8003_5143: transfer buffer %p is not one of ours\n", Buffer);
+        Kd5143Trace(KD5143_MODULE ": transfer buffer %p is not one of ours\n", Buffer);
         return STATUS_INVALID_PARAMETER;
     }
 
@@ -1046,8 +1203,13 @@ Kd5143UdcTransfer(
 
         if (Dwc.Dma->Setup[0] & 0x80)
             DataStage = In;
+#ifdef KD5143_PCH
+        else
+            DataStage = !In;
+#else
         else
             DataStage = !In && !Dwc.SelPending;
+#endif
 
         SetupLength = (USHORT)(Dwc.Dma->Setup[6] | (Dwc.Dma->Setup[7] << 8));
         if (DataStage)
@@ -1151,3 +1313,32 @@ Kd5143UdcSendsZeroLength(VOID)
 {
     return FALSE;
 }
+
+#ifdef KD5143_PCH
+
+/* The frame number the controller is on */
+ULONG
+NTAPI
+Kd5143UdcFrameStamp(VOID)
+{
+    return DWC3_DSTS_SOFFN(DwcRead(DWC3_DSTS));
+}
+
+/**
+ * @brief Time since a frame stamp, from the frame counter.
+ *
+ * Full and low speed count frames of a millisecond, the faster links 125
+ * microsecond microframes. A counter that wrapped gives a huge value.
+ */
+ULONG
+NTAPI
+Kd5143UdcMicrosecondsSince(
+    _In_ ULONG Stamp)
+{
+    ULONG Status = DwcRead(DWC3_DSTS);
+    ULONG Frames = DWC3_DSTS_SOFFN(Status) - Stamp;
+
+    return (Status & DWC3_DSTS_SPEED_FRAMES) ? Frames * 1000 : Frames * 125;
+}
+
+#endif
