@@ -31,7 +31,7 @@ REDIRECT_APISETS = {
 # sends the whole of kernelbase to kernel32. That is right for the bulk of
 # it and wrong for the sets below, because ReactOS did not consolidate the
 # same way: security and registry live in advapi32, the version resource
-# calls live in version.dll, PathCch lives in kernelbase_ros.dll and the
+# calls live in version.dll, PathCch and the Str helpers live in kernelbase_ros.dll and the
 # character classing calls live in user32. Sent to kernel32 they resolve to
 # a DLL that does not export them, and an application importing one at load
 # time simply does not start - mozglue.dll pulls AddAccessAllowedAce and
@@ -51,6 +51,8 @@ SET_HOSTS = {
     'api-ms-win-appmodel-runtime-l1-1-3': 'kernel.appcore.dll',
     'api-ms-win-core-localregistry-l1-1-0': 'advapi32.dll',
     'api-ms-win-core-path-l1-1-0': 'kernelbase_ros.dll',
+    'api-ms-win-core-shlwapi-obsolete-l1-1-0': 'kernelbase_ros.dll',
+    'api-ms-win-core-shlwapi-obsolete-l1-2-0': 'kernelbase_ros.dll',
     'api-ms-win-core-registry-l1-1-0': 'advapi32.dll',
     'api-ms-win-core-registry-l1-1-1': 'advapi32.dll',
     'api-ms-win-core-registry-l1-1-2': 'advapi32.dll',
