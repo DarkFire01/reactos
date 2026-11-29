@@ -1482,6 +1482,7 @@
 @ stdcall SeCaptureSubjectContext(ptr)
 @ stdcall SeCloseObjectAuditAlarm(ptr ptr long)
 @ stdcall SeCreateAccessState(ptr ptr long ptr)
+@ stdcall -version=0xA00+ SeConvertStringSidToSid(wstr ptr)
 @ stdcall SeCreateClientSecurity(ptr ptr long ptr)
 @ stdcall SeCreateClientSecurityFromSubjectContext(ptr ptr long ptr)
 @ stdcall SeDeassignSecurity(ptr)
