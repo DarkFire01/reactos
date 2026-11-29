@@ -228,4 +228,92 @@ RtlGetVersion(IN OUT PRTL_OSVERSIONINFOW lpVersionInformation)
     return STATUS_SUCCESS;
 }
 
+/* Windows.Desktop, what a system without a license value for it is */
+#define RTLP_DEVICE_FAMILY_DESKTOP  3
+
+static
+BOOLEAN
+RtlpReadUlongValue(
+    _In_ PCWSTR KeyPath,
+    _In_ PCWSTR ValueName,
+    _Out_ PULONG Value)
+{
+    UCHAR Buffer[sizeof(KEY_VALUE_PARTIAL_INFORMATION) + sizeof(ULONG)];
+    PKEY_VALUE_PARTIAL_INFORMATION Info = (PVOID)Buffer;
+    OBJECT_ATTRIBUTES Attributes;
+    UNICODE_STRING Name;
+    HANDLE Key;
+    ULONG Length;
+    NTSTATUS Status;
+
+    RtlInitUnicodeString(&Name, KeyPath);
+    InitializeObjectAttributes(&Attributes, &Name, OBJ_CASE_INSENSITIVE, NULL, NULL);
+    if (!NT_SUCCESS(NtOpenKey(&Key, KEY_QUERY_VALUE, &Attributes)))
+        return FALSE;
+
+    RtlInitUnicodeString(&Name, ValueName);
+    Status = NtQueryValueKey(Key, &Name, KeyValuePartialInformation, Info, sizeof(Buffer), &Length);
+    NtClose(Key);
+
+    if (!NT_SUCCESS(Status) || Info->Type != REG_DWORD || Info->DataLength != sizeof(ULONG))
+        return FALSE;
+
+    *Value = *(PULONG)Info->Data;
+    return TRUE;
+}
+
+/**
+ * @brief Reports the version, device family and form of the system.
+ *
+ * @param[out] UapInfo
+ * Receives major, minor, build and revision, 16 bits each from the top.
+ *
+ * @param[out] DeviceFamily
+ * Receives the Kernel-OneCore-DeviceFamilyID license value, desktop without one.
+ *
+ * @param[out] DeviceForm
+ * Receives DeviceForm of the OEM key, 0 when it is not set.
+ */
+VOID
+NTAPI
+RtlGetDeviceFamilyInfoEnum(
+    _Out_opt_ PULONGLONG UapInfo,
+    _Out_opt_ PULONG DeviceFamily,
+    _Out_opt_ PULONG DeviceForm)
+{
+    UNICODE_STRING LicenseName = RTL_CONSTANT_STRING(L"Kernel-OneCore-DeviceFamilyID");
+    RTL_OSVERSIONINFOW Version;
+    ULONG Revision = 0, Type, Length, Value;
+
+    if (UapInfo)
+    {
+        RtlpReadUlongValue(L"\\Registry\\Machine\\Software\\Microsoft\\Windows NT\\CurrentVersion", L"UBR", &Revision);
+
+        Version.dwOSVersionInfoSize = sizeof(Version);
+        RtlGetVersion(&Version);
+        *UapInfo = ((ULONGLONG)Version.dwMajorVersion << 48) |
+                   ((ULONGLONG)(Version.dwMinorVersion & 0xFFFF) << 32) |
+                   ((ULONGLONG)(Version.dwBuildNumber & 0xFFFF) << 16) |
+                   (Revision & 0xFFFF);
+    }
+
+    if (DeviceFamily)
+    {
+        Value = RTLP_DEVICE_FAMILY_DESKTOP;
+        NtQueryLicenseValue(&LicenseName, &Type, &Value, sizeof(Value), &Length);
+        *DeviceFamily = Value;
+    }
+
+    if (DeviceForm)
+    {
+        *DeviceForm = 0;
+        if (RtlpReadUlongValue(L"\\Registry\\Machine\\Software\\Microsoft\\Windows NT\\CurrentVersion\\OEM",
+                               L"DeviceForm",
+                               &Value))
+        {
+            *DeviceForm = Value;
+        }
+    }
+}
+
 /* EOF */
