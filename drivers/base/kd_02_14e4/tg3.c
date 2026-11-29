@@ -155,10 +155,6 @@ Tg3Initialize(
     if (!Tg3GetAdapterInfo(Adapter, FALSE))
         return BcmInitFailed;
 
-    /* Serdes parts and the 5785 external PHY are not brought up here */
-    if ((Adapter->Flags & TG3_FLAG_FIBER) || TG3_ASIC(Adapter->ChipRevId) == ASIC_REV_5785)
-        return BcmInitFailed;
-
     if (Adapter->CableDetect && !Tg3PhyLinkPresent(Adapter))
         return BcmInitNoMedia;
 

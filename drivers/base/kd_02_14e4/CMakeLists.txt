@@ -4,6 +4,7 @@ add_definitions(-D_KDNET_EXTENSION_MACROS_)
 list(APPEND SOURCE
     kdext.c
     tg3.c
+    tg3fiber.c
     tg3hw.c
     tg3nic.c
     tg3nvram.c

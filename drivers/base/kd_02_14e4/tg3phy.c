@@ -320,8 +320,8 @@ Tg3WaitTap(
     }
 }
 
-static
 BOOLEAN
+NTAPI
 Tg3RestartAutoNegCheck(
     _In_ PTG3_ADAPTER Adapter)
 {
@@ -549,8 +549,8 @@ Tg3ResetPhy(
 
 /* LINK DETECTION *************************************************************/
 
-static
 BOOLEAN
+NTAPI
 Tg3PhyCableAttached(
     _In_ PTG3_ADAPTER Adapter)
 {
@@ -650,8 +650,8 @@ Tg3WaitForLink(
 
 /* FLOW CONTROL ***************************************************************/
 
-static
 ULONG
+NTAPI
 Tg3PauseAdvertisement(
     _In_ PTG3_ADAPTER Adapter)
 {
@@ -1128,9 +1128,14 @@ NTAPI
 Tg3SetupPhy(
     _In_ PTG3_ADAPTER Adapter)
 {
-    /* Fiber and the 5785 external PHY are refused before bring up */
     if (Adapter->Flags & TG3_FLAG_FIBER)
+    {
+        Tg3SetupFiberPhy(Adapter);
         return;
+    }
+
+    if (TG3_ASIC(Adapter->ChipRevId) == ASIC_REV_5785)
+        Tg3SetupExternalPhy(Adapter);
 
     if (Adapter->Flags & TG3_FLAG_EEE_ACTIVE)
         Tg3SetupEee(Adapter);

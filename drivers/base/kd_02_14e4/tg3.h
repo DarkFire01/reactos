@@ -889,6 +889,13 @@ VOID NTAPI Tg3PhyWorkarounds(_In_ PTG3_ADAPTER Adapter);
 VOID NTAPI Tg3SetupPhy(_In_ PTG3_ADAPTER Adapter);
 BOOLEAN NTAPI Tg3PhyLinkPresent(_In_ PTG3_ADAPTER Adapter);
 VOID NTAPI Tg3WaitForLink(_In_ PTG3_ADAPTER Adapter);
+BOOLEAN NTAPI Tg3RestartAutoNegCheck(_In_ PTG3_ADAPTER Adapter);
+BOOLEAN NTAPI Tg3PhyCableAttached(_In_ PTG3_ADAPTER Adapter);
+ULONG NTAPI Tg3PauseAdvertisement(_In_ PTG3_ADAPTER Adapter);
+
+/* tg3fiber.c */
+VOID NTAPI Tg3SetupFiberPhy(_In_ PTG3_ADAPTER Adapter);
+VOID NTAPI Tg3SetupExternalPhy(_In_ PTG3_ADAPTER Adapter);
 
 /* tg3nic.c */
 BOOLEAN NTAPI Tg3GetAdapterInfo(_In_ PTG3_ADAPTER Adapter, _In_ BOOLEAN Probe);
