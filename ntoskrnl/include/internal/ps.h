@@ -214,6 +214,13 @@ PsChangeQuantumTable(
     IN ULONG PrioritySeparation
 );
 
+VOID
+NTAPI
+PspSetProcessPriorityAndQuantum(
+    _In_ PEPROCESS Process,
+    _In_ PSPROCESSPRIORITYMODE Mode
+);
+
 NTSTATUS
 NTAPI
 PsReferenceProcessFilePointer(
