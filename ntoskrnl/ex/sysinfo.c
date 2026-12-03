@@ -1062,7 +1062,8 @@ ExpQuerySystemProcessInformation(
     PSYSTEM_PROCESS_INFORMATION SpiLast = NULL;
     PSYSTEM_THREAD_INFORMATION ThreadInfo;
     PSYSTEM_EXTENDED_THREAD_INFORMATION ThreadInfoEx;
-    PEPROCESS Process = NULL, SystemProcess;
+    _SEH2_VOLATILE PEPROCESS Process = NULL;
+    PEPROCESS SystemProcess;
     PETHREAD CurrentThread;
     ANSI_STRING ImageName;
     ULONG CurrentSize;
@@ -1077,6 +1078,7 @@ ExpQuerySystemProcessInformation(
     _SEH2_VOLATILE PUNICODE_STRING ProcessImageName = NULL;
     PWCHAR szSrc;
     BOOLEAN Overflow = FALSE;
+    _SEH2_VOLATILE BOOLEAN ProcessLocked = FALSE;
 
     _SEH2_TRY
     {
@@ -1107,6 +1109,7 @@ ExpQuerySystemProcessInformation(
             /* Lock the Process */
             KeEnterCriticalRegion();
             ExAcquirePushLockShared(&Process->ProcessLock);
+            ProcessLocked = TRUE;
 
             if ((Process->ProcessExiting) &&
                 (Process->Pcb.Header.SignalState) &&
@@ -1119,6 +1122,7 @@ ExpQuerySystemProcessInformation(
                 ImageNameMaximumLength = 0;
 
                 /* Unlock the Process */
+                ProcessLocked = FALSE;
                 ExReleasePushLockShared(&Process->ProcessLock);
                 KeLeaveCriticalRegion();
                 goto Skip;
@@ -1276,6 +1280,7 @@ ExpQuerySystemProcessInformation(
             }
 
             /* Unlock the Process */
+            ProcessLocked = FALSE;
             ExReleasePushLockShared(&Process->ProcessLock);
             KeLeaveCriticalRegion();
 
@@ -1302,7 +1307,13 @@ Skip:
     }
     _SEH2_EXCEPT(EXCEPTION_EXECUTE_HANDLER)
     {
-        if(Process != NULL)
+        /* Release the lock before dropping the process reference */
+        if (ProcessLocked)
+        {
+            ExReleasePushLockShared(&Process->ProcessLock);
+            KeLeaveCriticalRegion();
+        }
+        if (Process != NULL && Process != PsIdleProcess)
             ObDereferenceObject(Process);
         if (ProcessImageName)
         {
