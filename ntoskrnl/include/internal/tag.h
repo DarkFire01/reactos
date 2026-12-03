@@ -32,6 +32,7 @@
 #define TAG_SMBIOS                  'BTMS'
 #define TAG_EX_TIMER                'mTxE'
 #define TAG_TTM_DEVICE              'DmtT'
+#define TAG_PROCESS_INFO            'iPsE'
 
 /* User Mode Debugging Manager Tag */
 #define TAG_DEBUG_EVENT 'EgbD'
