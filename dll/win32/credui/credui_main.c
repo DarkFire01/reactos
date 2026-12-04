@@ -895,6 +895,10 @@ ULONG SEC_ENTRY SspiPromptForCredentialsW( PCWSTR target, void *info,
     if (!id) find_existing_credential( target, username, len_username, password, len_password );
     else
     {
+        /* SspiEncodeStringsAsAuthIdentity makes the EX form */
+        if (((SEC_WINNT_AUTH_IDENTITY_EXW *)input_id)->Version == SEC_WINNT_AUTH_IDENTITY_VERSION)
+            id = (SEC_WINNT_AUTH_IDENTITY_W *)&((SEC_WINNT_AUTH_IDENTITY_EXW *)input_id)->User;
+
         if (id->User && id->UserLength > 0 && id->UserLength <= CREDUI_MAX_USERNAME_LENGTH)
         {
             memcpy( username, id->User, id->UserLength * sizeof(WCHAR) );
@@ -930,7 +934,8 @@ ULONG SEC_ENTRY SspiPromptForCredentialsW( PCWSTR target, void *info,
         size += (len_username + 1) * sizeof(WCHAR);
         size += (len_domain + 1) * sizeof(WCHAR);
         size += (len_password + 1) * sizeof(WCHAR);
-        if (!(id = HeapAlloc( GetProcessHeap(), 0, size ))) return ERROR_OUTOFMEMORY;
+        /* Released with SspiFreeAuthIdentity, which uses LocalFree */
+        if (!(id = LocalAlloc( LMEM_FIXED, size ))) return ERROR_OUTOFMEMORY;
         ptr = (WCHAR *)(id + 1);
 
         memcpy( ptr, user, (len_username + 1) * sizeof(WCHAR) );
@@ -952,7 +957,7 @@ ULONG SEC_ENTRY SspiPromptForCredentialsW( PCWSTR target, void *info,
         memcpy( ptr, password, (len_password + 1) * sizeof(WCHAR) );
         id->Password       = ptr;
         id->PasswordLength = len_password;
-        id->Flags          = 0;
+        id->Flags          = SEC_WINNT_AUTH_IDENTITY_UNICODE | SEC_WINNT_AUTH_IDENTITY_MARSHALLED;
 
         *output_id = id;
     }
