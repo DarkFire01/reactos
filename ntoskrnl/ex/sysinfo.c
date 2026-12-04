@@ -1066,6 +1066,7 @@ ExpQuerySystemProcessInformation(
     PEPROCESS SystemProcess;
     PETHREAD CurrentThread;
     ANSI_STRING ImageName;
+    UNICODE_STRING OutputImageName;
     ULONG CurrentSize;
     USHORT ImageNameMaximumLength; // image name length in bytes
     USHORT ImageNameLength;
@@ -1245,31 +1246,30 @@ ExpQuerySystemProcessInformation(
                 SpiCurrent->NextEntryOffset = CurrentSize + ImageNameMaximumLength; // relative offset to the beginning of the next structure
                 SpiCurrent->NumberOfThreads = ThreadsCount;
                 SpiCurrent->CreateTime = Process->CreateTime;
-                SpiCurrent->ImageName.Length = ImageNameLength;
-                SpiCurrent->ImageName.MaximumLength = ImageNameMaximumLength;
-                SpiCurrent->ImageName.Buffer = (void*)(Current + CurrentSize);
+
+                /* Other threads of the caller can rewrite the buffer, so the name is never read back from it */
+                OutputImageName.Length = ImageNameLength;
+                OutputImageName.MaximumLength = ImageNameMaximumLength;
+                OutputImageName.Buffer = (PWCHAR)(Current + CurrentSize);
 
                 /* Copy name to the end of the struct */
-                if(Process != PsIdleProcess)
+                if (Process == PsIdleProcess)
                 {
-                    if (szSrc)
-                    {
-                        RtlCopyMemory(SpiCurrent->ImageName.Buffer, szSrc, SpiCurrent->ImageName.Length);
-                    }
-                    else
-                    {
-                        RtlInitAnsiString(&ImageName, Process->ImageFileName);
-                        Status = RtlAnsiStringToUnicodeString(&SpiCurrent->ImageName, &ImageName, FALSE);
-                        if (!NT_SUCCESS(Status))
-                        {
-                            SpiCurrent->ImageName.Length = 0;
-                        }
-                    }
+                    RtlInitUnicodeString(&OutputImageName, NULL);
+                }
+                else if (szSrc)
+                {
+                    RtlCopyMemory(OutputImageName.Buffer, szSrc, ImageNameLength);
                 }
                 else
                 {
-                    RtlInitUnicodeString(&SpiCurrent->ImageName, NULL);
+                    RtlInitAnsiString(&ImageName, Process->ImageFileName);
+                    Status = RtlAnsiStringToUnicodeString(&OutputImageName, &ImageName, FALSE);
+                    if (!NT_SUCCESS(Status))
+                        OutputImageName.Length = 0;
                 }
+
+                SpiCurrent->ImageName = OutputImageName;
 
                 SpiCurrent->BasePriority = Process->Pcb.BasePriority;
                 SpiCurrent->UniqueProcessId = Process->UniqueProcessId;
