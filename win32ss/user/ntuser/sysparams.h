@@ -12,6 +12,20 @@
 
 #define SPIF_PROTECT 0x80000
 
+/* win32k builds for NT 5.2 but still answers these Vista parameters */
+#ifndef SPI_GETWHEELSCROLLCHARS
+#define SPI_GETWHEELSCROLLCHARS         0x006C
+#define SPI_SETWHEELSCROLLCHARS         0x006D
+#define SPI_GETDISABLEOVERLAPPEDCONTENT 0x1040
+#define SPI_SETDISABLEOVERLAPPEDCONTENT 0x1041
+#define SPI_GETCLIENTAREAANIMATION      0x1042
+#define SPI_SETCLIENTAREAANIMATION      0x1043
+#define SPI_GETCLEARTYPE                0x1048
+#define SPI_SETCLEARTYPE                0x1049
+#define SPI_GETSPEECHRECOGNITION        0x104A
+#define SPI_SETSPEECHRECOGNITION        0x104B
+#endif
+
 typedef enum _USERPREFMASKS
 {
     UPM_ACTIVEWINDOWTRACKING = 0x01,
@@ -58,12 +72,12 @@ typedef struct _SPIVALUES
     ACCESSTIMEOUT accesstimeout;
     HIGHCONTRASTW highcontrast;
     BOOL bScreenReader;
-#if(WINVER >= 0x0600)
-    AUDIODESCRIPTION audiodescription;
     BOOL bClientAreaAnimation;
     BOOL bDisableOverlappedContent;
-    ULONG ulMsgDuration;
     BOOL bSpeechRecognition;
+#if(WINVER >= 0x0600)
+    AUDIODESCRIPTION audiodescription;
+    ULONG ulMsgDuration;
 #endif
 
     /* Sound */
@@ -92,9 +106,7 @@ typedef struct _SPIVALUES
     INT iDragHeight;
     INT iMouseTrails;
     INT iWheelScrollLines;
-#if (_WIN32_WINNT >= 0x0600)
     UINT uiWheelScrollChars;
-#endif
 
     /* Keyboard */
     FILTERKEYS filterkeys;
@@ -130,9 +142,7 @@ typedef struct _SPIVALUES
     BOOL bMenuDropAlign;
     DWORD dwMenuShowDelay;
     BOOL bBlockSendInputResets;
-#if(_WIN32_WINNT >= 0x0600)
     BOOL bClearType;
-#endif
 
     /* Text metrics */
     TEXTMETRICW tmMenuFont;
