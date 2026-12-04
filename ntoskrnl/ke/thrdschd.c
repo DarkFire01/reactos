@@ -337,7 +337,7 @@ KiSelectBusyProcessor(
  * @brief Hands a thread to an idle processor it may run on. Each candidate is
  * checked again under its PRCB lock and the next one is tried if it got busy.
  *
- * @return TRUE when the thread is on standby there. The thread lock is released then.
+ * @return TRUE when the thread is on standby there.
  */
 static
 BOOLEAN
@@ -373,7 +373,6 @@ KiReadyThreadOnIdleProcessor(
     KiClearProcessorIdle(Prcb);
 
     KiReleasePrcbLock(Prcb);
-    KiReleaseThreadLock(Thread);
 
     if (Processor != KeGetCurrentProcessorNumber())
         KiIpiSend(AFFINITY_MASK(Processor), IPI_DPC);
@@ -531,12 +530,6 @@ KiDeferredReadyThread(IN PKTHREAD Thread)
         Thread->AdjustReason = AdjustNone;
     }
 
-    /*
-     * Priority changes take the thread lock, so hold it until the thread is
-     * queued at the priority read here
-     */
-    KiAcquireThreadLock(Thread);
-
     /* Clear thread preemption status and save current values */
     Preempted = Thread->Preempted;
     OldPriority = Thread->Priority;
@@ -568,7 +561,6 @@ KiDeferredReadyThread(IN PKTHREAD Thread)
 
         /* Unlock the PRCB and return */
         KiReleasePrcbLock(Prcb);
-        KiReleaseThreadLock(Thread);
         return;
     }
 #endif // !CONFIG_SMP
@@ -588,7 +580,6 @@ KiDeferredReadyThread(IN PKTHREAD Thread)
             Prcb->NextThread = Thread;
             Prcb->IdleSchedule = FALSE;
             KiReleasePrcbLock(Prcb);
-            KiReleaseThreadLock(Thread);
 
             if (KeGetCurrentProcessorNumber() != Processor)
                 KiIpiSend(AFFINITY_MASK(Processor), IPI_DPC);
@@ -609,7 +600,6 @@ KiDeferredReadyThread(IN PKTHREAD Thread)
             NextThread->State = DeferredReady;
             NextThread->DeferredProcessor = Prcb->Number;
             KiReleasePrcbLock(Prcb);
-            KiReleaseThreadLock(Thread);
             KiDeferredReadyThread(NextThread);
             return;
         }
@@ -628,9 +618,8 @@ KiDeferredReadyThread(IN PKTHREAD Thread)
             ASSERT(Prcb->NextThread != Thread);
             Prcb->NextThread = Thread;
 
-            /* Release the locks */
+            /* Release the lock */
             KiReleasePrcbLock(Prcb);
-            KiReleaseThreadLock(Thread);
 
             /* Check if we're running on another CPU */
             if (KeGetCurrentProcessorNumber() != Thread->NextProcessor)
@@ -661,9 +650,8 @@ KiDeferredReadyThread(IN PKTHREAD Thread)
     /* Sanity check */
     ASSERT(OldPriority == Thread->Priority);
 
-    /* Release the locks */
+    /* Release the lock */
     KiReleasePrcbLock(Prcb);
-    KiReleaseThreadLock(Thread);
 }
 
 PKTHREAD
@@ -948,7 +936,6 @@ KiSetPriorityThread(IN PKTHREAD Thread,
     BOOLEAN RequestInterrupt = FALSE;
     KPRIORITY OldPriority;
     PKTHREAD NewThread;
-    UCHAR State;
     ASSERT((Priority >= 0) && (Priority <= HIGH_PRIORITY));
 
     if (Thread->Priority >= LOW_REALTIME_PRIORITY && Priority < LOW_REALTIME_PRIORITY)
@@ -960,9 +947,8 @@ KiSetPriorityThread(IN PKTHREAD Thread,
         /* Loop priority setting in case we need to start over */
         for (;;)
         {
-            /* Other processors move the thread between states, so every branch below works from one read */
-            State = *(volatile UCHAR *)&Thread->State;
-            if (State == Ready)
+            /* Choose action based on thread's state */
+            if (Thread->State == Ready)
             {
                 /* Make sure we're not on the ready queue */
                 if (!Thread->ProcessReadyQueue)
@@ -1010,7 +996,7 @@ KiSetPriorityThread(IN PKTHREAD Thread,
                     Thread->Priority = (SCHAR)Priority;
                 }
             }
-            else if (State == Standby)
+            else if (Thread->State == Standby)
             {
                 /* Get the PRCB for the thread and lock it */
                 Processor = Thread->NextProcessor;
@@ -1050,7 +1036,7 @@ KiSetPriorityThread(IN PKTHREAD Thread,
                     continue;
                 }
             }
-            else if (State == Running)
+            else if (Thread->State == Running)
             {
                 /* Get the PRCB for the thread and lock it */
                 Processor = Thread->NextProcessor;
@@ -1099,9 +1085,15 @@ KiSetPriorityThread(IN PKTHREAD Thread,
                     continue;
                 }
             }
+            else if (Thread->State == DeferredReady)
+            {
+                /* FIXME: TODO */
+                DPRINT1("Deferred state not yet supported\n");
+                ASSERT(FALSE);
+            }
             else
             {
-                /* Any other state, just change priority. A deferred ready thread picks it up when readied */
+                /* Any other state, just change priority */
                 Thread->Priority = (SCHAR)Priority;
             }
 
