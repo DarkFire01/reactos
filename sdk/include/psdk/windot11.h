@@ -73,7 +73,7 @@ typedef V1_ENUM enum _DOT11_CIPHER_ALGORITHM {
 
 /* AKM suite selectors: the OUI sits in the low three bytes and the suite type in the high byte */
 #define RSNA_OUI_PREFIX 0xac0f00
-#define AKM_FROM_TYPE(_prefix, _akm) ((_prefix) + ((_akm) << 24))
+#define AKM_FROM_TYPE(Prefix, Akm) ((Prefix) + ((Akm) << 24))
 
 typedef V1_ENUM enum {
     rsna_akm_none                   = AKM_FROM_TYPE(RSNA_OUI_PREFIX, 0),
