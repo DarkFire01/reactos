@@ -344,7 +344,10 @@ KiFreezeThread(
             if (!Thread->SuspendApc.Inserted)
             {
                 Thread->SuspendApc.Inserted = TRUE;
-                KiInsertQueueApc(&Thread->SuspendApc, IO_NO_INCREMENT);
+
+                /* The caller exits the dispatcher without flags, so a self freeze asks for the interrupt here */
+                if (KiInsertQueueApc(&Thread->SuspendApc, IO_NO_INCREMENT) & KI_EXIT_DISPATCHER_DELIVER_APC)
+                    HalRequestSoftwareInterrupt(APC_LEVEL);
             }
             else
             {
