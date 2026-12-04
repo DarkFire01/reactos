@@ -127,6 +127,7 @@ typedef struct _CONIO_VT_STATE
     BOOLEAN DelayedWrap;
     COORD WrapPosition;
     WCHAR LastPrinted;
+    BOOLEAN AcceptC1;
     VT_SAVED_CURSOR Saved[2];
 
     /* Alternate screen */
@@ -248,16 +249,8 @@ VtRenditionToLegacy(
     if ((Rendition->Flags & VT_ATTR_BOLD) && Rendition->FgKind <= VT_COLOR_INDEX16)
         Fg |= FOREGROUND_INTENSITY;
 
-    /* Concealed text draws in the background color */
-    if (Rendition->Flags & VT_ATTR_INVISIBLE)
-        Fg = Bg;
-
+    /* Underline and conceal are not visible in the legacy attribute */
     Attr = Fg | (Bg << 4) | (Rendition->Flags & VT_ATTR_LEGACY_MASK);
-
-    /* The cell only has room for the legacy underscore */
-    if (Rendition->Flags & (VT_ATTR_UNDERLINE | VT_ATTR_DUNDERLINE))
-        Attr |= COMMON_LVB_UNDERSCORE;
-
     return Attr;
 }
 
@@ -1488,10 +1481,17 @@ VtSetMode(
                 VtSetModeBit(Vt, VT_MODE_INSERT, Enable);
                 return TRUE;
             case 20:
+                /* LNM only moves while the output and input line feed modes agree */
+                if (!(Buff->Mode & DISABLE_NEWLINE_AUTO_RETURN) !=
+                    !!(Ctx->Console->VtInputModes & VT_INPUT_LINE_FEED))
+                {
+                    return TRUE;
+                }
                 if (Enable)
                     Buff->Mode &= ~DISABLE_NEWLINE_AUTO_RETURN;
                 else
                     Buff->Mode |= DISABLE_NEWLINE_AUTO_RETURN;
+                ConioVtSetInputMode(Ctx->Console, VT_INPUT_LINE_FEED, Enable);
                 return TRUE;
             default:
                 return FALSE;
@@ -1634,6 +1634,8 @@ VtHardReset(
     VtEraseInDisplay(Ctx, 2);
     VtEraseInDisplay(Ctx, 3);
     VtMoveCursor(Ctx, TRUE, 0, TRUE, 0, FALSE);
+    if (Ctx->Console->VtInputModes & VT_INPUT_LINE_FEED)
+        Ctx->Buff->Mode |= DISABLE_NEWLINE_AUTO_RETURN;
     Ctx->Console->VtInputModes = VT_INPUT_DEFAULT_MODES;
     Vt->Modes = VT_MODE_CURSOR_BLINK;
     VtResetTabStops(Vt);
@@ -2227,6 +2229,8 @@ VtEscDispatch(
             VtDesignateCharset(Vt, Vt->Inter, Final);
         else if (Vt->Inter == '#' && Final == '8')
             VtAlignmentPattern(Ctx);
+        else if (Vt->Inter == ' ' && Final == '7')
+            Vt->AcceptC1 = TRUE;
         return;
     }
     if (Vt->InterCount > 1)
@@ -2288,6 +2292,7 @@ VtOscDispatch(
     PWCHAR Title;
     USHORT Bytes;
 
+    Vt->LastPrinted = 0;
     if (!Vt->OscIdValid || Vt->OscId > 2)
         return;
 
@@ -2472,6 +2477,7 @@ VtEscapeChar(
 
     Vt->State = VtGround;
     VtEscDispatch(Ctx, Char);
+    Vt->LastPrinted = 0;
 }
 
 static
@@ -2496,7 +2502,10 @@ VtCsiChar(
 
         Vt->State = VtGround;
         if (!Ignored)
+        {
             VtCsiDispatch(Ctx, Char);
+            Vt->LastPrinted = 0;
+        }
         return;
     }
 
@@ -2593,6 +2602,15 @@ VtProcessChar(
 {
     PCONIO_VT_STATE Vt = Ctx->Vt;
 
+    /* 8-bit controls are dropped unless DECAC1 enabled them */
+    if (Char >= 0x80 && Char <= 0x9F)
+    {
+        if (!Vt->AcceptC1)
+            return;
+        VtProcessChar(Ctx, 0x1B);
+        Char -= 0x40;
+    }
+
     switch (Vt->State)
     {
         case VtGround:
@@ -2600,6 +2618,8 @@ VtProcessChar(
                 VtEnterEscape(Vt);
             else if (Char < 0x20)
                 VtExecute(Ctx, Char);
+            else if (Char == 0x7F)
+                Vt->LastPrinted = 0;
             else
                 VtPrintChar(Ctx, VtTranslateChar(Vt, Char));
             break;
