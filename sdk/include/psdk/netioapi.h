@@ -245,6 +245,48 @@ typedef struct _MIB_IPFORWARD_TABLE2 {
     MIB_IPFORWARD_ROW2 Table[1];
 } MIB_IPFORWARD_TABLE2, *PMIB_IPFORWARD_TABLE2;
 
+typedef struct _MIB_IPNET_ROW2 {
+    SOCKADDR_INET Address;
+    NET_IFINDEX InterfaceIndex;
+    NET_LUID InterfaceLuid;
+    UCHAR PhysicalAddress[IF_MAX_PHYS_ADDRESS_LENGTH];
+    ULONG PhysicalAddressLength;
+    NL_NEIGHBOR_STATE State;
+    union {
+        struct {
+            BOOLEAN IsRouter : 1;
+            BOOLEAN IsUnreachable : 1;
+        } DUMMYSTRUCTNAME;
+        UCHAR Flags;
+    } DUMMYUNIONNAME;
+    union {
+        ULONG LastReachable;
+        ULONG LastUnreachable;
+    } ReachabilityTime;
+} MIB_IPNET_ROW2, *PMIB_IPNET_ROW2;
+
+typedef struct _MIB_IPNET_TABLE2 {
+    ULONG NumEntries;
+    MIB_IPNET_ROW2 Table[1];
+} MIB_IPNET_TABLE2, *PMIB_IPNET_TABLE2;
+
+NETIOAPI_API
+GetIpNetEntry2(
+    _Inout_ PMIB_IPNET_ROW2 Row);
+
+NETIOAPI_API
+ResolveIpNetEntry2(
+    _Inout_ PMIB_IPNET_ROW2 Row,
+    _In_opt_ CONST SOCKADDR_INET *SourceAddress);
+
+NET_IF_COMPARTMENT_ID
+NETIOAPI_API_
+GetCurrentThreadCompartmentId(VOID);
+
+NETIOAPI_API
+SetCurrentThreadCompartmentId(
+    _In_ NET_IF_COMPARTMENT_ID CompartmentId);
+
 typedef VOID (NETIOAPI_API_ *PIPINTERFACE_CHANGE_CALLBACK)(
     PVOID CallerContext,
     PMIB_IPINTERFACE_ROW Row,

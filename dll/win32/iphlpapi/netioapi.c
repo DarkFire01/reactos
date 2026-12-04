@@ -855,6 +855,394 @@ GetBestRoute2(
     return NO_ERROR;
 }
 
+/* NEIGHBORS *****************************************************************/
+
+/**
+ * @brief
+ * Finds the ARP entry for an IPv4 address.
+ *
+ * @param[in] Index
+ * The interface the entry must be on, or 0 for any interface.
+ *
+ * @param[in] Address
+ * The neighbor address, in network order.
+ *
+ * @param[out] Entry
+ * Receives a copy of the entry.
+ *
+ * @return
+ * NO_ERROR, ERROR_NOT_FOUND or ERROR_NOT_ENOUGH_MEMORY.
+ */
+static
+DWORD
+IpHlpFindArpEntry(
+    _In_ NET_IFINDEX Index,
+    _In_ DWORD Address,
+    _Out_ PMIB_IPNETROW Entry)
+{
+    PMIB_IPNETTABLE ArpTable;
+    DWORD Error = ERROR_NOT_FOUND;
+    DWORD i;
+
+    ArpTable = getArpTable();
+    if (!ArpTable)
+        return ERROR_NOT_ENOUGH_MEMORY;
+
+    for (i = 0; i < ArpTable->dwNumEntries; i++)
+    {
+        const MIB_IPNETROW *Candidate = &ArpTable->table[i];
+
+        if (Candidate->dwAddr != Address)
+            continue;
+
+        if (Index != 0 && Candidate->dwIndex != Index)
+            continue;
+
+        *Entry = *Candidate;
+        Error = NO_ERROR;
+        break;
+    }
+
+    HeapFree(GetProcessHeap(), 0, ArpTable);
+    return Error;
+}
+
+/**
+ * @brief
+ * Gives the neighbor state that an ARP entry type stands for.
+ */
+static
+NL_NEIGHBOR_STATE
+IpHlpArpTypeToState(
+    _In_ DWORD Type)
+{
+    switch (Type)
+    {
+        case MIB_IPNET_TYPE_STATIC:
+            return NlnsPermanent;
+
+        case MIB_IPNET_TYPE_DYNAMIC:
+            return NlnsReachable;
+
+        case MIB_IPNET_TYPE_INVALID:
+            return NlnsIncomplete;
+
+        default:
+            return NlnsUnreachable;
+    }
+}
+
+/**
+ * @brief
+ * Fills a neighbor row for an IPv4 neighbor.
+ *
+ * @param[in,out] Row
+ * The row to fill. Only the IsRouter and IsUnreachable bits of Flags are
+ * written, and of Address only its SOCKADDR_IN part.
+ *
+ * @param[in] Luid
+ * The interface the neighbor is on.
+ *
+ * @param[in] Address
+ * The neighbor address, in network order.
+ *
+ * @param[in] Physical
+ * The link layer address of the neighbor.
+ *
+ * @param[in] PhysicalLength
+ * The length of Physical in bytes.
+ *
+ * @param[in] State
+ * The state of the neighbor.
+ */
+static
+VOID
+IpHlpFillNeighborRow(
+    _Inout_ PMIB_IPNET_ROW2 Row,
+    _In_ const NET_LUID *Luid,
+    _In_ DWORD Address,
+    _In_reads_bytes_(PhysicalLength) const UCHAR *Physical,
+    _In_ ULONG PhysicalLength,
+    _In_ NL_NEIGHBOR_STATE State)
+{
+    Row->InterfaceLuid = *Luid;
+    ConvertInterfaceLuidToIndex(Luid, &Row->InterfaceIndex);
+
+    ZeroMemory(&Row->Address.Ipv4, sizeof(Row->Address.Ipv4));
+    Row->Address.Ipv4.sin_family = AF_INET;
+    Row->Address.Ipv4.sin_addr.S_un.S_addr = Address;
+
+    Row->PhysicalAddressLength = min(PhysicalLength, IF_MAX_PHYS_ADDRESS_LENGTH);
+    CopyMemory(Row->PhysicalAddress, Physical, Row->PhysicalAddressLength);
+
+    Row->State = State;
+    Row->IsRouter = FALSE;
+    Row->IsUnreachable = (State == NlnsUnreachable);
+    Row->ReachabilityTime.LastReachable = 0;
+}
+
+/**
+ * @brief
+ * Gets one neighbor, picked by Address and by InterfaceLuid or, when that is
+ * zero, by InterfaceIndex. With neither, the first neighbor with that address
+ * on any interface is returned.
+ *
+ * @return
+ * NO_ERROR, ERROR_INVALID_PARAMETER, ERROR_FILE_NOT_FOUND when the index names
+ * no interface, or ERROR_NOT_FOUND.
+ */
+DWORD
+WINAPI
+GetIpNetEntry2(
+    _Inout_ PMIB_IPNET_ROW2 Row)
+{
+    MIB_IPNETROW Entry;
+    NET_IFINDEX Index = 0;
+    NET_LUID Luid;
+    DWORD Error;
+
+    TRACE("GetIpNetEntry2(%p)\n", Row);
+
+    if (!Row || (Row->Address.si_family != AF_INET && Row->Address.si_family != AF_INET6))
+        return ERROR_INVALID_PARAMETER;
+
+    if (Row->InterfaceLuid.Value != 0)
+    {
+        /* A LUID that names no interface has no neighbors */
+        Index = (NET_IFINDEX)Row->InterfaceLuid.Info.NetLuidIndex;
+        if (ConvertInterfaceIndexToLuid(Index, &Luid) != NO_ERROR ||
+            Luid.Value != Row->InterfaceLuid.Value)
+        {
+            return ERROR_NOT_FOUND;
+        }
+    }
+    else if (Row->InterfaceIndex != 0)
+    {
+        Index = Row->InterfaceIndex;
+        Error = ConvertInterfaceIndexToLuid(Index, &Luid);
+        if (Error != NO_ERROR)
+            return Error;
+    }
+
+    /* The stack keeps no IPv6 neighbors */
+    if (Row->Address.si_family != AF_INET)
+        return ERROR_NOT_FOUND;
+
+    Error = IpHlpFindArpEntry(Index, Row->Address.Ipv4.sin_addr.S_un.S_addr, &Entry);
+    if (Error != NO_ERROR)
+        return Error;
+
+    ConvertInterfaceIndexToLuid(Entry.dwIndex, &Luid);
+    IpHlpFillNeighborRow(Row,
+                         &Luid,
+                         Entry.dwAddr,
+                         Entry.bPhysAddr,
+                         min(Entry.dwPhysAddrLen, MAXLEN_PHYSADDR),
+                         IpHlpArpTypeToState(Entry.dwType));
+    return NO_ERROR;
+}
+
+/**
+ * @brief
+ * Finds the interface that owns a local address.
+ *
+ * @return
+ * NO_ERROR, ERROR_INVALID_PARAMETER for an unknown family, or ERROR_NOT_FOUND.
+ */
+static
+DWORD
+IpHlpFindInterfaceByAddress(
+    _In_ const SOCKADDR_INET *Address,
+    _Out_ PNET_IFINDEX Index)
+{
+    InterfaceIndexTable *IndexTable;
+    DWORD Error = ERROR_NOT_FOUND;
+    DWORD i;
+
+    if (Address->si_family != AF_INET && Address->si_family != AF_INET6)
+        return ERROR_INVALID_PARAMETER;
+
+    /* No interface has an IPv6 address */
+    if (Address->si_family != AF_INET)
+        return ERROR_NOT_FOUND;
+
+    IndexTable = getInterfaceIndexTable();
+    if (!IndexTable)
+        return ERROR_NOT_ENOUGH_MEMORY;
+
+    for (i = 0; i < IndexTable->numIndexes; i++)
+    {
+        DWORD Local = getInterfaceIPAddrByIndex(IndexTable->indexes[i]);
+
+        if (Local != INADDR_ANY && Local == Address->Ipv4.sin_addr.S_un.S_addr)
+        {
+            *Index = IndexTable->indexes[i];
+            Error = NO_ERROR;
+            break;
+        }
+    }
+
+    free(IndexTable);
+    return Error;
+}
+
+/**
+ * @brief
+ * Resolves the link layer address of a neighbor, sending ARP requests when the
+ * stack does not already know it.
+ *
+ * @param[in,out] Row
+ * Address names the neighbor. The interface is taken from InterfaceLuid, then
+ * InterfaceIndex, then the owner of SourceAddress, then the best route; in the
+ * last two cases InterfaceIndex is written even when resolution fails.
+ *
+ * @param[in] SourceAddress
+ * Optional local address that picks the interface.
+ *
+ * @return
+ * NO_ERROR, ERROR_INVALID_PARAMETER, ERROR_FILE_NOT_FOUND, ERROR_NOT_FOUND, or
+ * ERROR_BAD_NET_NAME when the neighbor did not answer.
+ */
+DWORD
+WINAPI
+ResolveIpNetEntry2(
+    _Inout_ PMIB_IPNET_ROW2 Row,
+    _In_opt_ const SOCKADDR_INET *SourceAddress)
+{
+    ULONG Physical[IF_MAX_PHYS_ADDRESS_LENGTH / sizeof(ULONG)];
+    ULONG PhysicalLength;
+    NL_NEIGHBOR_STATE State;
+    MIB_IPNETROW Entry;
+    NET_IFINDEX Index;
+    NET_LUID Luid;
+    BOOLEAN Ipv4;
+    DWORD Target = INADDR_ANY;
+    DWORD Local;
+    DWORD Error;
+
+    TRACE("ResolveIpNetEntry2(%p, %p)\n", Row, SourceAddress);
+
+    if (!Row)
+        return ERROR_INVALID_PARAMETER;
+
+    if (Row->Address.si_family == AF_INET)
+    {
+        Ipv4 = TRUE;
+        Target = Row->Address.Ipv4.sin_addr.S_un.S_addr;
+    }
+    else if (Row->Address.si_family == AF_INET6)
+    {
+        /* A mapped address is resolved, and returned, as IPv4 */
+        Ipv4 = IN6_IS_ADDR_V4MAPPED(&Row->Address.Ipv6.sin6_addr);
+        if (Ipv4)
+            CopyMemory(&Target, &Row->Address.Ipv6.sin6_addr.s6_bytes[12], sizeof(Target));
+    }
+    else
+    {
+        return ERROR_INVALID_PARAMETER;
+    }
+
+    if (Row->InterfaceLuid.Value != 0)
+    {
+        Index = (NET_IFINDEX)Row->InterfaceLuid.Info.NetLuidIndex;
+        if (ConvertInterfaceIndexToLuid(Index, &Luid) != NO_ERROR ||
+            Luid.Value != Row->InterfaceLuid.Value)
+        {
+            return ERROR_NOT_FOUND;
+        }
+    }
+    else
+    {
+        if (Row->InterfaceIndex == 0)
+        {
+            if (SourceAddress)
+                Error = IpHlpFindInterfaceByAddress(SourceAddress, &Row->InterfaceIndex);
+            else if (Ipv4)
+                Error = GetBestInterface(Target, &Row->InterfaceIndex);
+            else
+                Error = ERROR_NOT_FOUND;
+
+            if (Error != NO_ERROR)
+                return Error;
+        }
+
+        Index = Row->InterfaceIndex;
+        Error = ConvertInterfaceIndexToLuid(Index, &Luid);
+        if (Error != NO_ERROR)
+            return Error;
+    }
+
+    /* There is no IPv6 neighbor discovery to ask */
+    if (!Ipv4)
+        return ERROR_NOT_FOUND;
+
+    if (Target == INADDR_ANY)
+        return ERROR_INVALID_PARAMETER;
+
+    /* An interface without an address cannot send a request */
+    Local = getInterfaceIPAddrByIndex(Index);
+    if (Local == INADDR_ANY)
+        return ERROR_BAD_NET_NAME;
+
+    PhysicalLength = sizeof(Physical);
+    if (SendARP(Target, Local, Physical, &PhysicalLength) != NO_ERROR)
+        return ERROR_BAD_NET_NAME;
+
+    /* Our own address is a permanent neighbor, as is a static ARP entry */
+    if (Target == Local)
+        State = NlnsPermanent;
+    else if (IpHlpFindArpEntry(Index, Target, &Entry) == NO_ERROR && Entry.dwType == MIB_IPNET_TYPE_STATIC)
+        State = NlnsPermanent;
+    else
+        State = NlnsReachable;
+
+    IpHlpFillNeighborRow(Row, &Luid, Target, (const UCHAR *)Physical, PhysicalLength, State);
+    return NO_ERROR;
+}
+
+/* COMPARTMENTS **************************************************************/
+
+/**
+ * @brief
+ * Gets the network compartment of the calling thread.
+ *
+ * @return
+ * NET_IF_COMPARTMENT_ID_PRIMARY, the only compartment there is.
+ */
+NET_IF_COMPARTMENT_ID
+WINAPI
+GetCurrentThreadCompartmentId(VOID)
+{
+    return NET_IF_COMPARTMENT_ID_PRIMARY;
+}
+
+/**
+ * @brief
+ * Moves the calling thread into a network compartment.
+ *
+ * @param[in] CompartmentId
+ * The compartment, or NET_IF_COMPARTMENT_ID_UNSPECIFIED to go back to the
+ * default one.
+ *
+ * @return
+ * NO_ERROR, or ERROR_NOT_FOUND for a compartment that does not exist.
+ */
+DWORD
+WINAPI
+SetCurrentThreadCompartmentId(
+    _In_ NET_IF_COMPARTMENT_ID CompartmentId)
+{
+    TRACE("SetCurrentThreadCompartmentId(%u)\n", CompartmentId);
+
+    if (CompartmentId != NET_IF_COMPARTMENT_ID_UNSPECIFIED &&
+        CompartmentId != NET_IF_COMPARTMENT_ID_PRIMARY)
+    {
+        return ERROR_NOT_FOUND;
+    }
+
+    return NO_ERROR;
+}
+
 /* CHANGE NOTIFICATION *******************************************************/
 
 /*
