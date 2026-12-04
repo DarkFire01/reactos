@@ -624,6 +624,26 @@ MsafdWaitForAlert(
     }
 }
 
+/**
+ * @brief Tells whether handles other than this one still refer to the endpoint.
+ */
+static
+BOOLEAN
+MsafdEndpointHasOtherHandles(
+    _In_ SOCKET Handle)
+{
+    OBJECT_BASIC_INFORMATION BasicInfo;
+    NTSTATUS Status;
+
+    Status = NtQueryObject((HANDLE)Handle,
+                           ObjectBasicInformation,
+                           &BasicInfo,
+                           sizeof(BasicInfo),
+                           NULL);
+
+    return NT_SUCCESS(Status) && BasicInfo.HandleCount > 1;
+}
+
 /*
  * FUNCTION: Closes an open socket
  * ARGUMENTS:
@@ -696,6 +716,10 @@ WSPCloseSocket(IN SOCKET Handle,
     /* Decrement reference count on SharedData */
     References = InterlockedDecrement(&Socket->SharedData->RefCount);
     if (References)
+        goto ok;
+
+    /* The endpoint lives on through its other handles, only this descriptor goes away */
+    if (MsafdEndpointHasOtherHandles(Handle))
         goto ok;
 
     /* Set the state to close */
@@ -974,6 +998,7 @@ WSPBind(SOCKET Handle,
     /* Set up Socket Data */
     Socket->SharedData->State = SocketBound;
     Socket->TdiAddressHandle = (HANDLE)IOSB.Information;
+    CreateContext(Socket);
 
     if (Socket->HelperEvents & WSH_NOTIFY_BIND)
     {
@@ -1057,6 +1082,7 @@ WSPListen(SOCKET Handle,
 
     /* Set to Listening */
     Socket->SharedData->Listening = TRUE;
+    CreateContext(Socket);
 
     if (Socket->HelperEvents & WSH_NOTIFY_LISTEN)
     {
@@ -1803,6 +1829,7 @@ WSPAccept(
     AcceptSocketInfo->SharedData->State = SocketConnected;
     AcceptSocketInfo->SharedData->ConnectTime = GetCurrentTimeInSeconds();
     AcceptSocketInfo->SharedData->NonBlocking = Socket->SharedData->NonBlocking;
+    CreateContext(AcceptSocketInfo);
 
     /* Return Address in SOCKADDR FORMAT */
     if( SocketAddress )
@@ -1984,6 +2011,7 @@ MsafdConnectAPC(
         Socket->SharedData->State = SocketConnected;
         Socket->TdiConnectionHandle = (HANDLE)IoStatusBlock->Information;
         Socket->SharedData->ConnectTime = GetCurrentTimeInSeconds();
+        CreateContext(Socket);
     }
 
     /* Re-enable Async Event */
@@ -2226,6 +2254,7 @@ WSPConnect(SOCKET Handle,
         Socket->SharedData->State = SocketConnected;
         Socket->TdiConnectionHandle = (HANDLE)IOSB->Information;
         Socket->SharedData->ConnectTime = GetCurrentTimeInSeconds();
+        CreateContext(Socket);
     }
 
     /* Get any pending connect data */
@@ -3241,6 +3270,7 @@ MsafdUpdateConnectionContext(
         Socket->TdiConnectionHandle = HandleData.TdiConnectionHandle;
         Socket->TdiAddressHandle = HandleData.TdiAddressHandle;
         Socket->SharedData->ConnectTime = SharedData.ConnectTime;
+        CreateContext(Socket);
 
         /* Re-enable Async Event */
         SockReenableAsyncSelectEvent(Socket, FD_WRITE);
@@ -3264,9 +3294,9 @@ Quit:
     return SOCKET_ERROR;
 }
 
+static
 INT
-WSPAPI
-WSPSetSockOpt(
+MsafdApplySockOpt(
     IN  SOCKET s,
     IN  INT level,
     IN  INT optname,
@@ -3493,6 +3523,32 @@ SendToHelper:
                                                         optlen);
     if (lpErrno) *lpErrno = Errno;
     return (Errno == NO_ERROR) ? NO_ERROR : SOCKET_ERROR;
+}
+
+INT
+WSPAPI
+WSPSetSockOpt(
+    _In_ SOCKET s,
+    _In_ INT level,
+    _In_ INT optname,
+    _In_reads_bytes_opt_(optlen) CONST CHAR FAR* optval,
+    _In_ INT optlen,
+    _Out_ LPINT lpErrno)
+{
+    PSOCKET_INFORMATION Socket;
+    INT Result;
+
+    Result = MsafdApplySockOpt(s, level, optname, optval, optlen, lpErrno);
+
+    /* Keep the context AFD holds current, a duplicated handle is built from it */
+    if (Result == NO_ERROR)
+    {
+        Socket = GetSocketStructure(s);
+        if (Socket)
+            CreateContext(Socket);
+    }
+
+    return Result;
 }
 
 /*
@@ -4037,28 +4093,253 @@ SetSocketInformation(PSOCKET_INFORMATION Socket,
     return MsafdReturnWithErrno(Status, NULL, 0, NULL);
 }
 
+/**
+ * @brief Looks a handle up in the socket list, the caller holds SocketListLock.
+ */
+static
 PSOCKET_INFORMATION
-GetSocketStructure(SOCKET Handle)
+MsafdLookupSocket(
+    _In_ SOCKET Handle)
 {
     PSOCKET_INFORMATION CurrentSocket;
 
-    EnterCriticalSection(&SocketListLock);
-
-    CurrentSocket = SocketListHead;
-    while (CurrentSocket)
+    for (CurrentSocket = SocketListHead;
+         CurrentSocket != NULL;
+         CurrentSocket = CurrentSocket->NextSocket)
     {
         if (CurrentSocket->Handle == Handle)
-        {
-            LeaveCriticalSection(&SocketListLock);
-            return CurrentSocket;
-        }
-
-        CurrentSocket = CurrentSocket->NextSocket;
+            break;
     }
 
+    return CurrentSocket;
+}
+
+/**
+ * @brief Finds the catalog entry of this provider that serves a socket of the given kind.
+ */
+static
+BOOL
+MsafdFindProtocolInfo(
+    _In_ PSOCK_SHARED_INFO SharedData,
+    _Out_ LPWSAPROTOCOL_INFOW ProtocolInfo)
+{
+    LPWSAPROTOCOL_INFOW Entries;
+    LPWSAPROTOCOL_INFOW Entry;
+    DWORD BufferLength = 0;
+    GUID ProviderId;
+    BOOL HaveProvider = FALSE;
+    BOOL Found = FALSE;
+    INT Count;
+    INT Index;
+    INT Error;
+
+    /* The first call only reports how big the catalog is */
+    if (WSCEnumProtocols(NULL, NULL, &BufferLength, &Error) != SOCKET_ERROR || Error != WSAENOBUFS)
+        return FALSE;
+
+    Entries = HeapAlloc(GlobalHeap, 0, BufferLength);
+    if (!Entries)
+        return FALSE;
+
+    Count = WSCEnumProtocols(NULL, Entries, &BufferLength, &Error);
+
+    /* Our own entry names the provider, the socket picks the protocol within it */
+    for (Index = 0; Index < Count; Index++)
+    {
+        if (Entries[Index].dwCatalogEntryId == CatalogEntryId)
+        {
+            ProviderId = Entries[Index].ProviderId;
+            HaveProvider = TRUE;
+            break;
+        }
+    }
+
+    for (Index = 0; HaveProvider && Index < Count; Index++)
+    {
+        Entry = &Entries[Index];
+
+        if (!IsEqualGUID(&Entry->ProviderId, &ProviderId) ||
+            Entry->ProtocolChain.ChainLen != BASE_PROTOCOL ||
+            Entry->iAddressFamily != SharedData->AddressFamily ||
+            Entry->iSocketType != SharedData->SocketType)
+        {
+            continue;
+        }
+
+        if (SharedData->Protocol < Entry->iProtocol ||
+            SharedData->Protocol > Entry->iProtocol + Entry->iProtocolMaxOffset)
+        {
+            continue;
+        }
+
+        *ProtocolInfo = *Entry;
+        Found = TRUE;
+        break;
+    }
+
+    HeapFree(GlobalHeap, 0, Entries);
+    return Found;
+}
+
+/**
+ * @brief Builds the socket of a handle this process did not create, such as a
+ * duplicated or inherited one, from the context AFD keeps for the endpoint.
+ */
+static
+PSOCKET_INFORMATION
+MsafdImportSocket(
+    _In_ SOCKET Handle)
+{
+    IO_STATUS_BLOCK IoStatusBlock;
+    SOCKET_CONTEXT Context;
+    AFD_TDI_HANDLE_DATA TdiHandles;
+    ULONG TdiFlags = AFD_ADDRESS_HANDLE | AFD_CONNECTION_HANDLE;
+    PSOCKET_INFORMATION Socket = NULL;
+    PSOCKET_INFORMATION Existing = NULL;
+    UNICODE_STRING TransportName;
+    INT AddressFamily;
+    INT SocketType;
+    INT Protocol;
+    HANDLE SockEvent;
+    NTSTATUS Status;
+
+    if (Handle == INVALID_SOCKET || Handle == 0)
+        return NULL;
+
+    Status = NtCreateEvent(&SockEvent,
+                           EVENT_ALL_ACCESS,
+                           NULL,
+                           SynchronizationEvent,
+                           FALSE);
+    if (!NT_SUCCESS(Status))
+        return NULL;
+
+    /* Only an AFD endpoint answers this, so a failure means the handle is no socket */
+    Status = NtDeviceIoControlFile((HANDLE)Handle,
+                                   SockEvent,
+                                   NULL,
+                                   NULL,
+                                   &IoStatusBlock,
+                                   IOCTL_AFD_GET_CONTEXT,
+                                   NULL,
+                                   0,
+                                   &Context,
+                                   sizeof(Context));
+    if (Status == STATUS_PENDING)
+    {
+        MsafdWaitForAlert(SockEvent);
+        Status = IoStatusBlock.Status;
+    }
+
+    if (!NT_SUCCESS(Status) || IoStatusBlock.Information < sizeof(Context.SharedData))
+        goto Quit;
+
+    Socket = HeapAlloc(GlobalHeap, HEAP_ZERO_MEMORY, sizeof(*Socket));
+    if (!Socket)
+        goto Quit;
+
+    Socket->SharedData = HeapAlloc(GlobalHeap, 0, sizeof(*Socket->SharedData));
+    if (!Socket->SharedData)
+        goto Fail;
+
+    /* This copy of the socket keeps its own state, like the one that made the endpoint */
+    *Socket->SharedData = Context.SharedData;
+    Socket->SharedData->RefCount = 1;
+
+    if (!MsafdFindProtocolInfo(Socket->SharedData, &Socket->ProtocolInfo))
+        goto Fail;
+
+    AddressFamily = Socket->SharedData->AddressFamily;
+    SocketType = Socket->SharedData->SocketType;
+    Protocol = Socket->SharedData->Protocol;
+    if (SockGetTdiName(&AddressFamily,
+                       &SocketType,
+                       &Protocol,
+                       Socket->SharedData->GroupID,
+                       Socket->SharedData->CreateFlags,
+                       &TransportName,
+                       &Socket->HelperContext,
+                       &Socket->HelperData,
+                       &Socket->HelperEvents) != NO_ERROR)
+    {
+        goto Fail;
+    }
+
+    Socket->Handle = Handle;
+    Socket->SharedDataHandle = INVALID_HANDLE_VALUE;
+    Socket->LocalAddress = &Socket->SharedData->WSLocalAddress;
+    Socket->RemoteAddress = &Socket->SharedData->WSRemoteAddress;
+
+    RtlZeroMemory(&TdiHandles, sizeof(TdiHandles));
+    Status = NtDeviceIoControlFile((HANDLE)Handle,
+                                   SockEvent,
+                                   NULL,
+                                   NULL,
+                                   &IoStatusBlock,
+                                   IOCTL_AFD_GET_TDI_HANDLES,
+                                   &TdiFlags,
+                                   sizeof(TdiFlags),
+                                   &TdiHandles,
+                                   sizeof(TdiHandles));
+    if (Status == STATUS_PENDING)
+    {
+        MsafdWaitForAlert(SockEvent);
+        Status = IoStatusBlock.Status;
+    }
+
+    if (NT_SUCCESS(Status))
+    {
+        Socket->TdiAddressHandle = TdiHandles.TdiAddressHandle;
+        Socket->TdiConnectionHandle = TdiHandles.TdiConnectionHandle;
+    }
+
+    /* Another thread may have imported the same handle meanwhile */
+    EnterCriticalSection(&SocketListLock);
+    Existing = MsafdLookupSocket(Handle);
+    if (!Existing)
+    {
+        Socket->NextSocket = SocketListHead;
+        SocketListHead = Socket;
+    }
     LeaveCriticalSection(&SocketListLock);
 
-    return NULL;
+    if (!Existing)
+        goto Quit;
+
+    if (Socket->HelperEvents & WSH_NOTIFY_CLOSE)
+    {
+        Socket->HelperData->WSHNotify(Socket->HelperContext,
+                                      Socket->Handle,
+                                      Socket->TdiAddressHandle,
+                                      Socket->TdiConnectionHandle,
+                                      WSH_NOTIFY_CLOSE);
+    }
+
+Fail:
+    if (Socket->SharedData)
+        HeapFree(GlobalHeap, 0, Socket->SharedData);
+    HeapFree(GlobalHeap, 0, Socket);
+    Socket = Existing;
+
+Quit:
+    NtClose(SockEvent);
+    return Socket;
+}
+
+PSOCKET_INFORMATION
+GetSocketStructure(SOCKET Handle)
+{
+    PSOCKET_INFORMATION Socket;
+
+    EnterCriticalSection(&SocketListLock);
+    Socket = MsafdLookupSocket(Handle);
+    LeaveCriticalSection(&SocketListLock);
+
+    /* A handle we never saw may still be one of our endpoints */
+    if (!Socket)
+        Socket = MsafdImportSocket(Handle);
+
+    return Socket;
 }
 
 int CreateContext(PSOCKET_INFORMATION Socket)
