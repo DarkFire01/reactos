@@ -882,9 +882,11 @@ WSPSendTo(SOCKET Handle,
         return SOCKET_ERROR;
     }
 
-    if (!(Socket->SharedData->ServiceFlags1 & XP1_CONNECTIONLESS))
+    /* Connection-oriented sockets, and connected datagram sockets given no destination, send to their peer */
+    if (!(Socket->SharedData->ServiceFlags1 & XP1_CONNECTIONLESS) ||
+        (Socket->SharedData->State == SocketConnected &&
+         (!SocketAddress || SocketAddressLength <= 0)))
     {
-        /* Use WSPSend for connection-oriented sockets */
         return WSPSend(Handle,
                        lpBuffers,
                        dwBufferCount,
@@ -894,6 +896,14 @@ WSPSendTo(SOCKET Handle,
                        lpCompletionRoutine,
                        lpThreadId,
                        lpErrno);
+    }
+
+    /* An unconnected datagram socket has nowhere to send without a destination */
+    if (!SocketAddress)
+    {
+        if (lpErrno)
+            *lpErrno = WSAENOTCONN;
+        return SOCKET_ERROR;
     }
 
     /* Bind us First */
