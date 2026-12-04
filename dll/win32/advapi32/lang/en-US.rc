@@ -1,0 +1,15 @@
+LANGUAGE LANG_ENGLISH, SUBLANG_ENGLISH_US
+
+STRINGTABLE
+BEGIN
+    IDS_SAFER_DISALLOWED        "Disallowed"
+    IDS_SAFER_DISALLOWED_DESC   "Software will not run, regardless of the access rights of the user."
+    IDS_SAFER_UNTRUSTED         "Untrusted"
+    IDS_SAFER_UNTRUSTED_DESC    "Allows programs to execute with only access to resources granted to open well-known groups, blocking access Administrator privileges, and personally granted rights."
+    IDS_SAFER_RESTRICTED        "Restricted"
+    IDS_SAFER_RESTRICTED_DESC   "Software cannot access certain resources, such as cryptographic keys and credentials, regardless of the access rights of the user."
+    IDS_SAFER_BASICUSER         "Basic User"
+    IDS_SAFER_BASICUSER_DESC    "Allows programs to execute as a user that does not have Administrator access rights, but can still access resources accessible by normal users."
+    IDS_SAFER_UNRESTRICTED      "Unrestricted"
+    IDS_SAFER_UNRESTRICTED_DESC "Software access rights are determined by the access rights of the user."
+END

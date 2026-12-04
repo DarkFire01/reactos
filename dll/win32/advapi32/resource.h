@@ -1,0 +1,13 @@
+#pragma once
+
+/* Safer level names; each description follows its name */
+#define IDS_SAFER_DISALLOWED        50001
+#define IDS_SAFER_DISALLOWED_DESC   50002
+#define IDS_SAFER_UNTRUSTED         50003
+#define IDS_SAFER_UNTRUSTED_DESC    50004
+#define IDS_SAFER_RESTRICTED        50005
+#define IDS_SAFER_RESTRICTED_DESC   50006
+#define IDS_SAFER_BASICUSER         50007
+#define IDS_SAFER_BASICUSER_DESC    50008
+#define IDS_SAFER_UNRESTRICTED      50009
+#define IDS_SAFER_UNRESTRICTED_DESC 50010
