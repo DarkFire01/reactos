@@ -298,3 +298,5 @@
 @ stub JetAttachDatabase2W
 @ stub JetBeginSessionW
 @ stub JetCreateInstanceW
+@ stdcall JetDetachDatabase2W(ptr wstr long)
+@ stdcall JetGetSystemParameterW(ptr ptr long ptr ptr long)
