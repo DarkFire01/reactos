@@ -203,13 +203,19 @@ PopAoAcThrottleProcesses(VOID)
 
         ObReferenceObject(Process);
         Entry->Process = Process;
-        Entry->PriorityClass = Process->PriorityClass;
         Entry->Frozen = FALSE;
         Entry->ActiveUntil = 0;
-        InsertTailList(&PopAoAcThrottledList, &Entry->Link);
 
+        /* The class and the priority it gives change together under the process lock */
+        KeEnterCriticalRegion();
+        ExAcquirePushLockExclusive(&Process->ProcessLock);
+        Entry->PriorityClass = Process->PriorityClass;
         Process->PriorityClass = PROCESS_PRIORITY_CLASS_IDLE;
-        PsSetProcessPriorityByClass(Process, PsProcessPriorityBackground);
+        PspSetProcessPriorityAndQuantum(Process, PsProcessPriorityBackground);
+        ExReleasePushLockExclusive(&Process->ProcessLock);
+        KeLeaveCriticalRegion();
+
+        InsertTailList(&PopAoAcThrottledList, &Entry->Link);
         Count++;
     }
 
@@ -334,12 +340,17 @@ PopAoAcRestoreProcesses(VOID)
         if (Entry->Frozen)
             KeThawProcess(&Entry->Process->Pcb);
 
+        /* Give the class back only if nothing else changed it meanwhile */
+        KeEnterCriticalRegion();
+        ExAcquirePushLockExclusive(&Entry->Process->ProcessLock);
         if (!Entry->Process->ProcessDelete &&
             Entry->Process->PriorityClass == PROCESS_PRIORITY_CLASS_IDLE)
         {
             Entry->Process->PriorityClass = Entry->PriorityClass;
-            PsSetProcessPriorityByClass(Entry->Process, PsProcessPriorityBackground);
+            PspSetProcessPriorityAndQuantum(Entry->Process, PsProcessPriorityBackground);
         }
+        ExReleasePushLockExclusive(&Entry->Process->ProcessLock);
+        KeLeaveCriticalRegion();
 
         ObDereferenceObject(Entry->Process);
         ExFreePoolWithTag(Entry, TAG_PO_AOAC_THROTTLE);
