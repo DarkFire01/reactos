@@ -930,22 +930,25 @@ typedef struct _MMWSL
 
 //
 // Flags for Memory Support Structure
+// MemoryPriority is a byte of its own, so changing it never rewrites the working set lock state
 //
 typedef struct _MMSUPPORT_FLAGS
 {
-    ULONG SessionSpace:1;
-    ULONG BeingTrimmed:1;
-    ULONG SessionLeader:1;
-    ULONG TrimHard:1;
-    ULONG MaximumWorkingSetHard:1;
-    ULONG ForceTrim:1;
-    ULONG MinimumWorkingSetHard:1;
-    ULONG Available0:1;
-    ULONG MemoryPriority:8;
-    ULONG GrowWsleHash:1;
-    ULONG AcquiredUnsafe:1;
-    ULONG Available:14;
+    UCHAR SessionSpace:1;
+    UCHAR BeingTrimmed:1;
+    UCHAR SessionLeader:1;
+    UCHAR TrimHard:1;
+    UCHAR MaximumWorkingSetHard:1;
+    UCHAR ForceTrim:1;
+    UCHAR MinimumWorkingSetHard:1;
+    UCHAR Available0:1;
+    UCHAR MemoryPriority;
+    UCHAR GrowWsleHash:1;
+    UCHAR AcquiredUnsafe:1;
+    UCHAR Available:6;
+    UCHAR Available1;
 } MMSUPPORT_FLAGS, *PMMSUPPORT_FLAGS;
+C_ASSERT(sizeof(MMSUPPORT_FLAGS) == sizeof(ULONG));
 
 //
 // Per-Process Memory Manager Data
