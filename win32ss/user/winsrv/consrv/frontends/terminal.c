@@ -548,7 +548,8 @@ ConioWriteConsole(PFRONTEND FrontEnd,
             /* --- LF --- */
             else if (Buffer[i] == L'\n')
             {
-                Buff->CursorPosition.X = 0; // TODO: Make this behaviour optional!
+                if (!(Buff->Mode & DISABLE_NEWLINE_AUTO_RETURN))
+                    Buff->CursorPosition.X = 0;
                 CursorStartX = Buff->CursorPosition.X;
                 ConioNextLine(Buff, &UpdateRect, &ScrolledLines);
                 continue;
@@ -846,9 +847,21 @@ ConSrvTermWriteStream(IN OUT PTERMINAL This,
                       PTEXTMODE_SCREEN_BUFFER Buff,
                       PWCHAR Buffer,
                       DWORD Length,
-                      BOOL Attrib)
+                      BOOL Attrib,
+                      BOOLEAN Echo)
 {
     PFRONTEND FrontEnd = This->Context;
+    const USHORT VtModes = ENABLE_PROCESSED_OUTPUT | ENABLE_VIRTUAL_TERMINAL_PROCESSING;
+
+    /* Line input echo always takes the legacy path */
+    if (!Echo && (Buff->Mode & VtModes) == VtModes)
+    {
+        NTSTATUS Status = ConioVtWriteConsole(FrontEnd, Buff, Buffer, Length, Attrib);
+
+        if (Status != STATUS_NO_MEMORY)
+            return Status;
+    }
+
     return ConioWriteConsole(FrontEnd,
                              Buff,
                              Buffer,

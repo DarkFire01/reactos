@@ -160,6 +160,8 @@ typedef struct _CONSRV_CONSOLE
 
     BOOLEAN InsertMode;
     BOOLEAN QuickEdit;
+    BOOLEAN AutoPosition;
+    BOOLEAN ExtendedFlags;                  /* Report the private input modes */
 
 /************************ Virtual DOS Machine support *************************/
     COORD   VDMBufferSize;             /* Real size of the VDM buffer, in units of ??? */
@@ -210,10 +212,27 @@ NTSTATUS
 ConioProcessInputEvent(PCONSRV_CONSOLE Console,
                        PINPUT_RECORD InputEvent);
 
+NTSTATUS
+NTAPI
+ConioWriteInputString(
+    _In_ PCONSRV_CONSOLE Console,
+    _In_reads_(Length) PCWCH String,
+    _In_ ULONG Length);
+
 /* conoutput.c */
 PCHAR_INFO ConioCoordToPointer(PTEXTMODE_SCREEN_BUFFER Buff, ULONG X, ULONG Y);
 
 /* terminal.c */
 VOID ConioDrawConsole(PCONSRV_CONSOLE Console);
+
+/* vtterm.c */
+NTSTATUS
+NTAPI
+ConioVtWriteConsole(
+    _In_ PFRONTEND FrontEnd,
+    _Inout_ PTEXTMODE_SCREEN_BUFFER Buff,
+    _In_reads_(Length) PWCHAR Buffer,
+    _In_ DWORD Length,
+    _In_ BOOL Attrib);
 
 /* EOF */

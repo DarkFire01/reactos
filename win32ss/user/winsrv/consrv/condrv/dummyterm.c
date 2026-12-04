@@ -52,7 +52,8 @@ DummyWriteStream(IN OUT PTERMINAL This,
                  PTEXTMODE_SCREEN_BUFFER Buff,
                  PWCHAR Buffer,
                  DWORD Length,
-                 BOOL Attrib)
+                 BOOL Attrib,
+                 BOOLEAN Echo)
 {
     /*
      * We were called because the console was in cooked mode.

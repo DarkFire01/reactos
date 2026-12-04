@@ -14,9 +14,9 @@
     (Console)->TermIFace.Vtbl->ReadStream(&(Console)->TermIFace, /**/ (Unicode), /**/ \
                                            (Buffer), (ReadControl), (Parameter), (NumCharsToRead), (NumCharsRead))
 
-#define TermWriteStream(Console, ScreenBuffer, Buffer, Length, Attrib) \
+#define TermWriteStream(Console, ScreenBuffer, Buffer, Length, Attrib, Echo) \
     (Console)->TermIFace.Vtbl->WriteStream(&(Console)->TermIFace, (ScreenBuffer), (Buffer), \
-                                           (Length), (Attrib))
+                                           (Length), (Attrib), (Echo))
 
 
 #define TermDrawRegion(Console, Region) \

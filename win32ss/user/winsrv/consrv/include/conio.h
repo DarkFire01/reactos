@@ -130,6 +130,9 @@ typedef struct _TEXTMODE_SCREEN_BUFFER
 
     USHORT ScreenDefaultAttrib; /* Default screen char attribute */
     USHORT PopupDefaultAttrib;  /* Default popup char attribute */
+
+    USHORT VtDefaultAttrib;     /* Attribute the VT default colors resolve to */
+    struct _CONIO_VT_STATE* VtState; /* Virtual terminal state, created on first use */
 } TEXTMODE_SCREEN_BUFFER, *PTEXTMODE_SCREEN_BUFFER;
 
 
@@ -222,7 +225,8 @@ typedef struct _TERMINAL_VTBL
                                   PTEXTMODE_SCREEN_BUFFER Buff,
                                   PWCHAR Buffer,
                                   DWORD Length,
-                                  BOOL Attrib);
+                                  BOOL Attrib,
+                                  BOOLEAN Echo);
 
 /************ Line discipline ***************/
 
@@ -332,6 +336,22 @@ PCHAR_INFO ConioCoordToPointer(PTEXTMODE_SCREEN_BUFFER Buff, ULONG X, ULONG Y);
 NTSTATUS ConioResizeBuffer(PCONSOLE Console,
                            PTEXTMODE_SCREEN_BUFFER ScreenBuffer,
                            COORD Size);
+
+/* vtterm.c */
+VOID
+NTAPI
+ConioVtResetParser(
+    _Inout_ PTEXTMODE_SCREEN_BUFFER Buff);
+
+VOID
+NTAPI
+ConioVtResetView(
+    _Inout_ PTEXTMODE_SCREEN_BUFFER Buff);
+
+VOID
+NTAPI
+ConioVtFreeState(
+    _Inout_ PTEXTMODE_SCREEN_BUFFER Buff);
 
 /* wcwidth.c */
 int mk_wcwidth_cjk(wchar_t ucs);

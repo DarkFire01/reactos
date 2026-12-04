@@ -360,8 +360,10 @@ ConDrvSetConsoleMode(IN PCONSOLE Console,
 {
 #define CONSOLE_VALID_INPUT_MODES   ( ENABLE_PROCESSED_INPUT  | ENABLE_LINE_INPUT   | \
                                       ENABLE_ECHO_INPUT       | ENABLE_WINDOW_INPUT | \
-                                      ENABLE_MOUSE_INPUT )
-#define CONSOLE_VALID_OUTPUT_MODES  ( ENABLE_PROCESSED_OUTPUT | ENABLE_WRAP_AT_EOL_OUTPUT )
+                                      ENABLE_MOUSE_INPUT      | ENABLE_VIRTUAL_TERMINAL_INPUT )
+#define CONSOLE_VALID_OUTPUT_MODES  ( ENABLE_PROCESSED_OUTPUT | ENABLE_WRAP_AT_EOL_OUTPUT | \
+                                      ENABLE_VIRTUAL_TERMINAL_PROCESSING | \
+                                      DISABLE_NEWLINE_AUTO_RETURN | ENABLE_LVB_GRID_WORLDWIDE )
 
     NTSTATUS Status = STATUS_SUCCESS;
 
@@ -375,14 +377,13 @@ ConDrvSetConsoleMode(IN PCONSOLE Console,
     {
         PCONSOLE_INPUT_BUFFER InputBuffer = (PCONSOLE_INPUT_BUFFER)Object;
 
-        /* Only the presence of valid mode flags is allowed */
-        if (ConsoleMode & ~CONSOLE_VALID_INPUT_MODES)
+        /* The mode is kept even when it is rejected; applications rely on this */
+        InputBuffer->Mode = (USHORT)ConsoleMode;
+
+        if ((ConsoleMode & ~CONSOLE_VALID_INPUT_MODES) ||
+            ((ConsoleMode & ENABLE_ECHO_INPUT) && !(ConsoleMode & ENABLE_LINE_INPUT)))
         {
             Status = STATUS_INVALID_PARAMETER;
-        }
-        else
-        {
-            InputBuffer->Mode = (ConsoleMode & CONSOLE_VALID_INPUT_MODES);
         }
     }
     else if (TEXTMODE_BUFFER == Object->Type || GRAPHICS_BUFFER == Object->Type)
@@ -396,7 +397,15 @@ ConDrvSetConsoleMode(IN PCONSOLE Console,
         }
         else
         {
-            Buffer->Mode = (ConsoleMode & CONSOLE_VALID_OUTPUT_MODES);
+            /* Leaving VT mode drops any half-parsed sequence */
+            if (TEXTMODE_BUFFER == Object->Type &&
+                (Buffer->Mode & ENABLE_VIRTUAL_TERMINAL_PROCESSING) &&
+                !(ConsoleMode & ENABLE_VIRTUAL_TERMINAL_PROCESSING))
+            {
+                ConioVtResetParser((PTEXTMODE_SCREEN_BUFFER)Buffer);
+            }
+
+            Buffer->Mode = (USHORT)ConsoleMode;
         }
     }
     else

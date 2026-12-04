@@ -108,6 +108,7 @@ TEXTMODE_BUFFER_Initialize(OUT PCONSOLE_SCREEN_BUFFER* Buffer,
 
     NewBuffer->ScreenDefaultAttrib = (TextModeInfo->ScreenAttrib & ~COMMON_LVB_SBCSDBCS);
     NewBuffer->PopupDefaultAttrib  = (TextModeInfo->PopupAttrib  & ~COMMON_LVB_SBCSDBCS);
+    NewBuffer->VtDefaultAttrib     = NewBuffer->ScreenDefaultAttrib;
 
     /* Initialize buffer to be empty with default attributes */
     for (NewBuffer->CursorPosition.Y = 0 ; NewBuffer->CursorPosition.Y < NewBuffer->ScreenBufferSize.Y; NewBuffer->CursorPosition.Y++)
@@ -133,6 +134,7 @@ TEXTMODE_BUFFER_Destroy(IN OUT PCONSOLE_SCREEN_BUFFER Buffer)
      */
     Buffer->Header.Type = SCREEN_BUFFER;
 
+    ConioVtFreeState(Buff);
     ConsoleFreeHeap(Buff->Buffer);
 
     CONSOLE_SCREEN_BUFFER_Destroy(Buffer);
@@ -550,6 +552,7 @@ ConDrvChangeScreenBufferAttributes(IN PCONSOLE Console,
     /* Save foreground and background attributes for both screen and popup */
     Buffer->ScreenDefaultAttrib = NewScreenAttrib;
     Buffer->PopupDefaultAttrib  = NewPopupAttrib;
+    Buffer->VtDefaultAttrib     = NewScreenAttrib;
 
     /* Refresh the display if needed */
     if ((PCONSOLE_SCREEN_BUFFER)Buffer == Console->ActiveBuffer)
@@ -816,7 +819,8 @@ ConDrvWriteConsole(IN PCONSOLE Console,
                                      ScreenBuffer,
                                      Buffer,
                                      NumCharsToWrite,
-                                     TRUE);
+                                     TRUE,
+                                     FALSE);
             if (NT_SUCCESS(Status))
             {
                 Written = NumCharsToWrite;
@@ -1648,6 +1652,9 @@ ConDrvSetConsoleWindowInfo(IN PCONSOLE Console,
 
     Buffer->ViewSize.X = ConioRectWidth(&CapturedWindowRect);
     Buffer->ViewSize.Y = ConioRectHeight(&CapturedWindowRect);
+
+    /* An application move also moves the VT viewport */
+    ConioVtResetView(Buffer);
 
     TermResizeTerminal(Console);
 

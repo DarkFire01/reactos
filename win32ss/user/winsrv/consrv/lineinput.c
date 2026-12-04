@@ -89,11 +89,12 @@ LineInputEdit(PCONSRV_CONSOLE Console,
             TermWriteStream(Console, ActiveBuffer,
                             &Console->LineBuffer[Pos],
                             NewSize - Pos,
+                            TRUE,
                             TRUE);
         }
         for (i = NewSize; i < Console->LineSize; ++i)
         {
-            TermWriteStream(Console, ActiveBuffer, L" ", 1, TRUE);
+            TermWriteStream(Console, ActiveBuffer, L" ", 1, TRUE, TRUE);
         }
         Console->LinePos = i;
     }
@@ -417,7 +418,7 @@ LineInputKeyDown(PCONSRV_CONSOLE Console,
         if ((GetType(Console->ActiveBuffer) == TEXTMODE_BUFFER) &&
             (GetConsoleInputBufferMode(Console) & ENABLE_ECHO_INPUT))
         {
-            TermWriteStream(Console, (PTEXTMODE_SCREEN_BUFFER)(Console->ActiveBuffer), L"\r", 1, TRUE);
+            TermWriteStream(Console, (PTEXTMODE_SCREEN_BUFFER)(Console->ActiveBuffer), L"\r", 1, TRUE, TRUE);
         }
 
         /*
@@ -432,7 +433,7 @@ LineInputKeyDown(PCONSRV_CONSOLE Console,
             if ((GetType(Console->ActiveBuffer) == TEXTMODE_BUFFER) &&
                 (GetConsoleInputBufferMode(Console) & ENABLE_ECHO_INPUT))
             {
-                TermWriteStream(Console, (PTEXTMODE_SCREEN_BUFFER)(Console->ActiveBuffer), L"\n", 1, TRUE);
+                TermWriteStream(Console, (PTEXTMODE_SCREEN_BUFFER)(Console->ActiveBuffer), L"\n", 1, TRUE, TRUE);
             }
         }
         Console->LineComplete = TRUE;

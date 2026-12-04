@@ -751,6 +751,8 @@ ConSrvInitConsole(OUT PHANDLE NewConsoleHandle,
     Console->LineInsertToggle =
     Console->InsertMode = ConsoleInfo->InsertMode;
     Console->QuickEdit  = ConsoleInfo->QuickEdit;
+    Console->AutoPosition  = TRUE;
+    Console->ExtendedFlags = TRUE;
 
     /* Popup windows */
     InitializeListHead(&Console->PopupWindows);
@@ -1680,16 +1682,13 @@ CON_API(SrvGetConsoleMode,
          * If getting the console modes succeeds, then retrieve
          * the extended CONSRV-specific input modes.
          */
-        if (INPUT_BUFFER == Object->Type)
+        if (INPUT_BUFFER == Object->Type && Console->ExtendedFlags)
         {
-            if (Console->InsertMode || Console->QuickEdit)
-            {
-                /* Windows also adds ENABLE_EXTENDED_FLAGS, even if it's not documented on MSDN */
-                *ConsoleMode |= ENABLE_EXTENDED_FLAGS;
+            *ConsoleMode |= ENABLE_EXTENDED_FLAGS;
 
-                if (Console->InsertMode) *ConsoleMode |= ENABLE_INSERT_MODE;
-                if (Console->QuickEdit ) *ConsoleMode |= ENABLE_QUICK_EDIT_MODE;
-            }
+            if (Console->InsertMode)   *ConsoleMode |= ENABLE_INSERT_MODE;
+            if (Console->QuickEdit)    *ConsoleMode |= ENABLE_QUICK_EDIT_MODE;
+            if (Console->AutoPosition) *ConsoleMode |= ENABLE_AUTO_POSITION;
         }
     }
 
@@ -1705,9 +1704,8 @@ ConDrvSetConsoleMode(IN PCONSOLE Console,
 CON_API(SrvSetConsoleMode,
         CONSOLE_GETSETCONSOLEMODE, ConsoleModeRequest)
 {
-#define CONSOLE_VALID_CONTROL_MODES ( ENABLE_EXTENDED_FLAGS | \
+#define CONSOLE_VALID_CONTROL_MODES ( ENABLE_EXTENDED_FLAGS | ENABLE_AUTO_POSITION | \
                                       ENABLE_INSERT_MODE    | ENABLE_QUICK_EDIT_MODE )
-// NOTE: Vista+ ENABLE_AUTO_POSITION is also a control mode.
 
     NTSTATUS Status;
     PCONSOLE_IO_OBJECT Object;
@@ -1721,37 +1719,28 @@ CON_API(SrvSetConsoleMode,
 
     ASSERT((PCONSOLE)Console == Object->Console);
 
-    /* Set the standard console modes (without the CONSRV-specific input modes) */
-    ConsoleMode &= ~CONSOLE_VALID_CONTROL_MODES; // Remove CONSRV-specific input modes.
-    Status = ConDrvSetConsoleMode((PCONSOLE)Console, Object, ConsoleMode);
-    if (NT_SUCCESS(Status))
+    /*
+     * Any private input flag updates all of them; with none of them
+     * present they are left alone and no longer reported.
+     */
+    if (INPUT_BUFFER == Object->Type)
     {
-        /*
-         * If setting the console modes succeeds, then set
-         * the extended CONSRV-specific input modes.
-         */
-        if (INPUT_BUFFER == Object->Type)
+        if (ConsoleMode & CONSOLE_VALID_CONTROL_MODES)
         {
-            ConsoleMode = ConsoleModeRequest->Mode;
-
-            if (ConsoleMode & CONSOLE_VALID_CONTROL_MODES)
-            {
-                /*
-                 * If we use control mode flags without ENABLE_EXTENDED_FLAGS,
-                 * then consider the flags invalid.
-                 */
-                if ((ConsoleMode & ENABLE_EXTENDED_FLAGS) == 0)
-                {
-                    Status = STATUS_INVALID_PARAMETER;
-                }
-                else
-                {
-                    Console->InsertMode = !!(ConsoleMode & ENABLE_INSERT_MODE);
-                    Console->QuickEdit  = !!(ConsoleMode & ENABLE_QUICK_EDIT_MODE);
-                }
-            }
+            Console->ExtendedFlags = TRUE;
+            Console->InsertMode    = !!(ConsoleMode & ENABLE_INSERT_MODE);
+            Console->QuickEdit     = !!(ConsoleMode & ENABLE_QUICK_EDIT_MODE);
+            Console->AutoPosition  = !!(ConsoleMode & ENABLE_AUTO_POSITION);
         }
+        else
+        {
+            Console->ExtendedFlags = FALSE;
+        }
+
+        ConsoleMode &= ~CONSOLE_VALID_CONTROL_MODES;
     }
+
+    Status = ConDrvSetConsoleMode((PCONSOLE)Console, Object, ConsoleMode);
 
     ConSrvReleaseObject(Object, TRUE);
     return Status;

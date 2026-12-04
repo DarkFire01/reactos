@@ -196,6 +196,50 @@ ConioAddInputEvents(PCONSRV_CONSOLE Console,
     return Status;
 }
 
+/**
+ * @brief Queues a string as key presses, used for terminal replies.
+ */
+NTSTATUS
+NTAPI
+ConioWriteInputString(
+    _In_ PCONSRV_CONSOLE Console,
+    _In_reads_(Length) PCWCH String,
+    _In_ ULONG Length)
+{
+    INPUT_RECORD Records[32];
+    ULONG Count, Written, i;
+    NTSTATUS Status = STATUS_SUCCESS;
+
+    while (Length)
+    {
+        Count = min(Length, ARRAYSIZE(Records));
+        RtlZeroMemory(Records, Count * sizeof(*Records));
+
+        for (i = 0; i < Count; i++)
+        {
+            Records[i].EventType = KEY_EVENT;
+            Records[i].Event.KeyEvent.bKeyDown = TRUE;
+            Records[i].Event.KeyEvent.wRepeatCount = 1;
+            Records[i].Event.KeyEvent.uChar.UnicodeChar = String[i];
+        }
+
+        Status = ConDrvWriteConsoleInput((PCONSOLE)Console,
+                                         &Console->InputBuffer,
+                                         TRUE,
+                                         Records,
+                                         Count,
+                                         &Written);
+        if (!NT_SUCCESS(Status))
+            break;
+
+        String += Count;
+        Length -= Count;
+    }
+
+    PostprocessInput(Console);
+    return Status;
+}
+
 /* FIXME: This function can be called by CONDRV, in ConioResizeBuffer() in text.c */
 NTSTATUS
 ConioProcessInputEvent(PCONSRV_CONSOLE Console,
