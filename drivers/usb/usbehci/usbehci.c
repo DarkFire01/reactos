@@ -926,11 +926,12 @@ EHCI_AlignHwStructure(IN PEHCI_EXTENSION EhciExtension,
 
     if (NewPAddress != (ULONG)(ULONG_PTR)PAGE_ALIGN(*PhysicalAddress))
     {
-        VAddress = (ULONG)(ULONG_PTR)PAGE_ALIGN(VAddress + Size);
+        /* Move the virtual address by the same amount, it is a full pointer on 64-bit */
+        VAddress += NewPAddress - PAddress;
         PAddress = NewPAddress;
 
-        DPRINT1("EHCI_AlignHwStructure: VAddress - %X, PAddress - %X\n",
-               VAddress,
+        DPRINT("EHCI_AlignHwStructure: VAddress - %p, PAddress - %X\n",
+               (PVOID)VAddress,
                PAddress);
     }
 
