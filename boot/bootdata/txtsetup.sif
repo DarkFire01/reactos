@@ -168,7 +168,6 @@ wdf01000.sys = 1,,,,,,x,4,,,,1,4
 acpiex.sys   = 1,,,,,,x,4,,,,1,4
 msgpioclx.sys = 1,,,,,,x,4,,,,1,4
 spbcx.sys    = 1,,,,,,x,4,,,,1,4
-netadaptercx.sys = 1,,,,,,,4,,,,1,4
 ialpss2i_gpio.sys = 1,,,,,,,4,,,,1,4
 ialpss2i_i2c.sys = 1,,,,,,,4,,,,1,4
 mshidkmdf.sys = 1,,,,,,,4,,,,1,4
@@ -190,6 +189,7 @@ acpi.sys     = 1,,,,,,,4,1,,,1,4
 legide.sys   = 1,,,,,,,4,,,,1,4
 
 [SourceDisksFiles.amd64]
+netadaptercx.sys = 1,,,,,,,4,,,,1,4
 acpi.sys     = 1,,,,,,x,4,,,,1,4
 dxgmms1.sys  = 1,,,,,,x,4,,,,1,4
 dxgmms2.sys  = 1,,,,,,x,4,,,,1,4
@@ -279,6 +279,7 @@ windowsZones.res  = 1,Globalization\ICU,,,,,x,8,,,,1,8
 zoneinfo64.res    = 1,Globalization\ICU,,,,,x,8,,,,1,8
 
 [SourceDisksFiles.arm64]
+netadaptercx.sys = 1,,,,,,,4,,,,1,4
 acpi.sys     = 1,,,,,,x,4,,,,1,4
 dxgmms1.sys  = 1,,,,,,x,4,,,,1,4
 dxgmms2.sys  = 1,,,,,,x,4,,,,1,4
