@@ -423,7 +423,7 @@ KeFreezeProcess(
     }
 
     KiReleaseProcessLockFromSynchLevel(&LockHandle);
-    KiExitDispatcher(LockHandle.OldIrql);
+    KiExitDispatcher(LockHandle.OldIrql, 0);
     return TRUE;
 }
 
@@ -454,7 +454,7 @@ KeThawProcess(
         KiThawThread(CONTAINING_RECORD(Entry, KTHREAD, ThreadListEntry));
 
     KiReleaseProcessLockFromSynchLevel(&LockHandle);
-    KiExitDispatcher(LockHandle.OldIrql);
+    KiExitDispatcher(LockHandle.OldIrql, 0);
 }
 
 VOID
