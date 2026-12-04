@@ -1090,6 +1090,302 @@ SaferRecordEventLogEntry(
 }
 
 
+/* Hash rules stored under the Safer policy keys */
+#define SAFER_RULES_KEY         L"Software\\Policies\\Microsoft\\Windows\\Safer\\CodeIdentifiers"
+#define SAFER_HASH_MAX          64
+#define SAFER_FLAG_RESERVED     0x00010000
+
+static const GUID SaferNullGuid = { 0 };
+
+typedef struct _SAFER_HASH_RULE
+{
+    BYTE Md5[16];
+    BYTE Sha256[32];
+    BOOLEAN HasSha256;
+    ULONGLONG ImageSize;
+    DWORD Flags;
+} SAFER_HASH_RULE, *PSAFER_HASH_RULE;
+
+typedef struct _SAFER_HASH_SEARCH
+{
+    ALG_ID Algorithm;
+    PBYTE Hash;
+    DWORD ImageSize;
+
+    /* Rule ids already seen; a later copy of the same id is ignored */
+    GUID *Seen;
+    ULONG SeenCount;
+    ULONG SeenMax;
+
+    BOOLEAN Found;
+    DWORD LevelId;
+    DWORD Flags;
+    GUID RuleId;
+} SAFER_HASH_SEARCH, *PSAFER_HASH_SEARCH;
+
+/* Reads the ItemData and HashAlg pair of a hash rule key */
+static
+BOOLEAN
+SaferReadRuleHash(
+    _In_ HKEY Key,
+    _In_ ALG_ID Algorithm,
+    _In_ DWORD HashSize,
+    _Out_writes_bytes_(HashSize) PBYTE Hash)
+{
+    BYTE Data[SAFER_HASH_MAX];
+    DWORD Type, Size, Alg;
+
+    Size = sizeof(Data);
+    if (RegQueryValueExW(Key, L"ItemData", NULL, &Type, Data, &Size) != ERROR_SUCCESS ||
+        Type != REG_BINARY || Size == 0 || Size != HashSize)
+    {
+        return FALSE;
+    }
+
+    Size = sizeof(Alg);
+    if (RegQueryValueExW(Key, L"HashAlg", NULL, &Type, (PBYTE)&Alg, &Size) != ERROR_SUCCESS ||
+        Type != REG_DWORD || Size != sizeof(Alg) ||
+        GET_ALG_CLASS(Alg) != ALG_CLASS_HASH || Alg != Algorithm)
+    {
+        return FALSE;
+    }
+
+    CopyMemory(Hash, Data, HashSize);
+    return TRUE;
+}
+
+/* Loads one hash rule; FALSE when the rule is incomplete and has to be skipped */
+static
+BOOLEAN
+SaferLoadHashRule(
+    _In_ HKEY Key,
+    _Out_ PSAFER_HASH_RULE Rule)
+{
+    HKEY Sha256Key;
+    DWORD Type, Size, Flags;
+    ULONGLONG ItemSize = 0;
+    LONG Error;
+
+    ZeroMemory(Rule, sizeof(*Rule));
+
+    if (!SaferReadRuleHash(Key, CALG_MD5, sizeof(Rule->Md5), Rule->Md5))
+        return FALSE;
+
+    Size = sizeof(ItemSize);
+    if (RegQueryValueExW(Key, L"ItemSize", NULL, &Type, (PBYTE)&ItemSize, &Size) != ERROR_SUCCESS)
+        return FALSE;
+    if (Type == REG_DWORD && Size == sizeof(DWORD))
+        Rule->ImageSize = (DWORD)ItemSize;
+    else if (Type == REG_QWORD && Size == sizeof(ULONGLONG))
+        Rule->ImageSize = ItemSize;
+    else
+        return FALSE;
+
+    Size = sizeof(Flags);
+    if (RegQueryValueExW(Key, L"SaferFlags", NULL, &Type, (PBYTE)&Flags, &Size) == ERROR_SUCCESS &&
+        Type == REG_DWORD && Size == sizeof(Flags))
+    {
+        Rule->Flags = Flags & ~SAFER_FLAG_RESERVED;
+    }
+
+    Error = RegOpenKeyExW(Key, L"SHA256", 0, KEY_READ, &Sha256Key);
+    if (Error == ERROR_FILE_NOT_FOUND)
+        return TRUE;
+    if (Error != ERROR_SUCCESS)
+        return FALSE;
+
+    Rule->HasSha256 = SaferReadRuleHash(Sha256Key, CALG_SHA_256, sizeof(Rule->Sha256), Rule->Sha256);
+    RegCloseKey(Sha256Key);
+    return Rule->HasSha256;
+}
+
+/* Tells whether a rule id was already taken from an earlier key */
+static
+BOOLEAN
+SaferRuleWasSeen(
+    _In_ PSAFER_HASH_SEARCH Search,
+    _In_ const GUID *RuleId)
+{
+    ULONG i;
+
+    for (i = 0; i < Search->SeenCount; i++)
+    {
+        if (IsEqualGUID(&Search->Seen[i], RuleId))
+            return TRUE;
+    }
+
+    return FALSE;
+}
+
+/* Remembers the id of a rule that was loaded */
+static
+VOID
+SaferRememberRule(
+    _Inout_ PSAFER_HASH_SEARCH Search,
+    _In_ const GUID *RuleId)
+{
+    GUID *Grown;
+    ULONG Max;
+
+    if (Search->SeenCount == Search->SeenMax)
+    {
+        Max = Search->SeenMax ? Search->SeenMax * 2 : 16;
+        if (Search->Seen)
+            Grown = HeapReAlloc(GetProcessHeap(), 0, Search->Seen, Max * sizeof(*Grown));
+        else
+            Grown = HeapAlloc(GetProcessHeap(), 0, Max * sizeof(*Grown));
+        if (!Grown)
+            return;
+
+        Search->Seen = Grown;
+        Search->SeenMax = Max;
+    }
+
+    Search->Seen[Search->SeenCount++] = *RuleId;
+}
+
+/* Checks one rule against the hash; the most restrictive level wins */
+static
+VOID
+SaferMatchHashRule(
+    _Inout_ PSAFER_HASH_SEARCH Search,
+    _In_ DWORD LevelId,
+    _In_ const GUID *RuleId,
+    _In_ PSAFER_HASH_RULE Rule)
+{
+    if (Search->ImageSize && Search->ImageSize != Rule->ImageSize)
+        return;
+
+    if (Search->Algorithm == CALG_MD5)
+    {
+        if (memcmp(Rule->Md5, Search->Hash, sizeof(Rule->Md5)) != 0)
+            return;
+    }
+    else if (!Rule->HasSha256 || memcmp(Rule->Sha256, Search->Hash, sizeof(Rule->Sha256)) != 0)
+    {
+        return;
+    }
+
+    /* Equal levels go to the lowest rule id, the order rules are kept in */
+    if (Search->Found)
+    {
+        if (LevelId > Search->LevelId)
+            return;
+        if (LevelId == Search->LevelId && memcmp(RuleId, &Search->RuleId, sizeof(*RuleId)) > 0)
+            return;
+    }
+
+    Search->Found = TRUE;
+    Search->LevelId = LevelId;
+    Search->Flags = Rule->Flags;
+    Search->RuleId = *RuleId;
+}
+
+/* Goes through the hash rules of every level under one policy root */
+static
+VOID
+SaferSearchHashRules(
+    _In_ HKEY Root,
+    _Inout_ PSAFER_HASH_SEARCH Search)
+{
+    WCHAR Path[ARRAYSIZE(SAFER_RULES_KEY) + 32];
+    WCHAR Name[256];
+    UNICODE_STRING NameString;
+    SAFER_HASH_RULE Rule;
+    HKEY HashesKey, RuleKey;
+    DWORD NameLength, Index;
+    GUID RuleId;
+    ULONG i;
+
+    for (i = 0; i < ARRAYSIZE(SaferLevels); i++)
+    {
+        _swprintf(Path, L"%s\\%lu\\Hashes", SAFER_RULES_KEY, SaferLevels[i].LevelId);
+        if (RegOpenKeyExW(Root, Path, 0, KEY_READ, &HashesKey) != ERROR_SUCCESS)
+            continue;
+
+        for (Index = 0; ; Index++)
+        {
+            NameLength = ARRAYSIZE(Name);
+            if (RegEnumKeyExW(HashesKey, Index, Name, &NameLength, NULL, NULL, NULL, NULL) != ERROR_SUCCESS)
+                break;
+
+            RtlInitUnicodeString(&NameString, Name);
+            if (!NT_SUCCESS(RtlGUIDFromString(&NameString, &RuleId)) ||
+                IsEqualGUID(&RuleId, &SaferNullGuid))
+            {
+                continue;
+            }
+
+            if (SaferRuleWasSeen(Search, &RuleId) ||
+                RegOpenKeyExW(HashesKey, Name, 0, KEY_READ, &RuleKey) != ERROR_SUCCESS)
+            {
+                continue;
+            }
+
+            if (SaferLoadHashRule(RuleKey, &Rule))
+            {
+                SaferRememberRule(Search, &RuleId);
+                SaferMatchHashRule(Search, SaferLevels[i].LevelId, &RuleId, &Rule);
+            }
+
+            RegCloseKey(RuleKey);
+        }
+
+        RegCloseKey(HashesKey);
+    }
+}
+
+
+/**********************************************************************
+ *  SaferiSearchMatchingHashRules
+ *
+ * @implemented
+ */
+BOOL
+WINAPI
+SaferiSearchMatchingHashRules(
+    _In_opt_ ALG_ID HashAlgorithm,
+    _In_reads_bytes_(dwHashSize) PBYTE pHashBytes,
+    _In_ DWORD dwHashSize,
+    _In_opt_ DWORD dwOriginalImageSize,
+    _Out_ PDWORD pdwFoundLevel,
+    _Out_ PDWORD pdwSaferFlags)
+{
+    SAFER_HASH_SEARCH Search;
+
+    if (!pHashBytes)
+        return SaferFail(STATUS_INVALID_PARAMETER);
+
+    if (!((HashAlgorithm == CALG_MD5 && dwHashSize == 16) ||
+          (HashAlgorithm == CALG_SHA_256 && dwHashSize == 32)))
+    {
+        return SaferFail(STATUS_INVALID_PARAMETER);
+    }
+
+    if (!pdwFoundLevel || !pdwSaferFlags)
+        return SaferFail(STATUS_ACCESS_VIOLATION);
+
+    ZeroMemory(&Search, sizeof(Search));
+    Search.Algorithm = HashAlgorithm;
+    Search.Hash = pHashBytes;
+    Search.ImageSize = dwOriginalImageSize;
+
+    /* Machine rules come first, so a user rule with the same id is ignored */
+    SaferSearchHashRules(HKEY_LOCAL_MACHINE, &Search);
+    SaferSearchHashRules(HKEY_CURRENT_USER, &Search);
+
+    if (Search.Seen)
+        HeapFree(GetProcessHeap(), 0, Search.Seen);
+
+    if (!Search.Found)
+        return SaferFail(STATUS_NOT_FOUND);
+
+    *pdwFoundLevel = Search.LevelId;
+    *pdwSaferFlags = Search.Flags;
+    return TRUE;
+}
+
+
 BOOL
 WINAPI
 SaferiIsExecutableFileType(

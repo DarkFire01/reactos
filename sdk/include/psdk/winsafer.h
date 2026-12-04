@@ -265,6 +265,17 @@ SaferiIsExecutableFileType(
 WINADVAPI
 BOOL
 WINAPI
+SaferiSearchMatchingHashRules(
+    _In_opt_ ALG_ID HashAlgorithm,
+    _In_reads_bytes_(dwHashSize) PBYTE pHashBytes,
+    _In_ DWORD dwHashSize,
+    _In_opt_ DWORD dwOriginalImageSize,
+    _Out_ PDWORD pdwFoundLevel,
+    _Out_ PDWORD pdwSaferFlags);
+
+WINADVAPI
+BOOL
+WINAPI
 SaferRecordEventLogEntry(
     _In_ SAFER_LEVEL_HANDLE hLevel,
     _In_ PCWSTR szTargetPath,

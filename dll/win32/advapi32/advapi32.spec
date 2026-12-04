@@ -729,7 +729,7 @@
 # @ stub SaferiPopulateDefaultsInRegistry
 # @ stub SaferiRecordEventLogEntry
 # @ stub SaferiReplaceProcessThreadTokens
-# @ stub SaferiSearchMatchingHashRules
+@ stdcall SaferiSearchMatchingHashRules(long ptr long long ptr ptr)
 @ stdcall -import SetAclInformation(ptr ptr long long)
 # @ stub SetEncryptedFileMetadata
 # @ stub SetEntriesInAccessListA
