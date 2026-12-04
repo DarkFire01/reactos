@@ -470,6 +470,23 @@ CFileOpenSave::OnNavigationComplete(
         _pszSearch = NULL;
     }
 
+    /* A folder picker names the folder it shows until something is typed or selected */
+    if (_fos & FOS_PICKFOLDERS)
+    {
+        PWSTR pszText = NULL;
+        BOOL fReplace = _fNameFromSelection || _fNameFromFolder ||
+                        (SUCCEEDED(_GetEditText(&pszText)) && !*pszText);
+        PWSTR pszName;
+
+        CoTaskMemFree(pszText);
+        _fNameFromFolder = FALSE;
+        if (fReplace && SUCCEEDED(SHGetNameFromIDList(pidl, SIGDN_NORMALDISPLAY, &pszName)))
+        {
+            _fNameFromFolder = SUCCEEDED(_SetEditText(pszName));
+            CoTaskMemFree(pszName);
+        }
+    }
+
     _fNameFromSelection = FALSE;
     _UpdateNavState();
     _SyncTreeSelection();

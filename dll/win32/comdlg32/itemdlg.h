@@ -944,6 +944,7 @@ private:
     BOOL _fSplitterDrag;
     BOOL _fNameDirty;
     BOOL _fNameFromSelection;
+    BOOL _fNameFromFolder;      /* A folder picker's name box holds the shown folder's name */
     BOOL _fInitialNavDone;
     UINT _iStartCandidate;
     SIZE _sizeMin;

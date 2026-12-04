@@ -577,7 +577,7 @@ CFileOpenSave::GetCurrentSelection(
         return E_FAIL;
 
     /* What was typed wins over what is selected in the view */
-    if (SUCCEEDED(_GetEditText(&pszText)) && *pszText && !_fNameFromSelection)
+    if (SUCCEEDED(_GetEditText(&pszText)) && *pszText && !_fNameFromSelection && !_fNameFromFolder)
     {
         PIDLIST_ABSOLUTE pidl;
 
@@ -599,6 +599,10 @@ CFileOpenSave::GetCurrentSelection(
         hr = psia->GetItemAt(0, ppsi);
         psia->Release();
     }
+
+    /* With nothing selected a folder picker would choose the folder it shows */
+    if (FAILED(hr) && _fNameFromFolder)
+        hr = _GetCurrentFolderItem(ppsi);
     return FAILED(hr) ? E_FAIL : hr;
 }
 
@@ -613,6 +617,7 @@ CFileOpenSave::SetFileName(
     {
         _SetEditText(_pszFileName);
         _fNameFromSelection = FALSE;
+        _fNameFromFolder = FALSE;
     }
     return hr;
 }
@@ -1630,6 +1635,7 @@ CFileOpenSave::_OnCommand(
             {
                 _fNameDirty = TRUE;
                 _fNameFromSelection = FALSE;
+                _fNameFromFolder = FALSE;
             }
             return;
 

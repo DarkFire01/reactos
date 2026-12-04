@@ -579,7 +579,7 @@ CFileOpenSave::_OnOk()
     StrTrimW(pszText, L" \t");
 
     /* Typing a name over the selection means the typed name is used */
-    if (!*pszText)
+    if (!*pszText || ((_fos & FOS_PICKFOLDERS) && _fNameFromFolder))
     {
         IShellItemArray *psiaSel = NULL;
         IShellItem *psi = NULL;
@@ -806,6 +806,7 @@ CFileOpenSave::_UpdateFileNameFromSelection()
     {
         _SetEditText(pszText);
         _fNameFromSelection = TRUE;
+        _fNameFromFolder = FALSE;
     }
     CoTaskMemFree(pszText);
 }
