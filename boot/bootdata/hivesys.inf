@@ -1834,6 +1834,8 @@ HKLM,"SYSTEM\DriverDatabase\DriverPackages\basicrender.inf_amd64_3eac46e4653cf01
 HKLM,"SYSTEM\CurrentControlSet\Control\Print\Environments\Windows x64","Directory",,"x64"
 HKLM,"SYSTEM\CurrentControlSet\Control\Print\Environments\Windows x64\Print Processors",,0x00000010
 HKLM,"SYSTEM\CurrentControlSet\Control\Print\Environments\Windows x64\Print Processors\winprint","Driver",,"winprint.dll"
+; No cellular radio on amd64 machines, so the phone service stays off
+HKLM,"SYSTEM\CurrentControlSet\Services\PhoneSvc","Start",0x00010001,0x00000004
 
 [AddReg]
 
