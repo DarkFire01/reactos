@@ -226,6 +226,9 @@ RPCRTAPI RPC_STATUS RPC_ENTRY
 RPCRTAPI RPC_STATUS RPC_ENTRY
   I_RpcBindingInqTransportType( RPC_BINDING_HANDLE Binding, unsigned int* Type );
 
+RPCRTAPI RPC_STATUS RPC_ENTRY
+  I_RpcOpenClientProcess( RPC_BINDING_HANDLE Binding, ULONG DesiredAccess, void **ClientProcess );
+
 RPCRTAPI LONG RPC_ENTRY I_RpcMapWin32Status(RPC_STATUS);
 
 #ifdef __cplusplus

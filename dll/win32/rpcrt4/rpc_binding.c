@@ -1983,3 +1983,54 @@ RPC_STATUS WINAPI I_RpcBindingInqLocalClientPID(RPC_BINDING_HANDLE ClientBinding
 
     return connection->ops->inquire_client_pid(connection, ClientPID);
 }
+
+#ifdef __REACTOS__
+/**
+ * @brief Opens the process that made the current local RPC call.
+ *
+ * Only server bindings of ncalrpc calls know their client process.
+ */
+RPC_STATUS
+RPC_ENTRY
+I_RpcOpenClientProcess(
+    _In_opt_ RPC_BINDING_HANDLE Binding,
+    _In_ ULONG DesiredAccess,
+    _Out_ void **ClientProcess)
+{
+    RpcBinding *CallBinding;
+    RpcConnection *Connection;
+    HANDLE Process;
+    ULONG ClientPid;
+
+    TRACE("%p 0x%lx %p\n", Binding, DesiredAccess, ClientProcess);
+
+    CallBinding = Binding ? Binding : RPCRT4_GetThreadCurrentCallHandle();
+    if (!CallBinding)
+        return RPC_S_NO_CALL_ACTIVE;
+
+    Connection = CallBinding->FromConn;
+    if (!CallBinding->server || !Connection || strcmp(Connection->ops->name, "ncalrpc") != 0)
+        return RPC_S_INVALID_BINDING;
+
+    /* A client that went away counts as a cancelled call */
+    if (Connection->ops->inquire_client_pid(Connection, &ClientPid) != RPC_S_OK)
+        return RPC_S_CALL_CANCELLED;
+
+    Process = OpenProcess(DesiredAccess, FALSE, ClientPid);
+    if (!Process)
+    {
+        switch (GetLastError())
+        {
+            case ERROR_ACCESS_DENIED:
+                return ERROR_ACCESS_DENIED;
+            case ERROR_INVALID_PARAMETER:
+                return RPC_S_CALL_CANCELLED;
+            default:
+                return ERROR_OUTOFMEMORY;
+        }
+    }
+
+    *ClientProcess = Process;
+    return RPC_S_OK;
+}
+#endif
