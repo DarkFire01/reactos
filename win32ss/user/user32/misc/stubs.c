@@ -666,6 +666,28 @@ GetPointerPenInfoHistory(
 
 /**
  * @brief
+ * Gets the input transforms of a pointer and of its history.
+ *
+ * @return
+ * FALSE with ERROR_INVALID_PARAMETER, since no pointer exists to have a transform.
+ */
+BOOL
+WINAPI
+GetPointerInputTransform(
+    _In_ UINT32 pointerId,
+    _In_ UINT32 historyCount,
+    _Out_writes_opt_(historyCount) PVOID inputTransform)
+{
+    UNREFERENCED_PARAMETER(pointerId);
+    UNREFERENCED_PARAMETER(historyCount);
+    UNREFERENCED_PARAMETER(inputTransform);
+
+    SetLastError(ERROR_INVALID_PARAMETER);
+    return FALSE;
+}
+
+/**
+ * @brief
  * Drops the pointer messages still queued for a pointer's frame.
  *
  * @return

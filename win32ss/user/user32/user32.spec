@@ -828,6 +828,7 @@
 @ stdcall -version=0x602+ GetPointerDeviceRects(ptr ptr ptr)
 @ stdcall -version=0x602+ GetPointerFrameTouchInfoHistory(long ptr ptr ptr)
 @ stdcall -version=0x602+ GetPointerPenInfoHistory(long ptr ptr)
+@ stdcall -version=0x602+ GetPointerInputTransform(long long ptr)
 @ stdcall -version=0x602+ SkipPointerFrameMessages(long)
 @ stdcall GetSystemMetricsForDpi(long long)
 @ stdcall GetWindowDpiAwarenessContext(ptr)
