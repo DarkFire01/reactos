@@ -47,6 +47,8 @@ _1 = %cdname%,%cdtagfile%,,""
 11 = inf
 12 = system32\DriverStore\FileRepository\basicdisplay.inf_amd64_0cf5104750ea764f
 13 = system32\DriverStore\FileRepository\basicrender.inf_amd64_3eac46e4653cf014
+14 = system32\DriverStore\FileRepository\netwtw08.inf_amd64_98ee01dbdf221eec
+15 = system32\DriverStore\FileRepository\netwtw6e.inf_amd64_a3d5c268c5c663ad
 
 [DiskSpaceRequirements]
 ; Required free system partition disk space in MB
@@ -198,6 +200,33 @@ BasicDisplay.sys = 1,,,,,,x,12,,,,1,12
 BasicRender.sys  = 1,,,,,,x,13,,,,1,13
 rt689x64.sys     = 1,,,,,,,4,,,,1,4
 rt689x64.inf     = 1,,,,,,,11,,,,1,11
+; Intel Wi-Fi driver packages, published to the inf folder and kept in the driver store
+Netwtw08.INF         = 1,,,,,,,11,,,,1,11
+Netwtw6e.INF         = 1,,,,,,,11,,,,1,11
+Netwtw08.INF         = 1,,,,,,,14,,,,1,14
+netwtw08.cat         = 1,,,,,,,14,,,,1,14
+NETwtw08.sys         = 1,,,,,,,14,,,,1,14
+NETwtw10.sys         = 1,,,,,,,14,,,,1,14
+NETwtw14.sys         = 1,,,,,,,14,,,,1,14
+NETwtw16.sys         = 1,,,,,,,14,,,,1,14
+Netwfw08.dat         = 1,,,,,,,14,,,,1,14
+Netwfw10.dat         = 1,,,,,,,14,,,,1,14
+Netwfw14.dat         = 1,,,,,,,14,,,,1,14
+Netwfw16.dat         = 1,,,,,,,14,,,,1,14
+IntelIhvRouter08.dll = 1,,,,,,,14,,,,1,14
+IntelIhvRouter10.dll = 1,,,,,,,14,,,,1,14
+IntelIhvRouter14.dll = 1,,,,,,,14,,,,1,14
+IntelIhvRouter16.dll = 1,,,,,,,14,,,,1,14
+Netwtw6e.INF         = 1,,,,,,,15,,,,1,15
+netwtw6e.cat         = 1,,,,,,,15,,,,1,15
+NETwaw14.sys         = 1,,,,,,,15,,,,1,15
+NETwaw16.sys         = 1,,,,,,,15,,,,1,15
+NETwtw14.sys         = 1,,,,,,,15,,,,1,15
+NETwtw16.sys         = 1,,,,,,,15,,,,1,15
+Netwfw14.dat         = 1,,,,,,,15,,,,1,15
+Netwfw16.dat         = 1,,,,,,,15,,,,1,15
+IntelIhvRouter14.dll = 1,,,,,,,15,,,,1,15
+IntelIhvRouter16.dll = 1,,,,,,,15,,,,1,15
 ;VBoxWddm.sys = 1,,,,,,x,4,,,,1,4
 cdd.dll      = 1,,,,,,x,2,,,,1,2
 ;VBoxDX.dll       = 1,,,,,,x,2,,,,1,2
