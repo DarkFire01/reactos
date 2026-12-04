@@ -866,6 +866,291 @@ BOOL WINAPI InternetGetCookieA(const char *url, const char *name, char *data, DW
     return InternetGetCookieExA(url, name, data, size, 0, NULL);
 }
 
+#ifdef __REACTOS__
+
+/* Request flags InternetGetCookieEx2 accepts; 0x40000 is taken and ignored */
+#define COOKIE2_REQUEST_FLAGS (INTERNET_COOKIE_THIRD_PARTY | INTERNET_COOKIE_NON_SCRIPT | 0x00020000 | \
+                               0x00040000 | INTERNET_COOKIE_SAME_SITE_LEVEL_CROSS_SITE | \
+                               INTERNET_COOKIE_ALL_COOKIES)
+
+/* Cookie flags that are reported back to the caller */
+#define COOKIE2_REPORTED_FLAGS (INTERNET_COOKIE_IS_SECURE | INTERNET_COOKIE_IS_SESSION | \
+                                INTERNET_COOKIE_IS_RESTRICTED | INTERNET_COOKIE_HTTPONLY | \
+                                INTERNET_COOKIE_HOST_ONLY | INTERNET_COOKIE_HOST_ONLY_APPLIED | \
+                                INTERNET_COOKIE_SAME_SITE_STRICT | INTERNET_COOKIE_SAME_SITE_LAX | \
+                                INTERNET_COOKIE_ECTX_3RDPARTY)
+
+/* The array grows by this many entries at a time */
+#define COOKIE2_ARRAY_STEP 5
+
+typedef struct _COOKIE2_ARRAY
+{
+    INTERNET_COOKIE2 *Cookies;
+    DWORD Count;
+    DWORD Size;
+} COOKIE2_ARRAY, *PCOOKIE2_ARRAY;
+
+/* Copies a string to the process heap; empty strings give NULL */
+static
+DWORD
+Cookie2CopyString(
+    _In_reads_(Length) const WCHAR *String,
+    _In_ SIZE_T Length,
+    _Outptr_result_maybenull_ PWSTR *Copy)
+{
+    *Copy = NULL;
+    if (!String || !Length)
+        return ERROR_SUCCESS;
+
+    *Copy = HeapAlloc(GetProcessHeap(), 0, (Length + 1) * sizeof(WCHAR));
+    if (!*Copy)
+        return ERROR_NOT_ENOUGH_MEMORY;
+
+    memcpy(*Copy, String, Length * sizeof(WCHAR));
+    (*Copy)[Length] = 0;
+    return ERROR_SUCCESS;
+}
+
+static
+VOID
+Cookie2FreeEntry(
+    _Inout_ INTERNET_COOKIE2 *Entry)
+{
+    HeapFree(GetProcessHeap(), 0, Entry->pwszName);
+    HeapFree(GetProcessHeap(), 0, Entry->pwszValue);
+    HeapFree(GetProcessHeap(), 0, Entry->pwszDomain);
+    HeapFree(GetProcessHeap(), 0, Entry->pwszPath);
+    ZeroMemory(Entry, sizeof(*Entry));
+}
+
+/* Appends one stored cookie to the array handed back to the caller */
+static
+DWORD
+Cookie2Append(
+    _Inout_ PCOOKIE2_ARRAY Array,
+    _In_ const cookie_t *Cookie)
+{
+    const cookie_container_t *Container = Cookie->container;
+    INTERNET_COOKIE2 *Entry, *Grown;
+    DWORD Error;
+
+    if (Array->Count == Array->Size)
+    {
+        if (Array->Cookies)
+        {
+            Grown = HeapReAlloc(GetProcessHeap(), HEAP_ZERO_MEMORY, Array->Cookies,
+                                (Array->Size + COOKIE2_ARRAY_STEP) * sizeof(*Grown));
+        }
+        else
+        {
+            Grown = HeapAlloc(GetProcessHeap(), HEAP_ZERO_MEMORY, COOKIE2_ARRAY_STEP * sizeof(*Grown));
+        }
+        if (!Grown)
+            return ERROR_OUTOFMEMORY;
+
+        Array->Cookies = Grown;
+        Array->Size += COOKIE2_ARRAY_STEP;
+    }
+
+    Entry = &Array->Cookies[Array->Count];
+
+    Error = Cookie2CopyString(Container->domain->domain, lstrlenW(Container->domain->domain), &Entry->pwszDomain);
+    if (Error == ERROR_SUCCESS)
+        Error = Cookie2CopyString(Container->path.str, Container->path.len, &Entry->pwszPath);
+    if (Error == ERROR_SUCCESS)
+        Error = Cookie2CopyString(Cookie->name, Cookie->name ? lstrlenW(Cookie->name) : 0, &Entry->pwszName);
+    if (Error == ERROR_SUCCESS)
+        Error = Cookie2CopyString(Cookie->data, Cookie->data ? lstrlenW(Cookie->data) : 0, &Entry->pwszValue);
+    if (Error != ERROR_SUCCESS)
+    {
+        Cookie2FreeEntry(Entry);
+        return Error;
+    }
+
+    Entry->dwFlags = Cookie->flags & COOKIE2_REPORTED_FLAGS;
+    if (!(Cookie->flags & INTERNET_COOKIE_IS_SESSION))
+    {
+        Entry->ftExpires = Cookie->expiry;
+        Entry->fExpiresSet = TRUE;
+    }
+
+    Array->Count++;
+    return ERROR_SUCCESS;
+}
+
+/* Appends every live cookie of a domain and of its subdomains */
+static
+DWORD
+Cookie2AppendDomain(
+    _Inout_ PCOOKIE2_ARRAY Array,
+    _In_ struct list *DomainList,
+    _In_ const FILETIME *Now)
+{
+    cookie_domain_t *Domain;
+    cookie_container_t *Container;
+    cookie_t *Cookie;
+    DWORD Error;
+
+    LIST_FOR_EACH_ENTRY(Domain, DomainList, cookie_domain_t, entry)
+    {
+        LIST_FOR_EACH_ENTRY(Container, &Domain->path_list, cookie_container_t, entry)
+        {
+            LIST_FOR_EACH_ENTRY(Cookie, &Container->cookie_list, cookie_t, entry)
+            {
+                if (!(Cookie->flags & INTERNET_COOKIE_IS_SESSION) && CompareFileTime(Now, &Cookie->expiry) > 0)
+                    continue;
+
+                Error = Cookie2Append(Array, Cookie);
+                if (Error != ERROR_SUCCESS)
+                    return Error;
+            }
+        }
+
+        Error = Cookie2AppendDomain(Array, &Domain->subdomain_list, Now);
+        if (Error != ERROR_SUCCESS)
+            return Error;
+    }
+
+    return ERROR_SUCCESS;
+}
+
+/* Tells whether a cookie found for the URL is handed back to the caller */
+static
+BOOL
+Cookie2IsWanted(
+    _In_ const cookie_t *Cookie,
+    _In_opt_ PCWSTR Name,
+    _In_ DWORD Flags,
+    _In_ BOOL Secure)
+{
+    if ((Cookie->flags & INTERNET_COOKIE_IS_RESTRICTED) && (Flags & INTERNET_COOKIE_THIRD_PARTY))
+        return FALSE;
+
+    if ((Cookie->flags & INTERNET_COOKIE_IS_SECURE) && !Secure)
+        return FALSE;
+
+    if ((Flags & INTERNET_COOKIE_SAME_SITE_LEVEL_CROSS_SITE) &&
+        (Cookie->flags & (INTERNET_COOKIE_SAME_SITE_STRICT | INTERNET_COOKIE_SAME_SITE_LAX)))
+    {
+        return FALSE;
+    }
+
+    if (Name && lstrcmpW(Cookie->name ? Cookie->name : L"", Name) != 0)
+        return FALSE;
+
+    return TRUE;
+}
+
+/***********************************************************************
+ *           InternetFreeCookies (WININET.@)
+ */
+VOID
+WINAPI
+InternetFreeCookies(
+    _In_opt_ INTERNET_COOKIE2 *pCookies,
+    _In_ DWORD dwCookieCount)
+{
+    DWORD i;
+
+    TRACE("(%p, %lu)\n", pCookies, dwCookieCount);
+
+    if (!pCookies)
+        return;
+
+    for (i = 0; i < dwCookieCount; i++)
+        Cookie2FreeEntry(&pCookies[i]);
+
+    HeapFree(GetProcessHeap(), 0, pCookies);
+}
+
+/***********************************************************************
+ *           InternetGetCookieEx2 (WININET.@)
+ */
+DWORD
+WINAPI
+InternetGetCookieEx2(
+    _In_ PCWSTR pcwszUrl,
+    _In_opt_ PCWSTR pcwszCookieName,
+    _In_ DWORD dwFlags,
+    _Outptr_result_buffer_(*pdwCookieCount) INTERNET_COOKIE2 **ppCookies,
+    _Out_ PDWORD pdwCookieCount)
+{
+    URL_COMPONENTSW Components;
+    COOKIE2_ARRAY Array = { 0 };
+    cookie_set_t Found = { 0 };
+    substr_t Host, Path;
+    FILETIME Now;
+    DWORD Error = ERROR_SUCCESS;
+    BOOL Secure;
+    unsigned i;
+
+    TRACE("(%s, %s, 0x%lx, %p, %p)\n", debugstr_w(pcwszUrl), debugstr_w(pcwszCookieName), dwFlags,
+          ppCookies, pdwCookieCount);
+
+    if (!pcwszUrl || !ppCookies || !pdwCookieCount || (dwFlags & ~COOKIE2_REQUEST_FLAGS))
+        return ERROR_INVALID_PARAMETER;
+
+    *ppCookies = NULL;
+    *pdwCookieCount = 0;
+
+    if (dwFlags & INTERNET_COOKIE_ALL_COOKIES)
+    {
+        if (*pcwszUrl || dwFlags != INTERNET_COOKIE_ALL_COOKIES)
+            return ERROR_INVALID_PARAMETER;
+
+        GetSystemTimeAsFileTime(&Now);
+
+        EnterCriticalSection(&cookie_cs);
+        Error = Cookie2AppendDomain(&Array, &domain_list, &Now);
+        LeaveCriticalSection(&cookie_cs);
+    }
+    else
+    {
+        ZeroMemory(&Components, sizeof(Components));
+        Components.dwStructSize = sizeof(Components);
+        Components.dwHostNameLength = 1;
+        Components.dwUrlPathLength = 1;
+
+        if (!InternetCrackUrlW(pcwszUrl, 0, 0, &Components) || !Components.dwHostNameLength)
+            return ERROR_INTERNET_UNRECOGNIZED_SCHEME;
+
+        if (Components.nScheme != INTERNET_SCHEME_HTTP && Components.nScheme != INTERNET_SCHEME_HTTPS)
+            return ERROR_INVALID_PARAMETER;
+
+        Secure = (Components.nScheme == INTERNET_SCHEME_HTTPS);
+        if (!cookie_parse_url(pcwszUrl, &Host, &Path))
+            return ERROR_INTERNET_UNRECOGNIZED_SCHEME;
+
+        EnterCriticalSection(&cookie_cs);
+
+        /* HttpOnly cookies are only given to callers that are not scripts */
+        if (get_cookie(Host, Path, (dwFlags & INTERNET_COOKIE_NON_SCRIPT) ? INTERNET_COOKIE_HTTPONLY : 0,
+                       &Found) == ERROR_SUCCESS)
+        {
+            for (i = 0; i < Found.cnt && Error == ERROR_SUCCESS; i++)
+            {
+                if (Cookie2IsWanted(Found.cookies[i], pcwszCookieName, dwFlags, Secure))
+                    Error = Cookie2Append(&Array, Found.cookies[i]);
+            }
+        }
+
+        LeaveCriticalSection(&cookie_cs);
+        free(Found.cookies);
+    }
+
+    if (Error != ERROR_SUCCESS)
+    {
+        InternetFreeCookies(Array.Cookies, Array.Count);
+        return Error;
+    }
+
+    *ppCookies = Array.Cookies;
+    *pdwCookieCount = Array.Count;
+    return ERROR_SUCCESS;
+}
+
+#endif /* __REACTOS__ */
+
 static BOOL is_domain_legal_for_cookie(substr_t domain, substr_t full_domain)
 {
     const WCHAR *ptr;
@@ -941,6 +1226,11 @@ DWORD set_cookie(substr_t domain, substr_t path, substr_t name, substr_t data, D
         static const WCHAR szHttpOnly[] = {'h','t','t','p','o','n','l','y'};
         static const WCHAR szVersion[] = {'v','e','r','s','i','o','n','='};
         static const WCHAR max_ageW[] = {'m','a','x','-','a','g','e','='};
+#ifdef __REACTOS__
+        static const WCHAR szSameSite[] = {'s','a','m','e','s','i','t','e','='};
+        static const WCHAR szStrict[] = {'s','t','r','i','c','t'};
+        static const WCHAR szLax[] = {'l','a','x'};
+#endif
 
         /* Skip ';' */
         if(data.len)
@@ -991,7 +1281,21 @@ DWORD set_cookie(substr_t domain, substr_t path, substr_t name, substr_t data, D
             }
         }else if(data.len >= (len = ARRAY_SIZE(szSecure)) && !wcsnicmp(data.str, szSecure, len)) {
             substr_skip(&data, len);
+#ifdef __REACTOS__
+            /* Kept for InternetGetCookieEx2, which only returns these over https */
+            cookie_flags |= INTERNET_COOKIE_IS_SECURE;
+#else
             FIXME("secure not handled\n");
+#endif
+#ifdef __REACTOS__
+        }else if(data.len >= (len = ARRAY_SIZE(szSameSite)) && !wcsnicmp(data.str, szSameSite, len)) {
+            substr_skip(&data, len);
+
+            if(end_ptr - data.str == ARRAY_SIZE(szStrict) && !wcsnicmp(data.str, szStrict, ARRAY_SIZE(szStrict)))
+                cookie_flags |= INTERNET_COOKIE_SAME_SITE_STRICT;
+            else if(end_ptr - data.str == ARRAY_SIZE(szLax) && !wcsnicmp(data.str, szLax, ARRAY_SIZE(szLax)))
+                cookie_flags |= INTERNET_COOKIE_SAME_SITE_LAX;
+#endif
         }else if(data.len >= (len = ARRAY_SIZE(szHttpOnly)) && !wcsnicmp(data.str, szHttpOnly, len)) {
             substr_skip(&data, len);
 

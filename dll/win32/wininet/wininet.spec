@@ -144,6 +144,7 @@
 @ stdcall InternetFindNextFileA(ptr ptr)
 @ stdcall InternetFindNextFileW(ptr ptr)
 @ stub InternetFortezzaCommand
+@ stdcall -version=0xA00+ InternetFreeCookies(ptr long)
 @ stub InternetGetCertByURL
 @ stub InternetGetCertByURLA
 @ stdcall InternetGetConnectedState(ptr long)
@@ -151,6 +152,7 @@
 @ stdcall InternetGetConnectedStateExA(ptr ptr long long)
 @ stdcall InternetGetConnectedStateExW(ptr ptr long long)
 @ stdcall InternetGetCookieA(str str ptr ptr)
+@ stdcall -version=0xA00+ InternetGetCookieEx2(wstr wstr long ptr ptr)
 @ stdcall InternetGetCookieExA(str str ptr ptr long ptr)
 @ stdcall InternetGetCookieExW(wstr wstr ptr ptr long ptr)
 @ stdcall InternetGetCookieW(wstr wstr ptr ptr)

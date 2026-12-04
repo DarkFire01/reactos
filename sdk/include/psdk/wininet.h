@@ -1867,6 +1867,43 @@ InternetSetCookieExW(
 
 #define InternetSetCookieEx WINELIB_NAME_AW(InternetSetCookieEx)
 
+#define INTERNET_COOKIE_NON_SCRIPT                  0x00001000
+#define INTERNET_COOKIE_HOST_ONLY                   0x00004000
+#define INTERNET_COOKIE_APPLY_HOST_ONLY             0x00008000
+#define INTERNET_COOKIE_HOST_ONLY_APPLIED           0x00080000
+#define INTERNET_COOKIE_SAME_SITE_STRICT            0x00100000
+#define INTERNET_COOKIE_SAME_SITE_LAX               0x00200000
+#define INTERNET_COOKIE_SAME_SITE_LEVEL_CROSS_SITE  0x00400000
+#define INTERNET_COOKIE_ALL_COOKIES                 0x20000000
+#define INTERNET_COOKIE_NO_CALLBACK                 0x40000000
+#define INTERNET_COOKIE_ECTX_3RDPARTY               0x80000000
+
+typedef struct
+{
+    PWSTR pwszName;
+    PWSTR pwszValue;
+    PWSTR pwszDomain;
+    PWSTR pwszPath;
+    DWORD dwFlags;
+    FILETIME ftExpires;
+    BOOL fExpiresSet;
+} INTERNET_COOKIE2;
+
+DWORD
+WINAPI
+InternetGetCookieEx2(
+  _In_ PCWSTR pcwszUrl,
+  _In_opt_ PCWSTR pcwszCookieName,
+  _In_ DWORD dwFlags,
+  _Outptr_result_buffer_(*pdwCookieCount) INTERNET_COOKIE2 **ppCookies,
+  _Out_ PDWORD pdwCookieCount);
+
+VOID
+WINAPI
+InternetFreeCookies(
+  _In_opt_ INTERNET_COOKIE2 *pCookies,
+  _In_ DWORD dwCookieCount);
+
 BOOLAPI InternetGetPerSiteCookieDecisionA(_In_ LPCSTR, _Out_ ULONG *);
 BOOLAPI InternetGetPerSiteCookieDecisionW(_In_ LPCWSTR, _Out_ ULONG *);
 #define InternetGetPerSiteCookieDecision WINELIB_NAME_AW(InternetGetPerSiteCookieDecision)
