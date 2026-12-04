@@ -16,11 +16,19 @@
 #include <winnls.h>
 #include <wincon.h>
 #include <winsvc.h>
+#include <winsafer.h>
+#define SECURITY_WIN32
+#include <security.h>
 #include <conutils.h>
 
 #include "resource.h"
 
 #define MAX_PASSWORD_LENGTH 64
+
+/* runas targets NT 5.2, which predates this flag */
+#ifndef EXTENDED_STARTUPINFO_PRESENT
+#define EXTENDED_STARTUPINFO_PRESENT 0x00080000
+#endif
 
 static
 VOID
@@ -29,6 +37,121 @@ Usage(VOID)
     int i;
     for (i = IDS_USAGE01; i <= IDS_USAGE_MAX; i++)
         ConResPuts(StdOut, i);
+}
+
+
+/* Lists the trust levels other than Disallowed and Unrestricted */
+static
+DWORD
+ShowTrustLevels(VOID)
+{
+    SAFER_LEVEL_HANDLE hLevel;
+    WCHAR szName[1024];
+    PDWORD pLevels;
+    DWORD dwSize = 0, dwLength, dwError = ERROR_SUCCESS, i;
+
+    ConResPuts(StdOut, IDS_TRUSTLEVELS);
+
+    if (!SaferGetPolicyInformation(SAFER_SCOPEID_MACHINE, SaferPolicyLevelList, 0, NULL, &dwSize, NULL) &&
+        GetLastError() != ERROR_INSUFFICIENT_BUFFER)
+    {
+        return GetLastError();
+    }
+
+    pLevels = HeapAlloc(GetProcessHeap(), 0, dwSize);
+    if (pLevels == NULL)
+        return GetLastError();
+
+    if (!SaferGetPolicyInformation(SAFER_SCOPEID_MACHINE, SaferPolicyLevelList, dwSize, pLevels, &dwSize, NULL))
+    {
+        dwError = GetLastError();
+        goto done;
+    }
+
+    for (i = 0; i < dwSize / sizeof(*pLevels); i++)
+    {
+        if (pLevels[i] == SAFER_LEVELID_DISALLOWED || pLevels[i] == SAFER_LEVELID_FULLYTRUSTED)
+            continue;
+
+        if (!SaferCreateLevel(SAFER_SCOPEID_MACHINE, pLevels[i], SAFER_LEVEL_OPEN, &hLevel, NULL))
+            continue;
+
+        if (SaferGetLevelInformation(hLevel, SaferObjectFriendlyName, szName, sizeof(szName), &dwLength))
+        {
+            /* Windows writes only the closing parenthesis, not the line break after it */
+            ConPrintf(StdOut, L"0x%lX (%s)", pLevels[i], szName);
+        }
+
+        SaferCloseLevel(hLevel);
+    }
+
+done:
+    HeapFree(GetProcessHeap(), 0, pLevels);
+    return dwError;
+}
+
+
+/* Starts the program with the token of a Safer level in a new console */
+static
+BOOL
+RunWithTrustLevel(
+    _In_ DWORD dwLevelId,
+    _In_ PWSTR pszCommandLine)
+{
+    SAFER_LEVEL_HANDLE hLevel = NULL;
+    HANDLE hToken = NULL;
+    STARTUPINFOEXW StartupInfo;
+    PROCESS_INFORMATION ProcessInfo;
+    WCHAR szFormat[128], szTitle[MAX_PATH + 512], szUserName[513];
+    WCHAR szCurrentDirectory[MAX_PATH];
+    DWORD dwLength = ARRAYSIZE(szUserName), dwError;
+    BOOL bResult = FALSE;
+
+    if (!GetUserNameExW(NameSamCompatible, szUserName, &dwLength) ||
+        !GetCurrentDirectoryW(ARRAYSIZE(szCurrentDirectory), szCurrentDirectory))
+    {
+        return FALSE;
+    }
+
+    ZeroMemory(&StartupInfo, sizeof(StartupInfo));
+    StartupInfo.StartupInfo.cb = sizeof(StartupInfo);
+    if (LoadStringW(GetModuleHandleW(NULL), IDS_TITLE_RESTRICTED, szFormat, ARRAYSIZE(szFormat)))
+    {
+        _snwprintf(szTitle, ARRAYSIZE(szTitle) - 1, szFormat, pszCommandLine, szUserName);
+        szTitle[ARRAYSIZE(szTitle) - 1] = UNICODE_NULL;
+        StartupInfo.StartupInfo.lpTitle = szTitle;
+    }
+
+    ZeroMemory(&ProcessInfo, sizeof(ProcessInfo));
+    if (SaferCreateLevel(SAFER_SCOPEID_MACHINE, dwLevelId, SAFER_LEVEL_OPEN, &hLevel, NULL) &&
+        SaferComputeTokenFromLevel(hLevel, NULL, &hToken, 0, NULL))
+    {
+        bResult = CreateProcessAsUserW(hToken,
+                                       NULL,
+                                       pszCommandLine,
+                                       NULL,
+                                       NULL,
+                                       FALSE,
+                                       CREATE_NEW_CONSOLE | EXTENDED_STARTUPINFO_PRESENT,
+                                       NULL,
+                                       szCurrentDirectory,
+                                       &StartupInfo.StartupInfo,
+                                       &ProcessInfo);
+    }
+
+    dwError = GetLastError();
+    if (hLevel)
+        SaferCloseLevel(hLevel);
+    if (hToken)
+        CloseHandle(hToken);
+    if (bResult)
+    {
+        CloseHandle(ProcessInfo.hThread);
+        CloseHandle(ProcessInfo.hProcess);
+    }
+
+    SetLastError(dwError);
+    return bResult;
 }
 
 
@@ -78,6 +201,8 @@ wmain(
     int i, result = 0;
     BOOL bProfile = FALSE, bNoProfile = FALSE;
     BOOL bEnv = FALSE, bNetOnly = FALSE;
+    BOOL bTrustLevel = FALSE, bOtherOption = FALSE;
+    DWORD dwLevelId = 0;
     PWSTR pszUserName = NULL;
     PWSTR pszDomain = NULL;
     PWSTR pszCommandLine = NULL;
@@ -114,6 +239,25 @@ wmain(
                 Usage();
                 result = 0;
                 goto done;
+            }
+            else if (_wcsicmp(pszArg, L"showtrustlevels") == 0)
+            {
+                /* Only valid as the first argument; anything after it is ignored */
+                if (i != 1)
+                {
+                    Usage();
+                    result = -1;
+                    goto done;
+                }
+
+                result = ShowTrustLevels();
+                goto done;
+            }
+            else if (_wcsnicmp(pszArg, L"trustlevel:", 11) == 0)
+            {
+                dwLevelId = wcstoul(pszArg + 11, NULL, 16);
+                bTrustLevel = TRUE;
+                continue;
             }
             else if (_wcsicmp(pszArg, L"profile") == 0)
             {
@@ -206,6 +350,8 @@ wmain(
                 result = -1;
                 goto done;
             }
+
+            bOtherOption = TRUE;
         }
         else
         {
@@ -225,12 +371,32 @@ wmain(
         }
     }
 
-    /* Check for incompatible options */
+    /* Check for incompatible options; a trust level combines with no other */
     if ((bProfile && bNoProfile) ||
-        (bProfile && bNetOnly))
+        (bProfile && bNetOnly) ||
+        (bTrustLevel && bOtherOption))
     {
         Usage();
         result = -1;
+        goto done;
+    }
+
+    if (bTrustLevel)
+    {
+        if (pszCommandLine == NULL)
+        {
+            Usage();
+            result = -1;
+            goto done;
+        }
+
+        if (!RunWithTrustLevel(dwLevelId, pszCommandLine))
+        {
+            ConResPrintf(StdOut, IDS_RUN_ERROR, pszCommandLine);
+            ConPrintf(StdOut, L"%lu\n", GetLastError());
+            result = -1;
+        }
+
         goto done;
     }
 
