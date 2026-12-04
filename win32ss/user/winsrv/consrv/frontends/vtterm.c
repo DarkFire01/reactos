@@ -62,18 +62,11 @@ typedef enum _VT_PARSE_STATE
                              COMMON_LVB_GRID_RVERTICAL | COMMON_LVB_REVERSE_VIDEO | \
                              COMMON_LVB_UNDERSCORE)
 
-/* Terminal modes kept by the engine */
-#define VT_MODE_CURSOR_KEYS     0x00000001
-#define VT_MODE_ORIGIN          0x00000002
-#define VT_MODE_INSERT          0x00000004
-#define VT_MODE_KEYPAD          0x00000008
-#define VT_MODE_BRACKETED_PASTE 0x00000010
-#define VT_MODE_FOCUS_EVENTS    0x00000020
-#define VT_MODE_CURSOR_BLINK    0x00000040
-#define VT_MODE_WIN32_INPUT     0x00000080
-#define VT_MODE_ALT_SCROLL      0x00000100
-#define VT_MODE_MOUSE_UTF8      0x00000200
-#define VT_MODE_MOUSE_SGR       0x00000400
+/* Output modes kept by the engine; input modes live on the console */
+#define VT_MODE_ORIGIN          0x00000001
+#define VT_MODE_INSERT          0x00000002
+#define VT_MODE_BRACKETED_PASTE 0x00000004
+#define VT_MODE_CURSOR_BLINK    0x00000008
 
 /* Builds a dispatch key out of a private prefix, an intermediate and a final */
 #define VT_ID(Prefix, Inter, Final) \
@@ -127,7 +120,6 @@ typedef struct _CONIO_VT_STATE
     USHORT LastLegacy;
     VT_CHARSETS Charsets;
     ULONG Modes;
-    USHORT MouseMode;
     SHORT MarginTop;
     SHORT MarginBottom;
     SHORT ViewTop;
@@ -1436,6 +1428,43 @@ VtSetModeBit(
         Vt->Modes &= ~Bit;
 }
 
+/* Private modes that belong to the console input side */
+static
+ULONG
+VtInputModeFromPrivate(
+    _In_ LONG Mode)
+{
+    switch (Mode)
+    {
+        case 1:
+            return VT_INPUT_CURSOR_KEYS;
+        case 8:
+            return VT_INPUT_AUTO_REPEAT;
+        case 66:
+            return VT_INPUT_KEYPAD;
+        case 67:
+            return VT_INPUT_BACKARROW;
+        case 1000:
+            return VT_INPUT_MOUSE_DEFAULT;
+        case 1002:
+            return VT_INPUT_MOUSE_BUTTONS;
+        case 1003:
+            return VT_INPUT_MOUSE_ANY;
+        case 1004:
+            return VT_INPUT_FOCUS;
+        case 1005:
+            return VT_INPUT_MOUSE_UTF8;
+        case 1006:
+            return VT_INPUT_MOUSE_SGR;
+        case 1007:
+            return VT_INPUT_ALT_SCROLL;
+        case 9001:
+            return VT_INPUT_WIN32;
+        default:
+            return 0;
+    }
+}
+
 /**
  * @brief Applies an SM/RM or DECSET/DECRST mode. Returns FALSE when unknown.
  */
@@ -1449,6 +1478,7 @@ VtSetMode(
 {
     PCONIO_VT_STATE Vt = Ctx->Vt;
     PTEXTMODE_SCREEN_BUFFER Buff = Ctx->Buff;
+    ULONG InputMode;
 
     if (!Private)
     {
@@ -1468,12 +1498,15 @@ VtSetMode(
         }
     }
 
+    InputMode = VtInputModeFromPrivate(Mode);
+    if (InputMode)
+    {
+        ConioVtSetInputMode(Ctx->Console, InputMode, Enable);
+        return TRUE;
+    }
+
     switch (Mode)
     {
-        case 1:
-            VtSetModeBit(Vt, VT_MODE_CURSOR_KEYS, Enable);
-            return TRUE;
-
         case 6:
             VtSetModeBit(Vt, VT_MODE_ORIGIN, Enable);
             VtMoveCursor(Ctx, TRUE, 0, TRUE, 0, FALSE);
@@ -1494,28 +1527,6 @@ VtSetMode(
             VtSetCursorVisible(Ctx, Enable);
             return TRUE;
 
-        case 1000:
-        case 1002:
-        case 1003:
-            Vt->MouseMode = Enable ? (USHORT)Mode : 0;
-            return TRUE;
-
-        case 1004:
-            VtSetModeBit(Vt, VT_MODE_FOCUS_EVENTS, Enable);
-            return TRUE;
-
-        case 1005:
-            VtSetModeBit(Vt, VT_MODE_MOUSE_UTF8, Enable);
-            return TRUE;
-
-        case 1006:
-            VtSetModeBit(Vt, VT_MODE_MOUSE_SGR, Enable);
-            return TRUE;
-
-        case 1007:
-            VtSetModeBit(Vt, VT_MODE_ALT_SCROLL, Enable);
-            return TRUE;
-
         case 1049:
             if (Enable)
                 VtEnterAltScreen(Ctx);
@@ -1525,10 +1536,6 @@ VtSetMode(
 
         case 2004:
             VtSetModeBit(Vt, VT_MODE_BRACKETED_PASTE, Enable);
-            return TRUE;
-
-        case 9001:
-            VtSetModeBit(Vt, VT_MODE_WIN32_INPUT, Enable);
             return TRUE;
 
         default:
@@ -1546,6 +1553,7 @@ VtQueryMode(
 {
     PCONIO_VT_STATE Vt = Ctx->Vt;
     PTEXTMODE_SCREEN_BUFFER Buff = Ctx->Buff;
+    ULONG InputMode;
     BOOLEAN Set;
 
     if (!Private)
@@ -1564,11 +1572,12 @@ VtQueryMode(
         return Set ? 1 : 2;
     }
 
+    InputMode = VtInputModeFromPrivate(Mode);
+    if (InputMode)
+        return (Ctx->Console->VtInputModes & InputMode) ? 1 : 2;
+
     switch (Mode)
     {
-        case 1:
-            Set = (Vt->Modes & VT_MODE_CURSOR_KEYS) != 0;
-            break;
         case 6:
             Set = (Vt->Modes & VT_MODE_ORIGIN) != 0;
             break;
@@ -1581,31 +1590,11 @@ VtQueryMode(
         case 25:
             Set = Buff->CursorInfo.bVisible != FALSE;
             break;
-        case 1000:
-        case 1002:
-        case 1003:
-            Set = (Vt->MouseMode == Mode);
-            break;
-        case 1004:
-            Set = (Vt->Modes & VT_MODE_FOCUS_EVENTS) != 0;
-            break;
-        case 1005:
-            Set = (Vt->Modes & VT_MODE_MOUSE_UTF8) != 0;
-            break;
-        case 1006:
-            Set = (Vt->Modes & VT_MODE_MOUSE_SGR) != 0;
-            break;
-        case 1007:
-            Set = (Vt->Modes & VT_MODE_ALT_SCROLL) != 0;
-            break;
         case 1049:
             Set = Vt->AltActive;
             break;
         case 2004:
             Set = (Vt->Modes & VT_MODE_BRACKETED_PASTE) != 0;
-            break;
-        case 9001:
-            Set = (Vt->Modes & VT_MODE_WIN32_INPUT) != 0;
             break;
         default:
             return 0;
@@ -1622,8 +1611,9 @@ VtSoftReset(
     PCONIO_VT_STATE Vt = Ctx->Vt;
 
     VtSetCursorVisible(Ctx, TRUE);
-    Vt->Modes &= ~(VT_MODE_INSERT | VT_MODE_ORIGIN | VT_MODE_CURSOR_KEYS | VT_MODE_KEYPAD);
+    Vt->Modes &= ~(VT_MODE_INSERT | VT_MODE_ORIGIN);
     Ctx->Buff->Mode |= ENABLE_WRAP_AT_EOL_OUTPUT;
+    ConioVtSetInputMode(Ctx->Console, VT_INPUT_CURSOR_KEYS | VT_INPUT_KEYPAD, FALSE);
     Vt->MarginTop = Vt->MarginBottom = 0;
     VtResetCharsets(&Vt->Charsets);
     RtlZeroMemory(&Vt->Rendition, sizeof(Vt->Rendition));
@@ -1643,11 +1633,11 @@ VtHardReset(
     VtSoftReset(Ctx);
     VtEraseInDisplay(Ctx, 2);
     VtEraseInDisplay(Ctx, 3);
+    VtMoveCursor(Ctx, TRUE, 0, TRUE, 0, FALSE);
+    Ctx->Console->VtInputModes = VT_INPUT_DEFAULT_MODES;
     Vt->Modes = VT_MODE_CURSOR_BLINK;
-    Vt->MouseMode = 0;
     VtResetTabStops(Vt);
     Vt->LastPrinted = 0;
-    VtMoveCursor(Ctx, TRUE, 0, TRUE, 0, FALSE);
 }
 
 static
@@ -2251,10 +2241,10 @@ VtEscDispatch(
             VtRestoreCursor(Ctx);
             break;
         case '=':
-            Vt->Modes |= VT_MODE_KEYPAD;
+            ConioVtSetInputMode(Ctx->Console, VT_INPUT_KEYPAD, TRUE);
             break;
         case '>':
-            Vt->Modes &= ~VT_MODE_KEYPAD;
+            ConioVtSetInputMode(Ctx->Console, VT_INPUT_KEYPAD, FALSE);
             break;
         case 'D':
             VtLineFeed(Ctx, FALSE);

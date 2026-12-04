@@ -753,6 +753,7 @@ ConSrvInitConsole(OUT PHANDLE NewConsoleHandle,
     Console->QuickEdit  = ConsoleInfo->QuickEdit;
     Console->AutoPosition  = TRUE;
     Console->ExtendedFlags = TRUE;
+    Console->VtInputModes  = VT_INPUT_DEFAULT_MODES;
 
     /* Popup windows */
     InitializeListHead(&Console->PopupWindows);

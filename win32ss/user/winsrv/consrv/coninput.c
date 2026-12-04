@@ -183,12 +183,22 @@ ConioAddInputEvents(PCONSRV_CONSOLE Console,
                                   // NumEventsWritten,
                                   // AppendToEnd);
 
-    Status = ConDrvWriteConsoleInput((PCONSOLE)Console,
-                                     &Console->InputBuffer,
-                                     AppendToEnd,
-                                     InputRecords,
-                                     NumEventsToWrite,
-                                     NumEventsWritten);
+    if (AppendToEnd && (Console->InputBuffer.Mode & ENABLE_VIRTUAL_TERMINAL_INPUT))
+    {
+        Status = ConioVtWriteInput(Console,
+                                   InputRecords,
+                                   NumEventsToWrite,
+                                   NumEventsWritten);
+    }
+    else
+    {
+        Status = ConDrvWriteConsoleInput((PCONSOLE)Console,
+                                         &Console->InputBuffer,
+                                         AppendToEnd,
+                                         InputRecords,
+                                         NumEventsToWrite,
+                                         NumEventsWritten);
+    }
 
     // if (NT_SUCCESS(Status))
     if (Status == STATUS_SUCCESS) PostprocessInput(Console);
@@ -213,15 +223,9 @@ ConioWriteInputString(
     while (Length)
     {
         Count = min(Length, ARRAYSIZE(Records));
-        RtlZeroMemory(Records, Count * sizeof(*Records));
 
         for (i = 0; i < Count; i++)
-        {
-            Records[i].EventType = KEY_EVENT;
-            Records[i].Event.KeyEvent.bKeyDown = TRUE;
-            Records[i].Event.KeyEvent.wRepeatCount = 1;
-            Records[i].Event.KeyEvent.uChar.UnicodeChar = String[i];
-        }
+            ConioVtCharToRecord(String[i], &Records[i]);
 
         Status = ConDrvWriteConsoleInput((PCONSOLE)Console,
                                          &Console->InputBuffer,
@@ -269,6 +273,13 @@ ConioProcessInputEvent(PCONSRV_CONSOLE Console,
             }
             return STATUS_SUCCESS; // STATUS_CONTROL_C_EXIT;
         }
+    }
+    else if (InputEvent->EventType == FOCUS_EVENT &&
+             (GetConsoleInputBufferMode(Console) & ENABLE_VIRTUAL_TERMINAL_INPUT))
+    {
+        /* A VT reader gets focus changes as sequences, or not at all */
+        ConioVtWriteFocus(Console, !!InputEvent->Event.FocusEvent.bSetFocus);
+        return STATUS_SUCCESS;
     }
 
     return ConioAddInputEvents(Console,

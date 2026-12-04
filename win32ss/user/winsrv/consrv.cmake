@@ -18,6 +18,7 @@ list(APPEND CONSRV_SOURCE
     consrv/lineinput.c
     consrv/popup.c
     consrv/settings.c
+    consrv/vtinput.c
     consrv/shutdown.c
     consrv/subsysreg.c
     consrv/condrv/coninput.c

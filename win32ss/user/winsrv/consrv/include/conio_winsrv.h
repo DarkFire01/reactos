@@ -105,6 +105,24 @@ struct _FRONTEND
     PVOID Context2;             /* Private context */
 };
 
+/* VtInputModes values */
+#define VT_INPUT_LINE_FEED          0x0001
+#define VT_INPUT_AUTO_REPEAT        0x0002
+#define VT_INPUT_KEYPAD             0x0004
+#define VT_INPUT_CURSOR_KEYS        0x0008
+#define VT_INPUT_BACKARROW          0x0010
+#define VT_INPUT_WIN32              0x0020
+#define VT_INPUT_MOUSE_UTF8         0x0040
+#define VT_INPUT_MOUSE_SGR          0x0080
+#define VT_INPUT_MOUSE_DEFAULT      0x0100
+#define VT_INPUT_MOUSE_BUTTONS      0x0200
+#define VT_INPUT_MOUSE_ANY          0x0400
+#define VT_INPUT_FOCUS              0x0800
+#define VT_INPUT_ALT_SCROLL         0x1000
+#define VT_INPUT_MOUSE_ENCODING     (VT_INPUT_MOUSE_UTF8 | VT_INPUT_MOUSE_SGR)
+#define VT_INPUT_MOUSE_TRACKING     (VT_INPUT_MOUSE_DEFAULT | VT_INPUT_MOUSE_BUTTONS | VT_INPUT_MOUSE_ANY)
+#define VT_INPUT_DEFAULT_MODES      VT_INPUT_AUTO_REPEAT
+
 /* PauseFlags values (internal only) */
 #define PAUSED_FROM_KEYBOARD  0x1
 #define PAUSED_FROM_SCROLLBAR 0x2
@@ -163,6 +181,12 @@ typedef struct _CONSRV_CONSOLE
     BOOLEAN AutoPosition;
     BOOLEAN ExtendedFlags;                  /* Report the private input modes */
 
+/************************** Virtual terminal input ****************************/
+    ULONG   VtInputModes;                   /* VT_INPUT_* modes set by the output side */
+    WORD    VtLastKey;                      /* Last key pressed, for auto-repeat */
+    BOOLEAN VtLastKeyValid;
+    WCHAR   VtHighSurrogate;                /* Typed high surrogate awaiting its pair */
+
 /************************ Virtual DOS Machine support *************************/
     COORD   VDMBufferSize;             /* Real size of the VDM buffer, in units of ??? */
     HANDLE  VDMBufferSection;          /* Handle to the memory shared section for the VDM buffer */
@@ -218,6 +242,34 @@ ConioWriteInputString(
     _In_ PCONSRV_CONSOLE Console,
     _In_reads_(Length) PCWCH String,
     _In_ ULONG Length);
+
+/* vtinput.c */
+VOID
+NTAPI
+ConioVtCharToRecord(
+    _In_ WCHAR Char,
+    _Out_ PINPUT_RECORD Record);
+
+VOID
+NTAPI
+ConioVtSetInputMode(
+    _Inout_ PCONSRV_CONSOLE Console,
+    _In_ ULONG Mode,
+    _In_ BOOLEAN Enable);
+
+VOID
+NTAPI
+ConioVtWriteFocus(
+    _In_ PCONSRV_CONSOLE Console,
+    _In_ BOOLEAN Focus);
+
+NTSTATUS
+NTAPI
+ConioVtWriteInput(
+    _Inout_ PCONSRV_CONSOLE Console,
+    _In_reads_(Count) PINPUT_RECORD Records,
+    _In_ ULONG Count,
+    _Out_ PULONG Written);
 
 /* conoutput.c */
 PCHAR_INFO ConioCoordToPointer(PTEXTMODE_SCREEN_BUFFER Buff, ULONG X, ULONG Y);
