@@ -390,7 +390,7 @@ Cleanup:
 //      - Setting g_fTraceCombine=true below will trigger the Combine dump
 //
 //------------------------------------------------------------------------------
-#ifdef DBG
+#if DBG
     bool g_fTraceCombine = false;
     bool g_fTraceOutline = false;
 
@@ -929,7 +929,7 @@ CShapeBase::GetRelation(
         eResult = MilPathsRelation::Disjoint;
     }
 
-#ifdef DBG
+#if DBG
     // DumpRelation(eResult);
 #endif
 
@@ -1630,7 +1630,7 @@ BOOL CShapeBase::GetPointOnShape(
     return fFoundOne;
 }
 
-#ifdef DBG
+#if DBG
 //+-----------------------------------------------------------------------------
 //
 //  Member:

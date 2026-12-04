@@ -326,7 +326,7 @@
 //  Returns:        N/A
 //
 //---------------------------------------------------------------------------------------
-#ifdef DBG
+#if DBG
 #define INLINED_RRETURN(hr /* HRESULT to check */) \
         RRETURN(hr)
 #else
@@ -348,7 +348,7 @@
 //  Returns:        N/A
 //
 //---------------------------------------------------------------------------------------
-#ifdef DBG
+#if DBG
 #define INLINED_RRETURN1(   hr, /* HRESULT to check */ \
                     s1  /* First allowed non-S_OK success HRESULT */) \
         RRETURN1(hr, s1)
@@ -372,7 +372,7 @@
 //  Returns:        N/A
 //
 //---------------------------------------------------------------------------------------
-#ifdef DBG
+#if DBG
 #define INLINED_RRETURN2(   hr, /* HRESULT to check */ \
                     s1, /* First allowed non-S_OK success HRESULT */ \
                     s2  /* Second allowed non-S_OK success HRESULT */) \
@@ -398,7 +398,7 @@
 //  Returns:        N/A
 //
 //---------------------------------------------------------------------------------------
-#ifdef DBG
+#if DBG
 #define INLINED_RRETURN3(   hr, /* HRESULT to check */ \
                     s1, /* First allowed non-S_OK success HRESULT */ \
                     s2, /* Second allowed non-S_OK success HRESULT */ \

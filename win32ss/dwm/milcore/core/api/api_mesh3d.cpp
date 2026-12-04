@@ -46,7 +46,7 @@ CMILMesh3D::CMILMesh3D(
     
     m_fBoundsValid = FALSE;
 
-#ifdef DBG
+#if DBG
     m_fDBGPositionsSet = FALSE;
     m_fDBGIndicesSet = FALSE;
 #endif
@@ -211,7 +211,7 @@ CalculateNormal(
 void
 CMILMesh3D::CalculateNormals()
 {
-#ifdef DBG
+#if DBG
     Assert(m_pvec3Vertices == NULL || m_fDBGPositionsSet == TRUE);
     Assert(m_puIndices == NULL || m_fDBGIndicesSet == TRUE);
 #endif
@@ -487,7 +487,7 @@ CMILMesh3D::CopyPositionsFrom(
                 m_cbPositions
                 );
 
-#ifdef DBG
+#if DBG
             m_fDBGPositionsSet = TRUE;
 #endif
         }
@@ -680,7 +680,7 @@ CMILMesh3D::CopyIndicesFrom(
                 rgIndices,
                 m_cbIndices
                 );
-#ifdef DBG
+#if DBG
             m_fDBGIndicesSet = TRUE;
 #endif
         }
@@ -751,7 +751,7 @@ CMILMesh3D::NotifyPositionChange(
 {
     m_fBoundsValid = FALSE;
 
-#ifdef DBG
+#if DBG
     m_fDBGPositionsSet = TRUE;
 #endif
 
@@ -774,7 +774,7 @@ CMILMesh3D::NotifyIndicesChange(
     BOOL fCalculateNormals
     )
 {
-#ifdef DBG
+#if DBG
     m_fDBGIndicesSet = TRUE;
 #endif
 

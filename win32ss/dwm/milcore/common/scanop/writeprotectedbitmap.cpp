@@ -22,7 +22,7 @@ MtDefine(CWriteProtectedBitmap, MILImaging, "CWriteProtectedBitmap");
 //------------------------------------------------------------------------------
 
 CWriteProtectedBitmap::CWriteProtectedBitmap() :
-#ifdef DBG
+#if DBG
     m_dbgLockCount(0),
 #endif
     m_memoryProtected(true),
@@ -34,11 +34,11 @@ CWriteProtectedBitmap::~CWriteProtectedBitmap()
 {
     if (m_pPixels)
     {
-#ifdef DBG
+#if DBG
         BOOL result = 
 #endif
         VirtualFree(m_pPixels, 0, MEM_RELEASE);
-#ifdef DBG  // Suppresses PreFast warning about undeclared identifier 'result'
+#if DBG  // Suppresses PreFast warning about undeclared identifier 'result'
         Assert(result != 0);
 #endif
         // We must set this member to NULL so that CSystemMemoryBitmap won't
@@ -109,7 +109,7 @@ HRESULT CWriteProtectedBitmap::Lock(
 {
     HRESULT hr = S_OK;
 
-#ifdef DBG
+#if DBG
     // Remember that we unprotected the memory so we can recover gracefully from failure
     bool fUnprotectedMemory = false;
 
@@ -126,7 +126,7 @@ HRESULT CWriteProtectedBitmap::Lock(
 
 Cleanup:
 
-#ifdef DBG
+#if DBG
     if (FAILED(hr) && 
         fUnprotectedMemory)
     {
@@ -157,14 +157,14 @@ HRESULT CWriteProtectedBitmap::Unlock(
 {
     HRESULT hr = S_OK;
 
-#ifdef DBG
+#if DBG
     Assert(m_dbgLockCount > 0);
 #endif //DBG
 
     // Call our base class to do most of the work.
     IFC(CSystemMemoryBitmap::Unlock(pBitmapLock)); 
 
-#ifdef DBG
+#if DBG
     // after our last lock is Released, we should re-protect the memory if needed.
     if (m_dbgLockCount == 0 &&
         !m_memoryProtected)
@@ -261,7 +261,7 @@ HRESULT CWriteProtectedBitmap::Init(
 
     IFCW32(m_pPixels);
     
-#ifndef DBG
+#if !DBG
     // Mark the pages backing the bitmap as read/write.  This un-protects all
     // but the last page (guard page).
     IFC(UnprotectBitmap());

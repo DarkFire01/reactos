@@ -240,7 +240,7 @@ public:
         __in_ecount(1) const IShapeData    &shape,          // The shape to add
         __in_ecount_opt(1) const CMILMatrix *pMatrix=NULL); // Transformation to apply to the input
 
-#ifdef DBG
+#if DBG
     void Dump() const;
 #endif
 

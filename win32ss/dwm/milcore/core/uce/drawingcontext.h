@@ -641,7 +641,7 @@ protected:
     //
     // These variables ensure that stack operations that occur between the
     // BeginFrame and EndFrame calls are properly matched.
-#ifdef DBG
+#if DBG
     UINT m_uBeginFrameTransformStackCount;
     UINT m_uBeginFrameClipStackCount;
     UINT m_uBeginFrameLayerStackCount;

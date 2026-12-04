@@ -74,7 +74,7 @@ VOID GpPointR::operator/=(IN GpReal k)
     Y *= k;
 }
 
-#ifdef DBG
+#if DBG
 // For debug - check if the length is as expected
 // Treat NaNs as success
 bool GpPointR::DbgIsOfLength(
@@ -1216,7 +1216,7 @@ CIncreasingFunction::SolveNewtonRaphson(
     double rAbs = DBL_MAX;
     int iter;
 
-#ifdef DBG
+#if DBG
     // The function will spin its wheels without converging if it is not increasing,
     // or if both its end-values have the same sign.
     GetValueAndDerivative(from, f, df);

@@ -357,7 +357,7 @@ public:
             // The area, not set if error encountered
         ) const;
 
-#ifdef DBG
+#if DBG
     void Dump() const;
 #endif
 

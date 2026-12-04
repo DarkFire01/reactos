@@ -67,7 +67,10 @@ class CMultiSpaceRectF<CoordinateSpace::CoordSpace1, CoordinateSpace::CoordSpace
 
 public:
 
-    CMultiSpaceRectF() : m_currentSpace(CoordinateSpaceId::Invalid)
+    CMultiSpaceRectF()
+#if DBG_ANALYSIS
+        : m_currentSpace(CoordinateSpaceId::Invalid)
+#endif
     {
         m_rc.CoordSpace1 = new TRect_<BaseMILRect::BaseRectType, CoordinateSpace::CoordSpace1>();
     }

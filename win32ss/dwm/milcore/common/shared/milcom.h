@@ -97,7 +97,7 @@ private:
 };
 
 
-#ifdef DBG
+#if DBG
 //+-----------------------------------------------------------------------
 //
 //  Function:   DbgHasMultipleReferences

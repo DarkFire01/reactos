@@ -44,7 +44,7 @@ CGraphWalker::CGraphWalker(Direction dir)
 VOID
 CGraphWalker::Initialize()
 {
-#ifdef DBG
+#if DBG
     m_walkable = false;
 #endif
     m_currentDepth = 0;
@@ -74,7 +74,7 @@ CGraphWalker::BeginWalk(IGraphNode* pRoot)
     m_pCurrentParent = NULL;
     m_currentChildIndex = 0;
 
-#ifdef DBG
+#if DBG
     // Graph is fully initialised and is now "walkable"
     m_walkable = true;
 #endif
@@ -109,7 +109,7 @@ CGraphWalker::GotoFirstChild(
 {
     HRESULT hr = S_OK;
 
-#ifdef DBG
+#if DBG
     // A root node needs to be set before the graph walker can be used.    
     Assert(m_walkable);
 #endif
@@ -176,7 +176,7 @@ CGraphWalker::GotoSibling(__deref_out IGraphNode** ppSibling)
 {
     HRESULT hr = S_OK;    
 
-#ifdef DBG
+#if DBG
     // A root node needs to be set with BeginWalk() before the graph walker can be used 
     Assert(m_walkable);
 #endif
@@ -230,7 +230,7 @@ CGraphWalker::GotoParent(__deref_out IGraphNode** ppParent)
 
     Assert(ppParent);
     
-#ifdef DBG
+#if DBG
     // A root node needs to be set with BeginWalk() before the graph walker can be used 
     Assert(m_walkable);
 #endif
@@ -241,7 +241,7 @@ CGraphWalker::GotoParent(__deref_out IGraphNode** ppParent)
         *ppParent = NULL;
         hr = S_FALSE;
 
-#ifdef DBG
+#if DBG
         m_walkable = false;
 #endif
     }

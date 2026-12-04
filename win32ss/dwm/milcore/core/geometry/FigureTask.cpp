@@ -446,7 +446,7 @@ CMILBezierFlattener::SetPoints(
     }
 }
 
-#ifdef DBG
+#if DBG
 //////////////////////////////////////////////////////////////////////////
 //
 //              Implementation of CFigureDumper

@@ -225,7 +225,7 @@ class GpPointR
     }
 
     // For debug purposes
-#ifdef DBG
+#if DBG
     bool DbgIsOfLength(
         GpReal r,                   // In: The expected length
         GpReal rTolerance) const;   // In: Tolerated relatove errpr

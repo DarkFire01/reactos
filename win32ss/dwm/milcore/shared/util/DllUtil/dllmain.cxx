@@ -14,7 +14,7 @@
 extern "C" {
 #endif
 
-#if !defined(DBG)
+#if !DBG
 
 BOOL WINAPI _DllMainStartup
 (

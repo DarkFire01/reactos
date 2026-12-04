@@ -87,7 +87,7 @@ private:
 
     UINT m_numBytesForBitmap;
 
-    #ifdef DBG
+    #if DBG
     // Indicates the number of locks currently held.
     // When this goes to 0 we will ensure the memory is write protected.
     UINT m_dbgLockCount;

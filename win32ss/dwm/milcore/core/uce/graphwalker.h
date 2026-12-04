@@ -75,7 +75,7 @@ private:
 
     IGraphNode* CurrentNode() 
     { 
-#ifdef DBG
+#if DBG
         Assert(m_walkable); 
 #endif
         return m_pCurrentNode; 
@@ -83,7 +83,7 @@ private:
 
     IGraphNode* CurrentParent() 
     { 
-#ifdef DBG
+#if DBG
         Assert(m_walkable); 
 #endif
         return m_pCurrentParent; 

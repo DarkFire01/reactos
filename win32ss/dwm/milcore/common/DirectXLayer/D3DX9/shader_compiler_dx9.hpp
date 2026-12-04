@@ -161,7 +161,7 @@ namespace dxlayer
 
             (HRESULT)retval; // TODO: Microsoft bug?
 
-#if defined(DBG) || defined(DEBUG) || defined(_DEBUG)
+#if DBG || defined(DEBUG) || defined(_DEBUG)
 
             //
             // Output compiler errors
@@ -171,7 +171,7 @@ namespace dxlayer
                 static_cast<char const*>(err_msgs->get_buffer_data().buffer);
             TraceTag((tagError, "MIL-HW: Vertex Shader compiler errors:\n%s", szErrors));
 
-#endif // defined(DBG) || defined(DEBUG) || defined(_DEBUG)
+#endif // DBG || defined(DEBUG) || defined(_DEBUG)
 
             return hResult;
         }

@@ -217,7 +217,7 @@ private:
 
     bool m_fIsColorCacheValid;
 
-#ifdef DBG
+#if DBG
     BOOL m_fDBGPositionsSet;
     BOOL m_fDBGIndicesSet;
 #endif

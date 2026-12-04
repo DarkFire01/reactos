@@ -74,7 +74,7 @@ public:
         __pfx_assert(n < this->Count, "Buffer overflow accessing DynArray");
         Assert(n < this->Count);
 
-#ifdef DBG
+#if DBG
         return At(n); // At performs a range check which is slower. In retail we don't mind it this
                       // and as a benefit we get some double checking on the code that uses the index
                       // operator[].

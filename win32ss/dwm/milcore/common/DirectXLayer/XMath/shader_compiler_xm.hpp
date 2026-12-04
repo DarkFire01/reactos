@@ -149,7 +149,7 @@ namespace dxlayer
                 retval = WGXERR_SHADER_COMPILE_FAILED;
             }
 
-#if (defined(DBG) || defined(DEBUG) || defined(_DEBUG)) && !defined(TESTUSE_NOTRACETAG)
+#if (DBG || defined(DEBUG) || defined(_DEBUG)) && !defined(TESTUSE_NOTRACETAG)
 
             //
             // Output compiler errors
@@ -159,7 +159,7 @@ namespace dxlayer
                 static_cast<char const*>(err_msgs->get_buffer_data().buffer);
             TraceTag((tagError, "MIL-HW: Vertex Shader compiler errors:\n%s", szErrors));
 
-#endif // (defined(DBG) || defined(DEBUG) || defined(_DEBUG)) && !defined(TESTUSE_NOTRACETAG)
+#endif // (DBG || defined(DEBUG) || defined(_DEBUG)) && !defined(TESTUSE_NOTRACETAG)
             return retval;
             }
 

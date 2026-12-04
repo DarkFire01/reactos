@@ -210,7 +210,7 @@ public:
     {
         friend class CPtrMultiset<T>;
 
-#if defined(DBG) || defined(DEBUG) || defined(_DEBUG)
+#if DBG || defined(DEBUG) || defined(_DEBUG)
         unsigned __int64 m_version;
 #endif
 
@@ -236,7 +236,7 @@ public:
             }
             else if (m_currIndex < m_count)
             {
-            #ifdef DBG  // Suppresses PreFast warning about undeclared identifier 'm_version'    
+            #if DBG  // Suppresses PreFast warning about undeclared identifier 'm_version'    
                 // In Debug we use the last meta-element before the elements
                 // array for versioning.
                 Assert(m_version == m_pElements[-1]);

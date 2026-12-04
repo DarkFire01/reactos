@@ -38,7 +38,7 @@ BOOL WINAPI _DllMainStartupImpl
             break;
         }
 
-#if defined(DBG)
+#if DBG
         // DLL_MAIN_PRE_CINIT
         g_fNoMeterChecks = TRUE;
         InitDebugLib(hDllHandle, _DllMainStartupDebug, FALSE);
@@ -48,7 +48,7 @@ BOOL WINAPI _DllMainStartupImpl
 
         retcode = _DllMainCRTStartup(hDllHandle, dwReason, lpreserved);
 
-#if defined(DBG)
+#if DBG
         // DLL_MAIN_POST_CINIT
         g_fNoMeterChecks = FALSE;
 #endif 
@@ -77,7 +77,7 @@ BOOL WINAPI _DllMainStartupImpl
             return FALSE;
         }
 
-#if defined(DBG)
+#if DBG
         // DLL_MAIN_PRE_CEXIT
         TermDebugLib(hDllHandle, FALSE);
 #endif 
@@ -86,7 +86,7 @@ BOOL WINAPI _DllMainStartupImpl
 
         retcode = _DllMainCRTStartup(hDllHandle, dwReason, lpreserved);
 
-#if defined(DBG)
+#if DBG
         // DLL_MAIN_POST_CEXIT
         TermDebugLib(hDllHandle, TRUE);
 #endif 

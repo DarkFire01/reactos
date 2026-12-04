@@ -32,7 +32,7 @@ BOOL WINAPI _DllMainStartupImpl
 );
 
 
-#if !defined(DBG)
+#if !DBG
 
 BOOL WINAPI _DllMainStartup
 (

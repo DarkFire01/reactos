@@ -241,7 +241,7 @@ CFigureBase::AddToGpPath(
 Cleanup:
     RRETURN(hr);
 }
-#ifdef DBG
+#if DBG
 //+-----------------------------------------------------------------------------
 //
 //  Member:

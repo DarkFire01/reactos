@@ -127,7 +127,7 @@ protected:
         __out_ecount_opt(1) CVertexRef *Split(
             __inout_ecount(1) CVertexRefPool &mem); // The memory pool to allocate from
 
-#ifdef DBG
+#if DBG
         bool CoincidesWith(__in_ecount(1) const CVertexRef *pOther) const
         {
             return m_pVertex->CoincidesWith(pOther->m_pVertex);
@@ -164,7 +164,7 @@ protected:
     public:
         CVertexRefPool()
         {
-#ifdef DBG
+#if DBG
         m_id = 0;
 #endif
         }
@@ -179,7 +179,7 @@ protected:
             IN WORD wIndex);
                 // Trianguation vertex index
     
-#ifdef DBG
+#if DBG
     public:
         int m_id;
 #endif
@@ -310,7 +310,7 @@ public:
 
 
     // Debug
-#ifdef DBG
+#if DBG
     void ValidateBands();
     void DumpBands();
 #endif

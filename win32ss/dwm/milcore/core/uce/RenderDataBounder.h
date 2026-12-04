@@ -79,7 +79,7 @@ private:
 // instance is needed for each level of nesting.  Otherwise, each level of nesting will
 // clear the bounds held onto by the bounds render target as the stack unwinds.  This
 // debug-only variable checks for these occurrences.
-#ifdef DBG
+#if DBG
     BOOL                        m_fInUse;
 #endif
 };

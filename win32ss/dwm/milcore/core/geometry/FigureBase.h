@@ -67,7 +67,7 @@ public:
         __in_ecount_opt(1) const CMILMatrix *pMatrix) const;
             // Transformation matrix (NULL OK)
 
-#ifdef DBG
+#if DBG
     void Dump() const;
 #endif
 

@@ -99,7 +99,7 @@ void CMilSlaveGlyphCache::TrimCache()
     {
         if ((!m_realizationListNoRef.IsEmpty()) && (static_cast<LONG>(GetCurrentRealizationFrame() - m_realizationListNoRef.PeekAtHead()->LastUsedFrame()) > static_cast<LONG>(m_cFrameDelayBeforeCleanup)))
         {
-#ifdef DBG            
+#if DBG            
             INT32 debugTotalGlyphStorageSizeBefore = m_totalGlyphBitmapStorageSize;
 #endif
             INT32 sizeToLose = m_totalGlyphBitmapStorageSize - m_cBitmapTargetSize;
@@ -121,7 +121,7 @@ void CMilSlaveGlyphCache::TrimCache()
                 pCurrent->DeleteAlphaMap();
                 pCurrent = pNext;
             }
-#ifdef DBG
+#if DBG
             // Confirm that we trimmed exactly sizeLost amount of bytes from the cache.
             Assert(debugTotalGlyphStorageSizeBefore - m_totalGlyphBitmapStorageSize == sizeLost);
 #endif 
@@ -243,12 +243,12 @@ CMilSlaveGlyphCache::UnRegisterForSubsequentPass(_In_ const CGlyphRunResource *p
     UINT index = FindAnimatingGlyphRunIndex(pGlyphRunResource);
     if (index != UINT_MAX)
     {
-#ifdef DBG
+#if DBG
         HRESULT hr = 
 #endif
             m_animatingGlyphRunArray.RemoveAt(index);
 
-#ifdef DBG
+#if DBG
         AssertMsg(SUCCEEDED(hr), "Currently RemoveAt only fails if we pass an invalid index which we should never do.");
 #endif
     }

@@ -23,7 +23,7 @@
 
 MtDefine(CRail, MILRender, "CRail");
 
-#ifdef DBG
+#if DBG
 bool g_fWidenTrace = false;
 #define WIDEN_TRACE(x) if(g_fWidenTrace) OutputDebugString(x);
 #else

@@ -24,7 +24,7 @@
 
 #include "precomp.hpp"
 
-#ifdef DBG
+#if DBG
     bool g_fTesselatorTrace = false;
     #define TESSELLATOR_VALIDATE_COINCIDENCE(p,q) (p)->CoincidesWith(q)
 #else
@@ -115,7 +115,7 @@ CTessellator::CVertexRef::LinkTo(
         pRight->m_pLeft = this;
     }
 }
-#ifdef DBG
+#if DBG
 //+-----------------------------------------------------------------------------
 //
 //  Member:
@@ -200,7 +200,7 @@ CTessellator::CVertexRefPool::AllocateVertexRef(
 
     pNew->Initialize(pVertex, wIndex);
 
-#ifdef DBG
+#if DBG
     pNew->m_id = m_id++;
 #endif
 
@@ -244,7 +244,7 @@ CTessellator::CVertexRef::Split(
     pNew->m_pLeft = NULL;
     m_pRight = NULL;
 
-#ifdef DBG
+#if DBG
     pNew->m_id = mem.m_id++;
 #endif
 
@@ -877,7 +877,7 @@ CTessellator::AddVertex(
 
     RRETURN(hr);
 }
-#ifdef DBG
+#if DBG
 //+-----------------------------------------------------------------------------
 //
 //  Member:
