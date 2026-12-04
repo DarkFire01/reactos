@@ -465,6 +465,11 @@ MmCreatePeb(
     OUT PPEB *BasePeb
 );
 
+CODE_SEG("INIT")
+NTSTATUS
+NTAPI
+MmInitializeApiSetSchema(VOID);
+
 NTSTATUS
 NTAPI
 MmCreateTeb(

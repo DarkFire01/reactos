@@ -2064,6 +2064,12 @@ MiInitializeSessionPool(
     VOID
 );
 
+NTSTATUS
+NTAPI
+MiMapApiSetSchema(
+    _In_ PEPROCESS Process,
+    _Inout_ PPEB Peb);
+
 CODE_SEG("INIT")
 VOID
 NTAPI

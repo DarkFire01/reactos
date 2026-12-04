@@ -1943,6 +1943,9 @@ Phase1InitializationDiscard(IN PVOID Context)
 #endif
     if (!IoInitSystem(LoaderBlock)) KeBugCheck(IO1_INITIALIZATION_FAILED);
 
+    /* \SystemRoot exists now, so the API set schema can be read for user processes */
+    MmInitializeApiSetSchema();
+
     /* Set maximum update to 100% */
     InbvSetProgressBarSubset(0, 100);
 

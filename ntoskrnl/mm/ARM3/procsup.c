@@ -689,6 +689,14 @@ MmCreatePeb(IN PEPROCESS Process,
     }
     _SEH2_END;
 
+    /* Every process sees the API set schema through its PEB */
+    Status = MiMapApiSetSchema(Process, Peb);
+    if (!NT_SUCCESS(Status))
+    {
+        KeDetachProcess();
+        return Status;
+    }
+
     //
     // Use SEH in case we can't load the image
     //
