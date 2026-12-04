@@ -168,6 +168,9 @@ UserProcessCreate(PEPROCESS Process)
     // FIXME: check if this process is allowed.
     ppiCurrent->W32PF_flags |= W32PF_ALLOWFOREGROUNDACTIVATE; // Starting application will get it toggled off.
 
+    /* Desktop applications may capture the screen; app containers are checked by dxgkrnl itself */
+    ppiCurrent->CapabilityFlags |= PCAP_SCREEN_CAPTURE;
+
     return STATUS_SUCCESS;
 }
 

@@ -268,6 +268,7 @@ typedef struct _PROCESSINFO
     PPROCESSINFO ppiNext;
     INT cThreads;
     HDESK hdeskStartup;
+    ULONG CapabilityFlags;      /* dxgkrnl reads this offset on x64 before it lets the process duplicate outputs */
     DWORD dwhmodLibLoadedMask;
     HANDLE ahmodLibLoaded[CLIBS];
     struct _WINSTATION_OBJECT* prpwinsta;
@@ -311,6 +312,13 @@ typedef struct _PROCESSINFO
 #endif // __cplusplus
 #endif // DBG
 } PROCESSINFO;
+
+/* Desktop duplication is allowed for the process */
+#define PCAP_SCREEN_CAPTURE 0x00000001
+
+#ifdef _WIN64
+C_ASSERT(FIELD_OFFSET(PROCESSINFO, CapabilityFlags) == 0x120);
+#endif
 
 #if DBG
 void NTAPI UserDbgPreServiceHook(ULONG ulSyscallId, PULONG_PTR pulArguments);
