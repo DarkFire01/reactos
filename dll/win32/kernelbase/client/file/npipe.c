@@ -190,9 +190,9 @@ CreatePipe(PHANDLE hReadPipe,
         return FALSE;
     }
 
-    /* Now try opening it for write access */
+    /* Now try opening it for write access, the write end can query pipe info too */
     Status = NtOpenFile(&WritePipeHandle,
-                        FILE_GENERIC_WRITE,
+                        GENERIC_WRITE | SYNCHRONIZE | FILE_READ_ATTRIBUTES,
                         &ObjectAttributes,
                         &StatusBlock,
                         FILE_SHARE_READ,
