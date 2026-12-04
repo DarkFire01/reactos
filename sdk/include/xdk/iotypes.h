@@ -4474,6 +4474,9 @@ typedef enum _CONFIGURATION_TYPE {
 #define IRP_MN_UNLOCK_ALL_BY_KEY          0x04
 
 #define IRP_MN_FLUSH_AND_PURGE          0x01
+#define IRP_MN_FLUSH_DATA_ONLY          0x02
+#define IRP_MN_FLUSH_NO_SYNC            0x03
+#define IRP_MN_FLUSH_DATA_SYNC_ONLY     0x04
 
 #define IRP_MN_NORMAL                     0x00
 #define IRP_MN_DPC                        0x01

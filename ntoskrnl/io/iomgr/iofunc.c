@@ -1482,10 +1482,40 @@ NtFsControlFile(IN HANDLE DeviceHandle,
                                 FALSE);
 }
 
+/**
+ * @brief Picks the flush IRP minor code for NtFlushBuffersFileEx flags.
+ */
+static
+UCHAR
+IopGetFlushMinorFunction(
+    _In_ ULONG Flags)
+{
+    if (Flags & FLUSH_FLAGS_FILE_DATA_ONLY)
+        return IRP_MN_FLUSH_DATA_ONLY;
+
+    if (Flags & FLUSH_FLAGS_NO_SYNC)
+        return IRP_MN_FLUSH_NO_SYNC;
+
+    if (Flags & FLUSH_FLAGS_FILE_DATA_SYNC_ONLY)
+        return IRP_MN_FLUSH_DATA_SYNC_ONLY;
+
+    if (Flags & FLUSH_FLAGS_FLUSH_AND_PURGE)
+        return IRP_MN_FLUSH_AND_PURGE;
+
+    return 0;
+}
+
+/*
+ * @implemented
+ */
 NTSTATUS
 NTAPI
-NtFlushBuffersFile(IN HANDLE FileHandle,
-                   OUT PIO_STATUS_BLOCK IoStatusBlock)
+NtFlushBuffersFileEx(
+    _In_ HANDLE FileHandle,
+    _In_ ULONG Flags,
+    _In_reads_bytes_opt_(ParametersSize) PVOID Parameters,
+    _In_ ULONG ParametersSize,
+    _Out_ PIO_STATUS_BLOCK IoStatusBlock)
 {
     PFILE_OBJECT FileObject;
     PIRP Irp;
@@ -1497,53 +1527,57 @@ NtFlushBuffersFile(IN HANDLE FileHandle,
     OBJECT_HANDLE_INFORMATION ObjectHandleInfo;
     KPROCESSOR_MODE PreviousMode = KeGetPreviousMode();
     IO_STATUS_BLOCK KernelIosb;
+    ACCESS_MASK WriteAccess;
     PAGED_CODE();
-    IOTRACE(IO_API_DEBUG, "FileHandle: %p\n", FileHandle);
+    IOTRACE(IO_API_DEBUG, "FileHandle: %p Flags: %lx\n", FileHandle, Flags);
 
-    if (PreviousMode != KernelMode)
-    {
-        /* Protect probes */
-        _SEH2_TRY
-        {
-            /* Probe the I/O Status block */
-            ProbeForWriteIoStatusBlock(IoStatusBlock);
-        }
-        _SEH2_EXCEPT(EXCEPTION_EXECUTE_HANDLER)
-        {
-            /* Return the exception code */
-            _SEH2_YIELD(return _SEH2_GetExceptionCode());
-        }
-        _SEH2_END;
-    }
-
-    /* Get the File Object */
+    /* The handle is resolved before anything else is checked */
     Status = ObReferenceObjectByHandle(FileHandle,
                                        0,
                                        IoFileObjectType,
                                        PreviousMode,
                                        (PVOID*)&FileObject,
                                        &ObjectHandleInfo);
-    if (!NT_SUCCESS(Status)) return Status;
+    if (!NT_SUCCESS(Status))
+        return Status;
+
+    /* No flush parameters are defined yet */
+    if (Parameters || ParametersSize || !IoStatusBlock)
+    {
+        ObDereferenceObject(FileObject);
+        return STATUS_INVALID_PARAMETER;
+    }
+
+    if (PreviousMode != KernelMode)
+    {
+        _SEH2_TRY
+        {
+            ProbeForWriteIoStatusBlock(IoStatusBlock);
+        }
+        _SEH2_EXCEPT(EXCEPTION_EXECUTE_HANDLER)
+        {
+            ObDereferenceObject(FileObject);
+            _SEH2_YIELD(return _SEH2_GetExceptionCode());
+        }
+        _SEH2_END;
+    }
 
     /*
-     * Check if the handle has either FILE_WRITE_DATA or FILE_APPEND_DATA was
-     * granted. However, if this is a named pipe, make sure we don't ask for
-     * FILE_APPEND_DATA as it interferes with the FILE_CREATE_PIPE_INSTANCE
-     * access right!
+     * Write or append access is needed. Named pipes reuse the append bit for
+     * FILE_CREATE_PIPE_INSTANCE, so only write counts for them.
      */
-    if (!(ObjectHandleInfo.GrantedAccess &
-         ((!(FileObject->Flags & FO_NAMED_PIPE) ? FILE_APPEND_DATA : 0) |
-         FILE_WRITE_DATA)))
+    WriteAccess = FILE_WRITE_DATA;
+    if (!(FileObject->Flags & FO_NAMED_PIPE))
+        WriteAccess |= FILE_APPEND_DATA;
+
+    if (!(ObjectHandleInfo.GrantedAccess & WriteAccess))
     {
-        /* We failed */
         ObDereferenceObject(FileObject);
         return STATUS_ACCESS_DENIED;
     }
 
-    /* Check if we should use Sync IO or not */
     if (FileObject->Flags & FO_SYNCHRONOUS_IO)
     {
-        /* Lock it */
         Status = IopLockFileObject(FileObject, PreviousMode);
         if (Status != STATUS_SUCCESS)
         {
@@ -1553,11 +1587,9 @@ NtFlushBuffersFile(IN HANDLE FileHandle,
     }
     else
     {
-        /* Use local event */
-        Event = ExAllocatePoolWithTag(NonPagedPool, sizeof(KEVENT), TAG_IO);
+        Event = ExAllocatePoolWithTag(NonPagedPool, sizeof(*Event), TAG_IO);
         if (!Event)
         {
-            /* We failed */
             ObDereferenceObject(FileObject);
             return STATUS_INSUFFICIENT_RESOURCES;
         }
@@ -1565,17 +1597,13 @@ NtFlushBuffersFile(IN HANDLE FileHandle,
         LocalEvent = TRUE;
     }
 
-    /* Get the Device Object */
     DeviceObject = IoGetRelatedDeviceObject(FileObject);
-
-    /* Clear the event */
     KeClearEvent(&FileObject->Event);
 
-    /* Allocate the IRP */
     Irp = IoAllocateIrp(DeviceObject->StackSize, TRUE);
-    if (!Irp) return IopCleanupFailedIrp(FileObject, NULL, Event);
+    if (!Irp)
+        return IopCleanupFailedIrp(FileObject, NULL, Event);
 
-    /* Set up the IRP */
     Irp->Flags = (LocalEvent) ? IRP_SYNCHRONOUS_API : 0;
     Irp->UserIosb = (LocalEvent) ? &KernelIosb : IoStatusBlock;
     Irp->UserEvent = (LocalEvent) ? Event : NULL;
@@ -1584,12 +1612,11 @@ NtFlushBuffersFile(IN HANDLE FileHandle,
     Irp->Tail.Overlay.OriginalFileObject = FileObject;
     Irp->Overlay.AsynchronousParameters.UserApcRoutine = NULL;
 
-    /* Set up Stack Data */
     StackPtr = IoGetNextIrpStackLocation(Irp);
     StackPtr->MajorFunction = IRP_MJ_FLUSH_BUFFERS;
+    StackPtr->MinorFunction = IopGetFlushMinorFunction(Flags);
     StackPtr->FileObject = FileObject;
 
-    /* Call the Driver */
     Status = IopPerformSynchronousRequest(DeviceObject,
                                           Irp,
                                           FileObject,
@@ -1598,10 +1625,8 @@ NtFlushBuffersFile(IN HANDLE FileHandle,
                                           !LocalEvent,
                                           IopOtherTransfer);
 
-    /* Check if this was async I/O */
     if (LocalEvent)
     {
-        /* It was, finalize this request */
         Status = IopFinalizeAsynchronousIo(Status,
                                            Event,
                                            Irp,
@@ -1610,8 +1635,19 @@ NtFlushBuffersFile(IN HANDLE FileHandle,
                                            IoStatusBlock);
     }
 
-    /* Return the Status */
     return Status;
+}
+
+/*
+ * @implemented
+ */
+NTSTATUS
+NTAPI
+NtFlushBuffersFile(
+    _In_ HANDLE FileHandle,
+    _Out_ PIO_STATUS_BLOCK IoStatusBlock)
+{
+    return NtFlushBuffersFileEx(FileHandle, 0, NULL, 0, IoStatusBlock);
 }
 
 /*

@@ -64,6 +64,16 @@ extern POBJECT_TYPE NTSYSAPI IoDriverObjectType;
 #endif
 
 //
+// NtFlushBuffersFileEx Flags
+//
+#ifndef FLUSH_FLAGS_FILE_DATA_ONLY
+#define FLUSH_FLAGS_FILE_DATA_ONLY              0x00000001
+#define FLUSH_FLAGS_NO_SYNC                     0x00000002
+#define FLUSH_FLAGS_FILE_DATA_SYNC_ONLY         0x00000004
+#define FLUSH_FLAGS_FLUSH_AND_PURGE             0x00000008
+#endif
+
+//
 // NtCreateFile Result Flags
 //
 #define FILE_SUPERSEDED                         0x00000000

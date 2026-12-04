@@ -87,26 +87,6 @@ ZwAllocateVirtualMemoryEx(
                                    PageProtection);
 }
 
-/**
- * @brief Flushes the cached data of a file.
- * @remarks Only a full flush is done, so any flags still flush everything.
- */
-NTSTATUS
-NTAPI
-ZwFlushBuffersFileEx(
-    _In_ HANDLE FileHandle,
-    _In_ ULONG Flags,
-    _In_reads_bytes_(ParametersSize) PVOID Parameters,
-    _In_ ULONG ParametersSize,
-    _Out_ PIO_STATUS_BLOCK IoStatusBlock)
-{
-    UNREFERENCED_PARAMETER(Flags);
-    UNREFERENCED_PARAMETER(Parameters);
-    UNREFERENCED_PARAMETER(ParametersSize);
-
-    return ZwFlushBuffersFile(FileHandle, IoStatusBlock);
-}
-
 static LONG64 ExpWnfLastSequence;
 
 /**

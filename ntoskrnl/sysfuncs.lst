@@ -297,3 +297,4 @@ NtWaitForMultipleObjects32 5
 NtRemoveIoCompletionEx 6
 NtUnmapViewOfSectionEx 3
 NtMapViewOfSectionEx 9
+NtFlushBuffersFileEx 5
