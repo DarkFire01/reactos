@@ -324,6 +324,28 @@ NTSTATUS getInterfaceInfoByIndex( HANDLE tcpFile, DWORD index, IFInfo *info ) {
     return status;
 }
 
+/**
+ * @brief Finds the IP entity of the interface with the given interface index.
+ */
+NTSTATUS
+getIpEntityForIfIndex(
+    _In_ HANDLE tcpFile,
+    _In_ DWORD IfIndex,
+    _Out_ TDIEntityID *ent)
+{
+    IFInfo Info;
+    NTSTATUS Status;
+
+    Status = getInterfaceInfoByIndex(tcpFile, IfIndex, &Info);
+    if (!NT_SUCCESS(Status))
+        return Status;
+
+    /* tcpip registers the IP entity of an interface with the instance of its interface entity */
+    ent->tei_entity = CL_NL_ENTITY;
+    ent->tei_instance = Info.entity_id.tei_instance;
+    return STATUS_SUCCESS;
+}
+
 NTSTATUS getInterfaceInfoByName( HANDLE tcpFile, char *name, IFInfo *info ) {
     IFInfo *ifInfo;
     DWORD numInterfaces;

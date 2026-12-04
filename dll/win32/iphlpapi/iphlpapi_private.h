@@ -143,6 +143,7 @@ typedef enum _IPHLPAddrType {
 
 /** Prototypes **/
 NTSTATUS getNthIpEntity( HANDLE tcpFile, DWORD index, TDIEntityID *ent );
+NTSTATUS getIpEntityForIfIndex(_In_ HANDLE tcpFile, _In_ DWORD IfIndex, _Out_ TDIEntityID *ent);
 NTSTATUS tdiGetIpAddrsForIpEntity( HANDLE tcpFile, TDIEntityID *ent,
 				   IPAddrEntry **addrs, PDWORD numAddrs );
 int GetLongestChildKeyName( HANDLE RegHandle );
