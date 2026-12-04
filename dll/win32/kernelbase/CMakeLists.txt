@@ -22,6 +22,7 @@ list(APPEND SOURCE
     client/wer.c
     client/ProcessInformation.c
     client/ProcessMitigation.c
+    client/ProcessSnapshot.c
     client/ThreadInformation.c
     client/procattr.c
     client/SetFileInformationByHandle.c

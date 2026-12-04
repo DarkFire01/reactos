@@ -16,7 +16,4 @@
 @ stdcall GlobalUnlock(long)
 @ stdcall LocalFlags(long)
 @ stdcall LocalSize(long)
-@ stdcall PssCaptureSnapshot(ptr long long ptr)
-@ stdcall PssFreeSnapshot(ptr ptr)
-@ stdcall PssQuerySnapshot(ptr long ptr long)
 @ stdcall SetProcessWorkingSetSize(long long long)

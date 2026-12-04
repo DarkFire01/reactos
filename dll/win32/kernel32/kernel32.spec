@@ -1087,9 +1087,19 @@
 @ stdcall Process32Next(ptr ptr)
 @ stdcall Process32NextW(ptr ptr)
 @ stdcall ProcessIdToSessionId(long ptr)
-@ stdcall -version=0x603+ PssCaptureSnapshot(ptr long long ptr)
-@ stdcall -version=0x603+ PssFreeSnapshot(ptr ptr)
-@ stdcall -version=0x603+ PssQuerySnapshot(ptr long ptr long)
+@ stdcall -version=0x603+ PssCaptureSnapshot(ptr long long ptr) kernelbase.PssCaptureSnapshot
+@ stdcall -version=0x603+ PssDuplicateSnapshot(ptr ptr ptr ptr long) kernelbase.PssDuplicateSnapshot
+@ stdcall -version=0x603+ PssFreeSnapshot(ptr ptr) kernelbase.PssFreeSnapshot
+@ stdcall -version=0x603+ PssQuerySnapshot(ptr long ptr long) kernelbase.PssQuerySnapshot
+@ stdcall -version=0x603+ PssWalkMarkerCreate(ptr ptr) kernelbase.PssWalkMarkerCreate
+@ stdcall -version=0x603+ PssWalkMarkerFree(ptr) kernelbase.PssWalkMarkerFree
+@ stdcall -version=0x603+ PssWalkMarkerGetPosition(ptr ptr) kernelbase.PssWalkMarkerGetPosition
+@ stdcall -version=0x603+ PssWalkMarkerRewind(ptr) kernelbase.PssWalkMarkerSeekToBeginning
+@ stdcall -version=0x603+ PssWalkMarkerSeek(ptr long) kernelbase.PssWalkMarkerSetPosition
+@ stdcall -version=0x603+ PssWalkMarkerSeekToBeginning(ptr) kernelbase.PssWalkMarkerSeekToBeginning
+@ stdcall -version=0x603+ PssWalkMarkerSetPosition(ptr long) kernelbase.PssWalkMarkerSetPosition
+@ stdcall -version=0x603+ PssWalkMarkerTell(ptr ptr) kernelbase.PssWalkMarkerGetPosition
+@ stdcall -version=0x603+ PssWalkSnapshot(ptr long ptr ptr long) kernelbase.PssWalkSnapshot
 @ stdcall PulseEvent(long)
 @ stdcall PurgeComm(long long)
 @ stdcall -version=0x600+ QueryActCtxSettingsW(long ptr wstr wstr ptr long ptr)

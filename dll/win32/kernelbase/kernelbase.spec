@@ -1235,16 +1235,16 @@
 # @ stub PsmIsChildKey
 # @ stub PsmIsDynamicKey
 # @ stub PsmIsValidKey
-@ stdcall PssCaptureSnapshot(ptr long long ptr) kernel32.PssCaptureSnapshot
-# @ stub PssDuplicateSnapshot
-@ stdcall PssFreeSnapshot(ptr ptr) kernel32.PssFreeSnapshot
-@ stdcall PssQuerySnapshot(ptr long ptr long) kernel32.PssQuerySnapshot
-# @ stub PssWalkMarkerCreate
-# @ stub PssWalkMarkerFree
-# @ stub PssWalkMarkerGetPosition
-# @ stub PssWalkMarkerSeekToBeginning
-# @ stub PssWalkMarkerSetPosition
-# @ stub PssWalkSnapshot
+@ stdcall PssCaptureSnapshot(ptr long long ptr)
+@ stdcall PssDuplicateSnapshot(ptr ptr ptr ptr long)
+@ stdcall PssFreeSnapshot(ptr ptr)
+@ stdcall PssQuerySnapshot(ptr long ptr long)
+@ stdcall PssWalkMarkerCreate(ptr ptr)
+@ stdcall PssWalkMarkerFree(ptr)
+@ stdcall PssWalkMarkerGetPosition(ptr ptr)
+@ stdcall PssWalkMarkerSeekToBeginning(ptr)
+@ stdcall PssWalkMarkerSetPosition(ptr long)
+@ stdcall PssWalkSnapshot(ptr long ptr ptr long)
 # @ stub PublishStateChangeNotification
 @ stdcall PulseEvent(long)
 @ stdcall PurgeComm(long long)
