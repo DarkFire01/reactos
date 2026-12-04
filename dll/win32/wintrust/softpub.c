@@ -621,6 +621,15 @@ HRESULT WINAPI SoftpubLoadMessage(CRYPT_PROVIDER_DATA *data)
         err = ERROR_INVALID_PARAMETER;
     }
 
+#ifdef __REACTOS__
+    /* A hash only check treats a file whose digest can't be matched as unsigned */
+    if (err && (data->dwProvFlags & WTD_HASH_ONLY_FLAG) &&
+        data->pWintrustData->dwUnionChoice != WTD_CHOICE_SIGNER)
+    {
+        err = TRUST_E_NOSIGNATURE;
+    }
+#endif
+
     if (err)
         data->padwTrustStepErrors[TRUSTERROR_STEP_FINAL_OBJPROV] = err;
     TRACE("returning %ld (%08lx)\n", !err ? S_OK : S_FALSE,
@@ -1253,6 +1262,25 @@ HRESULT WINAPI SoftpubAuthenticode(CRYPT_PROVIDER_DATA *data)
     if (data->pWintrustData->dwUIChoice != WTD_UI_NONE)
         FIXME("unimplemented for UI choice %ld\n",
          data->pWintrustData->dwUIChoice);
+
+#ifdef __REACTOS__
+    /* A hash only check is done once the digest matched, whoever signed it */
+    if (data->dwProvFlags & WTD_HASH_ONLY_FLAG)
+    {
+        if (data->pPDSip && data->pPDSip->psIndirectData &&
+            data->pPDSip->psIndirectData->Digest.cbData)
+        {
+            return S_OK;
+        }
+        if (data->pWintrustData->dwUnionChoice != WTD_CHOICE_SIGNER)
+        {
+            data->padwTrustStepErrors[TRUSTERROR_STEP_FINAL_POLICYPROV] =
+             TRUST_E_NOSIGNATURE;
+            return S_FALSE;
+        }
+    }
+#endif
+
     if (!data->csSigners)
     {
         ret = FALSE;

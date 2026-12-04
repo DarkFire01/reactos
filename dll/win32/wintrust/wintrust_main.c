@@ -729,6 +729,86 @@ HRESULT WINAPI WinVerifyTrustEx( HWND hwnd, GUID *ActionID,
     return WinVerifyTrust(hwnd, ActionID, ActionData);
 }
 
+/**
+ * @brief Returns the Authenticode digest stored in a signed file.
+ *
+ * The file is verified with WTD_HASH_ONLY_FLAG, so only the file hash has to
+ * match. Without a signature nothing is returned.
+ */
+LONG
+WINAPI
+WTHelperGetFileHash(
+    _In_ LPCWSTR FilePath,
+    _In_ DWORD Flags,
+    _Reserved_ PVOID Reserved,
+    _Out_writes_bytes_to_opt_(*HashSize, *HashSize) BYTE *FileHash,
+    _Inout_opt_ DWORD *HashSize,
+    _Out_opt_ ALG_ID *HashAlgId)
+{
+    GUID Action = WINTRUST_ACTION_GENERIC_VERIFY_V2;
+    WINTRUST_FILE_INFO FileInfo;
+    WINTRUST_DATA TrustData;
+    CRYPT_PROVIDER_DATA *ProvData;
+    SIP_INDIRECT_DATA *Indirect;
+    DWORD BufferSize = 0;
+    DWORD Digest;
+    LONG Result;
+    LONG Status;
+
+    UNREFERENCED_PARAMETER(Flags);
+    UNREFERENCED_PARAMETER(Reserved);
+
+    if (HashSize)
+    {
+        BufferSize = *HashSize;
+        *HashSize = 0;
+    }
+    if (HashAlgId)
+        *HashAlgId = 0;
+
+    ZeroMemory(&FileInfo, sizeof(FileInfo));
+    FileInfo.cbStruct = sizeof(FileInfo);
+    FileInfo.pcwszFilePath = FilePath;
+
+    ZeroMemory(&TrustData, sizeof(TrustData));
+    TrustData.cbStruct = sizeof(TrustData);
+    TrustData.dwUIChoice = WTD_UI_NONE;
+    TrustData.dwUnionChoice = WTD_CHOICE_FILE;
+    TrustData.pFile = &FileInfo;
+    TrustData.dwStateAction = WTD_STATEACTION_VERIFY;
+    TrustData.dwProvFlags = WTD_HASH_ONLY_FLAG;
+
+    Result = WinVerifyTrust(NULL, &Action, &TrustData);
+    Status = Result;
+
+    ProvData = WTHelperProvDataFromStateData(TrustData.hWVTStateData);
+    if (HashSize && Result != TRUST_E_NOSIGNATURE &&
+        ProvData && ProvData->pPDSip && ProvData->pPDSip->psIndirectData)
+    {
+        Indirect = ProvData->pPDSip->psIndirectData;
+        Digest = Indirect->Digest.cbData;
+        if (Digest)
+        {
+            *HashSize = Digest;
+            if (FileHash)
+            {
+                if (BufferSize >= Digest)
+                    CopyMemory(FileHash, Indirect->Digest.pbData, Digest);
+                else if (Result == ERROR_SUCCESS)
+                    Result = ERROR_MORE_DATA;
+            }
+            if (HashAlgId)
+                *HashAlgId = CertOIDToAlgId(Indirect->DigestAlgorithm.pszObjId);
+        }
+    }
+
+    TrustData.dwStateAction = WTD_STATEACTION_CLOSE;
+    WinVerifyTrust(NULL, &Action, &TrustData);
+
+    SetLastError(Status);
+    return Result;
+}
+
 /***********************************************************************
  *		WTHelperGetProvSignerFromChain (WINTRUST.@)
  */
