@@ -14,9 +14,17 @@
 #define MODULE_INVOLVED_IN_ARM3
 #include <mm/ARM3/miarm.h>
 
-/* Each stack gets this many PTEs, guard page included */
+/* Each stack gets this many PTEs, guard page included. Unoptimized builds use larger stacks */
+#if KERNEL_LARGE_STACK_SIZE > (31 * 4096)
+#define MI_STACK_PAGES 64
+#else
 #define MI_STACK_PAGES 32
+#endif
 #define MI_STACK_SIZE (MI_STACK_PAGES * PAGE_SIZE)
+
+/* The largest stack and its guard page fit a slot, and a page table holds whole slots */
+C_ASSERT((KERNEL_LARGE_STACK_SIZE / PAGE_SIZE) + 1 <= MI_STACK_PAGES);
+C_ASSERT((PTE_PER_PAGE % MI_STACK_PAGES) == 0);
 
 /* GLOBALS ********************************************************************/
 
