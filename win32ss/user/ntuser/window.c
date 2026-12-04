@@ -586,20 +586,30 @@ LRESULT co_UserFreeWindow(PWND Window,
 
    ASSERT(Window);
 
-   if(Window->state2 & WNDS2_INDESTROY)
+   if (Window->state2 & WNDS2_INDESTROY)
    {
-      TRACE("Tried to call co_UserFreeWindow() twice\n");
-      return 0;
+      /* A thread killed during a callback below never returns to finish the
+         free, so its cleanup completes it instead */
+      if (!(ThreadData->TIF_flags & TIF_INCLEANUP) ||
+          Window->head.pti != ThreadData ||
+          (Window->state & WNDS_DESTROYED))
+      {
+         TRACE("Tried to call co_UserFreeWindow() twice\n");
+         return 0;
+      }
    }
-   Window->state2 |= WNDS2_INDESTROY;
-   Window->style &= ~WS_VISIBLE;
-   Window->head.pti->cVisWindows--;
+   else
+   {
+      Window->state2 |= WNDS2_INDESTROY;
+      Window->style &= ~WS_VISIBLE;
+      Window->head.pti->cVisWindows--;
 
-   /* remove the window already at this point from the thread window list so we
-      don't get into trouble when destroying the thread windows while we're still
-      in co_UserFreeWindow() */
-   if (!IsListEmpty(&Window->ThreadListEntry))
-       RemoveEntryList(&Window->ThreadListEntry);
+      /* remove the window already at this point from the thread window list so we
+         don't get into trouble when destroying the thread windows while we're still
+         in co_UserFreeWindow() */
+      if (!IsListEmpty(&Window->ThreadListEntry))
+          RemoveEntryList(&Window->ThreadListEntry);
+   }
 
    BelongsToThreadData = IntWndBelongsToThread(Window, ThreadData);
 
