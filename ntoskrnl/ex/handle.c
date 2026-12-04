@@ -300,9 +300,9 @@ ExpFreeHandleTableEntry(IN PHANDLE_TABLE HandleTable,
         /* Select a lock index */
         LockIndex = Handle.Index % 4;
 
-        /* Select which entry to use */
+        /* An allocator holding this lock may have read the entry as the list head, so defer it then */
         Free = (HandleTable->HandleTableLock[LockIndex].Locked) ?
-                &HandleTable->FirstFree : &HandleTable->LastFree;
+                &HandleTable->LastFree : &HandleTable->FirstFree;
     }
     else
     {
