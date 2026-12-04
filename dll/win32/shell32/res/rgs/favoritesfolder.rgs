@@ -1,0 +1,24 @@
+HKCR
+{
+	NoRemove CLSID
+	{
+		ForceRemove {323CA680-C24D-4099-B94D-446DD2D7249E} = s 'Favorites'
+		{
+			val LocalizedString = e '@%%SystemRoot%%\system32\shell32.dll,-47'
+			DefaultIcon = e '%%SystemRoot%%\system32\shell32.dll,-44'
+			InprocServer32 = s '%MODULE%'
+			{
+				val ThreadingModel = s 'Apartment'
+			}
+			'Implemented Categories'
+			{
+				'{00021490-0000-0000-C000-000000000046}'
+			}
+			'ShellFolder'
+			{
+				val Attributes = d '&HA0800100'
+				val PinToNameSpaceTree = s ''
+			}
+		}
+	}
+}

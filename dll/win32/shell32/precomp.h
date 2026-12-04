@@ -96,6 +96,7 @@
 #include "folders/CFontsFolder.h"
 #include "folders/CPrinterFolder.h"
 #include "folders/CAdminToolsFolder.h"
+#include "folders/CFavoritesFolder.h"
 #include "folders/CRecycleBin.h"
 #include "folders/CRecycleBinFolderViewCB.h"
 #include "droptargets/CexeDropHandler.h"
