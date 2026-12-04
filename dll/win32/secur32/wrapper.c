@@ -231,6 +231,47 @@ SECURITY_STATUS WINAPI QueryCredentialsAttributesW(
     return ret;
 }
 
+/**
+ * @brief
+ * Sets an attribute of a credential through the package that owns it.
+ *
+ * @return
+ * What the package returns, SEC_E_INVALID_HANDLE, or SEC_E_UNSUPPORTED_FUNCTION
+ * when the package table is older than version 3 or has no such entry.
+ */
+SECURITY_STATUS
+WINAPI
+SetCredentialsAttributesW(
+    _In_ PCredHandle phCredential,
+    _In_ ULONG ulAttribute,
+    _In_reads_bytes_(cbBuffer) PVOID pBuffer,
+    _In_ ULONG cbBuffer)
+{
+    const SecurityFunctionTableW *Table;
+    SecurePackage *Package;
+
+    TRACE("%p %lu %p %lu\n", phCredential, ulAttribute, pBuffer, cbBuffer);
+
+    if (!phCredential)
+        return SEC_E_INVALID_HANDLE;
+
+    Package = (SecurePackage *)phCredential->dwUpper;
+    if (!Package || !Package->provider)
+        return SEC_E_INVALID_HANDLE;
+
+    Table = &Package->provider->fnTableW;
+    if (Table->dwVersion < SECURITY_SUPPORT_PROVIDER_INTERFACE_VERSION_3 ||
+        !Table->SetCredentialsAttributesW)
+    {
+        return SEC_E_UNSUPPORTED_FUNCTION;
+    }
+
+    return Table->SetCredentialsAttributesW((PCredHandle)phCredential->dwLower,
+                                            ulAttribute,
+                                            pBuffer,
+                                            cbBuffer);
+}
+
 /***********************************************************************
  *		InitializeSecurityContextA (SECUR32.@)
  */

@@ -1,7 +1,8 @@
 
-spec2def(sspicli.dll sspicli.spec)
+spec2def(sspicli.dll sspicli.spec ADD_IMPORTLIB)
 
 list(APPEND SOURCE
+    ${CMAKE_CURRENT_SOURCE_DIR}/authid.c
     ${CMAKE_CURRENT_SOURCE_DIR}/main.c
     ${CMAKE_CURRENT_BINARY_DIR}/sspicli_stubs.c
     ${CMAKE_CURRENT_BINARY_DIR}/sspicli.def)

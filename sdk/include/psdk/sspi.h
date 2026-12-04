@@ -99,6 +99,58 @@ ULONG SEC_ENTRY SspiPromptForCredentialsW(_In_ PCWSTR, _In_opt_ void *,
     _In_ ULONG, _In_ PCWSTR, _In_opt_ PSEC_WINNT_AUTH_IDENTITY_OPAQUE,
     _Outptr_ PSEC_WINNT_AUTH_IDENTITY_OPAQUE *, _Inout_opt_ int *, _In_ ULONG);
 
+#ifndef _AUTH_IDENTITY_EX2_DEFINED
+#define _AUTH_IDENTITY_EX2_DEFINED
+#define SEC_WINNT_AUTH_IDENTITY_VERSION_2 0x201
+typedef struct _SEC_WINNT_AUTH_IDENTITY_EX2
+{
+    ULONG Version;
+    USHORT cbHeaderLength;
+    ULONG cbStructureLength;
+    ULONG UserOffset;
+    USHORT UserLength;
+    ULONG DomainOffset;
+    USHORT DomainLength;
+    ULONG PackedCredentialsOffset;
+    USHORT PackedCredentialsLength;
+    ULONG Flags;
+    ULONG PackageListOffset;
+    USHORT PackageListLength;
+} SEC_WINNT_AUTH_IDENTITY_EX2, *PSEC_WINNT_AUTH_IDENTITY_EX2;
+#endif
+
+#ifndef SEC_WINNT_AUTH_IDENTITY_VERSION
+#define SEC_WINNT_AUTH_IDENTITY_VERSION 0x200
+typedef struct _SEC_WINNT_AUTH_IDENTITY_EXW
+{
+    ULONG Version;
+    ULONG Length;
+    unsigned short *User;
+    ULONG UserLength;
+    unsigned short *Domain;
+    ULONG DomainLength;
+    unsigned short *Password;
+    ULONG PasswordLength;
+    ULONG Flags;
+    unsigned short *PackageList;
+    ULONG PackageListLength;
+} SEC_WINNT_AUTH_IDENTITY_EXW, *PSEC_WINNT_AUTH_IDENTITY_EXW;
+#endif
+
+#define SEC_WINNT_AUTH_IDENTITY_MARSHALLED 0x04
+#define SEC_WINNT_AUTH_IDENTITY_ONLY 0x08
+#define SEC_WINNT_AUTH_IDENTITY_FLAGS_PROCESS_ENCRYPTED 0x10
+#define SEC_WINNT_AUTH_IDENTITY_FLAGS_NULL_USER 0x20000
+#define SEC_WINNT_AUTH_IDENTITY_FLAGS_NULL_DOMAIN 0x40000
+
+SECURITY_STATUS SEC_ENTRY SspiEncodeAuthIdentityAsStrings(_In_ PSEC_WINNT_AUTH_IDENTITY_OPAQUE,
+    _Outptr_result_maybenull_ PCWSTR *, _Outptr_result_maybenull_ PCWSTR *, _Outptr_opt_result_maybenull_ PCWSTR *);
+SECURITY_STATUS SEC_ENTRY SspiEncodeStringsAsAuthIdentity(_In_opt_ PCWSTR, _In_opt_ PCWSTR,
+    _In_opt_ PCWSTR, _Outptr_ PSEC_WINNT_AUTH_IDENTITY_OPAQUE *);
+VOID SEC_ENTRY SspiZeroAuthIdentity(_In_opt_ PSEC_WINNT_AUTH_IDENTITY_OPAQUE);
+VOID SEC_ENTRY SspiFreeAuthIdentity(_In_opt_ PSEC_WINNT_AUTH_IDENTITY_OPAQUE);
+VOID SEC_ENTRY SspiLocalFree(_In_opt_ PVOID);
+
 typedef struct _SecPkgInfoA
 {
     ULONG  fCapabilities;
@@ -946,6 +998,17 @@ typedef SECURITY_STATUS (SEC_ENTRY *SET_CONTEXT_ATTRIBUTES_FN_A)(PCtxtHandle,
 typedef SECURITY_STATUS (SEC_ENTRY *SET_CONTEXT_ATTRIBUTES_FN_W)(PCtxtHandle,
  ULONG, void *, ULONG);
 
+SECURITY_STATUS
+SEC_ENTRY
+SetCredentialsAttributesW(
+  _In_ PCredHandle phCredential,
+  _In_ ULONG ulAttribute,
+  _In_reads_bytes_(cbBuffer) void *pBuffer,
+  _In_ ULONG cbBuffer);
+
+typedef SECURITY_STATUS (SEC_ENTRY *SET_CREDENTIALS_ATTRIBUTES_FN_W)(PCredHandle,
+ ULONG, void *, ULONG);
+
 #define SECURITY_ENTRYPOINT_ANSIA "InitSecurityInterfaceA"
 #define SECURITY_ENTRYPOINT_ANSIW "InitSecurityInterfaceW"
 #define SECURITY_ENTRYPOINT_ANSI WINELIB_NAME_AW(SECURITY_ENTRYPOINT_ANSI)
@@ -1015,6 +1078,7 @@ typedef struct _SECURITY_FUNCTION_TABLE_W
     ENCRYPT_MESSAGE_FN                EncryptMessage;
     DECRYPT_MESSAGE_FN                DecryptMessage;
     SET_CONTEXT_ATTRIBUTES_FN_W       SetContextAttributesW;
+    SET_CREDENTIALS_ATTRIBUTES_FN_W   SetCredentialsAttributesW;
 } SecurityFunctionTableW, *PSecurityFunctionTableW;
 
 #define SecurityFunctionTable WINELIB_NAME_AW(SecurityFunctionTable)
@@ -1022,6 +1086,8 @@ typedef struct _SECURITY_FUNCTION_TABLE_W
 
 #define SECURITY_SUPPORT_PROVIDER_INTERFACE_VERSION   1
 #define SECURITY_SUPPORT_PROVIDER_INTERFACE_VERSION_2 2
+#define SECURITY_SUPPORT_PROVIDER_INTERFACE_VERSION_3 3
+#define SECURITY_SUPPORT_PROVIDER_INTERFACE_VERSION_4 4
 
 PSecurityFunctionTableA SEC_ENTRY InitSecurityInterfaceA(void);
 PSecurityFunctionTableW SEC_ENTRY InitSecurityInterfaceW(void);
