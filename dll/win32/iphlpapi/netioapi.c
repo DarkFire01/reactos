@@ -97,6 +97,243 @@ GetAnycastIpAddressTable(
     return NO_ERROR;
 }
 
+/**
+ * @brief
+ * Counts the leading one bits of a network order IPv4 mask.
+ */
+static
+UINT8
+IpHlpMaskToPrefixLength(
+    _In_ DWORD Mask)
+{
+    ULONG Bits = ntohl(Mask);
+    UINT8 Length = 0;
+
+    while (Bits & 0x80000000)
+    {
+        Length++;
+        Bits <<= 1;
+    }
+
+    return Length;
+}
+
+/**
+ * @brief
+ * Fills a unicast address row for the IPv4 address of an interface.
+ *
+ * @param[in] Index
+ * The interface the address is on.
+ *
+ * @param[in] Address
+ * The address, in network order.
+ *
+ * @param[in] Mask
+ * The subnet mask of the address, in network order.
+ *
+ * @param[out] Row
+ * The row to fill. Every field is written.
+ */
+static
+VOID
+IpHlpFillUnicastRow(
+    _In_ NET_IFINDEX Index,
+    _In_ DWORD Address,
+    _In_ DWORD Mask,
+    _Out_ PMIB_UNICASTIPADDRESS_ROW Row)
+{
+    IP_ADAPTER_INFO DhcpInfo;
+    MIB_IFROW IfRow;
+    BOOLEAN Up = FALSE;
+    BOOLEAN Loopback;
+    BOOLEAN LinkLocal;
+
+    ZeroMemory(Row, sizeof(*Row));
+
+    Row->Address.Ipv4.sin_family = AF_INET;
+    Row->Address.Ipv4.sin_addr.S_un.S_addr = Address;
+    Row->InterfaceIndex = Index;
+    ConvertInterfaceIndexToLuid(Index, &Row->InterfaceLuid);
+    Row->OnLinkPrefixLength = IpHlpMaskToPrefixLength(Mask);
+
+    ZeroMemory(&IfRow, sizeof(IfRow));
+    IfRow.dwIndex = Index;
+    if (GetIfEntry(&IfRow) == NO_ERROR)
+    {
+        Up = (IfRow.dwOperStatus == MIB_IF_OPER_STATUS_OPERATIONAL) ||
+             (IfRow.dwOperStatus == MIB_IF_OPER_STATUS_CONNECTED);
+    }
+
+    Loopback = (IfRow.dwType == IF_TYPE_SOFTWARE_LOOPBACK) ||
+               ((ntohl(Address) >> 24) == 127);
+    LinkLocal = ((ntohl(Address) >> 16) == 0xA9FE);
+
+    Row->ValidLifetime = 0xFFFFFFFF;
+    Row->PreferredLifetime = 0xFFFFFFFF;
+    Row->DadState = IpDadStatePreferred;
+
+    if (Loopback)
+    {
+        Row->PrefixOrigin = IpPrefixOriginWellKnown;
+        Row->SuffixOrigin = IpSuffixOriginWellKnown;
+        return;
+    }
+
+    if (LinkLocal)
+    {
+        /* Autoconfigured addresses are scoped to their link */
+        Row->PrefixOrigin = IpPrefixOriginWellKnown;
+        Row->SuffixOrigin = IpSuffixOriginLinkLayerAddress;
+        Row->ScopeId.Value = Index;
+        if (!Up)
+            Row->DadState = IpDadStateTentative;
+        return;
+    }
+
+    if (getDhcpInfoForAdapter(Index, &DhcpInfo) == ERROR_SUCCESS && DhcpInfo.DhcpEnabled)
+    {
+        Row->PrefixOrigin = IpPrefixOriginDhcp;
+        Row->SuffixOrigin = IpSuffixOriginDhcp;
+
+        if (DhcpInfo.LeaseExpires != 0)
+        {
+            time_t Now = time(NULL);
+
+            Row->ValidLifetime = (DhcpInfo.LeaseExpires > Now) ? (ULONG)(DhcpInfo.LeaseExpires - Now) : 0;
+            Row->PreferredLifetime = Row->ValidLifetime;
+        }
+    }
+    else
+    {
+        Row->PrefixOrigin = IpPrefixOriginManual;
+        Row->SuffixOrigin = IpSuffixOriginManual;
+    }
+
+    if (!Up)
+        Row->DadState = IpDadStateTentative;
+}
+
+/**
+ * @brief
+ * Gets the unicast addresses of the local interfaces.
+ *
+ * @param[in] Family
+ * AF_INET, AF_INET6 or AF_UNSPEC for both.
+ *
+ * @param[out] Table
+ * Receives the table, freed with FreeMibTable.
+ *
+ * @return
+ * NO_ERROR, ERROR_INVALID_PARAMETER or ERROR_NOT_ENOUGH_MEMORY. The stack has
+ * no IPv6 addresses, so AF_INET6 gives an empty table.
+ */
+DWORD
+WINAPI
+GetUnicastIpAddressTable(
+    _In_ ADDRESS_FAMILY Family,
+    _Outptr_ PMIB_UNICASTIPADDRESS_TABLE *Table)
+{
+    InterfaceIndexTable *IndexTable = NULL;
+    PMIB_UNICASTIPADDRESS_TABLE Result;
+    DWORD Count = 0;
+    DWORD i;
+
+    TRACE("GetUnicastIpAddressTable(%u, %p)\n", Family, Table);
+
+    if (!Table || (Family != AF_UNSPEC && Family != AF_INET && Family != AF_INET6))
+        return ERROR_INVALID_PARAMETER;
+
+    if (Family != AF_INET6)
+    {
+        IndexTable = getInterfaceIndexTable();
+        if (IndexTable)
+            Count = IndexTable->numIndexes;
+    }
+
+    Result = IpHlpAllocMibTable(FIELD_OFFSET(MIB_UNICASTIPADDRESS_TABLE, Table) +
+                                (SIZE_T)Count * sizeof(MIB_UNICASTIPADDRESS_ROW));
+    if (!Result)
+    {
+        free(IndexTable);
+        return ERROR_NOT_ENOUGH_MEMORY;
+    }
+
+    for (i = 0; i < Count; i++)
+    {
+        NET_IFINDEX Index = IndexTable->indexes[i];
+        DWORD Address = getInterfaceIPAddrByIndex(Index);
+
+        /* An interface with no address has no row */
+        if (Address == INADDR_ANY)
+            continue;
+
+        IpHlpFillUnicastRow(Index,
+                            Address,
+                            getInterfaceMaskByIndex(Index),
+                            &Result->Table[Result->NumEntries]);
+        Result->NumEntries++;
+    }
+
+    free(IndexTable);
+
+    *Table = Result;
+    return NO_ERROR;
+}
+
+/**
+ * @brief
+ * Gets one unicast address, picked by Address and by InterfaceLuid or, when
+ * that is zero, by InterfaceIndex.
+ *
+ * @return
+ * NO_ERROR, ERROR_INVALID_PARAMETER, ERROR_FILE_NOT_FOUND when the index names
+ * no interface, or ERROR_NOT_FOUND.
+ */
+DWORD
+WINAPI
+GetUnicastIpAddressEntry(
+    _Inout_ PMIB_UNICASTIPADDRESS_ROW Row)
+{
+    NET_IFINDEX Index;
+    NET_LUID Luid;
+    DWORD Error;
+
+    TRACE("GetUnicastIpAddressEntry(%p)\n", Row);
+
+    if (!Row || (Row->Address.si_family != AF_INET && Row->Address.si_family != AF_INET6))
+        return ERROR_INVALID_PARAMETER;
+
+    if (Row->InterfaceLuid.Value != 0)
+    {
+        Index = (NET_IFINDEX)Row->InterfaceLuid.Info.NetLuidIndex;
+        if (ConvertInterfaceIndexToLuid(Index, &Luid) != NO_ERROR ||
+            Luid.Value != Row->InterfaceLuid.Value)
+        {
+            return ERROR_NOT_FOUND;
+        }
+    }
+    else
+    {
+        Index = Row->InterfaceIndex;
+        Error = ConvertInterfaceIndexToLuid(Index, &Luid);
+        if (Error != NO_ERROR)
+            return Error;
+    }
+
+    if (Row->Address.si_family != AF_INET ||
+        Row->Address.Ipv4.sin_addr.S_un.S_addr == INADDR_ANY ||
+        getInterfaceIPAddrByIndex(Index) != Row->Address.Ipv4.sin_addr.S_un.S_addr)
+    {
+        return ERROR_NOT_FOUND;
+    }
+
+    IpHlpFillUnicastRow(Index,
+                        Row->Address.Ipv4.sin_addr.S_un.S_addr,
+                        getInterfaceMaskByIndex(Index),
+                        Row);
+    return NO_ERROR;
+}
+
 /* INTERFACES ****************************************************************/
 
 /*
@@ -434,9 +671,6 @@ IpHlpConvertRouteRow(
     _In_ const MIB_IPFORWARDROW *Old,
     _Out_ PMIB_IPFORWARD_ROW2 New)
 {
-    ULONG Mask;
-    UINT8 PrefixLength;
-
     ZeroMemory(New, sizeof(*New));
 
     New->InterfaceIndex = Old->dwForwardIfIndex;
@@ -447,13 +681,7 @@ IpHlpConvertRouteRow(
     New->DestinationPrefix.Prefix.Ipv4.sin_addr.S_un.S_addr = Old->dwForwardDest;
 
     /* Contiguous masks only, which is all the v1 table can express anyway */
-    for (PrefixLength = 0, Mask = ntohl(Old->dwForwardMask);
-         Mask & 0x80000000;
-         Mask <<= 1)
-    {
-        PrefixLength++;
-    }
-    New->DestinationPrefix.PrefixLength = PrefixLength;
+    New->DestinationPrefix.PrefixLength = IpHlpMaskToPrefixLength(Old->dwForwardMask);
 
     New->NextHop.si_family = AF_INET;
     New->NextHop.Ipv4.sin_family = AF_INET;

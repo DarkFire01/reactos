@@ -102,8 +102,8 @@
 @ stub  GetUdpStatsFromStackEx
 @ stdcall GetUdpTable(ptr ptr long)
 @ stub GetUdpTableFromStack
-@ stdcall -stub -version=0x600+ GetUnicastIpAddressEntry(ptr)
-@ stdcall -stub -version=0x600+ GetUnicastIpAddressTable(long ptr)
+@ stdcall -version=0x600+ GetUnicastIpAddressEntry(ptr)
+@ stdcall -version=0x600+ GetUnicastIpAddressTable(long ptr)
 @ stdcall GetUniDirectionalAdapterInfo(ptr ptr)
 @ stdcall Icmp6CreateFile()
 @ stdcall Icmp6ParseReplies(ptr long)
