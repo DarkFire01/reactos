@@ -49,10 +49,30 @@ WinLdrInsertDescriptor(IN OUT PLOADER_PARAMETER_BLOCK LoaderBlock,
 
 MEMORY_ALLOCATION_DESCRIPTOR *Mad;
 ULONG MadCount = 0;
-/* 200 MADs fit into 1 page, that should really be enough! */
-#define MAX_MAD_COUNT 200
+static ULONG MadLimit;
+
+/* Room for the runs the descriptor array and its page tables split off */
+#define MAD_SPARE_COUNT 16
 
 /* FUNCTIONS **************************************************************/
+
+static
+PFN_NUMBER
+MempCountMemoryRuns(
+    _In_reads_(EntryCount) PPAGE_LOOKUP_TABLE_ITEM MemoryMap,
+    _In_ PFN_NUMBER EntryCount)
+{
+    PFN_NUMBER Index, Runs;
+
+    Runs = 1;
+    for (Index = 1; Index < EntryCount; Index++)
+    {
+        if (MemoryMap[Index].PageAllocated != MemoryMap[Index - 1].PageAllocated)
+            Runs++;
+    }
+
+    return Runs;
+}
 
 VOID
 MempAddMemoryBlock(IN OUT PLOADER_PARAMETER_BLOCK LoaderBlock,
@@ -78,7 +98,7 @@ MempAddMemoryBlock(IN OUT PLOADER_PARAMETER_BLOCK LoaderBlock,
     }
 
     /* Check if we have slots left */
-    if (MadCount >= MAX_MAD_COUNT)
+    if (MadCount >= MadLimit)
     {
         ERR("Error: no MAD slots left!\n");
         return;
@@ -187,6 +207,9 @@ WinLdrSetupMemoryLayout(IN OUT PLOADER_PARAMETER_BLOCK LoaderBlock)
     ULONG LastPageType;
     //PKTSS Tss;
     BOOLEAN Status;
+    PFREELDR_MEMORY_DESCRIPTOR BiosMemoryMap;
+    ULONG BiosMemoryMapEntryCount;
+    SIZE_T MadSize;
 
     /* Cleanup heap */
     FrLdrHeapCleanupAll();
@@ -212,10 +235,6 @@ WinLdrSetupMemoryLayout(IN OUT PLOADER_PARAMETER_BLOCK LoaderBlock)
     // Then it finds the best place for non-paged pool:
     // StartPde C0300F70, EndPde C0300FF8, NumberOfPages C13, NextPhysPage 3AD
     //
-
-    // Allocate memory for memory allocation descriptors
-    Mad = MmAllocateMemoryWithType(sizeof(MEMORY_ALLOCATION_DESCRIPTOR) * MAX_MAD_COUNT,
-                                   LoaderMemoryData);
 
     // Setup an entry for each descriptor
     MemoryMap = MmGetMemoryMap(&NoEntries);
@@ -263,6 +282,23 @@ WinLdrSetupMemoryLayout(IN OUT PLOADER_PARAMETER_BLOCK LoaderBlock)
             LastPageType = MemoryMap[i].PageAllocated;
         }
     }
+
+    BiosMemoryMapEntryCount = MmGetBiosMemoryMap(&BiosMemoryMap);
+
+    /* Firmware maps easily pass any fixed count, so size the descriptors by what the map holds now */
+    MadLimit = (ULONG)MempCountMemoryRuns(MemoryMap, NoEntries) + BiosMemoryMapEntryCount + MAD_SPARE_COUNT;
+    MadSize = sizeof(*Mad) * MadLimit;
+    Mad = MmAllocateMemoryWithType(MadSize, LoaderMemoryData);
+    if (Mad == NULL)
+    {
+        UiMessageBox("Can not allocate the memory descriptors.");
+        return FALSE;
+    }
+
+    /* The loop above has already mapped everything else the kernel reads */
+    MempSetupPagingForRegion((ULONG_PTR)Mad >> MM_PAGE_SHIFT,
+                             (MadSize + MM_PAGE_SIZE - 1) >> MM_PAGE_SHIFT,
+                             LoaderMemoryData);
 
     // Construct a good memory map from what we've got,
     // but mark entries which the memory allocation bitmap takes
@@ -322,10 +358,6 @@ WinLdrSetupMemoryLayout(IN OUT PLOADER_PARAMETER_BLOCK LoaderBlock)
         MadCount++;
     }
 #endif
-    PFREELDR_MEMORY_DESCRIPTOR BiosMemoryMap;
-    ULONG BiosMemoryMapEntryCount;
-
-    BiosMemoryMapEntryCount = MmGetBiosMemoryMap(&BiosMemoryMap);
 
     /* Now we need to add high descriptors from the bios memory map */
     for (i = 0; i < BiosMemoryMapEntryCount; i++)
