@@ -198,7 +198,6 @@ WdiStartDataPath(
     if (Status != NDIS_STATUS_SUCCESS)
         return Status;
 
-    /* The port count is left for the IHV to decide */
     RtlZeroMemory(&Target, sizeof(Target));
     Target.TxRxParams.TxRxCapabilities.InterconnectType = Caps->InterconnectType;
     Target.TxRxParams.TxRxCapabilities.TransmitCapabilities.TargetPriorityQueueing = Caps->TxTargetPriorityQueueing;
@@ -208,6 +207,7 @@ WdiStartDataPath(
     Target.TxRxParams.TxRxCapabilities.TransmitCapabilities.FrameSizeGranularity = Caps->TxFrameSizeGranularity;
     Target.TxRxParams.TxRxCapabilities.ReceiveCapabilities.RxTxForwarding = Caps->RxTxForwarding;
     Target.TxRxParams.TxRxCapabilities.ReceiveCapabilities.MaxThroughput = Caps->RxMaxThroughput;
+    Target.MaxNumPorts = WDI_MAX_PORTS;
     Target.MaxNumPeers = Caps->MaxNumPeers;
 
     RtlZeroMemory(&Parameters, sizeof(Parameters));
