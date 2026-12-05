@@ -1991,6 +1991,8 @@ SetupDiInstallDriverFiles(
         PVOID InstallMsgHandler;
         PVOID InstallMsgHandlerContext;
         PVOID Context = NULL;
+        WCHAR PackageDirectory[MAX_PATH];
+        PCWSTR SourceRoot;
 
         InstallParams.cbSize = sizeof(SP_DEVINSTALL_PARAMS_W);
         ret = SetupDiGetDeviceInstallParamsW(DeviceInfoSet, DeviceInfoData, &InstallParams);
@@ -2024,9 +2026,11 @@ SetupDiInstallDriverFiles(
             InstallMsgHandler = SetupDefaultQueueCallbackW;
             InstallMsgHandlerContext = Context;
         }
+        /* A package published to the inf folder copies from its driver store folder */
+        SourceRoot = DRVSTORE_GetSourceRoot(SelectedDriver->InfFileDetails, PackageDirectory, ARRAYSIZE(PackageDirectory));
         ret = SetupInstallFromInfSectionW(InstallParams.hwndParent,
             SelectedDriver->InfFileDetails->hInf, SectionName,
-            SPINST_FILES, NULL, SelectedDriver->InfFileDetails->DirectoryName, SP_COPY_NEWER,
+            SPINST_FILES, NULL, SourceRoot, SP_COPY_NEWER,
             InstallMsgHandler, InstallMsgHandlerContext,
             DeviceInfoSet, DeviceInfoData);
         if (!ret)
@@ -2036,7 +2040,7 @@ SetupDiInstallDriverFiles(
         lstrcatW(SectionName, DotCoInstallers);
         ret = SetupInstallFromInfSectionW(InstallParams.hwndParent,
             SelectedDriver->InfFileDetails->hInf, SectionName,
-            SPINST_FILES, NULL, SelectedDriver->InfFileDetails->DirectoryName, SP_COPY_NEWER,
+            SPINST_FILES, NULL, SourceRoot, SP_COPY_NEWER,
             InstallMsgHandler, InstallMsgHandlerContext,
             DeviceInfoSet, DeviceInfoData);
         if (!ret)

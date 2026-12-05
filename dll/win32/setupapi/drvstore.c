@@ -215,6 +215,31 @@ DRVSTORE_GetPackageDirectory(
     return SUCCEEDED(StringCchPrintfW(Directory, cchDir, L"%s\\%s", Repository, PackageId));
 }
 
+/**
+ * @brief Where the files of an inf are copied from: its driver store folder when it has one, else its own folder.
+ */
+PCWSTR
+WINAPI
+DRVSTORE_GetSourceRoot(
+    _In_ const struct InfFileDetails *Details,
+    _Out_writes_(cchRoot) PWSTR Root,
+    _In_ DWORD cchRoot)
+{
+    WCHAR InfPath[MAX_PATH];
+
+    if (!Details->DirectoryName)
+        return NULL;
+
+    if (SUCCEEDED(StringCchPrintfW(InfPath, ARRAYSIZE(InfPath), L"%s\\%s", Details->DirectoryName, Details->FileName)) &&
+        DRVSTORE_GetPackageDirectory(InfPath, Root, cchRoot) &&
+        GetFileAttributesW(Root) != INVALID_FILE_ATTRIBUTES)
+    {
+        return Root;
+    }
+
+    return Details->DirectoryName;
+}
+
 /* Copies one file of the package, keeping its path relative to the inf */
 static
 BOOL

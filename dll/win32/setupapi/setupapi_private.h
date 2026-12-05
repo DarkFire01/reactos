@@ -310,6 +310,13 @@ DRVSTORE_GetPackageDirectory(
     _Out_writes_(cchDir) PWSTR Directory,
     _In_ DWORD cchDir);
 
+PCWSTR
+WINAPI
+DRVSTORE_GetSourceRoot(
+    _In_ const struct InfFileDetails *Details,
+    _Out_writes_(cchRoot) PWSTR Root,
+    _In_ DWORD cchRoot);
+
 BOOL
 WINAPI
 DRVSTORE_ImportPackage(
