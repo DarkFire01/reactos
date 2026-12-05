@@ -1561,25 +1561,6 @@ MiResolveKernelApiSet(
     return FALSE;
 }
 
-/* Does a directory path already end in the given folder, so it must not be appended twice? */
-static
-BOOLEAN
-MiEndsWithFolder(
-    _In_ PCUNICODE_STRING Directory,
-    _In_ PCUNICODE_STRING Folder)
-{
-    UNICODE_STRING Tail;
-
-    if (Directory->Length < Folder->Length)
-        return FALSE;
-
-    Tail.Length = Folder->Length;
-    Tail.MaximumLength = Folder->Length;
-    Tail.Buffer = (PWSTR)((PUCHAR)Directory->Buffer + Directory->Length - Folder->Length);
-
-    return RtlEqualUnicodeString(&Tail, Folder, TRUE);
-}
-
 NTSTATUS
 NTAPI
 MiResolveImageReferences(IN PVOID ImageBase,
@@ -1589,7 +1570,8 @@ MiResolveImageReferences(IN PVOID ImageBase,
                          OUT PWCHAR *MissingDriver,
                          OUT PLOAD_IMPORTS *LoadImports)
 {
-    static UNICODE_STRING DriversFolderName = RTL_CONSTANT_STRING(L"drivers\\");
+    static UNICODE_STRING DriversDirectory = RTL_CONSTANT_STRING(L"\\SystemRoot\\System32\\drivers\\");
+    PCUNICODE_STRING SearchDirectory;
     PCHAR MissingApiBuffer = *MissingApi, ImportName;
     PIMAGE_IMPORT_DESCRIPTOR ImportDescriptor, CurrentImport;
     ULONG ImportSize, ImportCount = 0, LoadedImportsSize, ExportSize;
@@ -1699,6 +1681,7 @@ MiResolveImageReferences(IN PVOID ImageBase,
         }
 
         /* An api set is served by its host module, or by nothing at all */
+        SearchDirectory = ImageFileDirectory;
         if (MiResolveKernelApiSet(&NameString, &ApiSetHost))
         {
             if (ApiSetHost.Length == 0)
@@ -1715,6 +1698,9 @@ MiResolveImageReferences(IN PVOID ImageBase,
             Status = RtlDuplicateUnicodeString(0, &ApiSetHost, &NameString);
             if (!NT_SUCCESS(Status))
                 goto Failure;
+
+            /* Api set hosts live in the drivers folder */
+            SearchDirectory = &DriversDirectory;
         }
 
         /* We don't support name prefixes yet */
@@ -1764,7 +1750,7 @@ CheckDllState:
         {
             /* Setup the import DLL name */
             DllName.MaximumLength = NameString.Length +
-                                    ImageFileDirectory->Length +
+                                    SearchDirectory->Length +
                                     sizeof(UNICODE_NULL);
             DllName.Buffer = ExAllocatePoolWithTag(NonPagedPool,
                                                    DllName.MaximumLength,
@@ -1777,7 +1763,7 @@ CheckDllState:
             }
 
             /* Add the import name to the base directory */
-            RtlCopyUnicodeString(&DllName, ImageFileDirectory);
+            RtlCopyUnicodeString(&DllName, SearchDirectory);
             RtlAppendUnicodeStringToString(&DllName,
                                            &NameString);
 
@@ -1789,22 +1775,17 @@ CheckDllState:
                                        (PVOID *)&DllEntry,
                                        &DllBase);
 
-            /*
-             * win32k / GDI drivers can also import from the drivers folder. An image that is
-             * already there must not get a second one appended: the retry would look for
-             * drivers\drivers\ and its failure would then be reported in place of the real one.
-             */
+            /* An import missing next to the image, such as portcls for a driver store driver, comes from the drivers folder */
             if ((Status == STATUS_OBJECT_NAME_NOT_FOUND) &&
-                (MI_IS_SESSION_ADDRESS(ImageBase) || 1) && // HACK
-                !MiEndsWithFolder(ImageFileDirectory, &DriversFolderName))
+                (NamePrefix == NULL) &&
+                !RtlEqualUnicodeString(SearchDirectory, &DriversDirectory, TRUE))
             {
                 /* Free the old name buffer */
                 ExFreePoolWithTag(DllName.Buffer, TAG_LDR_WSTR);
 
-                /* Calculate size for a string the adds 'drivers\' */
-                DllName.MaximumLength += DriversFolderName.Length;
-
-                /* Allocate the new buffer */
+                DllName.MaximumLength = NameString.Length +
+                                        DriversDirectory.Length +
+                                        sizeof(UNICODE_NULL);
                 DllName.Buffer = ExAllocatePoolWithTag(NonPagedPool,
                                                        DllName.MaximumLength,
                                                        TAG_LDR_WSTR);
@@ -1815,11 +1796,7 @@ CheckDllState:
                     goto Failure;
                 }
 
-                /* Copy image directory and append 'drivers\' folder name */
-                RtlCopyUnicodeString(&DllName, ImageFileDirectory);
-                RtlAppendUnicodeStringToString(&DllName, &DriversFolderName);
-
-                /* Now add the import name */
+                RtlCopyUnicodeString(&DllName, &DriversDirectory);
                 RtlAppendUnicodeStringToString(&DllName, &NameString);
 
                 /* Try once again to load the image */
