@@ -1097,7 +1097,7 @@ co_MsqSendMessage(PTHREADINFO ptirec,
 
    if (IsThreadSuspended(ptirec))
    {
-      ERR("Sending to Suspended Thread Msg %lx\n",Msg);
+      TRACE("Sending to Suspended Thread Msg %lx\n",Msg);
       if (uResult) *uResult = -1;
       return STATUS_UNSUCCESSFUL;
    }
