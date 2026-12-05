@@ -318,6 +318,184 @@ KspReadMediaCategory(
     return Status;
 }
 
+/* KSP_PIN.Reserved bit asking a data range query for the attribute lists too */
+#define KSP_PIN_WANTS_ATTRIBUTES    0x1
+
+/* Entries of a KSMULTIPLE_ITEM reply start on this boundary, the last one is not padded */
+#define KSP_ITEM_ALIGNMENT          8
+
+/**
+ * @brief
+ * Size of one attribute list in a data range reply, its KSMULTIPLE_ITEM header included.
+ */
+static
+ULONG
+NTAPI
+KspAttributeListSize(
+    _In_ const KSATTRIBUTE_LIST *List)
+{
+    ULONG Size = sizeof(KSMULTIPLE_ITEM);
+    ULONG Index;
+
+    for (Index = 0; Index < List->Count; Index++)
+    {
+        Size += List->Attributes[Index]->Size;
+        if (Index + 1 < List->Count)
+            Size = ALIGN_UP_BY(Size, KSP_ITEM_ALIGNMENT);
+    }
+
+    return Size;
+}
+
+/**
+ * @brief
+ * Answers KSPROPERTY_PIN_DATARANGES and KSPROPERTY_PIN_CONSTRAINEDDATARANGES.
+ *
+ * @remarks
+ * A range flagged KSDATARANGE_ATTRIBUTES is followed in the array by its
+ * KSATTRIBUTE_LIST. Ranges that require attributes are left out unless the
+ * caller asked for attributes.
+ */
+static
+NTSTATUS
+NTAPI
+KspQueryDataRanges(
+    _Inout_ PIRP Irp,
+    _Out_writes_bytes_opt_(_Inexpressible_(OutputLength)) PVOID Buffer,
+    _In_reads_(Count) const PKSDATARANGE *DataRanges,
+    _In_ ULONG Count,
+    _In_ BOOLEAN WantAttributes)
+{
+    PIO_STACK_LOCATION IoStack = IoGetCurrentIrpStackLocation(Irp);
+    ULONG OutputLength = IoStack->Parameters.DeviceIoControl.OutputBufferLength;
+    const KSATTRIBUTE_LIST *List;
+    const KSDATARANGE *Range;
+    PKSMULTIPLE_ITEM Item;
+    PKSMULTIPLE_ITEM ListItem;
+    PUCHAR Out;
+    ULONG Total = sizeof(KSMULTIPLE_ITEM);
+    ULONG Items = Count;
+    ULONG Index;
+    ULONG Attribute;
+    ULONG Next;
+
+    /* First pass: the reply size and the number of entries it holds */
+    for (Index = 0; Index < Count; Index = Next)
+    {
+        Range = DataRanges[Index];
+        Next = Index + 1;
+
+        if ((Range->Flags & KSDATARANGE_REQUIRED_ATTRIBUTES) && !WantAttributes)
+        {
+            /* Its attribute list goes with it */
+            Next++;
+            Items -= 2;
+            continue;
+        }
+
+        if (Total + Range->FormatSize < Total)
+            return STATUS_INVALID_PARAMETER;
+        Total += Range->FormatSize;
+
+        if (Range->Flags & KSDATARANGE_ATTRIBUTES)
+        {
+            Total = ALIGN_UP_BY(Total, KSP_ITEM_ALIGNMENT);
+            if (WantAttributes)
+            {
+                List = (const KSATTRIBUTE_LIST *)DataRanges[Next];
+                Total += KspAttributeListSize(List);
+            }
+            else
+            {
+                Items--;
+            }
+            Next++;
+        }
+
+        if (Next < Count)
+            Total = ALIGN_UP_BY(Total, KSP_ITEM_ALIGNMENT);
+    }
+
+    if (OutputLength == 0)
+    {
+        Irp->IoStatus.Information = Total;
+        return STATUS_BUFFER_OVERFLOW;
+    }
+
+    if (OutputLength == sizeof(ULONG))
+    {
+        *(PULONG)Buffer = Total;
+        Irp->IoStatus.Information = sizeof(ULONG);
+        return STATUS_SUCCESS;
+    }
+
+    if (OutputLength < sizeof(KSMULTIPLE_ITEM))
+        return STATUS_BUFFER_TOO_SMALL;
+
+    Item = Buffer;
+    Item->Size = Total;
+    Item->Count = Items;
+
+    if (OutputLength < Total)
+    {
+        if (OutputLength != sizeof(KSMULTIPLE_ITEM))
+            return STATUS_BUFFER_TOO_SMALL;
+
+        Irp->IoStatus.Information = sizeof(KSMULTIPLE_ITEM);
+        return STATUS_SUCCESS;
+    }
+
+    /* Second pass: the ranges, each starting on the item boundary */
+    Out = (PUCHAR)(Item + 1);
+    for (Index = 0; Index < Count; Index = Next)
+    {
+        Range = DataRanges[Index];
+        Next = Index + 1;
+
+        if ((Range->Flags & KSDATARANGE_REQUIRED_ATTRIBUTES) && !WantAttributes)
+        {
+            Next++;
+            continue;
+        }
+
+        RtlCopyMemory(Out, Range, Range->FormatSize);
+
+        /* Without its list the copy must not claim one follows */
+        if (!WantAttributes)
+            ((PKSDATARANGE)Out)->Flags &= ~KSDATAFORMAT_ATTRIBUTES;
+
+        Out += ALIGN_UP_BY(Range->FormatSize, KSP_ITEM_ALIGNMENT);
+
+        if (Range->Flags & KSDATARANGE_ATTRIBUTES)
+        {
+            List = (const KSATTRIBUTE_LIST *)DataRanges[Next];
+            Next++;
+
+            if (WantAttributes)
+            {
+                ListItem = (PKSMULTIPLE_ITEM)Out;
+                ListItem->Size = sizeof(KSMULTIPLE_ITEM);
+                ListItem->Count = List->Count;
+
+                for (Attribute = 0; Attribute < List->Count; Attribute++)
+                {
+                    RtlCopyMemory(Out + ListItem->Size,
+                                  List->Attributes[Attribute],
+                                  List->Attributes[Attribute]->Size);
+                    ListItem->Size += List->Attributes[Attribute]->Size;
+                    if (Attribute + 1 < List->Count)
+                        ListItem->Size = ALIGN_UP_BY(ListItem->Size, KSP_ITEM_ALIGNMENT);
+                }
+
+                Out += ALIGN_UP_BY(ListItem->Size, KSP_ITEM_ALIGNMENT);
+            }
+        }
+    }
+
+    Irp->IoStatus.Information = Total;
+    return STATUS_SUCCESS;
+}
+
 KSDDKAPI
 NTSTATUS
 NTAPI
@@ -330,7 +508,6 @@ KspPinPropertyHandler(
     IN  ULONG DescriptorSize)
 {
     KSP_PIN * Pin;
-    KSMULTIPLE_ITEM * Item;
     PIO_STACK_LOCATION IoStack;
     ULONG Size, Index;
     PVOID Buffer;
@@ -342,6 +519,7 @@ KspPinPropertyHandler(
     ULONG Count;
     const PKSDATARANGE* DataRanges;
     LPGUID Guid;
+    ULONG ReservedMask;
 
     IoStack = IoGetCurrentIrpStackLocation(Irp);
     Buffer = Data;
@@ -358,6 +536,15 @@ KspPinPropertyHandler(
             /* invalid parameter */
             return STATUS_INVALID_PARAMETER;
         }
+
+        /* Only the data range queries take a flag, the attribute request */
+        if (Property->Id == KSPROPERTY_PIN_DATARANGES || Property->Id == KSPROPERTY_PIN_CONSTRAINEDDATARANGES)
+            ReservedMask = ~(ULONG)KSP_PIN_WANTS_ATTRIBUTES;
+        else
+            ReservedMask = ~(ULONG)0;
+
+        if (Pin->Reserved & ReservedMask)
+            return STATUS_INVALID_PARAMETER;
     }
     else
     {
@@ -398,9 +585,6 @@ KspPinPropertyHandler(
         case KSPROPERTY_PIN_DATARANGES:
         case KSPROPERTY_PIN_CONSTRAINEDDATARANGES:
 
-            Size = sizeof(KSMULTIPLE_ITEM);
-            DPRINT("Id %lu PinId %lu DataRangesCount %lu ConstrainedDataRangesCount %lu\n", Property->Id, Pin->PinId, Descriptor->DataRangesCount, Descriptor->ConstrainedDataRangesCount);
-
             if (Property->Id == KSPROPERTY_PIN_DATARANGES || Descriptor->ConstrainedDataRangesCount == 0)
             {
                 DataRanges = Descriptor->DataRanges;
@@ -412,70 +596,11 @@ KspPinPropertyHandler(
                 Count = Descriptor->ConstrainedDataRangesCount;
             }
 
-            for (Index = 0; Index < Count; Index++)
-            {
-                Size += ((DataRanges[Index]->FormatSize + 0x7) & ~0x7);
-            }
-
-            if (IoStack->Parameters.DeviceIoControl.OutputBufferLength == 0)
-            {
-                /* buffer too small */
-                Irp->IoStatus.Information = Size;
-                Status = STATUS_BUFFER_OVERFLOW;
-                break;
-            }
-
-            Item = (KSMULTIPLE_ITEM*)Buffer;
-
-            if (IoStack->Parameters.DeviceIoControl.OutputBufferLength == sizeof(ULONG))
-            {
-                /* store the result size */
-                Item->Size = Size;
-                Irp->IoStatus.Information = sizeof(ULONG);
-                Status = STATUS_SUCCESS;
-                break;
-            }
-
-            /* store descriptor size */
-            Item->Size = Size;
-            Item->Count = Count;
-
-            if (IoStack->Parameters.DeviceIoControl.OutputBufferLength == sizeof(KSMULTIPLE_ITEM))
-            {
-                Irp->IoStatus.Information = sizeof(KSMULTIPLE_ITEM);
-                Status = STATUS_SUCCESS;
-                break;
-            }
-
-            /* now copy all dataranges */
-            Data = (PUCHAR)(Item +1);
-
-            /* alignment assert */
-            ASSERT(((ULONG_PTR)Data & 0x7) == 0);
-
-            for (Index = 0; Index < Count; Index++)
-            {
-                UNICODE_STRING GuidString;
-                /* convert the guid to string */
-                RtlStringFromGUID(&DataRanges[Index]->MajorFormat, &GuidString);
-                DPRINT("Index %lu MajorFormat %S\n", Index, GuidString.Buffer);
-                RtlStringFromGUID(&DataRanges[Index]->SubFormat, &GuidString);
-                DPRINT("Index %lu SubFormat %S\n", Index, GuidString.Buffer);
-                RtlStringFromGUID(&DataRanges[Index]->Specifier, &GuidString);
-                DPRINT("Index %lu Specifier %S\n", Index, GuidString.Buffer);
-                RtlStringFromGUID(&DataRanges[Index]->Specifier, &GuidString);
-                DPRINT("Index %lu FormatSize %lu Flags %lu SampleSize %lu Reserved %lu KSDATAFORMAT %lu\n", Index,
-                       DataRanges[Index]->FormatSize, DataRanges[Index]->Flags, DataRanges[Index]->SampleSize, DataRanges[Index]->Reserved, sizeof(KSDATAFORMAT));
-
-                RtlMoveMemory(Data, DataRanges[Index], DataRanges[Index]->FormatSize);
-                Data = ((PUCHAR)Data + DataRanges[Index]->FormatSize);
-                /* alignment assert */
-                ASSERT(((ULONG_PTR)Data & 0x7) == 0);
-                Data = (PVOID)(((ULONG_PTR)Data + 0x7) & ~0x7);
-            }
-
-            Status = STATUS_SUCCESS;
-            Irp->IoStatus.Information = Size;
+            Status = KspQueryDataRanges(Irp,
+                                        Buffer,
+                                        DataRanges,
+                                        Count,
+                                        (Pin->Reserved & KSP_PIN_WANTS_ATTRIBUTES) != 0);
             break;
         case KSPROPERTY_PIN_INTERFACES:
 
