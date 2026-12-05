@@ -23,17 +23,45 @@ BOOLEAN UserPdeFault = FALSE;
 
 /* PRIVATE FUNCTIONS **********************************************************/
 
+/* The fewest bytes a user stack grows by on each guard page fault */
+#if defined(_WIN64)
+#define MI_USER_STACK_GROWTH_MINIMUM (3 * PAGE_SIZE)
+#else
+#define MI_USER_STACK_GROWTH_MINIMUM (2 * PAGE_SIZE)
+#endif
+
+static
+VOID
+MiSetUserStackLimit(
+    _In_ PTEB Teb,
+    _In_ PVOID StackLimit)
+{
+    Teb->NtTib.StackLimit = StackLimit;
+
+#if defined(_WIN64) && defined(BUILD_WOW64_ENABLED)
+    /* Update WOW64 32-bit TEB stack limit */
+    if (PsGetCurrentProcess()->Wow64Process != NULL)
+        PS_GET_TEB32_FROM_TEB(Teb)->NtTib.StackLimit = PtrToUlong(StackLimit);
+#endif
+}
+
+/* Moves the user stack guard region down, or hands what is left of it to the overflow handler */
 static
 NTSTATUS
 NTAPI
-MiCheckForUserStackOverflow(IN PVOID Address,
-                            IN PVOID TrapInformation)
+MiCheckForUserStackOverflow(
+    _In_ PVOID Address,
+    _In_ PVOID TrapInformation)
 {
     PETHREAD CurrentThread = PsGetCurrentThread();
     PTEB Teb = CurrentThread->Tcb.Teb;
-    PVOID StackBase, DeallocationStack, NextStackAddress;
-    SIZE_T GuaranteedSize;
+    ULONG_PTR StackBase, StackEnd, GuardStart;
+    SIZE_T GuardSize, RegionSize;
+    PVOID BaseAddress;
+    ULONG OldProtect;
     NTSTATUS Status;
+
+    UNREFERENCED_PARAMETER(TrapInformation);
 
     /* Do we own the address space lock? */
     if (CurrentThread->AddressSpaceOwner == 1)
@@ -52,99 +80,67 @@ MiCheckForUserStackOverflow(IN PVOID Address,
         return STATUS_GUARD_PAGE_VIOLATION;
     }
 
-    /* Read the current settings */
-    StackBase = Teb->NtTib.StackBase;
-    DeallocationStack = Teb->DeallocationStack;
-    GuaranteedSize = Teb->GuaranteedStackBytes;
-    DPRINT("Handling guard page fault with Stacks Addresses 0x%p and 0x%p, guarantee: %lx\n",
-            StackBase, DeallocationStack, GuaranteedSize);
+    StackBase = (ULONG_PTR)Teb->NtTib.StackBase;
+    StackEnd = (ULONG_PTR)PAGE_ALIGN(Teb->DeallocationStack);
 
-    /* Guarantees make this code harder, for now, assume there aren't any */
-    ASSERT(GuaranteedSize == 0);
-
-    /* So allocate only the minimum guard page size */
-    GuaranteedSize = PAGE_SIZE;
+    /* The guarantee plus a page, and never less than the minimum */
+    GuardSize = ROUND_TO_PAGES(Teb->GuaranteedStackBytes);
+    if (GuardSize)
+        GuardSize += PAGE_SIZE;
+    if (GuardSize < MI_USER_STACK_GROWTH_MINIMUM)
+        GuardSize = MI_USER_STACK_GROWTH_MINIMUM;
 
     /* Does this faulting stack address actually exist in the stack? */
-    if ((Address >= StackBase) || (Address < DeallocationStack))
+    if (((ULONG_PTR)Address >= StackBase) || ((ULONG_PTR)Address < StackEnd))
     {
-        /* That's odd... */
         DPRINT1("Faulting address outside of stack bounds. Address=%p, StackBase=%p, DeallocationStack=%p\n",
-                Address, StackBase, DeallocationStack);
+                Address, (PVOID)StackBase, Teb->DeallocationStack);
         return STATUS_GUARD_PAGE_VIOLATION;
     }
 
-    /* This is where the stack will start now */
-    NextStackAddress = (PVOID)((ULONG_PTR)PAGE_ALIGN(Address) - GuaranteedSize);
-
-    /* Do we have at least one page between here and the end of the stack? */
-    if (((ULONG_PTR)NextStackAddress - PAGE_SIZE) <= (ULONG_PTR)DeallocationStack)
+    GuardStart = (ULONG_PTR)PAGE_ALIGN(Address) - GuardSize;
+    if (GuardStart > StackEnd)
     {
-        /* We don't -- Trying to make this guard page valid now */
-        DPRINT1("Close to our death...\n");
-
-        /* Calculate the next memory address */
-        NextStackAddress = (PVOID)((ULONG_PTR)PAGE_ALIGN(DeallocationStack) + GuaranteedSize);
-
-        /* Allocate the memory */
-        Status = ZwAllocateVirtualMemory(NtCurrentProcess(),
-                                         &NextStackAddress,
-                                         0,
-                                         &GuaranteedSize,
-                                         MEM_COMMIT,
-                                         PAGE_READWRITE);
-        if (NT_SUCCESS(Status))
+        if (PsGetCurrentProcess()->Peb->NtGlobalFlag & FLG_DISABLE_STACK_EXTENSION)
         {
-            /* Success! */
-            Teb->NtTib.StackLimit = NextStackAddress;
-
-#if defined(_WIN64) && defined(BUILD_WOW64_ENABLED)
-            /* Update WOW64 32-bit TEB stack limit */
-            if (CurrentThread->ThreadsProcess->Wow64Process != NULL)
-            {
-                PS_GET_TEB32_FROM_TEB(Teb)->NtTib.StackLimit = PtrToUlong(Teb->NtTib.StackLimit);
-            }
-#endif
+            Status = STATUS_COMMITMENT_LIMIT;
         }
         else
         {
-            DPRINT1("Failed to allocate memory\n");
+            BaseAddress = (PVOID)GuardStart;
+            RegionSize = GuardSize;
+            Status = ZwAllocateVirtualMemory(NtCurrentProcess(),
+                                             &BaseAddress,
+                                             0,
+                                             &RegionSize,
+                                             MEM_COMMIT,
+                                             PAGE_READWRITE | PAGE_GUARD);
         }
 
-        return STATUS_STACK_OVERFLOW;
+        if (NT_SUCCESS(Status) || (Status == STATUS_ALREADY_COMMITTED))
+        {
+            MiSetUserStackLimit(Teb, (PVOID)((ULONG_PTR)PAGE_ALIGN(Address)));
+            return STATUS_PAGE_FAULT_GUARD_PAGE;
+        }
+
+        DPRINT1("Guard page failure: %lx\n", Status);
+        BaseAddress = (PVOID)(GuardStart + PAGE_SIZE);
+        RegionSize = GuardSize - PAGE_SIZE;
     }
-
-    /* Don't handle this flag yet */
-    ASSERT((PsGetCurrentProcess()->Peb->NtGlobalFlag & FLG_DISABLE_STACK_EXTENSION) == 0);
-
-    /* Update the stack limit */
-    Teb->NtTib.StackLimit = (PVOID)((ULONG_PTR)NextStackAddress + GuaranteedSize);
-
-#if defined(_WIN64) && defined(BUILD_WOW64_ENABLED)
-    /* Update WOW64 32-bit TEB stack limit */
-    if (CurrentThread->ThreadsProcess->Wow64Process != NULL)
+    else
     {
-        PS_GET_TEB32_FROM_TEB(Teb)->NtTib.StackLimit = PtrToUlong(Teb->NtTib.StackLimit);
-    }
-#endif
-
-    /* Now move the guard page to the next page */
-    Status = ZwAllocateVirtualMemory(NtCurrentProcess(),
-                                     &NextStackAddress,
-                                     0,
-                                     &GuaranteedSize,
-                                     MEM_COMMIT,
-                                     PAGE_READWRITE | PAGE_GUARD);
-    if ((NT_SUCCESS(Status) || (Status == STATUS_ALREADY_COMMITTED)))
-    {
-        /* We did it! */
-        DPRINT("Guard page handled successfully for %p\n", Address);
-        return STATUS_PAGE_FAULT_GUARD_PAGE;
+        DPRINT1("User stack overflow at %p, thread %p\n", Address, CurrentThread->Cid.UniqueThread);
+        BaseAddress = (PVOID)(StackEnd + PAGE_SIZE);
+        RegionSize = GuardSize;
     }
 
-    /* Fail, we couldn't move the guard page */
-    DPRINT1("Guard page failure: %lx\n", Status);
-    ASSERT(FALSE);
+    /* The overflow handler runs on what is left of the guard region */
+    ZwProtectVirtualMemory(NtCurrentProcess(),
+                           &BaseAddress,
+                           &RegionSize,
+                           PAGE_READWRITE,
+                           &OldProtect);
+    MiSetUserStackLimit(Teb, BaseAddress);
     return STATUS_STACK_OVERFLOW;
 }
 
