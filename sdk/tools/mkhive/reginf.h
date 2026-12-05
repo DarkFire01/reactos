@@ -27,6 +27,8 @@
 #pragma once
 
 BOOL
-ImportRegistryFile(PCHAR Filename);
+ImportRegistryFile(
+    IN PCHAR FileName,
+    IN PCSTR Arch OPTIONAL);
 
 /* EOF */

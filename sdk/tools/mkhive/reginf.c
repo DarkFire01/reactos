@@ -488,10 +488,14 @@ registry_callback(HINF hInf, PCWSTR Section, BOOL Delete)
 
 
 BOOL
-ImportRegistryFile(PCHAR FileName)
+ImportRegistryFile(
+    IN PCHAR FileName,
+    IN PCSTR Arch OPTIONAL)
 {
+    WCHAR ArchSection[32];
     HINF hInf;
     ULONG ErrorLine;
+    size_t i, Length;
 
     /* Load inf file from install media. */
     if (InfHostOpenFile(&hInf, FileName, 0, &ErrorLine) != 0)
@@ -512,6 +516,30 @@ ImportRegistryFile(PCHAR FileName)
         DPRINT1("registry_callback() for AddReg failed\n");
         InfHostCloseFile(hInf);
         return FALSE;
+    }
+
+    /* Then the section for the target architecture, as setup does */
+    if (Arch && *Arch)
+    {
+        static const WCHAR Prefix[] = {'A','d','d','R','e','g','.','N','T',0};
+
+        Length = strlen(Arch);
+        if (Length >= _countof(ArchSection) - _countof(Prefix))
+        {
+            InfHostCloseFile(hInf);
+            return FALSE;
+        }
+
+        memcpy(ArchSection, Prefix, sizeof(Prefix));
+        for (i = 0; i <= Length; i++)
+            ArchSection[_countof(Prefix) - 1 + i] = (WCHAR)Arch[i];
+
+        if (!registry_callback(hInf, ArchSection, FALSE))
+        {
+            DPRINT1("registry_callback() for AddReg.NT%s failed\n", Arch);
+            InfHostCloseFile(hInf);
+            return FALSE;
+        }
     }
 
     InfHostCloseFile(hInf);

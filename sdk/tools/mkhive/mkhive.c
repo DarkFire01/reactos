@@ -54,10 +54,11 @@
 
 void usage(void)
 {
-    printf("Usage: mkhive [-?] -h:hive1[,hiveN...] [-u] -d:<dstdir> <inffiles>\n\n"
+    printf("Usage: mkhive [-?] -h:hive1[,hiveN...] [-u] [-a:arch] -d:<dstdir> <inffiles>\n\n"
            "  -h:hiveN  - Comma-separated list of hives to create. Possible values are:\n"
            "              SETUPREG, SYSTEM, SOFTWARE, DEFAULT, SAM, SECURITY, BCD.\n"
            "  -u        - Generate file names in uppercase (default: lowercase) (TEMPORARY FLAG!).\n"
+           "  -a:arch   - Also apply the AddReg.NT<arch> sections, as setup does (x86, amd64, arm, arm64).\n"
            "  -d:dstdir - The binary hive files are created in this directory.\n"
            "  inffiles  - List of INF files with full path.\n"
            "  -?        - Displays this help screen.\n");
@@ -98,6 +99,7 @@ int main(int argc, char *argv[])
     PSTR ptr;
     BOOL UpperCaseFileName = FALSE;
     PCSTR HiveList = NULL;
+    PCSTR Arch = NULL;
     CHAR DestPath[PATH_MAX] = "";
     CHAR FileName[PATH_MAX];
 
@@ -130,6 +132,10 @@ int main(int argc, char *argv[])
         else if (argv[i][1] == 'd' && (argv[i][2] == ':' || argv[i][2] == '='))
         {
             convert_path(DestPath, argv[i] + 3);
+        }
+        else if (argv[i][1] == 'a' && (argv[i][2] == ':' || argv[i][2] == '='))
+        {
+            Arch = argv[i] + 3;
         }
         else
         {
@@ -165,7 +171,7 @@ int main(int argc, char *argv[])
     for (; i < argc; ++i)
     {
         convert_path(FileName, argv[i]);
-        if (!ImportRegistryFile(FileName))
+        if (!ImportRegistryFile(FileName, Arch))
             goto Quit;
     }
 
