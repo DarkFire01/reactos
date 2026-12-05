@@ -612,6 +612,10 @@ EngpUpdateMonitorDevices(
     NTSTATUS Status;
     HANDLE hkRegistry;
 
+    /* Only videoprt answers this, dxgkrnl owns the monitors of a WDDM adapter */
+    if (pGraphicsDevice->DxgAdapter)
+        return STATUS_NOT_SUPPORTED;
+
     /* Request right PDO for device relations */
     Status = EngpPnPTargetRelationRequest(pGraphicsDevice->DeviceObject, &pDeviceRelations);
     if (!NT_SUCCESS(Status))
