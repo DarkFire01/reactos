@@ -17,6 +17,11 @@ typedef struct
     HANDLE Handle;                          // handle to audio device
     PFILE_OBJECT FileObject;                // file objecto to audio device
 
+    UNICODE_STRING InterfaceName;           // symbolic link PnP reported the device by
+    PVOID TargetNotification;               // removal notifications for the open device
+    PDEVICE_OBJECT SysAudioDevice;          // sysaudio device the entry belongs to
+    BOOLEAN Present;                        // the interface is enabled, Handle may still be closed for a removal
+
     //PIN_INFO * Pins;                        // array of PIN_INFO
 }KSAUDIO_DEVICE_ENTRY, *PKSAUDIO_DEVICE_ENTRY;
 
@@ -31,6 +36,7 @@ typedef struct
     PVOID KsAudioNotificationEntry;                     // ks audio notification hook
     PVOID EchoCancelNotificationEntry;                  // ks echo cancel notification hook
     KSPIN_LOCK Lock;                                    // audio device list mutex
+    KGUARDED_MUTEX ArrivalLock;                         // serializes interface arrival and removal
 
     PFILE_OBJECT KMixerFileObject;                      // mixer file object
     HANDLE KMixerHandle;                                // mixer file handle
@@ -82,9 +88,16 @@ OpenDevice(
     IN PFILE_OBJECT * FileObjectOut);
 
 PKSAUDIO_DEVICE_ENTRY
+NTAPI
 GetListEntry(
-    IN PLIST_ENTRY Head,
-    IN ULONG Index);
+    _In_ PSYSAUDIODEVEXT DeviceExtension,
+    _In_ ULONG Index);
+
+_Must_inspect_result_
+PFILE_OBJECT
+NTAPI
+ReferenceAudioDevice(
+    _In_ PKSAUDIO_DEVICE_ENTRY Entry);
 
 NTSTATUS
 NTAPI

@@ -65,14 +65,17 @@ SysAudio_Shutdown(
 
         DPRINT("Freeing item %wZ\n", &DeviceEntry->DeviceName);
 
-        /* dereference audio device file object */
-        ObDereferenceObject(DeviceEntry->FileObject);
+        if (DeviceEntry->TargetNotification)
+            IoUnregisterPlugPlayNotification(DeviceEntry->TargetNotification);
 
-        /* close audio device handle */
-        ZwClose(DeviceEntry->Handle);
+        if (DeviceEntry->FileObject)
+        {
+            ObDereferenceObject(DeviceEntry->FileObject);
+            ZwClose(DeviceEntry->Handle);
+        }
 
-        /* free device string */
-        RtlFreeUnicodeString(&DeviceEntry->DeviceName);
+        FreeItem(DeviceEntry->DeviceName.Buffer);
+        FreeItem(DeviceEntry->InterfaceName.Buffer);
 
         /* free audio device entry */
         FreeItem(DeviceEntry);
@@ -176,6 +179,7 @@ SysAudio_AddDevice(
 
     /* Initialize the mutex */
     KeInitializeSpinLock(&DeviceExtension->Lock);
+    KeInitializeGuardedMutex(&DeviceExtension->ArrivalLock);
 
     /* Initialize the ks audio device list */
     InitializeListHead(&DeviceExtension->KsAudioDeviceList);
