@@ -2094,14 +2094,16 @@ int SHELL32_FileOperation(LPSHFILEOPSTRUCTW lpFileOp, FILEOPCALLBACK Callback, v
 {
     FILE_OPERATION op;
     FILE_LIST flFrom, flTo;
+    HRESULT hrInit;
     int ret = 0;
 
     if (!lpFileOp)
         return ERROR_INVALID_PARAMETER;
 
-    ret = CoInitialize(NULL);
-    if (FAILED(ret))
-        return ret;
+    /* A caller in the multithreaded apartment keeps it, the operation still runs */
+    hrInit = CoInitializeEx(NULL, COINIT_APARTMENTTHREADED | COINIT_DISABLE_OLE1DDE);
+    if (FAILED(hrInit) && hrInit != RPC_E_CHANGED_MODE)
+        return hrInit;
 
     lpFileOp->fAnyOperationsAborted = FALSE;
     check_flags(lpFileOp->fFlags);
@@ -2110,7 +2112,11 @@ int SHELL32_FileOperation(LPSHFILEOPSTRUCTW lpFileOp, FILEOPCALLBACK Callback, v
     ZeroMemory(&flTo, sizeof(FILE_LIST));
 
     if ((ret = parse_file_list(&flFrom, lpFileOp->pFrom)))
+    {
+        if (SUCCEEDED(hrInit))
+            CoUninitialize();
         return ret;
+    }
 
     if (lpFileOp->wFunc != FO_DELETE)
         parse_file_list(&flTo, lpFileOp->pTo);
@@ -2187,7 +2193,8 @@ cleanup:
     if (FAILED(hr) && CanShowFileOpErrorUI(*op.req) && !op.bHasDisplayedError)
         SHELL_ErrorBox(op.hWndOwner, hr);
 
-    CoUninitialize();
+    if (SUCCEEDED(hrInit))
+        CoUninitialize();
 
     return ret;
 }
@@ -2566,4 +2573,823 @@ _FileOpCount(FILE_OPERATION *op, LPWSTR pwszBuf, BOOL bFolder, DWORD *ticks)
 
     FindClose(hFind);
     return TRUE;
+}
+
+/* IFileOperation: each queued request runs as one SHFileOperation inside the progress sink calls */
+
+EXTERN_C const CLSID CLSID_FileOperation =
+    { 0x3ad05575, 0x8857, 0x4850, { 0x92, 0x77, 0x11, 0xb8, 0x5b, 0xdb, 0x8e, 0x09 } };
+
+#ifndef FOFX_EARLYFAILURE
+#define FOFX_EARLYFAILURE                   0x00100000
+#endif
+
+#ifndef COPYENGINE_S_DONT_PROCESS_CHILDREN
+#define COPYENGINE_S_DONT_PROCESS_CHILDREN  ((HRESULT)0x00270008L)
+#define COPYENGINE_E_SAME_FILE              ((HRESULT)0x80270003L)
+#define COPYENGINE_E_DIFF_DIR               ((HRESULT)0x80270004L)
+#define COPYENGINE_E_MANY_SRC_1_DEST        ((HRESULT)0x80270005L)
+#define COPYENGINE_E_DEST_SUBTREE           ((HRESULT)0x80270009L)
+#define COPYENGINE_E_DEST_SAME_TREE         ((HRESULT)0x8027000AL)
+#define COPYENGINE_E_FLD_IS_FILE_DEST       ((HRESULT)0x8027000BL)
+#define COPYENGINE_E_FILE_IS_FLD_DEST       ((HRESULT)0x8027000CL)
+#define COPYENGINE_E_FILE_TOO_LARGE         ((HRESULT)0x8027000DL)
+#define COPYENGINE_E_ROOT_DIR_SRC           ((HRESULT)0x8027001FL)
+#define COPYENGINE_E_ACCESS_DENIED_SRC      ((HRESULT)0x80270021L)
+#define COPYENGINE_E_NEWFILE_NAME_TOO_LONG  ((HRESULT)0x8027003BL)
+#endif
+
+/* Request kinds beside the FO_ codes */
+#define FILEOP_KIND_NEWITEM     0x10
+
+static
+HRESULT
+WINAPI
+FileOp_ResultToHResult(
+    _In_ int nResult)
+{
+    switch (nResult & ~ERRORONDEST)
+    {
+        case DE_SAMEFILE:
+            return COPYENGINE_E_SAME_FILE;
+        case DE_MANYSRC1DEST:
+            return COPYENGINE_E_MANY_SRC_1_DEST;
+        case DE_DIFFDIR:
+            return COPYENGINE_E_DIFF_DIR;
+        case DE_ROOTDIR:
+            return COPYENGINE_E_ROOT_DIR_SRC;
+        case DE_DESTSUBTREE:
+            return COPYENGINE_E_DEST_SUBTREE;
+        case DE_ACCESSDENIEDSRC:
+            return COPYENGINE_E_ACCESS_DENIED_SRC;
+        case DE_DESTSAMETREE:
+            return COPYENGINE_E_DEST_SAME_TREE;
+        case DE_FLDDESTISFILE:
+            return COPYENGINE_E_FLD_IS_FILE_DEST;
+        case DE_FILEDESTISFLD:
+            return COPYENGINE_E_FILE_IS_FLD_DEST;
+        case DE_FILENAMETOOLONG:
+            return COPYENGINE_E_NEWFILE_NAME_TOO_LONG;
+        case DE_FILE_TOO_LARGE:
+            return COPYENGINE_E_FILE_TOO_LARGE;
+    }
+    return SHELL32_FileOpErrorToHResult(nResult);
+}
+
+static
+HRESULT
+WINAPI
+FileOp_GetItemPath(
+    _In_ IShellItem *psi,
+    _Out_writes_(cchPath) PWSTR pszPath,
+    _In_ size_t cchPath)
+{
+    PWSTR pszName;
+    HRESULT hr;
+
+    *pszPath = UNICODE_NULL;
+    hr = psi->GetDisplayName(SIGDN_FILESYSPATH, &pszName);
+    if (FAILED(hr))
+        return hr;
+
+    hr = StringCchCopyW(pszPath, cchPath, pszName);
+    CoTaskMemFree(pszName);
+    return hr;
+}
+
+static
+BOOL
+WINAPI
+FileOp_FindTemplate(
+    _In_ PCWSTR pszTemplate,
+    _Out_writes_(MAX_PATH) PWSTR pszPath)
+{
+    static const int rgFolders[] = { CSIDL_TEMPLATES, CSIDL_COMMON_TEMPLATES };
+    WCHAR szDir[MAX_PATH];
+    UINT i;
+
+    for (i = 0; i < _countof(rgFolders); i++)
+    {
+        if (SUCCEEDED(SHGetFolderPathW(NULL, rgFolders[i], NULL, SHGFP_TYPE_CURRENT, szDir)) &&
+            PathCombineW(pszPath, szDir, pszTemplate) && PathFileExistsW(pszPath))
+        {
+            return TRUE;
+        }
+    }
+
+    if (GetWindowsDirectoryW(szDir, _countof(szDir)) && PathAppendW(szDir, L"ShellNew") &&
+        PathCombineW(pszPath, szDir, pszTemplate) && PathFileExistsW(pszPath))
+    {
+        return TRUE;
+    }
+    return FALSE;
+}
+
+CFileOperation::CFileOperation()
+    : m_dwFlags(FOF_ALLOWUNDO | FOF_NOCONFIRMMKDIR),
+      m_hwndOwner(NULL),
+      m_fAnyAborted(FALSE),
+      m_popd(NULL),
+      m_rgRequests(NULL),
+      m_cRequests(0),
+      m_cAllocRequests(0),
+      m_rgSinks(NULL),
+      m_cSinks(0)
+{
+}
+
+CFileOperation::~CFileOperation()
+{
+    UINT i;
+
+    _ClearRequests();
+    CoTaskMemFree(m_rgRequests);
+
+    for (i = 0; i < m_cSinks; i++)
+    {
+        if (m_rgSinks[i])
+            m_rgSinks[i]->Release();
+    }
+    CoTaskMemFree(m_rgSinks);
+
+    if (m_popd)
+        m_popd->Release();
+}
+
+void
+CFileOperation::_ClearRequests()
+{
+    UINT i;
+
+    for (i = 0; i < m_cRequests; i++)
+    {
+        PFILEOP_REQUEST pReq = &m_rgRequests[i];
+
+        if (pReq->psiItem)
+            pReq->psiItem->Release();
+        if (pReq->psiDest)
+            pReq->psiDest->Release();
+        if (pReq->pSink)
+            pReq->pSink->Release();
+        CoTaskMemFree(pReq->pszName);
+        CoTaskMemFree(pReq->pszTemplate);
+    }
+    m_cRequests = 0;
+}
+
+HRESULT
+CFileOperation::_Queue(
+    _In_ UINT uKind,
+    _In_opt_ IShellItem *psiItem,
+    _In_opt_ IShellItem *psiDest,
+    _In_opt_ PCWSTR pszName,
+    _In_opt_ PCWSTR pszTemplate,
+    _In_ DWORD dwAttributes,
+    _In_opt_ IFileOperationProgressSink *pSink)
+{
+    PFILEOP_REQUEST pReq;
+    PWSTR pszNameCopy = NULL, pszTemplateCopy = NULL;
+
+    if (m_cRequests == m_cAllocRequests)
+    {
+        UINT cNew = m_cAllocRequests ? m_cAllocRequests * 2 : 4;
+        PFILEOP_REQUEST rgNew;
+
+        rgNew = (PFILEOP_REQUEST)CoTaskMemRealloc(m_rgRequests, cNew * sizeof(*rgNew));
+        if (!rgNew)
+            return E_OUTOFMEMORY;
+        m_rgRequests = rgNew;
+        m_cAllocRequests = cNew;
+    }
+
+    if ((pszName && FAILED(SHStrDupW(pszName, &pszNameCopy))) ||
+        (pszTemplate && FAILED(SHStrDupW(pszTemplate, &pszTemplateCopy))))
+    {
+        CoTaskMemFree(pszNameCopy);
+        return E_OUTOFMEMORY;
+    }
+
+    pReq = &m_rgRequests[m_cRequests++];
+    pReq->uKind = uKind;
+    pReq->psiItem = psiItem;
+    pReq->psiDest = psiDest;
+    pReq->pszName = pszNameCopy;
+    pReq->pszTemplate = pszTemplateCopy;
+    pReq->dwAttributes = dwAttributes;
+    pReq->pSink = pSink;
+
+    if (psiItem)
+        psiItem->AddRef();
+    if (psiDest)
+        psiDest->AddRef();
+    if (pSink)
+        pSink->AddRef();
+    return S_OK;
+}
+
+HRESULT
+CFileOperation::_QueueEach(
+    _In_ UINT uKind,
+    _In_ IUnknown *punkItems,
+    _In_opt_ IShellItem *psiDest,
+    _In_opt_ PCWSTR pszName)
+{
+    IShellItemArray *psia = NULL;
+    IDataObject *pdo;
+    DWORD cItems = 0, i;
+    HRESULT hr;
+
+    if (!punkItems)
+        return E_INVALIDARG;
+
+    /* Items come as an array, a data object or a single item */
+    hr = punkItems->QueryInterface(IID_PPV_ARGS(&psia));
+    if (FAILED(hr) && SUCCEEDED(punkItems->QueryInterface(IID_PPV_ARGS(&pdo))))
+    {
+        hr = SHCreateShellItemArrayFromDataObject(pdo, IID_PPV_ARGS(&psia));
+        pdo->Release();
+    }
+    if (FAILED(hr))
+    {
+        IShellItem *psi;
+
+        hr = punkItems->QueryInterface(IID_PPV_ARGS(&psi));
+        if (FAILED(hr))
+            return E_INVALIDARG;
+
+        hr = _Queue(uKind, psi, psiDest, pszName, NULL, 0, NULL);
+        psi->Release();
+        return hr;
+    }
+
+    hr = psia->GetCount(&cItems);
+    for (i = 0; SUCCEEDED(hr) && i < cItems; i++)
+    {
+        IShellItem *psi;
+
+        hr = psia->GetItemAt(i, &psi);
+        if (SUCCEEDED(hr))
+        {
+            hr = _Queue(uKind, psi, psiDest, pszName, NULL, 0, NULL);
+            psi->Release();
+        }
+    }
+    psia->Release();
+    return hr;
+}
+
+DWORD
+CFileOperation::_TransferFlags(
+    _In_ UINT uKind)
+{
+    DWORD dwFlags = 0;
+
+    switch (uKind)
+    {
+        case FO_MOVE:
+        case FO_COPY:
+            dwFlags = TSF_COPY_LOCALIZED_NAME | TSF_COPY_WRITE_TIME | TSF_COPY_CREATION_TIME;
+            if (m_dwFlags & FOF_NOCONFIRMATION)
+                dwFlags |= TSF_OVERWRITE_EXIST;
+            if (m_dwFlags & FOF_NOCOPYSECURITYATTRIBS)
+                dwFlags |= TSF_NO_SECURITY;
+            break;
+
+        case FO_RENAME:
+            dwFlags = TSF_COPY_LOCALIZED_NAME | TSF_COPY_WRITE_TIME | TSF_COPY_CREATION_TIME;
+            break;
+
+        case FO_DELETE:
+            if (m_dwFlags & FOF_ALLOWUNDO)
+                dwFlags = TSF_DELETE_RECYCLE_IF_POSSIBLE;
+            break;
+    }
+    return dwFlags;
+}
+
+void
+CFileOperation::_FirePre(
+    _In_ const FILEOP_REQUEST *pReq,
+    _In_ DWORD dwFlags)
+{
+    UINT i;
+
+    /* The advised sinks hear of an item before its own sink does */
+    for (i = 0; i <= m_cSinks; i++)
+    {
+        IFileOperationProgressSink *pSink = (i < m_cSinks) ? m_rgSinks[i] : pReq->pSink;
+
+        if (!pSink)
+            continue;
+
+        switch (pReq->uKind)
+        {
+            case FO_MOVE:
+                pSink->PreMoveItem(dwFlags, pReq->psiItem, pReq->psiDest, pReq->pszName);
+                break;
+            case FO_COPY:
+                pSink->PreCopyItem(dwFlags, pReq->psiItem, pReq->psiDest, pReq->pszName);
+                break;
+            case FO_RENAME:
+                pSink->PreRenameItem(dwFlags, pReq->psiItem, pReq->pszName);
+                break;
+            case FO_DELETE:
+                pSink->PreDeleteItem(dwFlags, pReq->psiItem);
+                break;
+            case FILEOP_KIND_NEWITEM:
+                pSink->PreNewItem(dwFlags, pReq->psiDest, pReq->pszName);
+                break;
+        }
+    }
+}
+
+void
+CFileOperation::_FirePost(
+    _In_ const FILEOP_REQUEST *pReq,
+    _In_ DWORD dwFlags,
+    _In_ HRESULT hrItem,
+    _In_opt_ IShellItem *psiNew)
+{
+    UINT i;
+
+    /* The item's own sink hears of the result first */
+    for (i = 0; i <= m_cSinks; i++)
+    {
+        IFileOperationProgressSink *pSink = i ? m_rgSinks[i - 1] : pReq->pSink;
+
+        if (!pSink)
+            continue;
+
+        switch (pReq->uKind)
+        {
+            case FO_MOVE:
+                pSink->PostMoveItem(dwFlags, pReq->psiItem, pReq->psiDest, pReq->pszName, hrItem, psiNew);
+                break;
+            case FO_COPY:
+                pSink->PostCopyItem(dwFlags, pReq->psiItem, pReq->psiDest, pReq->pszName, hrItem, psiNew);
+                break;
+            case FO_RENAME:
+                pSink->PostRenameItem(dwFlags, pReq->psiItem, pReq->pszName, hrItem, psiNew);
+                break;
+            case FO_DELETE:
+                pSink->PostDeleteItem(dwFlags, pReq->psiItem, hrItem, psiNew);
+                break;
+            case FILEOP_KIND_NEWITEM:
+                pSink->PostNewItem(dwFlags, pReq->psiDest, pReq->pszName, pReq->pszTemplate,
+                                   pReq->dwAttributes, hrItem, psiNew);
+                break;
+        }
+    }
+}
+
+HRESULT
+CFileOperation::_CreateNewItem(
+    _In_ const FILEOP_REQUEST *pReq,
+    _In_ PCWSTR pszTarget)
+{
+    WCHAR szTemplate[MAX_PATH];
+    DWORD dwAttributes = pReq->dwAttributes;
+    HANDLE hFile;
+
+    if (dwAttributes & FILE_ATTRIBUTE_DIRECTORY)
+    {
+        if (!CreateDirectoryW(pszTarget, NULL))
+            return HRESULT_FROM_WIN32(GetLastError());
+
+        if (dwAttributes & ~FILE_ATTRIBUTE_DIRECTORY)
+            SetFileAttributesW(pszTarget, dwAttributes);
+        SHChangeNotify(SHCNE_MKDIR, SHCNF_PATHW, pszTarget, NULL);
+        return S_OK;
+    }
+
+    if (pReq->pszTemplate && *pReq->pszTemplate)
+    {
+        if (!FileOp_FindTemplate(pReq->pszTemplate, szTemplate))
+            return HRESULT_FROM_WIN32(ERROR_FILE_NOT_FOUND);
+        if (!CopyFileW(szTemplate, pszTarget, TRUE))
+            return HRESULT_FROM_WIN32(GetLastError());
+
+        if (dwAttributes)
+            SetFileAttributesW(pszTarget, dwAttributes);
+    }
+    else
+    {
+        hFile = CreateFileW(pszTarget, GENERIC_WRITE, 0, NULL, CREATE_NEW,
+                            dwAttributes ? dwAttributes : FILE_ATTRIBUTE_NORMAL, NULL);
+        if (hFile == INVALID_HANDLE_VALUE)
+            return HRESULT_FROM_WIN32(GetLastError());
+        CloseHandle(hFile);
+    }
+
+    SHChangeNotify(SHCNE_CREATE, SHCNF_PATHW, pszTarget, NULL);
+    return S_OK;
+}
+
+HRESULT
+CFileOperation::_PerformRequest(
+    _In_ const FILEOP_REQUEST *pReq,
+    _Out_ BOOL *pfSkipped)
+{
+    WCHAR szSource[MAX_PATH], szDest[MAX_PATH], szTarget[MAX_PATH];
+    WCHAR szFrom[MAX_PATH + 1], szTo[MAX_PATH + 1];
+    SHFILEOPSTRUCTW fos;
+    IShellItem *psiNew = NULL;
+    DWORD dwFlags = _TransferFlags(pReq->uKind);
+    PCWSTR pszLeaf;
+    HRESULT hr;
+    int nResult;
+
+    *pfSkipped = FALSE;
+    szSource[0] = szTarget[0] = UNICODE_NULL;
+
+    if (pReq->uKind != FILEOP_KIND_NEWITEM)
+    {
+        hr = FileOp_GetItemPath(pReq->psiItem, szSource, _countof(szSource));
+        if (FAILED(hr))
+            return hr;
+    }
+
+    switch (pReq->uKind)
+    {
+        case FO_MOVE:
+        case FO_COPY:
+        case FILEOP_KIND_NEWITEM:
+            if (!pReq->psiDest)
+                return E_INVALIDARG;
+            hr = FileOp_GetItemPath(pReq->psiDest, szDest, _countof(szDest));
+            if (FAILED(hr))
+                return hr;
+
+            pszLeaf = pReq->pszName ? pReq->pszName : PathFindFileNameW(szSource);
+            if (!PathCombineW(szTarget, szDest, pszLeaf))
+                return COPYENGINE_E_NEWFILE_NAME_TOO_LONG;
+            break;
+
+        case FO_RENAME:
+            StringCchCopyW(szDest, _countof(szDest), szSource);
+            PathRemoveFileSpecW(szDest);
+            if (!PathCombineW(szTarget, szDest, pReq->pszName))
+                return COPYENGINE_E_NEWFILE_NAME_TOO_LONG;
+            break;
+    }
+
+    /* Moving an item onto itself is dropped before any notification */
+    if ((pReq->uKind == FO_MOVE || pReq->uKind == FO_RENAME) && !lstrcmpiW(szSource, szTarget))
+    {
+        *pfSkipped = TRUE;
+        return COPYENGINE_E_SAME_FILE;
+    }
+
+    _FirePre(pReq, dwFlags);
+
+    if (pReq->uKind == FILEOP_KIND_NEWITEM)
+    {
+        hr = _CreateNewItem(pReq, szTarget);
+    }
+    else
+    {
+        /* SHFileOperation lists end with an extra terminator */
+        ZeroMemory(szFrom, sizeof(szFrom));
+        ZeroMemory(szTo, sizeof(szTo));
+        StringCchCopyW(szFrom, MAX_PATH, szSource);
+        StringCchCopyW(szTo, MAX_PATH, szTarget);
+
+        ZeroMemory(&fos, sizeof(fos));
+        fos.hwnd = m_hwndOwner;
+        fos.pFrom = szFrom;
+        fos.fFlags = (FILEOP_FLAGS)(m_dwFlags & ~(FOF_MULTIDESTFILES | FOF_WANTMAPPINGHANDLE));
+
+        /* A rename is a move that stays in the folder, it replaces like one */
+        switch (pReq->uKind)
+        {
+            case FO_DELETE:
+                fos.wFunc = FO_DELETE;
+                break;
+            case FO_COPY:
+                fos.wFunc = FO_COPY;
+                fos.pTo = szTo;
+                break;
+            default:
+                fos.wFunc = FO_MOVE;
+                fos.pTo = szTo;
+                break;
+        }
+
+        nResult = SHFileOperationW(&fos);
+        if (fos.fAnyOperationsAborted || nResult == DE_OPCANCELLED || nResult == ERROR_CANCELLED)
+        {
+            m_fAnyAborted = TRUE;
+            hr = HRESULT_FROM_WIN32(ERROR_CANCELLED);
+        }
+        else if (nResult)
+        {
+            hr = FileOp_ResultToHResult(nResult);
+        }
+        else
+        {
+            /* Windows reports a finished move, rename or delete this way */
+            hr = (pReq->uKind == FO_COPY) ? S_OK : COPYENGINE_S_DONT_PROCESS_CHILDREN;
+        }
+    }
+
+    if (SUCCEEDED(hr) && pReq->uKind != FO_DELETE)
+        SHCreateItemFromParsingName(szTarget, NULL, IID_PPV_ARGS(&psiNew));
+
+    _FirePost(pReq, dwFlags, hr, psiNew);
+    if (psiNew)
+        psiNew->Release();
+    return hr;
+}
+
+HRESULT
+STDMETHODCALLTYPE
+CFileOperation::Advise(
+    _In_ IFileOperationProgressSink *pfops,
+    _Out_ DWORD *pdwCookie)
+{
+    IFileOperationProgressSink **rgNew;
+    UINT i;
+
+    if (!pfops || !pdwCookie)
+        return E_INVALIDARG;
+
+    for (i = 0; i < m_cSinks; i++)
+    {
+        if (!m_rgSinks[i])
+            break;
+    }
+
+    if (i == m_cSinks)
+    {
+        rgNew = (IFileOperationProgressSink **)CoTaskMemRealloc(m_rgSinks, (m_cSinks + 1) * sizeof(*rgNew));
+        if (!rgNew)
+            return E_OUTOFMEMORY;
+        m_rgSinks = rgNew;
+        m_cSinks++;
+    }
+
+    pfops->AddRef();
+    m_rgSinks[i] = pfops;
+    *pdwCookie = i + 1;
+    return S_OK;
+}
+
+HRESULT
+STDMETHODCALLTYPE
+CFileOperation::Unadvise(
+    _In_ DWORD dwCookie)
+{
+    IFileOperationProgressSink *pSink;
+
+    if (!dwCookie || dwCookie > m_cSinks || !m_rgSinks[dwCookie - 1])
+        return E_INVALIDARG;
+
+    pSink = m_rgSinks[dwCookie - 1];
+    m_rgSinks[dwCookie - 1] = NULL;
+    pSink->Release();
+    return S_OK;
+}
+
+HRESULT
+STDMETHODCALLTYPE
+CFileOperation::SetOperationFlags(
+    _In_ DWORD dwOperationFlags)
+{
+    m_dwFlags = dwOperationFlags;
+    return S_OK;
+}
+
+HRESULT
+STDMETHODCALLTYPE
+CFileOperation::SetProgressMessage(
+    _In_ LPCWSTR pszMessage)
+{
+    /* Documented as not implemented */
+    UNREFERENCED_PARAMETER(pszMessage);
+    return E_NOTIMPL;
+}
+
+HRESULT
+STDMETHODCALLTYPE
+CFileOperation::SetProgressDialog(
+    _In_ IOperationsProgressDialog *popd)
+{
+    if (!popd)
+        return E_INVALIDARG;
+
+    popd->AddRef();
+    if (m_popd)
+        m_popd->Release();
+    m_popd = popd;
+    return S_OK;
+}
+
+HRESULT
+STDMETHODCALLTYPE
+CFileOperation::SetProperties(
+    _In_ IPropertyChangeArray *pproparray)
+{
+    UNREFERENCED_PARAMETER(pproparray);
+    UNIMPLEMENTED;
+    return E_NOTIMPL;
+}
+
+HRESULT
+STDMETHODCALLTYPE
+CFileOperation::SetOwnerWindow(
+    _In_ HWND hwndOwner)
+{
+    m_hwndOwner = hwndOwner;
+    return S_OK;
+}
+
+HRESULT
+STDMETHODCALLTYPE
+CFileOperation::ApplyPropertiesToItem(
+    _In_ IShellItem *psiItem)
+{
+    UNREFERENCED_PARAMETER(psiItem);
+    UNIMPLEMENTED;
+    return E_NOTIMPL;
+}
+
+HRESULT
+STDMETHODCALLTYPE
+CFileOperation::ApplyPropertiesToItems(
+    _In_ IUnknown *punkItems)
+{
+    UNREFERENCED_PARAMETER(punkItems);
+    UNIMPLEMENTED;
+    return E_NOTIMPL;
+}
+
+HRESULT
+STDMETHODCALLTYPE
+CFileOperation::RenameItem(
+    _In_ IShellItem *psiItem,
+    _In_ LPCWSTR pszNewName,
+    _In_opt_ IFileOperationProgressSink *pfopsItem)
+{
+    if (!psiItem || !pszNewName)
+        return E_INVALIDARG;
+    return _Queue(FO_RENAME, psiItem, NULL, pszNewName, NULL, 0, pfopsItem);
+}
+
+HRESULT
+STDMETHODCALLTYPE
+CFileOperation::RenameItems(
+    _In_ IUnknown *pUnkItems,
+    _In_ LPCWSTR pszNewName)
+{
+    if (!pszNewName)
+        return E_INVALIDARG;
+    return _QueueEach(FO_RENAME, pUnkItems, NULL, pszNewName);
+}
+
+HRESULT
+STDMETHODCALLTYPE
+CFileOperation::MoveItem(
+    _In_ IShellItem *psiItem,
+    _In_ IShellItem *psiDestinationFolder,
+    _In_opt_ LPCWSTR pszNewName,
+    _In_opt_ IFileOperationProgressSink *pfopsItem)
+{
+    /* A missing destination only fails once the operations run */
+    if (!psiItem)
+        return E_INVALIDARG;
+    return _Queue(FO_MOVE, psiItem, psiDestinationFolder, pszNewName, NULL, 0, pfopsItem);
+}
+
+HRESULT
+STDMETHODCALLTYPE
+CFileOperation::MoveItems(
+    _In_ IUnknown *punkItems,
+    _In_ IShellItem *psiDestinationFolder)
+{
+    return _QueueEach(FO_MOVE, punkItems, psiDestinationFolder, NULL);
+}
+
+HRESULT
+STDMETHODCALLTYPE
+CFileOperation::CopyItem(
+    _In_ IShellItem *psiItem,
+    _In_ IShellItem *psiDestinationFolder,
+    _In_opt_ LPCWSTR pszCopyName,
+    _In_opt_ IFileOperationProgressSink *pfopsItem)
+{
+    if (!psiItem)
+        return E_INVALIDARG;
+    return _Queue(FO_COPY, psiItem, psiDestinationFolder, pszCopyName, NULL, 0, pfopsItem);
+}
+
+HRESULT
+STDMETHODCALLTYPE
+CFileOperation::CopyItems(
+    _In_ IUnknown *punkItems,
+    _In_ IShellItem *psiDestinationFolder)
+{
+    return _QueueEach(FO_COPY, punkItems, psiDestinationFolder, NULL);
+}
+
+HRESULT
+STDMETHODCALLTYPE
+CFileOperation::DeleteItem(
+    _In_ IShellItem *psiItem,
+    _In_opt_ IFileOperationProgressSink *pfopsItem)
+{
+    if (!psiItem)
+        return E_INVALIDARG;
+    return _Queue(FO_DELETE, psiItem, NULL, NULL, NULL, 0, pfopsItem);
+}
+
+HRESULT
+STDMETHODCALLTYPE
+CFileOperation::DeleteItems(
+    _In_ IUnknown *punkItems)
+{
+    return _QueueEach(FO_DELETE, punkItems, NULL, NULL);
+}
+
+HRESULT
+STDMETHODCALLTYPE
+CFileOperation::NewItem(
+    _In_ IShellItem *psiDestinationFolder,
+    _In_ DWORD dwFileAttributes,
+    _In_ LPCWSTR pszName,
+    _In_opt_ LPCWSTR pszTemplateName,
+    _In_opt_ IFileOperationProgressSink *pfopsItem)
+{
+    if (!psiDestinationFolder || !pszName)
+        return E_INVALIDARG;
+    return _Queue(FILEOP_KIND_NEWITEM, NULL, psiDestinationFolder, pszName, pszTemplateName,
+                  dwFileAttributes, pfopsItem);
+}
+
+HRESULT
+STDMETHODCALLTYPE
+CFileOperation::PerformOperations()
+{
+    HRESULT hr = S_OK, hrItem;
+    BOOL fSkipped;
+    UINT i, j;
+
+    if (!m_cRequests)
+        return E_UNEXPECTED;
+
+    for (j = 0; j < m_cSinks; j++)
+    {
+        if (m_rgSinks[j])
+        {
+            m_rgSinks[j]->StartOperations();
+            m_rgSinks[j]->UpdateProgress(0, 0);
+            m_rgSinks[j]->UpdateProgress(m_cRequests, 0);
+            m_rgSinks[j]->ResetTimer();
+        }
+    }
+
+    for (i = 0; i < m_cRequests; i++)
+    {
+        hrItem = _PerformRequest(&m_rgRequests[i], &fSkipped);
+
+        /* Without early failure a skipped or failed item only marks the run as aborted */
+        if (FAILED(hrItem))
+        {
+            if (m_dwFlags & FOFX_EARLYFAILURE)
+            {
+                hr = hrItem;
+                break;
+            }
+            if (fSkipped)
+                m_fAnyAborted = TRUE;
+            else if (SUCCEEDED(hr) && hrItem != HRESULT_FROM_WIN32(ERROR_CANCELLED))
+                hr = hrItem;
+        }
+
+        for (j = 0; j < m_cSinks; j++)
+        {
+            if (m_rgSinks[j])
+                m_rgSinks[j]->UpdateProgress(m_cRequests, i + 1);
+        }
+    }
+
+    for (j = 0; j < m_cSinks; j++)
+    {
+        if (m_rgSinks[j])
+            m_rgSinks[j]->FinishOperations(hr);
+    }
+
+    _ClearRequests();
+    return hr;
+}
+
+HRESULT
+STDMETHODCALLTYPE
+CFileOperation::GetAnyOperationsAborted(
+    _Out_ BOOL *pfAnyOperationsAborted)
+{
+    if (!pfAnyOperationsAborted)
+        return E_POINTER;
+
+    *pfAnyOperationsAborted = m_fAnyAborted;
+    return S_OK;
 }

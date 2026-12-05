@@ -124,6 +124,7 @@
 #include "CExplorerBrowser.h"
 #include "CDUIViewFrame.h"
 #include "CUserNotification.h"
+#include "CFileOperation.h"
 #include "dialogs/folder_options.h"
 #include "shelldesktop/CChangeNotifyServer.h"
 #include "utils.h"
