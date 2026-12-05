@@ -766,6 +766,290 @@ BasepCopyEnvironment(
     return Status;
 }
 
+/* The HRESULT the registry API would report for Status */
+static
+HRESULT
+BasepRegistryHresult(
+    _In_ NTSTATUS Status)
+{
+    return HRESULT_FROM_WIN32(RtlNtStatusToDosError(Status));
+}
+
+static
+NTSTATUS
+BasepOpenRegistryKey(
+    _In_opt_ HANDLE Root,
+    _In_ PCWSTR Path,
+    _In_ ACCESS_MASK Access,
+    _Out_ PHANDLE Key)
+{
+    OBJECT_ATTRIBUTES ObjectAttributes;
+    UNICODE_STRING Name;
+
+    RtlInitUnicodeString(&Name, Path);
+    InitializeObjectAttributes(&ObjectAttributes, &Name, OBJ_CASE_INSENSITIVE, Root, NULL);
+    return NtOpenKey(Key, Access, &ObjectAttributes);
+}
+
+/* Creates Path under Root one level at a time, so missing parents get made too */
+static
+NTSTATUS
+BasepCreateRegistryPath(
+    _In_ HANDLE Root,
+    _In_ PCWSTR Path,
+    _In_ ACCESS_MASK Access,
+    _Out_ PHANDLE Key)
+{
+    OBJECT_ATTRIBUTES ObjectAttributes;
+    UNICODE_STRING Name;
+    HANDLE Parent = Root, Child;
+    PCWSTR Start = Path, End;
+    NTSTATUS Status;
+
+    for (;;)
+    {
+        End = wcschr(Start, L'\\');
+        Name.Buffer = (PWSTR)Start;
+        Name.Length = (USHORT)((End ? (SIZE_T)(End - Start) : wcslen(Start)) * sizeof(WCHAR));
+        Name.MaximumLength = Name.Length;
+        InitializeObjectAttributes(&ObjectAttributes, &Name, OBJ_CASE_INSENSITIVE, Parent, NULL);
+
+        Status = NtCreateKey(&Child,
+                             End ? KEY_CREATE_SUB_KEY : Access,
+                             &ObjectAttributes,
+                             0,
+                             NULL,
+                             REG_OPTION_NON_VOLATILE,
+                             NULL);
+        if (Parent != Root)
+            NtClose(Parent);
+        if (!NT_SUCCESS(Status))
+            return Status;
+        if (!End)
+            break;
+
+        Parent = Child;
+        Start = End + 1;
+    }
+
+    *Key = Child;
+    return STATUS_SUCCESS;
+}
+
+/* Deletes a key with all its subkeys */
+static
+NTSTATUS
+BasepDeleteRegistryTree(
+    _In_ HANDLE Root,
+    _In_ PCWSTR Path)
+{
+    ULONG Buffer[(sizeof(KEY_BASIC_INFORMATION) + 256 * sizeof(WCHAR)) / sizeof(ULONG)];
+    PKEY_BASIC_INFORMATION Info = (PKEY_BASIC_INFORMATION)Buffer;
+    WCHAR SubKey[256];
+    HANDLE Key;
+    ULONG Length;
+    NTSTATUS Status;
+
+    Status = BasepOpenRegistryKey(Root, Path, KEY_ENUMERATE_SUB_KEYS | DELETE, &Key);
+    if (!NT_SUCCESS(Status))
+        return Status;
+
+    /* Each deletion moves the next subkey to index 0 */
+    for (;;)
+    {
+        Status = NtEnumerateKey(Key, 0, KeyBasicInformation, Info, sizeof(Buffer), &Length);
+        if (NT_SUCCESS(Status))
+            Status = RtlStringCchCopyNW(SubKey, _countof(SubKey), Info->Name, Info->NameLength / sizeof(WCHAR));
+        if (NT_SUCCESS(Status))
+            Status = BasepDeleteRegistryTree(Key, SubKey);
+        if (!NT_SUCCESS(Status))
+            break;
+    }
+
+    if (Status == STATUS_NO_MORE_ENTRIES)
+        Status = NtDeleteKey(Key);
+    NtClose(Key);
+    return Status;
+}
+
+static
+HRESULT
+BasepSetRegistryString(
+    _In_ HANDLE Key,
+    _In_ PCWSTR Name,
+    _In_ PCWSTR Value)
+{
+    UNICODE_STRING ValueName;
+
+    RtlInitUnicodeString(&ValueName, Name);
+    return BasepRegistryHresult(NtSetValueKey(Key,
+                                              &ValueName,
+                                              0,
+                                              REG_SZ,
+                                              (PVOID)Value,
+                                              (ULONG)((wcslen(Value) + 1) * sizeof(WCHAR))));
+}
+
+/* The user the caller acts for, from its thread token when it impersonates */
+static
+HRESULT
+BasepQueryCallerUser(
+    _Out_writes_bytes_(Size) PTOKEN_USER User,
+    _In_ ULONG Size)
+{
+    HANDLE Token;
+    ULONG Length;
+    NTSTATUS Status;
+
+    Status = BasepOpenEffectiveToken(TOKEN_QUERY, &Token);
+    if (NT_SUCCESS(Status))
+    {
+        Status = NtQueryInformationToken(Token, TokenUser, User, Size, &Length);
+        NtClose(Token);
+    }
+    return BasepRegistryHresult(Status);
+}
+
+static
+HRESULT
+BasepOpenUserHive(
+    _In_ PSID UserSid,
+    _Out_ PHANDLE Key)
+{
+    UNICODE_STRING SidString;
+    WCHAR Path[128];
+    NTSTATUS Status;
+
+    Status = RtlConvertSidToUnicodeString(&SidString, UserSid, TRUE);
+    if (!NT_SUCCESS(Status))
+        return HRESULT_FROM_NT(Status);
+
+    Status = RtlStringCchPrintfW(Path, _countof(Path), L"\\Registry\\User\\%wZ", &SidString);
+    RtlFreeUnicodeString(&SidString);
+    if (NT_SUCCESS(Status))
+        Status = BasepOpenRegistryKey(NULL, Path, KEY_READ, Key);
+    return BasepRegistryHresult(Status);
+}
+
+/* Creates Path under Parent locked to SYSTEM, administrators and the user. Key is NULL only if creation failed */
+static
+HRESULT
+BasepCreateMappingKey(
+    _In_ HANDLE Parent,
+    _In_ PCWSTR Path,
+    _In_ PSID UserSid,
+    _In_opt_ PSID PackageSid,
+    _Out_ PHANDLE Key)
+{
+    static SID_IDENTIFIER_AUTHORITY NtAuthority = {SECURITY_NT_AUTHORITY};
+    static SID_IDENTIFIER_AUTHORITY CreatorAuthority = {SECURITY_CREATOR_SID_AUTHORITY};
+    ULONG SystemSid[SECURITY_MAX_SID_SIZE / sizeof(ULONG)];
+    ULONG CreatorSid[SECURITY_MAX_SID_SIZE / sizeof(ULONG)];
+    ULONG AdminsSid[SECURITY_MAX_SID_SIZE / sizeof(ULONG)];
+    PSID Sids[5];
+    ACCESS_MASK Rights[5];
+    SECURITY_DESCRIPTOR Descriptor;
+    ULONG Count = 0, Index, Size = sizeof(ACL);
+    PACL Dacl;
+    NTSTATUS Status;
+
+    *Key = NULL;
+    Status = BasepCreateRegistryPath(Parent, Path, KEY_ALL_ACCESS, Key);
+    if (!NT_SUCCESS(Status))
+        return BasepRegistryHresult(Status);
+
+    RtlInitializeSid(SystemSid, &NtAuthority, 1);
+    *RtlSubAuthoritySid(SystemSid, 0) = SECURITY_LOCAL_SYSTEM_RID;
+    RtlInitializeSid(CreatorSid, &CreatorAuthority, 1);
+    *RtlSubAuthoritySid(CreatorSid, 0) = SECURITY_CREATOR_OWNER_RID;
+    RtlInitializeSid(AdminsSid, &NtAuthority, 2);
+    *RtlSubAuthoritySid(AdminsSid, 0) = SECURITY_BUILTIN_DOMAIN_RID;
+    *RtlSubAuthoritySid(AdminsSid, 1) = DOMAIN_ALIAS_RID_ADMINS;
+
+    Sids[Count] = SystemSid;
+    Rights[Count++] = KEY_ALL_ACCESS;
+    Sids[Count] = CreatorSid;
+    Rights[Count++] = KEY_READ;
+    Sids[Count] = AdminsSid;
+    Rights[Count++] = KEY_ALL_ACCESS;
+    Sids[Count] = UserSid;
+    Rights[Count++] = KEY_ALL_ACCESS;
+    if (PackageSid)
+    {
+        Sids[Count] = PackageSid;
+        Rights[Count++] = KEY_READ;
+    }
+
+    for (Index = 0; Index < Count; Index++)
+        Size += sizeof(ACCESS_ALLOWED_ACE) + RtlLengthSid(Sids[Index]);
+
+    Dacl = RtlAllocateHeap(RtlGetProcessHeap(), 0, Size);
+    if (!Dacl)
+        return E_OUTOFMEMORY;
+
+    Status = RtlCreateAcl(Dacl, Size, ACL_REVISION);
+    for (Index = 0; Index < Count && NT_SUCCESS(Status); Index++)
+    {
+        Status = RtlAddAccessAllowedAceEx(Dacl,
+                                          ACL_REVISION,
+                                          OBJECT_INHERIT_ACE | CONTAINER_INHERIT_ACE,
+                                          Rights[Index],
+                                          Sids[Index]);
+    }
+    if (NT_SUCCESS(Status))
+        Status = RtlCreateSecurityDescriptor(&Descriptor, SECURITY_DESCRIPTOR_REVISION);
+    if (NT_SUCCESS(Status))
+        Status = RtlSetDaclSecurityDescriptor(&Descriptor, TRUE, Dacl, FALSE);
+    if (NT_SUCCESS(Status))
+        Status = RtlSetOwnerSecurityDescriptor(&Descriptor, UserSid, FALSE);
+    if (NT_SUCCESS(Status))
+        Status = RtlSetGroupSecurityDescriptor(&Descriptor, UserSid, FALSE);
+    if (NT_SUCCESS(Status))
+    {
+        Status = NtSetSecurityObject(*Key,
+                                     PROTECTED_DACL_SECURITY_INFORMATION | OWNER_SECURITY_INFORMATION |
+                                     GROUP_SECURITY_INFORMATION | DACL_SECURITY_INFORMATION,
+                                     &Descriptor);
+    }
+
+    RtlFreeHeap(RtlGetProcessHeap(), 0, Dacl);
+    return BasepRegistryHresult(Status);
+}
+
+/* Opens the caller's AppContainer Mappings key, making it when the user has none yet */
+static
+HRESULT
+BasepOpenMappingsKey(
+    _In_ PSID UserSid,
+    _Out_ PHANDLE Mappings)
+{
+    HANDLE UserKey;
+    NTSTATUS Status;
+    HRESULT hr;
+
+    *Mappings = NULL;
+    hr = BasepOpenUserHive(UserSid, &UserKey);
+    if (FAILED(hr))
+        return hr;
+
+    Status = BasepOpenRegistryKey(UserKey, AppContainerMappings, KEY_ALL_ACCESS, Mappings);
+    hr = BasepRegistryHresult(Status);
+    if (hr == HRESULT_FROM_WIN32(ERROR_FILE_NOT_FOUND))
+    {
+        hr = BasepCreateMappingKey(UserKey, AppContainerMappings, UserSid, NULL, Mappings);
+        if (FAILED(hr) && *Mappings)
+        {
+            NtClose(*Mappings);
+            BasepDeleteRegistryTree(UserKey, AppContainerMappings);
+        }
+    }
+    if (FAILED(hr))
+        *Mappings = NULL;
+
+    NtClose(UserKey);
+    return hr;
+}
+
 /* PUBLIC FUNCTIONS ***********************************************************/
 
 /*
@@ -1239,4 +1523,130 @@ Quit:
     if (Token != UserToken)
         NtClose(Token);
     return Error;
+}
+
+/**
+ * @brief
+ * Makes an AppContainer token from UserToken, or from the caller's token when there is none.
+ */
+BOOL
+WINAPI
+CreateAppContainerToken(
+    _In_opt_ HANDLE UserToken,
+    _In_ PSECURITY_CAPABILITIES SecurityCapabilities,
+    _Outptr_ PHANDLE NewToken)
+{
+    NTSTATUS Status;
+
+    Status = BasepCreateAppContainerToken(UserToken, SecurityCapabilities, NewToken);
+    if (!NT_SUCCESS(Status))
+    {
+        BaseSetLastNTError(Status);
+        return FALSE;
+    }
+    return TRUE;
+}
+
+/**
+ * @brief
+ * Records a container under the caller's Mappings key with its moniker and display name.
+ *
+ * @return
+ * S_OK, or HRESULT_FROM_WIN32(ERROR_ALREADY_EXISTS) when the container is already recorded.
+ */
+HRESULT
+WINAPI
+AppContainerRegisterSid(
+    _In_ PSID AppContainerSid,
+    _In_ PCWSTR Moniker,
+    _In_ PCWSTR DisplayName)
+{
+    ULONG UserBuffer[(sizeof(TOKEN_USER) + SECURITY_MAX_SID_SIZE) / sizeof(ULONG)];
+    PTOKEN_USER User = (PTOKEN_USER)UserBuffer;
+    UNICODE_STRING SidString;
+    HANDLE Mappings, Key;
+    NTSTATUS Status;
+    HRESULT hr;
+
+    if (!AppContainerSid || !Moniker || !DisplayName || !*Moniker || !*DisplayName)
+        return E_INVALIDARG;
+
+    hr = BasepQueryCallerUser(User, sizeof(UserBuffer));
+    if (SUCCEEDED(hr))
+        hr = BasepOpenMappingsKey(User->User.Sid, &Mappings);
+    if (FAILED(hr))
+        return hr;
+
+    Status = RtlConvertSidToUnicodeString(&SidString, AppContainerSid, TRUE);
+    if (!NT_SUCCESS(Status))
+    {
+        NtClose(Mappings);
+        return HRESULT_FROM_NT(Status);
+    }
+
+    /* An existing registration is left as it is */
+    Status = BasepOpenRegistryKey(Mappings, SidString.Buffer, KEY_READ, &Key);
+    if (NT_SUCCESS(Status))
+    {
+        NtClose(Key);
+        hr = HRESULT_FROM_WIN32(ERROR_ALREADY_EXISTS);
+    }
+    else
+    {
+        hr = BasepCreateMappingKey(Mappings, SidString.Buffer, User->User.Sid, AppContainerSid, &Key);
+        if (SUCCEEDED(hr))
+            hr = BasepSetRegistryString(Key, L"DisplayName", DisplayName);
+        if (SUCCEEDED(hr))
+            hr = BasepSetRegistryString(Key, L"Moniker", Moniker);
+        if (Key)
+        {
+            NtClose(Key);
+            if (FAILED(hr))
+                BasepDeleteRegistryTree(Mappings, SidString.Buffer);
+        }
+    }
+
+    RtlFreeUnicodeString(&SidString);
+    NtClose(Mappings);
+    return hr;
+}
+
+/**
+ * @brief
+ * Removes the record AppContainerRegisterSid made for a container.
+ */
+HRESULT
+WINAPI
+AppContainerUnregisterSid(
+    _In_ PSID AppContainerSid)
+{
+    ULONG UserBuffer[(sizeof(TOKEN_USER) + SECURITY_MAX_SID_SIZE) / sizeof(ULONG)];
+    PTOKEN_USER User = (PTOKEN_USER)UserBuffer;
+    UNICODE_STRING SidString;
+    HANDLE Mappings;
+    NTSTATUS Status;
+    HRESULT hr;
+
+    if (!AppContainerSid)
+        return E_INVALIDARG;
+
+    hr = BasepQueryCallerUser(User, sizeof(UserBuffer));
+    if (SUCCEEDED(hr))
+        hr = BasepOpenMappingsKey(User->User.Sid, &Mappings);
+    if (FAILED(hr))
+        return hr;
+
+    Status = RtlConvertSidToUnicodeString(&SidString, AppContainerSid, TRUE);
+    if (NT_SUCCESS(Status))
+    {
+        hr = BasepRegistryHresult(BasepDeleteRegistryTree(Mappings, SidString.Buffer));
+        RtlFreeUnicodeString(&SidString);
+    }
+    else
+    {
+        hr = HRESULT_FROM_NT(Status);
+    }
+
+    NtClose(Mappings);
+    return hr;
 }

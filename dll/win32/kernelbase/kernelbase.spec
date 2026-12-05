@@ -40,8 +40,8 @@
 # @ stub AppContainerFreeMemory
 # @ stub AppContainerLookupDisplayNameMrtReference
 # @ stub AppContainerLookupMoniker
-# @ stub AppContainerRegisterSid
-# @ stub AppContainerUnregisterSid
+@ stdcall -version=0x602+ AppContainerRegisterSid(ptr wstr wstr)
+@ stdcall -version=0x602+ AppContainerUnregisterSid(ptr)
 # @ stub AppPolicyGetClrCompat
 # @ stub AppPolicyGetCreateFileAccess
 # @ stub AppPolicyGetLifecycleManagement
@@ -180,7 +180,7 @@
 @ stdcall CopySid(long ptr ptr)
 # @ stub CouldMultiUserAppsBehaviorBePossibleForPackage
 @ stdcall CreateActCtxW(ptr)
-# @ stub CreateAppContainerToken
+@ stdcall -version=0x602+ CreateAppContainerToken(ptr ptr ptr)
 @ stdcall CreateBoundaryDescriptorW(wstr long)
 @ stdcall CreateConsoleScreenBuffer(long long ptr long ptr)
 @ stdcall CreateDirectoryA(str ptr)
