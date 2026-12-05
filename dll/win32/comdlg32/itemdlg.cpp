@@ -412,7 +412,8 @@ CFileOpenSave::Advise(
             break;
     }
 
-    if (i == _cEvents)
+    /* The first sink finds no table yet, as the loop starts past the reserved slots */
+    if (i >= _cEvents)
     {
         UINT cNew = max(_cEvents * 2, EVENT_RESERVED_SLOTS + 4);
 
@@ -420,8 +421,6 @@ CFileOpenSave::Advise(
         if (!rgNew)
             return E_OUTOFMEMORY;
         ZeroMemory(rgNew + _cEvents, (cNew - _cEvents) * sizeof(*rgNew));
-        if (i < EVENT_RESERVED_SLOTS)
-            i = EVENT_RESERVED_SLOTS;
         _rgEvents = rgNew;
         _cEvents = cNew;
     }
@@ -2438,7 +2437,14 @@ CFileOpenSave::_FireFolderChanging(
     *pfCancel = FALSE;
     for (UINT i = 0; i < _cEvents; i++)
     {
-        if (_rgEvents[i] && FAILED(_rgEvents[i]->OnFolderChanging(_AsDialog(), psi)))
+        HRESULT hr;
+
+        if (!_rgEvents[i])
+            continue;
+
+        /* Only S_OK and E_NOTIMPL let the navigation go on, S_FALSE stops it too */
+        hr = _rgEvents[i]->OnFolderChanging(_AsDialog(), psi);
+        if (hr != S_OK && hr != E_NOTIMPL)
             *pfCancel = TRUE;
     }
 }
@@ -2478,7 +2484,14 @@ CFileOpenSave::_FireFileOk()
 {
     for (UINT i = 0; i < _cEvents; i++)
     {
-        if (_rgEvents[i] && _rgEvents[i]->OnFileOk(_AsDialog()) != S_OK)
+        HRESULT hr;
+
+        if (!_rgEvents[i])
+            continue;
+
+        /* A sink that does not implement OnFileOk accepts the result */
+        hr = _rgEvents[i]->OnFileOk(_AsDialog());
+        if (hr != S_OK && hr != E_NOTIMPL)
             return FALSE;
     }
     return TRUE;
