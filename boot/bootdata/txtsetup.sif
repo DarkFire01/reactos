@@ -50,6 +50,7 @@ _1 = %cdname%,%cdtagfile%,,""
 14 = system32\DriverStore\FileRepository\netwtw08.inf_amd64_98ee01dbdf221eec
 15 = system32\DriverStore\FileRepository\netwtw6e.inf_amd64_a3d5c268c5c663ad
 16 = system32\DriverStore\FileRepository\hdxrt.inf_amd64_701b45f3070926d1
+17 = system32\DriverStore\FileRepository\rtump64x64sta.inf_amd64_64754fee868d68eb
 
 [DiskSpaceRequirements]
 ; Required free system partition disk space in MB
@@ -518,6 +519,11 @@ RtkAlc5679fw02.dat        = 1,,,,,,,16,,,,1,16
 amdacpksl.sys             = 1,,,,,,,16,,,,1,16
 en_Rtk552xfw.dat          = 1,,,,,,,16,,,,1,16
 hdxrt.cat                 = 1,,,,,,,16,,,,1,16
+; Realtek USB GbE driver package, for a wired network while debugging
+rtump64x64sta.INF         = 1,,,,,,,11,,,,1,11
+rtump64x64sta.INF         = 1,,,,,,,17,,,,1,17
+rtump64x64.cat            = 1,,,,,,,17,,,,1,17
+rtump64x64.sys            = 1,,,,,,,17,,,,1,17
 ;VBoxWddm.sys = 1,,,,,,x,4,,,,1,4
 cdd.dll      = 1,,,,,,x,2,,,,1,2
 ;VBoxDX.dll       = 1,,,,,,x,2,,,,1,2

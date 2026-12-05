@@ -2124,6 +2124,10 @@ HKLM,"SYSTEM\DriverDatabase\DriverInfFiles\hdxweibu.inf",,0x00010000,"hdxrt.inf_
 HKLM,"SYSTEM\DriverDatabase\DriverInfFiles\hdxweibu.inf","Active",0x00000000,"hdxrt.inf_amd64_701b45f3070926d1"
 HKLM,"SYSTEM\DriverDatabase\DriverPackages\hdxrt.inf_amd64_701b45f3070926d1",,0x00000000,"hdxaceraio.inf"
 HKLM,"SYSTEM\DriverDatabase\DriverPackages\hdxrt.inf_amd64_701b45f3070926d1","InfName",0x00000000,"hdxaceraio.inf"
+HKLM,"SYSTEM\DriverDatabase\DriverInfFiles\rtump64x64sta.inf",,0x00010000,"rtump64x64sta.inf_amd64_64754fee868d68eb"
+HKLM,"SYSTEM\DriverDatabase\DriverInfFiles\rtump64x64sta.inf","Active",0x00000000,"rtump64x64sta.inf_amd64_64754fee868d68eb"
+HKLM,"SYSTEM\DriverDatabase\DriverPackages\rtump64x64sta.inf_amd64_64754fee868d68eb",,0x00000000,"rtump64x64sta.inf"
+HKLM,"SYSTEM\DriverDatabase\DriverPackages\rtump64x64sta.inf_amd64_64754fee868d68eb","InfName",0x00000000,"rtump64x64sta.inf"
 HKLM,"SYSTEM\CurrentControlSet\Control\Print\Environments\Windows x64","Directory",,"x64"
 HKLM,"SYSTEM\CurrentControlSet\Control\Print\Environments\Windows x64\Print Processors",,0x00000010
 HKLM,"SYSTEM\CurrentControlSet\Control\Print\Environments\Windows x64\Print Processors\winprint","Driver",,"winprint.dll"
