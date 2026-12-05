@@ -544,6 +544,7 @@ dinput.dll       = 1,,,,,,x,2,,,,1,2
 dinput8.dll      = 1,,,,,,x,2,,,,1,2
 dsound.dll       = 1,,,,,,x,2,,,,1,2
 dwrite.dll       = 1,,,,,,x,2,,,,1,2
+DWriteCore.dll   = 1,,,,,,,2,,,,1,2
 dxilconv.dll     = 1,,,,,,x,2,,,,1,2
 d3dcompiler_33.dll = 1,,,,,,,2,,,,1,2
 d3dcompiler_34.dll = 1,,,,,,,2,,,,1,2
