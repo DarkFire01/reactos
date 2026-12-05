@@ -276,6 +276,7 @@ GetPinInstanceCount(
 
     /* query the instance count */
     PinRequest.PinId = PinConnect->PinId;
+    PinRequest.Reserved = 0;
     PinRequest.Property.Set = KSPROPSETID_Pin;
     PinRequest.Property.Flags = KSPROPERTY_TYPE_GET;
     PinRequest.Property.Id = KSPROPERTY_PIN_CINSTANCES;

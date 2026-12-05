@@ -104,6 +104,7 @@ MMixerGetPhysicalConnection(
     Pin.Property.Id = KSPROPERTY_PIN_PHYSICALCONNECTION;
     Pin.Property.Set = KSPROPSETID_Pin;
     Pin.PinId = PinId;
+    Pin.Reserved = 0;
 
     /* query the pin for the physical connection */
     Status = MixerContext->Control(hMixer, IOCTL_KS_PROPERTY, (PVOID)&Pin, sizeof(KSP_PIN), NULL, 0, &BytesReturned);
