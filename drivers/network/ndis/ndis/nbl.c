@@ -201,20 +201,17 @@ NdispNetBufferFromNblBlock(
     return (PNET_BUFFER)((PUCHAR)NetBufferList + Offset);
 }
 
+/* Only the type and a revision are checked, shipping drivers pass sizes short of the documented ones */
 static
 BOOLEAN
 NTAPI
 NdispValidatePoolHeader(
-    _In_ PNDIS_OBJECT_HEADER Header,
-    _In_ USHORT RequiredSize)
+    _In_ PNDIS_OBJECT_HEADER Header)
 {
     if (Header->Type != NDIS_OBJECT_TYPE_DEFAULT)
         return FALSE;
 
-    if (Header->Revision == 0)
-        return FALSE;
-
-    return Header->Size >= RequiredSize;
+    return Header->Revision != 0;
 }
 
 /*
@@ -254,11 +251,8 @@ NdispAllocateNetBufferPool(
     PNDIS_NBL_POOL Pool;
     SIZE_T BlockSize;
 
-    if (!NdispValidatePoolHeader(&Parameters->Header,
-                                 NDIS_SIZEOF_NET_BUFFER_POOL_PARAMETERS_REVISION_1))
-    {
+    if (!NdispValidatePoolHeader(&Parameters->Header))
         return NULL;
-    }
 
     BlockSize = ALIGN_UP_BY(sizeof(NET_BUFFER), MEMORY_ALLOCATION_ALIGNMENT);
 
@@ -374,14 +368,11 @@ NdispAllocateNetBufferListPool(
     SIZE_T BlockSize;
     ULONG MdlSize = 0;
 
-    if (!NdispValidatePoolHeader(&Parameters->Header,
-                                 NDIS_SIZEOF_NET_BUFFER_LIST_POOL_PARAMETERS_REVISION_1))
-    {
+    if (!NdispValidatePoolHeader(&Parameters->Header))
         return NULL;
-    }
 
     /* A context has to keep the trailing NET_BUFFER naturally aligned. */
-    if ((Parameters->ContextSize & 3) != 0)
+    if ((Parameters->ContextSize & (sizeof(PVOID) - 1)) != 0)
         return NULL;
 
     /* Data can only be carved out when there is a NET_BUFFER to hang it off. */
