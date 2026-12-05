@@ -1490,9 +1490,8 @@ ExGetPoolTagInfo(IN PSYSTEM_POOLTAG_INFORMATION SystemInformation,
 _IRQL_requires_(DISPATCH_LEVEL)
 static
 BOOLEAN
-ExpReallocateBigPageTable(
-    _In_ _IRQL_restores_ KIRQL OldIrql,
-    _In_ BOOLEAN Shrink)
+ExpExpandBigPageTable(
+    _In_ _IRQL_restores_ KIRQL OldIrql)
 {
     SIZE_T OldSize = PoolBigPageTableSize;
     SIZE_T NewSize, NewSizeInBytes;
@@ -1506,37 +1505,13 @@ ExpReallocateBigPageTable(
     /* Must be holding ExpLargePoolTableLock */
     ASSERT(KeGetCurrentIrql() == DISPATCH_LEVEL);
 
-    /* Make sure we don't overflow */
-    if (Shrink)
+    /* The size stays a power of two so the hash can be masked */
+    ASSERT((OldSize & (OldSize - 1)) == 0);
+    if (!NT_SUCCESS(RtlSIZETMult(2, OldSize, &NewSize)))
     {
-        NewSize = OldSize / 2;
-
-        /* Make sure we don't shrink too much. */
-        ASSERT(NewSize >= ExpPoolBigEntriesInUse);
-
-        NewSize = ALIGN_UP_BY(NewSize, PAGE_SIZE / sizeof(POOL_TRACKER_BIG_PAGES));
-        ASSERT(NewSize <= OldSize);
-
-        /* If there is only one page left, then keep it around. Not a failure either. */
-        if (NewSize == OldSize)
-        {
-            ASSERT(NewSize == (PAGE_SIZE / sizeof(POOL_TRACKER_BIG_PAGES)));
-            KeReleaseSpinLock(&ExpLargePoolTableLock, OldIrql);
-            return TRUE;
-        }
-    }
-    else
-    {
-        if (!NT_SUCCESS(RtlSIZETMult(2, OldSize, &NewSize)))
-        {
-            DPRINT1("Overflow expanding big page table. Size=%lu\n", OldSize);
-            KeReleaseSpinLock(&ExpLargePoolTableLock, OldIrql);
-            return FALSE;
-        }
-
-        /* Make sure we don't stupidly waste pages */
-        NewSize = ALIGN_DOWN_BY(NewSize, PAGE_SIZE / sizeof(POOL_TRACKER_BIG_PAGES));
-        ASSERT(NewSize > OldSize);
+        DPRINT1("Overflow expanding big page table. Size=%lu\n", OldSize);
+        KeReleaseSpinLock(&ExpLargePoolTableLock, OldIrql);
+        return FALSE;
     }
 
     if (!NT_SUCCESS(RtlSIZETMult(sizeof(POOL_TRACKER_BIG_PAGES), NewSize, &NewSizeInBytes)))
@@ -1554,7 +1529,7 @@ ExpReallocateBigPageTable(
         return FALSE;
     }
 
-    DPRINT("%s big pool tracker table to %lu entries\n", Shrink ? "Shrinking" : "Expanding", NewSize);
+    DPRINT("Expanding big pool tracker table to %lu entries\n", NewSize);
 
     /* Initialize the new table */
     RtlZeroMemory(NewTable, NewSizeInBytes);
@@ -1575,7 +1550,7 @@ ExpReallocateBigPageTable(
         }
 
         /* Recalculate the hash due to the new table size */
-        Hash = ExpComputePartialHashForAddress(OldTable[i].Va) % HashMask;
+        Hash = ExpComputePartialHashForAddress(OldTable[i].Va) & HashMask;
 
         /* Find the location in the new table */
         while (!((ULONG_PTR)NewTable[Hash].Va & POOL_BIG_TABLE_ENTRY_FREE))
@@ -1673,7 +1648,7 @@ Retry:
                 DPRINT("Attempting expansion since we now have %lu entries\n",
                         ExpPoolBigEntriesInUse);
                 ASSERT(TableSize == PoolBigPageTableSize);
-                ExpReallocateBigPageTable(OldIrql, FALSE);
+                ExpExpandBigPageTable(OldIrql);
                 return TRUE;
             }
 
@@ -1699,7 +1674,7 @@ Retry:
     // to attempt expanding the table
     //
     ASSERT(TableSize == PoolBigPageTableSize);
-    if (ExpReallocateBigPageTable(OldIrql, FALSE))
+    if (ExpExpandBigPageTable(OldIrql))
     {
         goto Retry;
     }
@@ -1778,19 +1753,9 @@ ExpFindAndRemoveTagBigPages(IN PVOID Va,
     //
     Entry->Va = (PVOID)((ULONG_PTR)Entry->Va | POOL_BIG_TABLE_ENTRY_FREE);
 
+    /* The table only ever grows, freeing never resizes it */
     ExpPoolBigEntriesInUse--;
-
-    /* If reaching 12.5% of the size (or whatever integer rounding gets us to),
-     * halve the allocation size, which will get us to 25% of space used. */
-    if (ExpPoolBigEntriesInUse < (PoolBigPageTableSize / (POOL_BIG_TABLE_USE_RATE * 2)))
-    {
-        /* Shrink the table. */
-        ExpReallocateBigPageTable(OldIrql, TRUE);
-    }
-    else
-    {
-        KeReleaseSpinLock(&ExpLargePoolTableLock, OldIrql);
-    }
+    KeReleaseSpinLock(&ExpLargePoolTableLock, OldIrql);
     return PoolTag;
 }
 
