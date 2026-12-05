@@ -188,6 +188,123 @@ DxgkpTraceSetDisplayMode(
             *(const UINT *)&Copy.Flags, Status, PsGetProcessImageFileName(PsGetCurrentProcess()));
 }
 
+/**
+ * @brief Logs what a failed escape asked for, so the escape a driver refused can be told apart.
+ * @remarks The first ULONG of the private data is where vendors put their escape code.
+ */
+static
+VOID
+NTAPI
+DxgkpTraceEscapeFailure(
+    _In_ const D3DKMT_ESCAPE *pEscape,
+    _In_ NTSTATUS Status)
+{
+    static volatile LONG Count = 0;
+    D3DKMT_ESCAPE Copy;
+    ULONG Code = 0;
+    LONG n = InterlockedIncrement(&Count);
+
+    if ((n > 16) && ((n & (n - 1)) != 0))
+        return;
+
+    if (!DxgkpCaptureForTrace(&Copy, pEscape, sizeof(Copy)))
+        return;
+
+    if ((Copy.pPrivateDriverData != NULL) && (Copy.PrivateDriverDataSize >= sizeof(Code)))
+        DxgkpCaptureForTrace(&Code, Copy.pPrivateDriverData, sizeof(Code));
+
+    DPRINT1("win32k: Escape 0x%lX (#%ld): type %d flags 0x%x adapter 0x%x device 0x%x context 0x%x, "
+            "%u bytes starting 0x%lx in %s\n",
+            Status, n, (int)Copy.Type, Copy.Flags.Value, Copy.hAdapter, Copy.hDevice, Copy.hContext,
+            Copy.PrivateDriverDataSize, Code, PsGetProcessImageFileName(PsGetCurrentProcess()));
+}
+
+/* D3DKMT_DEVICEPAGEFAULT_STATE, which the tree only declares for WDDM 2.0 */
+typedef struct _DL_DEVICEPAGEFAULT_STATE
+{
+    ULONGLONG FaultedPrimitiveAPISequenceNumber;
+    ULONG FaultedPipelineStage;
+    ULONG FaultedBindTableEntry;
+    ULONG PageFaultFlags;
+    ULONG FaultErrorCode;
+    ULONGLONG FaultedVirtualAddress;
+} DL_DEVICEPAGEFAULT_STATE;
+
+typedef struct _DL_GETDEVICESTATE
+{
+    D3DKMT_HANDLE hDevice;
+    ULONG StateType;
+    union
+    {
+        ULONG ExecutionState;
+        DL_DEVICEPAGEFAULT_STATE PageFaultState;
+        UCHAR Reserved[256];
+    };
+} DL_GETDEVICESTATE;
+
+#define DL_DEVICESTATE_EXECUTION 1
+#define DL_DEVICESTATE_PAGE_FAULT 5
+
+/**
+ * @brief Logs a device dxgkrnl no longer runs, with the GPU page fault behind it when there is one.
+ * @remarks dxgkrnl probes what user mode hands it, so the fault query goes through process memory.
+ */
+static
+VOID
+NTAPI
+DxgkpTraceDeviceState(
+    _In_ PFN_DXGK_D3DKMT pfn,
+    _In_ const D3DKMT_GETDEVICESTATE *pState,
+    _In_ NTSTATUS Status)
+{
+    static volatile LONG Count = 0;
+    DL_GETDEVICESTATE *Buffer = NULL;
+    SIZE_T Size = sizeof(*Buffer);
+    DL_GETDEVICESTATE Copy;
+    DL_DEVICEPAGEFAULT_STATE Fault;
+    NTSTATUS FaultStatus = STATUS_UNSUCCESSFUL;
+
+    if (!NT_SUCCESS(Status) || (ExGetPreviousMode() == KernelMode))
+        return;
+
+    if (!DxgkpCaptureForTrace(&Copy, pState, FIELD_OFFSET(DL_GETDEVICESTATE, Reserved) + sizeof(ULONG)))
+        return;
+
+    if ((Copy.StateType != DL_DEVICESTATE_EXECUTION) || (Copy.ExecutionState == D3DKMT_DEVICEEXECUTION_ACTIVE))
+        return;
+
+    if (InterlockedIncrement(&Count) > 16)
+        return;
+
+    RtlZeroMemory(&Fault, sizeof(Fault));
+    if (NT_SUCCESS(ZwAllocateVirtualMemory(NtCurrentProcess(), (PVOID *)&Buffer, 0, &Size,
+                                           MEM_COMMIT | MEM_RESERVE, PAGE_READWRITE)))
+    {
+        _SEH2_TRY
+        {
+            Buffer->hDevice = Copy.hDevice;
+            Buffer->StateType = DL_DEVICESTATE_PAGE_FAULT;
+            FaultStatus = pfn(Buffer);
+            if (NT_SUCCESS(FaultStatus))
+                Fault = Buffer->PageFaultState;
+        }
+        _SEH2_EXCEPT(EXCEPTION_EXECUTE_HANDLER)
+        {
+            FaultStatus = _SEH2_GetExceptionCode();
+        }
+        _SEH2_END;
+
+        Size = 0;
+        ZwFreeVirtualMemory(NtCurrentProcess(), (PVOID *)&Buffer, &Size, MEM_RELEASE);
+    }
+
+    DPRINT1("win32k: device 0x%x execution state %lu in %s; page fault query 0x%lX: VA 0x%I64x flags 0x%lx "
+            "error 0x%lx stage %lu bind entry %lu sequence %I64u\n",
+            Copy.hDevice, Copy.ExecutionState, PsGetProcessImageFileName(PsGetCurrentProcess()), FaultStatus,
+            Fault.FaultedVirtualAddress, Fault.PageFaultFlags, Fault.FaultErrorCode, Fault.FaultedPipelineStage,
+            Fault.FaultedBindTableEntry, Fault.FaultedPrimitiveAPISequenceNumber);
+}
+
 #if (DXGKDDI_INTERFACE_VERSION < DXGKDDI_INTERFACE_VERSION_WIN8)
 typedef struct _D3DKMT_ADAPTERINFO
 {
@@ -1279,6 +1396,7 @@ APIENTRY
 NtGdiDdDDIEscape(_In_ const D3DKMT_ESCAPE* unnamedParam1)
 {
     PFN_DXGK_D3DKMT pfn;
+    NTSTATUS Status;
 
     if (!unnamedParam1)
         return STATUS_INVALID_PARAMETER;
@@ -1293,7 +1411,11 @@ NtGdiDdDDIEscape(_In_ const D3DKMT_ESCAPE* unnamedParam1)
         return STATUS_PROCEDURE_NOT_FOUND;
     }
 
-    DXGKMT_RETURN("Escape", pfn((PVOID)unnamedParam1));
+    Status = pfn((PVOID)unnamedParam1);
+    if (!NT_SUCCESS(Status))
+        DxgkpTraceEscapeFailure(unnamedParam1, Status);
+
+    DXGKMT_RETURN("Escape", Status);
 }
 
 NTSTATUS
@@ -1345,6 +1467,7 @@ APIENTRY
 NtGdiDdDDIGetDeviceState(_Inout_ D3DKMT_GETDEVICESTATE* unnamedParam1)
 {
     PFN_DXGK_D3DKMT pfn;
+    NTSTATUS Status;
 
     if (!unnamedParam1)
         return STATUS_INVALID_PARAMETER;
@@ -1359,7 +1482,10 @@ NtGdiDdDDIGetDeviceState(_Inout_ D3DKMT_GETDEVICESTATE* unnamedParam1)
         return STATUS_PROCEDURE_NOT_FOUND;
     }
 
-    DXGKMT_RETURN("GetDeviceState", pfn((PVOID)unnamedParam1));
+    Status = pfn((PVOID)unnamedParam1);
+    DxgkpTraceDeviceState(pfn, unnamedParam1, Status);
+
+    DXGKMT_RETURN("GetDeviceState", Status);
 }
 
 NTSTATUS
