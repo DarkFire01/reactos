@@ -1006,13 +1006,49 @@ DlpHasDriverlessDisplay(
 }
 
 /**
+ * @brief A dxgkrnl miniport with no adapter device yet. The basic display driver reports its
+ *        root device from DriverEntry, and PnP only enumerates it once its queue gets there.
+ */
+static BOOLEAN
+NTAPI
+DlpIsMiniportWithoutAdapter(
+    _In_ PDRIVER_OBJECT DriverObject,
+    _In_opt_ PVOID Context)
+{
+    PDRIVER_OBJECT DxgkDriver = Context;
+    PDEVICE_OBJECT DeviceObject;
+
+    if ((DxgkDriver == NULL) || (DriverObject == DxgkDriver) ||
+        !DlpIsDxgkMiniport(DriverObject, DxgkDriver))
+    {
+        return FALSE;
+    }
+
+    for (DeviceObject = DriverObject->DeviceObject;
+         DeviceObject != NULL;
+         DeviceObject = DeviceObject->NextDevice)
+    {
+        if (DeviceObject->DeviceType == FILE_DEVICE_VIDEO)
+            return FALSE;
+    }
+
+    return TRUE;
+}
+
+/**
  * @brief Is a display adapter still waiting for its driver? A demand start miniport only loads
  *        once PnP reaches its device, which can be after CSRSS asks for the session.
  */
 static BOOLEAN
 DlpIsDisplayAdapterPending(VOID)
 {
-    return DlpFindDriver(DlpHasDriverlessDisplay, NULL);
+    if (DlpFindDriver(DlpHasDriverlessDisplay, NULL))
+        return TRUE;
+
+    if (gpDxgkDeviceObject == NULL)
+        return FALSE;
+
+    return DlpFindDriver(DlpIsMiniportWithoutAdapter, gpDxgkDeviceObject->DriverObject);
 }
 
 #define DL_ADAPTER_WAIT_STEP_MS     250
