@@ -16,6 +16,10 @@
 /* Event log code for a command or task the device never answered */
 #define WDI_ERROR_CODE_COMMAND_HUNG         0xC000138A
 
+/* First value of that entry: what stopped answering */
+#define WDI_HANG_COMMAND                    1
+#define WDI_HANG_TASK                       2
+
 _Use_decl_annotations_
 VOID
 NTAPI
@@ -151,10 +155,10 @@ static
 VOID
 WdiNoteHang(
     _In_ PWDI_ADAPTER Adapter,
-    _In_ UINT16 MessageId,
-    _In_ UINT32 TransactionId)
+    _In_ ULONG Kind,
+    _In_ UINT16 MessageId)
 {
-    NdisWriteErrorLogEntry(Adapter->MiniportAdapterHandle, WDI_ERROR_CODE_COMMAND_HUNG, 2, MessageId, TransactionId);
+    NdisWriteErrorLogEntry(Adapter->MiniportAdapterHandle, WDI_ERROR_CODE_COMMAND_HUNG, 2, Kind, MessageId);
     InterlockedIncrement(&Adapter->HungCommands);
 }
 
@@ -332,7 +336,7 @@ WdiSendCommand(
             if (Prior == WDI_REQUEST_PENDING || Prior == WDI_REQUEST_DROPPED)
             {
                 DPRINT1("WDI message %u timed out after %lu ms\n", MessageId, Adapter->CommandTimeout);
-                WdiNoteHang(Adapter, MessageId, TransactionId);
+                WdiNoteHang(Adapter, WDI_HANG_COMMAND, MessageId);
                 if (Prior == WDI_REQUEST_DROPPED)
                     ExFreePoolWithTag(Request, WDI_TAG);
                 WdiArmTask(Adapter, FALSE, 0, 0);
@@ -405,7 +409,7 @@ WdiSendCommand(
     if (!WdiWait(&Adapter->TaskDone, Adapter->TaskTimeout))
     {
         DPRINT1("WDI task %u did not finish in %lu ms\n", MessageId, Adapter->TaskTimeout);
-        WdiNoteHang(Adapter, MessageId, TransactionId);
+        WdiNoteHang(Adapter, WDI_HANG_TASK, MessageId);
         WdiArmTask(Adapter, FALSE, 0, 0);
         Status = NDIS_STATUS_DEVICE_FAILED;
         goto Done;
