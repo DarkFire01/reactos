@@ -2264,6 +2264,42 @@ DECLARE_INTERFACE_(IPortClsVersion, IUnknown)
 
 typedef IPortClsVersion *PPORTCLSVERSION;
 
+/* ===============================================================
+    IPortClsPower Interface
+*/
+#undef INTERFACE
+#define INTERFACE IPortClsPower
+
+DEFINE_GUID(IID_IPortClsPower, 0x47BA0351L, 0xBC4B, 0x4869, 0x81, 0x34, 0xB7, 0x4F, 0xE1, 0x78, 0x52, 0xD8);
+
+DECLARE_INTERFACE_(IPortClsPower, IUnknown)
+{
+    DEFINE_ABSTRACT_UNKNOWN()
+
+    STDMETHOD_(NTSTATUS, RegisterAdapterPowerManagement)(THIS_
+        _In_ PUNKNOWN pUnknown,
+        _In_ PDEVICE_OBJECT DeviceObject) PURE;
+
+    STDMETHOD_(NTSTATUS, UnregisterAdapterPowerManagement)(THIS_
+        _In_ PDEVICE_OBJECT DeviceObject) PURE;
+
+    STDMETHOD_(NTSTATUS, SetIdlePowerManagement)(THIS_
+        _In_ PDEVICE_OBJECT DeviceObject,
+        _In_ BOOLEAN bEnabled) PURE;
+};
+
+#define IMP_IPortClsPower                                       \
+    STDMETHODIMP_(NTSTATUS) RegisterAdapterPowerManagement(     \
+        _In_ PUNKNOWN pUnknown,                                 \
+        _In_ PDEVICE_OBJECT DeviceObject);                      \
+    STDMETHODIMP_(NTSTATUS) UnregisterAdapterPowerManagement(   \
+        _In_ PDEVICE_OBJECT DeviceObject);                      \
+    STDMETHODIMP_(NTSTATUS) SetIdlePowerManagement(             \
+        _In_ PDEVICE_OBJECT DeviceObject,                       \
+        _In_ BOOLEAN bEnabled)
+
+typedef IPortClsPower *PPORTCLSPOWER;
+
 #undef INTERFACE
 
 #if (NTDDI_VERSION >= NTDDI_WINXP)

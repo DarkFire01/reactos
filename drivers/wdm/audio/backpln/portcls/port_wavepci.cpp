@@ -173,6 +173,10 @@ CPortWavePci::QueryInterface(
     {
         return NewPortClsVersion((PPORTCLSVERSION*)Output);
     }
+    else if (IsEqualGUIDAligned(refiid, IID_IPortClsPower))
+    {
+        return NewPortClsPower((PPORTCLSPOWER*)Output);
+    }
     else if (IsEqualGUIDAligned(refiid, IID_IUnregisterSubdevice))
     {
         return NewIUnregisterSubdevice((PUNREGISTERSUBDEVICE*)Output);

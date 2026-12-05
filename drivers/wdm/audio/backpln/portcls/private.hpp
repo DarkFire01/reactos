@@ -107,6 +107,11 @@ NewPortClsVersion(
     OUT PPORTCLSVERSION * OutVersion);
 
 NTSTATUS
+NTAPI
+NewPortClsPower(
+    _Out_ PPORTCLSPOWER *OutPower);
+
+NTSTATUS
 NewPortFilterWaveCyclic(
     OUT IPortFilterWaveCyclic ** OutFilter);
 
@@ -442,7 +447,12 @@ typedef struct
     DEVICE_POWER_STATE DevicePowerState;
     SYSTEM_POWER_STATE  SystemPowerState;
 
+    BOOLEAN IdlePowerManagement;
+
 } PCLASS_DEVICE_EXTENSION, *PPCLASS_DEVICE_EXTENSION;
+
+/* Adapter drivers own everything past this size */
+C_ASSERT(sizeof(PCLASS_DEVICE_EXTENSION) <= PORT_CLASS_DEVICE_EXTENSION_SIZE);
 
 
 typedef struct

@@ -111,3 +111,90 @@ PcRequestNewPowerState(
 
     return Status;
 }
+
+/** @brief The IPortClsPower every port hands out, it works on the adapter's device object */
+class CPortClsPower : public CUnknownImpl<IPortClsPower>
+{
+public:
+    STDMETHODIMP QueryInterface(REFIID InterfaceId, PVOID *Interface);
+
+    IMP_IPortClsPower;
+
+    CPortClsPower(IUnknown *OuterUnknown)
+    {
+    }
+    virtual ~CPortClsPower()
+    {
+    }
+};
+
+NTSTATUS
+NTAPI
+CPortClsPower::QueryInterface(
+    _In_ REFIID refiid,
+    _Out_ PVOID *Output)
+{
+    if (IsEqualGUIDAligned(refiid, IID_IPortClsPower) ||
+        IsEqualGUIDAligned(refiid, IID_IUnknown))
+    {
+        *Output = PVOID(PPORTCLSPOWER(this));
+        PUNKNOWN(*Output)->AddRef();
+        return STATUS_SUCCESS;
+    }
+
+    *Output = NULL;
+    return STATUS_INVALID_PARAMETER;
+}
+
+NTSTATUS
+NTAPI
+CPortClsPower::RegisterAdapterPowerManagement(
+    _In_ PUNKNOWN pUnknown,
+    _In_ PDEVICE_OBJECT DeviceObject)
+{
+    return PcRegisterAdapterPowerManagement(pUnknown, DeviceObject);
+}
+
+NTSTATUS
+NTAPI
+CPortClsPower::UnregisterAdapterPowerManagement(
+    _In_ PDEVICE_OBJECT DeviceObject)
+{
+    return PcUnregisterAdapterPowerManagement(DeviceObject);
+}
+
+NTSTATUS
+NTAPI
+CPortClsPower::SetIdlePowerManagement(
+    _In_ PDEVICE_OBJECT DeviceObject,
+    _In_ BOOLEAN bEnabled)
+{
+    PPCLASS_DEVICE_EXTENSION DeviceExt;
+
+    if (DeviceObject == NULL)
+        return STATUS_INVALID_PARAMETER;
+
+    DeviceExt = (PPCLASS_DEVICE_EXTENSION)DeviceObject->DeviceExtension;
+    if (DeviceExt == NULL)
+        return STATUS_INVALID_PARAMETER;
+
+    /* Without a runtime power framework there is nothing to idle, the choice is only kept */
+    DeviceExt->IdlePowerManagement = bEnabled;
+    return STATUS_SUCCESS;
+}
+
+NTSTATUS
+NTAPI
+NewPortClsPower(
+    _Out_ PPORTCLSPOWER *OutPower)
+{
+    CPortClsPower *This;
+
+    This = new(NonPagedPool, TAG_PORTCLASS) CPortClsPower(NULL);
+    if (This == NULL)
+        return STATUS_INSUFFICIENT_RESOURCES;
+
+    This->AddRef();
+    *OutPower = (PPORTCLSPOWER)This;
+    return STATUS_SUCCESS;
+}
