@@ -241,6 +241,8 @@ WdiIsDirectMessage(
     {
         case WDI_TASK_P2P_SEND_RESPONSE_ACTION_FRAME:
         case WDI_TASK_SEND_AP_ASSOCIATION_RESPONSE:
+        case WDI_SET_CONNECTION_QUALITY:
+        case WDI_GET_BSS_ENTRY_LIST:
         case WDI_SET_FAST_BSS_TRANSITION_PARAMETERS:
         case WDI_SET_SAE_AUTH_PARAMS:
             return TRUE;
