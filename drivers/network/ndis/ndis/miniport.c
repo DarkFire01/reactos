@@ -1471,6 +1471,33 @@ NdisIPnPStopDevice(
   return STATUS_SUCCESS;
 }
 
+/**
+ * @brief
+ * WMI for the adapter stack. NDIS registers no data blocks of its own, so a
+ * request addressed to another provider goes to the device below.
+ */
+static
+NTSTATUS
+NTAPI
+NdisISystemControl(
+    _In_ PDEVICE_OBJECT DeviceObject,
+    _Inout_ PIRP Irp)
+{
+    PLOGICAL_ADAPTER Adapter = DeviceObject->DeviceExtension;
+    PIO_STACK_LOCATION Stack = IoGetCurrentIrpStackLocation(Irp);
+
+    if ((PDEVICE_OBJECT)Stack->Parameters.WMI.ProviderId != DeviceObject)
+    {
+        IoSkipCurrentIrpStackLocation(Irp);
+        return IoCallDriver(Adapter->NdisMiniportBlock.NextDeviceObject, Irp);
+    }
+
+    Irp->IoStatus.Status = STATUS_INVALID_DEVICE_REQUEST;
+    Irp->IoStatus.Information = 0;
+    IoCompleteRequest(Irp, IO_NO_INCREMENT);
+    return STATUS_INVALID_DEVICE_REQUEST;
+}
+
 NTSTATUS
 NTAPI
 NdisIShutdown(
@@ -2000,6 +2027,10 @@ NdisGenericIrpHandler(
         else if (IrpSp->MajorFunction == IRP_MJ_POWER)
         {
             return NdisIPower(DeviceObject, Irp);
+        }
+        else if (IrpSp->MajorFunction == IRP_MJ_SYSTEM_CONTROL)
+        {
+            return NdisISystemControl(DeviceObject, Irp);
         }
         NDIS_DbgPrint(MIN_TRACE, ("Unexpected IRP MajorFunction 0x%x\n", IrpSp->MajorFunction));
         ASSERT(FALSE);
