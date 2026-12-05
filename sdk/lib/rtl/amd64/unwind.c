@@ -505,9 +505,6 @@ RtlVirtualUnwind(
     /* Get a pointer to the unwind info */
     UnwindInfo = RVA(ImageBase, FunctionEntry->UnwindData);
 
-    /* The language specific handler data follows the unwind info */
-    LanguageHandler = ALIGN_UP_POINTER_BY(&UnwindInfo->UnwindCode[UnwindInfo->CountOfCodes], sizeof(ULONG));
-
     /* Calculate relative offset to function start */
     CodeOffset = ControlRva - FunctionEntry->BeginAddress;
 
@@ -643,14 +640,16 @@ RepeatChainedInfo:
 
 Exit:
 
-    /* Check if we have a handler and return it */
-    if (UnwindInfo->Flags & (HandlerType & (UNW_FLAG_EHANDLER | UNW_FLAG_UHANDLER)))
-    {
-        *HandlerData = (LanguageHandler + 1);
-        return RVA(ImageBase, *LanguageHandler);
-    }
+    /* The handler belongs to the primary entry the chain ended on, and only once its prolog has run */
+    if ((LONG)(ControlRva - FunctionEntry->BeginAddress) < (LONG)UnwindInfo->SizeOfProlog)
+        return NULL;
 
-    return NULL;
+    if ((UnwindInfo->Flags & (HandlerType & (UNW_FLAG_EHANDLER | UNW_FLAG_UHANDLER))) == 0)
+        return NULL;
+
+    LanguageHandler = ALIGN_UP_POINTER_BY(&UnwindInfo->UnwindCode[UnwindInfo->CountOfCodes], sizeof(ULONG));
+    *HandlerData = (LanguageHandler + 1);
+    return RVA(ImageBase, *LanguageHandler);
 }
 
 static __inline
