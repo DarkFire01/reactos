@@ -515,6 +515,7 @@ typedef struct _DCOMP_ANIMATION_CLOCK
 #define DCOMP_COMPOSITION_SURFACE_GENERATION    1001    /* ours, integer: changes whenever it was drawn */
 #define DCOMP_COMPOSITION_SURFACE_SHARED        1002    /* ours, handle: D3D global share handle */
 #define DCOMP_COMPOSITION_SURFACE_NT_SHARED     1003    /* ours, handle: NT handle of a shared texture, opened into the compositor */
+#define DCOMP_COMPOSITION_SURFACE_WINDOW        1004    /* ours, integer: nonzero for a window's swapchain, fitted to its target by the binding's DXGI_SCALING */
 
 /* Visual capture properties: the subtree to draw, the surface to draw it into, and the section whose first ULONG it sets once done */
 #define DCOMP_VISUAL_CAPTURE_VISUAL     0       /* reference: visual */
