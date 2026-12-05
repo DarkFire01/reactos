@@ -959,7 +959,8 @@ ImmLockClientImc(_In_ HIMC hImc)
 
     TRACE("(%p)\n", hImc);
 
-    if (IS_NULL_UNEXPECTEDLY(hImc))
+    /* A window with the IME turned off has no context, which is not an error */
+    if (!hImc)
         return NULL;
 
     pIMC = ValidateHandle(hImc, TYPE_INPUTCONTEXT);
@@ -1049,7 +1050,7 @@ ImmGetSaveContext(
 
 Quit:
     pClientImc = ImmLockClientImc(hIMC);
-    if (IS_NULL_UNEXPECTEDLY(pClientImc))
+    if (!pClientImc)
         return NULL;
 
     if ((dwContextFlags & 2) && (pClientImc->dwFlags & CLIENTIMC_DISABLEIME))
