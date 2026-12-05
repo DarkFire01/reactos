@@ -41,6 +41,7 @@ PRIORITIES = (
     'kernel32.dll',
     'kernel32_vista.dll',
     'kernelbase_ros.dll',
+    'kernelbase.dll',
     'msvcrt.dll',
     'ucrtbase.dll',
     'advapi32.dll',
