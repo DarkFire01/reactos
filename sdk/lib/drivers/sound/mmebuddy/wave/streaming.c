@@ -278,8 +278,7 @@ CompleteIO(
 
 	}while(dwNumberOfBytesTransferred);
 
-    // AUDIO-BRANCH DIFF
-    // completion callback is performed in a thread
+    /* Legacy completions are APCs on the sound thread, refill the device from here */
     if (SoundDeviceInstance->LegacyStreaming &&
         SoundDeviceInstance->bPaused == FALSE &&
         SoundDeviceInstance->bClosed == FALSE)

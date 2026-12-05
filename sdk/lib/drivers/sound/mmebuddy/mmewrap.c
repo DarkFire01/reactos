@@ -64,7 +64,11 @@ MmeSetState(
 
         if (SoundDeviceInstance->bPaused == FALSE && (OldState || DeviceType == WAVE_IN_DEVICE_TYPE))
         {
-            InitiateSoundStreaming(SoundDeviceInstance);
+            /* Legacy requests must come from the sound thread, their completions are APCs to it */
+            if (SoundDeviceInstance->LegacyStreaming)
+                CallSoundThread(SoundDeviceInstance, PerformWaveStreaming, NULL);
+            else
+                InitiateSoundStreaming(SoundDeviceInstance);
         }
     }
 

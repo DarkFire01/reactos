@@ -766,6 +766,11 @@ MMRESULT
 StopStreaming(
     IN  PSOUND_DEVICE_INSTANCE SoundDeviceInstance);
 
+MMRESULT
+PerformWaveStreaming(
+    _In_ PSOUND_DEVICE_INSTANCE SoundDeviceInstance,
+    _In_opt_ PVOID Parameter);
+
 VOID
 InitiateSoundStreaming(
     IN  PSOUND_DEVICE_INSTANCE SoundDeviceInstance);

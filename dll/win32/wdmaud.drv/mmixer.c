@@ -1140,21 +1140,31 @@ WdmAudSetVolumeByMMixer(
     return Result;
 }
 
+/* Runs on the thread that sent the request, the sound thread, so completions stay in order with its other work */
 static
-VOID WINAPI
-CommitWaveBufferApc(PVOID ApcContext,
-           PIO_STATUS_BLOCK IoStatusBlock,
-           ULONG Reserved)
+VOID
+NTAPI
+CommitWaveBufferApc(
+    _In_ PVOID ApcContext,
+    _In_ PIO_STATUS_BLOCK IoStatusBlock,
+    _In_ ULONG Reserved)
 {
-    PSOUND_OVERLAPPED Overlap;
+    PSOUND_OVERLAPPED Overlap = (PSOUND_OVERLAPPED)IoStatusBlock;
+    LPSOUND_OVERLAPPED_COMPLETION_ROUTINE CompletionRoutine;
     KSSTREAM_HEADER* lpHeader;
+    DWORD Bytes, Error;
 
-    Overlap = (PSOUND_OVERLAPPED)IoStatusBlock;
+    UNREFERENCED_PARAMETER(ApcContext);
+    UNREFERENCED_PARAMETER(Reserved);
+
     lpHeader = Overlap->CompletionContext;
-
-    /* Call mmebuddy overlap routine */
-    CompleteIO(0, lpHeader->DataUsed, Overlap);
+    CompletionRoutine = (LPSOUND_OVERLAPPED_COMPLETION_ROUTINE)Overlap->OriginalCompletionRoutine;
+    Bytes = lpHeader->DataUsed;
+    Error = NT_SUCCESS(IoStatusBlock->Status) ? ERROR_SUCCESS : RtlNtStatusToDosError(IoStatusBlock->Status);
     HeapFree(GetProcessHeap(), 0, lpHeader);
+
+    /* The routine may free the overlap */
+    CompletionRoutine(Error, Bytes, Overlap);
 }
 
 DWORD
@@ -1267,20 +1277,6 @@ typedef struct
     DWORD Status;
     DWORD BytesTransferred;
 } COMPLETION_CONTEXT, *PCOMPLETION_CONTEXT;
-
-DWORD
-WINAPI
-CommitLegacyRoutine(
-    IN LPVOID Parameter)
-{
-    PSOUND_OVERLAPPED Overlap = (PSOUND_OVERLAPPED)Parameter;
-    DPRINT1("CommitLegacyRoutine Before wait\n");
-    /* Wait for the I/O to complete */
-    WaitForSingleObjectEx(Overlap->Standard.hEvent, INFINITE, TRUE);
-    DPRINT1("CommitLegacyRoutine after wait\n");
-    CommitWaveBufferApc(NULL, (PIO_STATUS_BLOCK)Overlap, 0);
-    ExitThread(0);
-}
 
 DWORD
 WINAPI
@@ -1441,21 +1437,24 @@ WdmAudCommitWaveBufferByMMixer(
         {
             lpHeader->DataUsed = Length;
         }
-        Overlap->Standard.hEvent = CreateEvent(NULL, FALSE, FALSE, NULL);
-
-        Status = NtDeviceIoControlFile(
-            SoundDeviceInstance->Handle, Overlap->Standard.hEvent, NULL, NULL, (PIO_STATUS_BLOCK)Overlap, IoCtl, NULL, 0,
-            lpHeader, sizeof(KSSTREAM_HEADER));
-
-        if (!NT_SUCCESS(Status) && GetLastError() != ERROR_IO_PENDING )
+        /* The completion comes back as an APC to this thread, which callers keep to the sound thread */
+        Status = NtDeviceIoControlFile(SoundDeviceInstance->Handle,
+                                       NULL,
+                                       CommitWaveBufferApc,
+                                       NULL,
+                                       (PIO_STATUS_BLOCK)Overlap,
+                                       IoCtl,
+                                       NULL,
+                                       0,
+                                       lpHeader,
+                                       sizeof(*lpHeader));
+        if (!NT_SUCCESS(Status))
         {
-            DPRINT("Failed %x\n", GetLastError());
-            CloseHandle(Overlap->Standard.hEvent);
+            DPRINT("Stream request failed %lx\n", Status);
+            HeapFree(GetProcessHeap(), 0, lpHeader);
             return MMSYSERR_ERROR;
         }
 
-        HANDLE hThread = CreateThread(NULL, 0, CommitLegacyRoutine, (LPVOID)Overlap, 0, NULL);
-        CloseHandle(hThread);
         return MMSYSERR_NOERROR;
     }
     else
