@@ -553,6 +553,13 @@ WdiInitializeAdapter(
     if (Status != NDIS_STATUS_SUCCESS)
         goto Failed;
 
+    /* The IHV builds its TAL context here, and answers the capability query from it */
+    Step = WdiInitDataPath;
+    Status = WdiInitializeDataPath(Adapter);
+    WdiTraceStep(Step, Status);
+    if (Status != NDIS_STATUS_SUCCESS)
+        goto Failed;
+
     Step = WdiInitCapabilities;
     Status = WdiQueryCapabilities(Adapter);
     WdiTraceStep(Step, Status);
@@ -566,9 +573,7 @@ WdiInitializeAdapter(
         goto Failed;
 
     Step = WdiInitDataPath;
-    Status = WdiInitializeDataPath(Adapter);
-    if (Status == NDIS_STATUS_SUCCESS)
-        Status = WdiStartDataPath(Adapter);
+    Status = WdiStartDataPath(Adapter);
     WdiTraceStep(Step, Status);
     if (Status != NDIS_STATUS_SUCCESS)
         goto Failed;
