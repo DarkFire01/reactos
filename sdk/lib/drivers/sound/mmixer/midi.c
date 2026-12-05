@@ -161,10 +161,7 @@ MMixerCheckFilterPinMidiSupport(
         /* move to next datarange */
         DataRange = (PKSDATARANGE)((ULONG_PTR)DataRange + DataRange->FormatSize);
 
-        /* alignment assert */
-        ASSERT(((ULONG_PTR)DataRange & 0x7) == 0);
-
-        /* data ranges are 64-bit aligned */
+        /* Ranges start on 8 byte boundaries, a range size need not be a multiple of 8 */
         DataRange = (PVOID)(((ULONG_PTR)DataRange + 0x7) & ~0x7);
     }
 }
