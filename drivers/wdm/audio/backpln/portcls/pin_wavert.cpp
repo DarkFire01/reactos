@@ -65,6 +65,7 @@ protected:
     friend NTSTATUS NTAPI PinWaveRTAudioGetBufferWithNotification(IN PIRP Irp, IN PKSIDENTIFIER Request, IN OUT PVOID Data);
     friend NTSTATUS NTAPI PinWaveRTAudioRegisterNotificationEvent(IN PIRP Irp, IN PKSIDENTIFIER Request, IN OUT PVOID Data);
     friend NTSTATUS NTAPI PinWaveRTAudioUnregisterNotificationEvent(IN PIRP Irp, IN PKSIDENTIFIER Request, IN OUT PVOID Data);
+    friend NTSTATUS NTAPI PinWaveRTAudioPosition(IN PIRP Irp, IN PKSIDENTIFIER Request, IN OUT PVOID Data);
 };
 
 typedef struct
@@ -81,6 +82,9 @@ NTSTATUS NTAPI PinWaveRTAudioGetClockRegister(IN PIRP Irp, IN PKSIDENTIFIER Requ
 NTSTATUS NTAPI PinWaveRTAudioGetBufferWithNotification(IN PIRP Irp, IN PKSIDENTIFIER Request, IN OUT PVOID Data);
 NTSTATUS NTAPI PinWaveRTAudioRegisterNotificationEvent(IN PIRP Irp, IN PKSIDENTIFIER Request, IN OUT PVOID Data);
 NTSTATUS NTAPI PinWaveRTAudioUnregisterNotificationEvent(IN PIRP Irp, IN PKSIDENTIFIER Request, IN OUT PVOID Data);
+NTSTATUS NTAPI PinWaveRTAudioPosition(IN PIRP Irp, IN PKSIDENTIFIER Request, IN OUT PVOID Data);
+
+DEFINE_KSPROPERTY_AUDIOSET(PinWaveRTPositionSet, PinWaveRTAudioPosition);
 
 DEFINE_KSPROPERTY_RTAUDIOSET(
     PinWaveRTAudioSet,
@@ -98,6 +102,13 @@ KSPROPERTY_SET PinWaveRTPropertySet[] = {
         &KSPROPSETID_RtAudio,
         sizeof(PinWaveRTAudioSet) / sizeof(KSPROPERTY_ITEM),
         (const KSPROPERTY_ITEM *)&PinWaveRTAudioSet,
+        0,
+        NULL
+    },
+    {
+        &KSPROPSETID_Audio,
+        sizeof(PinWaveRTPositionSet) / sizeof(KSPROPERTY_ITEM),
+        (const KSPROPERTY_ITEM *)&PinWaveRTPositionSet,
         0,
         NULL
     }
@@ -318,6 +329,56 @@ PinWaveRTAudioUnregisterNotificationEvent(IN PIRP Irp, IN PKSIDENTIFIER Request,
 
     // Done
     Irp->IoStatus.Information = 0;
+    return STATUS_SUCCESS;
+}
+
+/**
+ * @brief
+ * Reports where the stream is in the cyclic buffer, in whole frames: render rounds down and
+ * capture rounds up, so neither side touches a frame the hardware is still on.
+ */
+NTSTATUS
+NTAPI
+PinWaveRTAudioPosition(
+    _In_ PIRP Irp,
+    _In_ PKSIDENTIFIER Request,
+    _Inout_ PVOID Data)
+{
+    PSUBDEVICE_DESCRIPTOR Descriptor;
+    PKSAUDIO_POSITION Position;
+    CPortPinWaveRT *Pin;
+    ULONGLONG Play, Write;
+    ULONG Frame;
+
+    if (!(Request->Flags & KSPROPERTY_TYPE_GET))
+        return STATUS_NOT_SUPPORTED;
+
+    Descriptor = (PSUBDEVICE_DESCRIPTOR)KSPROPERTY_ITEM_IRP_STORAGE(Irp);
+    Pin = (CPortPinWaveRT *)Descriptor->PortPin;
+    Position = (PKSAUDIO_POSITION)Data;
+
+    /* There is no position until the client has its buffer */
+    if (!Pin->m_Stream || !Pin->m_CommonBufferSize)
+        return STATUS_INVALID_DEVICE_REQUEST;
+
+    Pin->m_Stream->GetPosition(Position);
+
+    Frame = 1;
+    if (Pin->m_Format->FormatSize >= sizeof(KSDATAFORMAT_WAVEFORMATEX))
+        Frame = max(((PKSDATAFORMAT_WAVEFORMATEX)Pin->m_Format)->WaveFormatEx.nBlockAlign, 1);
+    Play = Position->PlayOffset / Frame * Frame;
+    Write = Position->WriteOffset / Frame * Frame;
+    if (Pin->m_Capture)
+    {
+        if (Play != Position->PlayOffset)
+            Play += Frame;
+        if (Write != Position->WriteOffset)
+            Write += Frame;
+    }
+
+    Position->PlayOffset = Play % Pin->m_CommonBufferSize;
+    Position->WriteOffset = Write % Pin->m_CommonBufferSize;
+    Irp->IoStatus.Information = sizeof(*Position);
     return STATUS_SUCCESS;
 }
 
