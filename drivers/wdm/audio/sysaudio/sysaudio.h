@@ -36,7 +36,7 @@ typedef struct
     PVOID KsAudioNotificationEntry;                     // ks audio notification hook
     PVOID EchoCancelNotificationEntry;                  // ks echo cancel notification hook
     KSPIN_LOCK Lock;                                    // audio device list mutex
-    KGUARDED_MUTEX ArrivalLock;                         // serializes interface arrival and removal
+    KMUTEX ArrivalLock;                                 // serializes interface arrival and removal, PnP IRPs go out under it
 
     PFILE_OBJECT KMixerFileObject;                      // mixer file object
     HANDLE KMixerHandle;                                // mixer file handle

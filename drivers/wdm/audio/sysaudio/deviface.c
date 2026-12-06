@@ -173,7 +173,7 @@ DeviceTargetChangeCallback(
     PKSAUDIO_DEVICE_ENTRY DeviceEntry = Context;
     PSYSAUDIODEVEXT DeviceExtension = DeviceEntry->SysAudioDevice->DeviceExtension;
 
-    KeAcquireGuardedMutex(&DeviceExtension->ArrivalLock);
+    KeWaitForSingleObject(&DeviceExtension->ArrivalLock, Executive, KernelMode, FALSE, NULL);
 
     if (IsEqualGUIDAligned(&Event->Event, &GUID_TARGET_DEVICE_QUERY_REMOVE))
     {
@@ -190,7 +190,7 @@ DeviceTargetChangeCallback(
         StopWatchingAudioDevice(DeviceEntry);
     }
 
-    KeReleaseGuardedMutex(&DeviceExtension->ArrivalLock);
+    KeReleaseMutex(&DeviceExtension->ArrivalLock, FALSE);
     return STATUS_SUCCESS;
 }
 
@@ -329,14 +329,14 @@ DeviceInterfaceChangeCallback(
     PDEVICE_OBJECT DeviceObject = Context;
     PSYSAUDIODEVEXT DeviceExtension = DeviceObject->DeviceExtension;
 
-    KeAcquireGuardedMutex(&DeviceExtension->ArrivalLock);
+    KeWaitForSingleObject(&DeviceExtension->ArrivalLock, Executive, KernelMode, FALSE, NULL);
 
     if (IsEqualGUIDAligned(&Event->Event, &GUID_DEVICE_INTERFACE_ARRIVAL))
         InsertAudioDevice(DeviceObject, Event->SymbolicLinkName);
     else if (IsEqualGUIDAligned(&Event->Event, &GUID_DEVICE_INTERFACE_REMOVAL))
         RemoveAudioDevice(DeviceObject, Event->SymbolicLinkName);
 
-    KeReleaseGuardedMutex(&DeviceExtension->ArrivalLock);
+    KeReleaseMutex(&DeviceExtension->ArrivalLock, FALSE);
     return STATUS_SUCCESS;
 }
 

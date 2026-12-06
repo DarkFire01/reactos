@@ -179,7 +179,7 @@ SysAudio_AddDevice(
 
     /* Initialize the mutex */
     KeInitializeSpinLock(&DeviceExtension->Lock);
-    KeInitializeGuardedMutex(&DeviceExtension->ArrivalLock);
+    KeInitializeMutex(&DeviceExtension->ArrivalLock, 0);
 
     /* Initialize the ks audio device list */
     InitializeListHead(&DeviceExtension->KsAudioDeviceList);
