@@ -3119,6 +3119,9 @@ PipDeviceActionWorker(
                 // This action is triggered from usermode, when a driver is installed
                 // for a non-critical PDO
 
+                DPRINT1("Start requested for %wZ, state %u, flags 0x%lx, problem %lu\n",
+                        &deviceNode->InstancePath, deviceNode->State, deviceNode->Flags, deviceNode->Problem);
+
                 /* A device user mode took out of service picks up its drivers again */
                 if (deviceNode->State == DeviceNodeRemoved &&
                     deviceNode->Parent != NULL &&

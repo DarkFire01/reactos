@@ -3772,6 +3772,7 @@ SetupDeviceInstance(
     if ((dwError == ERROR_SUCCESS) &&
         (dwDisableCount > 0))
     {
+        DPRINT1("%S stays stopped, DisableCount %lu\n", pszDeviceInstance, dwDisableCount);
         goto done;
     }
 
@@ -3781,6 +3782,7 @@ SetupDeviceInstance(
 
     if (ulStatus & DN_STARTED)
     {
+        DPRINT1("%S is already started, status 0x%08lx\n", pszDeviceInstance, ulStatus);
         goto done;
     }
 
@@ -3792,7 +3794,10 @@ SetupDeviceInstance(
     }
 
     if (ret != CR_SUCCESS)
+    {
+        DPRINT1("%S keeps problem %lu, cr 0x%lx\n", pszDeviceInstance, ulProblem, ret);
         goto done;
+    }
 
     /* Start the device */
     RtlInitUnicodeString(&ControlData.DeviceInstance,
@@ -3801,7 +3806,10 @@ SetupDeviceInstance(
                                &ControlData,
                                sizeof(PLUGPLAY_CONTROL_DEVICE_CONTROL_DATA));
     if (!NT_SUCCESS(Status))
+    {
+        DPRINT1("Starting %S failed 0x%08lx\n", pszDeviceInstance, Status);
         ret = NtStatusToCrError(Status);
+    }
 
 done:
     if (hDeviceKey != NULL)
