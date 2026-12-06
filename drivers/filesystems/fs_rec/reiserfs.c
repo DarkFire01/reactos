@@ -83,7 +83,8 @@ FsRecReiserfsFsControl(IN PDEVICE_OBJECT DeviceObject,
                 }
 
                 /* Free the boot sector if we have one */
-                ExFreePool(Spb);
+                if (Spb)
+                    ExFreePool(Spb);
             }
             else
             {

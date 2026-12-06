@@ -106,7 +106,8 @@ FsRecFfsFsControl(IN PDEVICE_OBJECT DeviceObject,
                                     else
                                     {
                                         /* Free the boot sector if we have one */
-                                        ExFreePool(Spb);
+                                        if (Spb)
+                                            ExFreePool(Spb);
                                         Spb = NULL;
 
                                         Offset.QuadPart = FSOffset+SBLOCK_UFS2;
@@ -128,7 +129,8 @@ FsRecFfsFsControl(IN PDEVICE_OBJECT DeviceObject,
                                 }
 
                                 /* Free the boot sector if we have one */
-                                ExFreePool(Spb);
+                                if (Spb)
+                                    ExFreePool(Spb);
                                 Spb = NULL;
                             }
                         }
@@ -153,7 +155,8 @@ FsRecFfsFsControl(IN PDEVICE_OBJECT DeviceObject,
                             else
                             {
                                 /* Free the boot sector if we have one */
-                                ExFreePool(Spb);
+                                if (Spb)
+                                    ExFreePool(Spb);
                                 Spb = NULL;
 
                                 Offset.QuadPart = FSOffset+SBLOCK_UFS2;
@@ -175,13 +178,15 @@ FsRecFfsFsControl(IN PDEVICE_OBJECT DeviceObject,
                         }
 
                         /* Free the boot sector if we have one */
-                        ExFreePool(Spb);
+                        if (Spb)
+                            ExFreePool(Spb);
                         Spb = NULL;
                     }
                 }
 
                 /* Free the boot sector if we have one */
-                ExFreePool(DiskLabel);
+                if (DiskLabel)
+                    ExFreePool(DiskLabel);
             }
             else
             {

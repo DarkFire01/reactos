@@ -105,7 +105,8 @@ FsRecFatxFsControl(IN PDEVICE_OBJECT DeviceObject,
                 }
 
                 /* Free the boot sector if we have one */
-                ExFreePool(Bpb);
+                if (Bpb)
+                    ExFreePool(Bpb);
             }
 
             break;

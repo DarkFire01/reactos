@@ -161,24 +161,17 @@ FsRecReadBlock(IN PDEVICE_OBJECT DeviceObject,
     PIRP Irp;
     NTSTATUS Status;
     LARGE_INTEGER AlignedOffset;
+    ULONGLONG Rounded, Span;
     ULONG Skip, ReadLength;
     PVOID ReadBuffer;
     PAGED_CODE();
 
     /* Assume failure */
     if (DeviceError) *DeviceError = FALSE;
+    if (!SectorSize) return FALSE;
 
-    /* Check if the caller requested too little */
-    if (Length < SectorSize)
-    {
-        /* Read at least the sector size */
-        Length = SectorSize;
-    }
-    else
-    {
-        /* Otherwise, just round up the request to sector size */
-        Length = ROUND_UP(Length, SectorSize);
-    }
+    /* Read at least one sector, and whole sectors */
+    Rounded = ((ULONGLONG)Length + SectorSize - 1) / SectorSize * SectorSize;
 
     /*
      * Structures sit at fixed byte offsets, such as 1 KB for ext, which are not
@@ -187,7 +180,12 @@ FsRecReadBlock(IN PDEVICE_OBJECT DeviceObject,
      */
     Skip = (ULONG)(Offset->QuadPart % SectorSize);
     AlignedOffset.QuadPart = Offset->QuadPart - Skip;
-    ReadLength = ROUND_UP(Skip + Length, SectorSize);
+    Span = ((ULONGLONG)Skip + Rounded + SectorSize - 1) / SectorSize * SectorSize;
+
+    /* A sector size no read can cover, as some drives without media report, reads nothing */
+    if (Span > MAXULONG - PAGE_SIZE) return FALSE;
+    Length = (ULONG)Rounded;
+    ReadLength = (ULONG)Span;
 
     /* Check if the caller gave us a buffer */
     if (!*Buffer)
