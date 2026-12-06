@@ -1049,8 +1049,8 @@ AeHousekeeping(
         }
         LeaveCriticalSection(&AeLock);
 
-        /* Wave devices show up some time after the service starts, and after each device event */
-        if ((!AeEndpointCount || AeWaveRefreshPending || (LONG)(AeRescanUntil - GetTickCount()) > 0) &&
+        /* Filters may answer a moment after their interface arrives, so device events are followed by a few rescans */
+        if ((!AeEndpointCount || (LONG)(AeRescanUntil - GetTickCount()) > 0) &&
             GetTickCount() - LastRescan >= AE_RESCAN_MS)
         {
             LastRescan = GetTickCount();

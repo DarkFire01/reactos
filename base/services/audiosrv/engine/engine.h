@@ -19,6 +19,7 @@
 #include <mmreg.h>
 #include <ks.h>
 #include <ksmedia.h>
+#include <dbt.h>
 #include <mmdeviceapi.h>
 #include <audioclient.h>
 #include <audiopolicy.h>
@@ -35,6 +36,18 @@
 #define AE_IDLE_CLOSE_MS        2000
 #define AE_OPEN_ATTEMPTS        10
 #define AE_OPEN_RETRY_MS        50
+
+/* How often a device thread without its device tries to open it again */
+#define AE_REOPEN_MS            1000
+
+/* Waits of a pin without progress before its device counts as gone */
+#define AE_DEVICE_STALLS        5
+
+/* Longest a removal request waits for a device thread to close its pin */
+#define AE_RELEASE_WAIT_MS      5000
+
+/* Longest KS topology path an endpoint is known by */
+#define AE_TOPOLOGY_LENGTH      1024
 
 #ifndef DEVICE_STATE_ACTIVE
 #define DEVICE_STATE_ACTIVE     0x1
@@ -181,12 +194,19 @@ typedef struct _AE_ENDPOINT
 {
     ULONG Index;
     ULONG Flow;
-    UINT WaveDevice;
     GUID Guid;
     WCHAR Id[AE_ID_LENGTH];
-    WCHAR WaveName[MAXPNAMELEN];
-    ULONG WaveOrdinal;
+
+    /* Present means it can stream now; DeviceState says why not */
     BOOL Present;
+    ULONG DeviceState;
+
+    /* The filter and pin it streams through, and the KS path to its connector that identifies it */
+    WCHAR FilterPath[AE_PATH_LENGTH];
+    ULONG StreamPin;
+    WCHAR TopologyPath[AE_TOPOLOGY_LENGTH];
+    WCHAR Description[AE_NAME_LENGTH];
+    WCHAR DeviceName[AE_NAME_LENGTH];
 
     /* What the device is opened with, and what clients mix in */
     AE_FORMAT DeviceFormat;
@@ -203,13 +223,16 @@ typedef struct _AE_ENDPOINT
     volatile LONG StopRequested;
     ULONG StreamCount;
     DWORD IdleSince;
+
+    /* The filter the device thread has open, and a removal request that makes it let go */
+    HANDLE OpenFilter;
+    HDEVNOTIFY FilterNotify;
+    volatile LONG StreamOpen;
+    volatile LONG ReleaseRequested;
 } AE_ENDPOINT, *PAE_ENDPOINT;
 
 extern AE_ENDPOINT AeEndpoints[AE_MAX_ENDPOINTS];
 extern ULONG AeEndpointCount;
-
-/* Set when devices changed while an endpoint was open, so the wave list waits until none is */
-extern BOOL AeWaveRefreshPending;
 
 VOID
 AeBuildEndpoints(VOID);
@@ -336,67 +359,124 @@ AeCapturePush(
     _In_ ULONG Frames,
     _In_ BOOL Silent);
 
-/* wavedrv.cpp */
-typedef struct _AE_WAVE
+/* kspin.cpp */
+#define AE_KS_PACKETS           AE_DEVICE_BUFFERS
+#define AE_KS_MAX_ITEMS_BYTES   (256 * 1024)
+
+/* An open streaming pin: packets for standard streaming, or a WaveRT cyclic buffer */
+typedef struct _AE_KS_STREAM
 {
+    HANDLE Filter;
+    HANDLE Pin;
     ULONG Flow;
-    UINT Device;
-    DWORD_PTR Instance;
-} AE_WAVE, *PAE_WAVE;
+    ULONG FrameBytes;
+    KSSTATE State;
+    BOOL RealTime;
+
+    ULONG PacketBytes;
+    BYTE *Packets;
+    KSSTREAM_HEADER Headers[AE_KS_PACKETS];
+    OVERLAPPED Overlapped[AE_KS_PACKETS];
+    BOOL Pending[AE_KS_PACKETS];
+    ULONG PacketFree;
+    ULONG Oldest;
+    ULONG Current;
+
+    BYTE *RtBuffer;
+    ULONG RtHalfBytes;
+    HANDLE RtEvent;
+    BOOL RtRegistered;
+    ULONG RtNext;
+    ULONG RtLast;
+    ULONG RtFree;
+} AE_KS_STREAM, *PAE_KS_STREAM;
+
+DWORD
+AeKsIoctl(
+    _In_ HANDLE Object,
+    _In_ ULONG Code,
+    _In_reads_bytes_opt_(InSize) PVOID In,
+    _In_ ULONG InSize,
+    _Out_writes_bytes_opt_(OutSize) PVOID Out,
+    _In_ ULONG OutSize,
+    _Out_opt_ PULONG Returned);
+
+DWORD
+AeKsOpenFilter(
+    _In_ PCWSTR Path,
+    _Out_ PHANDLE Filter);
+
+DWORD
+AeKsPinProperty(
+    _In_ HANDLE Filter,
+    _In_ ULONG Pin,
+    _In_ ULONG Id,
+    _Out_writes_bytes_opt_(Size) PVOID Data,
+    _In_ ULONG Size,
+    _Out_opt_ PULONG Returned);
+
+DWORD
+AeKsPinItems(
+    _In_ HANDLE Filter,
+    _In_ ULONG Pin,
+    _In_ ULONG Id,
+    _Outptr_ PKSMULTIPLE_ITEM *Items);
+
+DWORD
+AeKsFilterItems(
+    _In_ HANDLE Filter,
+    _In_ const GUID *Set,
+    _In_ ULONG Id,
+    _Outptr_ PKSMULTIPLE_ITEM *Items);
 
 BOOL
-AeWaveRefresh(VOID);
+AeKsRangesHaveWave(
+    _In_ const KSMULTIPLE_ITEM *Ranges);
 
-UINT
-AeWaveGetCount(
-    _In_ ULONG Flow);
+BOOL
+AeKsRangesTake(
+    _In_ const KSMULTIPLE_ITEM *Ranges,
+    _In_ const WAVEFORMATEXTENSIBLE *Format);
 
-MMRESULT
-AeWaveGetName(
+DWORD
+AeKsStreamOpen(
+    _In_ PCWSTR FilterPath,
+    _In_ ULONG PinId,
     _In_ ULONG Flow,
-    _In_ UINT Device,
-    _Out_writes_(MAXPNAMELEN) PWSTR Name);
+    _In_ const WAVEFORMATEXTENSIBLE *Format,
+    _In_ ULONG PeriodFrames,
+    _Out_ PAE_KS_STREAM Stream);
 
-MMRESULT
-AeWaveQuery(
-    _In_ ULONG Flow,
-    _In_ UINT Device,
-    _In_ const WAVEFORMATEX *Format);
+DWORD
+AeKsSubmit(
+    _Inout_ PAE_KS_STREAM Stream,
+    _In_ ULONG Index);
 
-MMRESULT
-AeWaveOpen(
-    _In_ ULONG Flow,
-    _In_ UINT Device,
-    _In_ const WAVEFORMATEX *Format,
-    _In_ HANDLE Event,
-    _Out_ PAE_WAVE Wave);
+DWORD
+AeKsStreamNext(
+    _Inout_ PAE_KS_STREAM Stream,
+    _In_ DWORD Timeout,
+    _Outptr_result_bytebuffer_(*Bytes) BYTE **Data,
+    _Out_ PULONG Bytes);
 
-MMRESULT
-AeWavePrepare(
-    _In_ PAE_WAVE Wave,
-    _Inout_ WAVEHDR *Header);
+DWORD
+AeKsStreamCommit(
+    _Inout_ PAE_KS_STREAM Stream);
 
-MMRESULT
-AeWaveUnprepare(
-    _In_ PAE_WAVE Wave,
-    _Inout_ WAVEHDR *Header);
+VOID
+AeKsStreamClose(
+    _Inout_ PAE_KS_STREAM Stream);
 
-MMRESULT
-AeWaveSubmit(
-    _In_ PAE_WAVE Wave,
-    _Inout_ WAVEHDR *Header);
+/* pnp.c */
+EXTERN_C
+HDEVNOTIFY
+AeRegisterHandleNotification(
+    _In_ HANDLE Handle);
 
-MMRESULT
-AeWaveStart(
-    _In_ PAE_WAVE Wave);
-
-MMRESULT
-AeWaveReset(
-    _In_ PAE_WAVE Wave);
-
-MMRESULT
-AeWaveClose(
-    _In_ PAE_WAVE Wave);
+EXTERN_C
+VOID
+AeUnregisterHandleNotification(
+    _In_ HDEVNOTIFY Notify);
 
 /* Entry points for audiosrv */
 EXTERN_C
@@ -410,3 +490,9 @@ AeStopEngine(VOID);
 EXTERN_C
 VOID
 AeDevicesChanged(VOID);
+
+EXTERN_C
+DWORD
+AeHandleDeviceEvent(
+    _In_ DWORD EventType,
+    _In_ HANDLE Handle);

@@ -73,6 +73,11 @@ AeStopEngine(VOID);
 VOID
 AeDevicesChanged(VOID);
 
+DWORD
+AeHandleDeviceEvent(
+    _In_ DWORD EventType,
+    _In_ HANDLE Handle);
+
 #endif
 
 #endif /* _AUDIOSRV_PCH_ */

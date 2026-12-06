@@ -312,16 +312,16 @@ AeAddToLoopback(
 
 /**
  * @brief
- * Mixes one engine period of an endpoint into Mix and hands the result to its loopback streams.
+ * Mixes up to one engine period of an endpoint into Mix and hands the result to its loopback streams.
  */
 static
 VOID
 AeMixRenderPeriod(
     _In_ PAE_ENDPOINT Device,
-    _Out_writes_(Device->PeriodFrames * Device->MixFormat.Channels) float *Mix,
-    _Out_writes_(Device->PeriodFrames * Device->MixFormat.Channels) float *Temp)
+    _In_range_(1, Device->PeriodFrames) ULONG Frames,
+    _Out_writes_(Frames * Device->MixFormat.Channels) float *Mix,
+    _Out_writes_(Frames * Device->MixFormat.Channels) float *Temp)
 {
-    ULONG Frames = Device->PeriodFrames;
     ULONG Channels = Device->MixFormat.Channels;
     ULONG Samples = Frames * Channels;
     PAE_ENDPOINT_STATE State = &AeState->Endpoints[Device->Index];
@@ -467,6 +467,117 @@ AeCreatePeriodTimer(VOID)
     return Timer;
 }
 
+/**
+ * @brief
+ * Opens the pin of an endpoint in its device format, trying again for a moment when asked as a
+ * thread that is just ending may still hold it, and watches the filter for removal requests.
+ */
+static
+BOOL
+AeOpenDevice(
+    _In_ PAE_ENDPOINT Device,
+    _In_ ULONG Attempts,
+    _Out_ PAE_KS_STREAM Stream)
+{
+    WCHAR FilterPath[AE_PATH_LENGTH];
+    WAVEFORMATEXTENSIBLE Format;
+    HDEVNOTIFY Notify;
+    ULONG Pin, Attempt;
+    BOOL Wanted;
+
+    EnterCriticalSection(&AeLock);
+    StringCchCopyW(FilterPath, ARRAYSIZE(FilterPath), Device->FilterPath);
+    Pin = Device->StreamPin;
+    Format = Device->DeviceFormatEx;
+    Wanted = Device->Present && !Device->ReleaseRequested;
+    LeaveCriticalSection(&AeLock);
+
+    for (Attempt = 0; Wanted && Attempt < Attempts; Attempt++)
+    {
+        if (Attempt)
+            Sleep(AE_OPEN_RETRY_MS);
+        if (AeKsStreamOpen(FilterPath, Pin, Device->Flow, &Format, Device->PeriodFrames, Stream) != ERROR_SUCCESS)
+            continue;
+
+        Notify = AeRegisterHandleNotification(Stream->Filter);
+        EnterCriticalSection(&AeLock);
+        Device->OpenFilter = Stream->Filter;
+        Device->FilterNotify = Notify;
+        InterlockedExchange(&Device->StreamOpen, TRUE);
+        LeaveCriticalSection(&AeLock);
+        return TRUE;
+    }
+    return FALSE;
+}
+
+static
+VOID
+AeCloseDevice(
+    _In_ PAE_ENDPOINT Device,
+    _Inout_ PAE_KS_STREAM Stream)
+{
+    HDEVNOTIFY Notify;
+
+    /* A removal request keeps watching the closed handle to hear how the removal ends */
+    Notify = NULL;
+    EnterCriticalSection(&AeLock);
+    if (!Device->ReleaseRequested)
+    {
+        Notify = Device->FilterNotify;
+        Device->FilterNotify = NULL;
+        Device->OpenFilter = NULL;
+    }
+    LeaveCriticalSection(&AeLock);
+
+    if (Notify)
+        AeUnregisterHandleNotification(Notify);
+    AeKsStreamClose(Stream);
+    InterlockedExchange(&Device->StreamOpen, FALSE);
+}
+
+/* What a device thread does next with its pin */
+typedef enum _AE_DEVICE_STEP
+{
+    AeDeviceData,
+    AeDeviceWait,
+    AeDeviceLost,
+} AE_DEVICE_STEP;
+
+/**
+ * @brief
+ * Gets the next region of the pin for a device thread. A pin that has failed, stopped moving
+ * or has been asked to let go of its device is closed, and the thread runs on its timer.
+ */
+static
+AE_DEVICE_STEP
+AeNextDeviceRegion(
+    _In_ PAE_ENDPOINT Device,
+    _Inout_ PAE_KS_STREAM Stream,
+    _Inout_ PULONG Stalls,
+    _Outptr_result_bytebuffer_(*Bytes) BYTE **Data,
+    _Out_ PULONG Bytes)
+{
+    DWORD Error;
+
+    *Data = NULL;
+    *Bytes = 0;
+    if (!Device->ReleaseRequested)
+    {
+        Error = AeKsStreamNext(Stream, 200, Data, Bytes);
+        if (Error == ERROR_SUCCESS)
+        {
+            *Stalls = 0;
+            return AeDeviceData;
+        }
+        if (Error == WAIT_TIMEOUT && ++*Stalls < AE_DEVICE_STALLS)
+            return AeDeviceWait;
+    }
+
+    AeCloseDevice(Device, Stream);
+    *Stalls = 0;
+    return AeDeviceLost;
+}
+
 static
 DWORD
 WINAPI
@@ -475,88 +586,71 @@ AeRenderThread(
 {
     PAE_ENDPOINT Device = (PAE_ENDPOINT)Context;
     ULONG Samples = Device->PeriodFrames * Device->MixFormat.Channels;
-    ULONG BufferBytes = Device->PeriodFrames * Device->DeviceFormat.BlockAlign;
-    WAVEHDR Headers[AE_DEVICE_BUFFERS];
-    WAVEFORMATEX Format = Device->DeviceFormatEx.Format;
-    AE_WAVE Wave;
-    BOOL Open = FALSE;
-    HANDLE Done, Timer = NULL;
+    ULONG BlockAlign = Device->DeviceFormat.BlockAlign;
+    AE_KS_STREAM Stream;
+    AE_DEVICE_STEP Step;
+    HANDLE Timer;
+    DWORD LastOpen;
+    ULONG Bytes, Frames, Done, Chunk, Stalls = 0;
     float *Mix, *Temp;
-    BYTE *Buffers;
-    ULONG Index;
+    BYTE *Data;
+    BOOL Open;
 
     Mix = (float *)HeapAlloc(GetProcessHeap(), 0, Samples * sizeof(float) * 2);
-    Buffers = (BYTE *)HeapAlloc(GetProcessHeap(), HEAP_ZERO_MEMORY, BufferBytes * AE_DEVICE_BUFFERS);
-    Done = CreateEventW(NULL, FALSE, FALSE, NULL);
-    if (!Mix || !Buffers || !Done)
+    Timer = AeCreatePeriodTimer();
+    if (!Mix || !Timer)
         goto Cleanup;
     Temp = Mix + Samples;
 
-    /* Wave drivers take plain PCM more readily than the extensible form; a thread that is just
-       ending may still hold the device for a moment */
-    Format.wFormatTag = WAVE_FORMAT_PCM;
-    Format.cbSize = 0;
-    for (Index = 0; Device->Present && Index < AE_OPEN_ATTEMPTS; Index++)
-    {
-        Open = AeWaveOpen(AE_FLOW_RENDER, Device->WaveDevice, &Format, Done, &Wave) == MMSYSERR_NOERROR;
-        if (Open)
-            break;
-        Sleep(AE_OPEN_RETRY_MS);
-    }
-
-    if (Open)
-    {
-        for (Index = 0; Index < AE_DEVICE_BUFFERS; Index++)
-        {
-            ZeroMemory(&Headers[Index], sizeof(Headers[Index]));
-            Headers[Index].lpData = (LPSTR)(Buffers + Index * BufferBytes);
-            Headers[Index].dwBufferLength = BufferBytes;
-            AeWavePrepare(&Wave, &Headers[Index]);
-            Headers[Index].dwFlags |= WHDR_DONE;
-        }
-    }
-    else
-    {
-        /* No device: the clients still get their periods, and the mix goes nowhere */
-        Timer = AeCreatePeriodTimer();
-    }
+    Open = AeOpenDevice(Device, AE_OPEN_ATTEMPTS, &Stream);
+    LastOpen = GetTickCount();
 
     while (!AeEndpointShouldExit(Device))
     {
-        WaitForSingleObject(Open ? Done : Timer, 200);
-
         if (!Open)
         {
-            AeMixRenderPeriod(Device, Mix, Temp);
+            /* No device: the clients still get their periods, and the mix goes nowhere */
+            WaitForSingleObject(Timer, 200);
+            AeMixRenderPeriod(Device, Device->PeriodFrames, Mix, Temp);
+            if (GetTickCount() - LastOpen >= AE_REOPEN_MS)
+            {
+                LastOpen = GetTickCount();
+                Open = AeOpenDevice(Device, 1, &Stream);
+            }
             continue;
         }
 
-        for (Index = 0; Index < AE_DEVICE_BUFFERS; Index++)
+        Step = AeNextDeviceRegion(Device, &Stream, &Stalls, &Data, &Bytes);
+        if (Step == AeDeviceLost)
         {
-            if (!(Headers[Index].dwFlags & WHDR_DONE))
-                continue;
-            AeMixRenderPeriod(Device, Mix, Temp);
-            AeFromFloat(&Device->DeviceFormat, Mix, (BYTE *)Headers[Index].lpData, Device->PeriodFrames);
-            Headers[Index].dwFlags &= ~WHDR_DONE;
-            AeWaveSubmit(&Wave, &Headers[Index]);
+            Open = FALSE;
+            LastOpen = GetTickCount();
+        }
+        if (Step != AeDeviceData)
+            continue;
+
+        /* A WaveRT half may be longer than an engine period */
+        Frames = Bytes / BlockAlign;
+        for (Done = 0; Done < Frames; Done += Chunk)
+        {
+            Chunk = min(Frames - Done, Device->PeriodFrames);
+            AeMixRenderPeriod(Device, Chunk, Mix, Temp);
+            AeFromFloat(&Device->DeviceFormat, Mix, Data + Done * BlockAlign, Chunk);
+        }
+        if (AeKsStreamCommit(&Stream) != ERROR_SUCCESS)
+        {
+            AeCloseDevice(Device, &Stream);
+            Open = FALSE;
+            LastOpen = GetTickCount();
         }
     }
 
     if (Open)
-    {
-        AeWaveReset(&Wave);
-        for (Index = 0; Index < AE_DEVICE_BUFFERS; Index++)
-            AeWaveUnprepare(&Wave, &Headers[Index]);
-        AeWaveClose(&Wave);
-    }
+        AeCloseDevice(Device, &Stream);
 
 Cleanup:
     if (Timer)
         CloseHandle(Timer);
-    if (Done)
-        CloseHandle(Done);
-    if (Buffers)
-        HeapFree(GetProcessHeap(), 0, Buffers);
     if (Mix)
         HeapFree(GetProcessHeap(), 0, Mix);
     return 0;
@@ -602,92 +696,70 @@ AeCaptureThread(
 {
     PAE_ENDPOINT Device = (PAE_ENDPOINT)Context;
     ULONG Samples = Device->PeriodFrames * Device->MixFormat.Channels;
-    ULONG BufferBytes = Device->PeriodFrames * Device->DeviceFormat.BlockAlign;
-    WAVEHDR Headers[AE_DEVICE_BUFFERS];
-    WAVEFORMATEX Format = Device->DeviceFormatEx.Format;
-    AE_WAVE Wave;
-    BOOL Open = FALSE;
-    HANDLE Done, Timer = NULL;
-    BYTE *Buffers;
+    ULONG BlockAlign = Device->DeviceFormat.BlockAlign;
+    AE_KS_STREAM Stream;
+    AE_DEVICE_STEP Step;
+    HANDLE Timer;
+    DWORD LastOpen;
+    ULONG Bytes, Frames, Done, Chunk, Stalls = 0;
     float *Converted;
-    ULONG Index, Frames;
+    BYTE *Data;
+    BOOL Open;
 
     Converted = (float *)HeapAlloc(GetProcessHeap(), 0, Samples * sizeof(float));
-    Buffers = (BYTE *)HeapAlloc(GetProcessHeap(), HEAP_ZERO_MEMORY, BufferBytes * AE_DEVICE_BUFFERS);
-    Done = CreateEventW(NULL, FALSE, FALSE, NULL);
-    if (!Converted || !Buffers || !Done)
+    Timer = AeCreatePeriodTimer();
+    if (!Converted || !Timer)
         goto Cleanup;
 
-    Format.wFormatTag = WAVE_FORMAT_PCM;
-    Format.cbSize = 0;
-    for (Index = 0; Device->Present && Index < AE_OPEN_ATTEMPTS; Index++)
-    {
-        Open = AeWaveOpen(AE_FLOW_CAPTURE, Device->WaveDevice, &Format, Done, &Wave) == MMSYSERR_NOERROR;
-        if (Open)
-            break;
-        Sleep(AE_OPEN_RETRY_MS);
-    }
-
-    if (Open)
-    {
-        for (Index = 0; Index < AE_DEVICE_BUFFERS; Index++)
-        {
-            ZeroMemory(&Headers[Index], sizeof(Headers[Index]));
-            Headers[Index].lpData = (LPSTR)(Buffers + Index * BufferBytes);
-            Headers[Index].dwBufferLength = BufferBytes;
-            AeWavePrepare(&Wave, &Headers[Index]);
-            AeWaveSubmit(&Wave, &Headers[Index]);
-        }
-        AeWaveStart(&Wave);
-    }
-    else
-    {
-        /* No device: capture clients get silence at the engine rate */
-        Timer = AeCreatePeriodTimer();
-    }
+    Open = AeOpenDevice(Device, AE_OPEN_ATTEMPTS, &Stream);
+    LastOpen = GetTickCount();
 
     while (!AeEndpointShouldExit(Device))
     {
-        WaitForSingleObject(Open ? Done : Timer, 200);
-
         if (!Open)
         {
+            /* No device: capture clients get silence at the engine rate */
+            WaitForSingleObject(Timer, 200);
             ZeroMemory(Converted, Samples * sizeof(float));
             AeDistributeCapture(Device, Converted, Device->PeriodFrames);
+            if (GetTickCount() - LastOpen >= AE_REOPEN_MS)
+            {
+                LastOpen = GetTickCount();
+                Open = AeOpenDevice(Device, 1, &Stream);
+            }
             continue;
         }
 
-        for (Index = 0; Index < AE_DEVICE_BUFFERS; Index++)
+        Step = AeNextDeviceRegion(Device, &Stream, &Stalls, &Data, &Bytes);
+        if (Step == AeDeviceLost)
         {
-            if (!(Headers[Index].dwFlags & WHDR_DONE))
-                continue;
+            Open = FALSE;
+            LastOpen = GetTickCount();
+        }
+        if (Step != AeDeviceData)
+            continue;
 
-            Frames = min(Headers[Index].dwBytesRecorded / Device->DeviceFormat.BlockAlign, Device->PeriodFrames);
-            if (Frames)
-            {
-                AeToFloat(&Device->DeviceFormat, (const BYTE *)Headers[Index].lpData, Converted, Frames);
-                AeDistributeCapture(Device, Converted, Frames);
-            }
-            Headers[Index].dwFlags &= ~WHDR_DONE;
-            AeWaveSubmit(&Wave, &Headers[Index]);
+        Frames = Bytes / BlockAlign;
+        for (Done = 0; Done < Frames; Done += Chunk)
+        {
+            Chunk = min(Frames - Done, Device->PeriodFrames);
+            AeToFloat(&Device->DeviceFormat, Data + Done * BlockAlign, Converted, Chunk);
+            AeDistributeCapture(Device, Converted, Chunk);
+        }
+        if (AeKsStreamCommit(&Stream) != ERROR_SUCCESS)
+        {
+            AeCloseDevice(Device, &Stream);
+            Open = FALSE;
+            LastOpen = GetTickCount();
         }
     }
 
     if (Open)
-    {
-        AeWaveReset(&Wave);
-        for (Index = 0; Index < AE_DEVICE_BUFFERS; Index++)
-            AeWaveUnprepare(&Wave, &Headers[Index]);
-        AeWaveClose(&Wave);
-    }
+        AeCloseDevice(Device, &Stream);
 
 Cleanup:
     if (Timer)
         CloseHandle(Timer);
-    if (Done)
-        CloseHandle(Done);
-    if (Buffers)
-        HeapFree(GetProcessHeap(), 0, Buffers);
     if (Converted)
         HeapFree(GetProcessHeap(), 0, Converted);
     return 0;
@@ -734,4 +806,53 @@ AeStopAllDevices(VOID)
     for (Index = 0; Index < AeEndpointCount; Index++)
         AeEndpoints[Index].StopRequested = TRUE;
     LeaveCriticalSection(&AeLock);
+}
+
+/**
+ * @brief
+ * PnP asking to remove a device whose filter a device thread has open: the thread lets go of it
+ * before the request is answered, and opens it again if the removal is called off.
+ */
+EXTERN_C
+DWORD
+AeHandleDeviceEvent(
+    _In_ DWORD EventType,
+    _In_ HANDLE Handle)
+{
+    PAE_ENDPOINT Device = NULL;
+    HDEVNOTIFY Notify = NULL;
+    ULONG Index, Waited;
+
+    EnterCriticalSection(&AeLock);
+    for (Index = 0; Index < AeEndpointCount && !Device; Index++)
+    {
+        if (AeEndpoints[Index].FilterNotify && AeEndpoints[Index].OpenFilter == Handle)
+            Device = &AeEndpoints[Index];
+    }
+
+    if (Device && EventType == DBT_DEVICEQUERYREMOVE)
+    {
+        InterlockedExchange(&Device->ReleaseRequested, TRUE);
+    }
+    else if (Device && (EventType == DBT_DEVICEQUERYREMOVEFAILED || EventType == DBT_DEVICEREMOVECOMPLETE) &&
+             Device->ReleaseRequested && !Device->StreamOpen)
+    {
+        Notify = Device->FilterNotify;
+        Device->FilterNotify = NULL;
+        Device->OpenFilter = NULL;
+        if (EventType == DBT_DEVICEQUERYREMOVEFAILED)
+            InterlockedExchange(&Device->ReleaseRequested, FALSE);
+    }
+    LeaveCriticalSection(&AeLock);
+
+    if (Notify)
+        AeUnregisterHandleNotification(Notify);
+
+    /* The thread sees the request within one wait of its pin */
+    if (Device && EventType == DBT_DEVICEQUERYREMOVE)
+    {
+        for (Waited = 0; Device->StreamOpen && Waited < AE_RELEASE_WAIT_MS; Waited += 10)
+            Sleep(10);
+    }
+    return NO_ERROR;
 }

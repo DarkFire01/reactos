@@ -184,6 +184,30 @@ UnregisterDeviceNotifications(VOID)
 }
 
 
+/**
+ * @brief
+ * Watches an open filter handle so a removal request for its device reaches the engine.
+ */
+HDEVNOTIFY
+AeRegisterHandleNotification(
+    _In_ HANDLE Handle)
+{
+    DEV_BROADCAST_HANDLE Filter;
+
+    ZeroMemory(&Filter, sizeof(Filter));
+    Filter.dbch_size = sizeof(Filter);
+    Filter.dbch_devicetype = DBT_DEVTYP_HANDLE;
+    Filter.dbch_handle = Handle;
+    return RegisterDeviceNotificationW((HANDLE)service_status_handle, &Filter, DEVICE_NOTIFY_SERVICE_HANDLE);
+}
+
+VOID
+AeUnregisterHandleNotification(
+    _In_ HDEVNOTIFY Notify)
+{
+    UnregisterDeviceNotification(Notify);
+}
+
 /*
     Device events from the main service handler get passed to this.
 */
@@ -193,14 +217,34 @@ HandleDeviceEvent(
     DWORD dwEventType,
     LPVOID lpEventData)
 {
+    PDEV_BROADCAST_HDR Header = (PDEV_BROADCAST_HDR)lpEventData;
+
+    if (!Header)
+        return NO_ERROR;
+
+    /* Removal of a device whose filter the engine has open */
+    if (Header->dbch_devicetype == DBT_DEVTYP_HANDLE)
+    {
+        switch (dwEventType)
+        {
+            case DBT_DEVICEQUERYREMOVE:
+            case DBT_DEVICEQUERYREMOVEFAILED:
+            case DBT_DEVICEREMOVECOMPLETE:
+                return AeHandleDeviceEvent(dwEventType, ((PDEV_BROADCAST_HANDLE)Header)->dbch_handle);
+
+            default:
+                return NO_ERROR;
+        }
+    }
+
+    if (Header->dbch_devicetype != DBT_DEVTYP_DEVICEINTERFACE)
+        return NO_ERROR;
+
     switch (dwEventType)
     {
         case DBT_DEVICEARRIVAL:
         {
-            DEV_BROADCAST_DEVICEINTERFACE* incoming_device =
-                (DEV_BROADCAST_DEVICEINTERFACE*)lpEventData;
-
-            DWORD Result = ProcessDeviceArrival(incoming_device);
+            DWORD Result = ProcessDeviceArrival((DEV_BROADCAST_DEVICEINTERFACE*)Header);
 
             AeDevicesChanged();
             return Result;
@@ -208,10 +252,7 @@ HandleDeviceEvent(
 
         case DBT_DEVICEREMOVECOMPLETE:
         {
-            DEV_BROADCAST_DEVICEINTERFACE* removed_device =
-                (DEV_BROADCAST_DEVICEINTERFACE*)lpEventData;
-            
-            DWORD Result = ProcessDeviceRemovalComplete(removed_device);
+            DWORD Result = ProcessDeviceRemovalComplete((DEV_BROADCAST_DEVICEINTERFACE*)Header);
 
             AeDevicesChanged();
             return Result;

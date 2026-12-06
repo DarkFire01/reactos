@@ -5,8 +5,8 @@ list(APPEND ENGINE_SOURCE
     engine/devices.cpp
     engine/endpoints.cpp
     engine/format.cpp
+    engine/kspin.cpp
     engine/server.cpp
-    engine/wavedrv.cpp
     engine/engine.h)
 
 add_library(audioengine STATIC ${ENGINE_SOURCE})
@@ -25,6 +25,6 @@ list(APPEND SOURCE
 add_executable(audiosrv ${SOURCE} audiosrv.rc)
 set_module_type(audiosrv win32cui UNICODE)
 target_link_libraries(audiosrv audioengine cppstl uuid)
-add_importlibs(audiosrv advapi32 user32 setupapi winmm ole32 msvcrt kernel32 ntdll)
+add_importlibs(audiosrv advapi32 user32 setupapi ksuser winmm ole32 msvcrt kernel32 ntdll)
 add_pch(audiosrv audiosrv.h SOURCE)
 add_cd_file(TARGET audiosrv DESTINATION reactos/system32 FOR all)
