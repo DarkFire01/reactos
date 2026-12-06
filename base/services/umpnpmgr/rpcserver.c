@@ -3776,9 +3776,14 @@ SetupDeviceInstance(
         goto done;
     }
 
-    GetDeviceStatus(pszDeviceInstance,
-                    &ulStatus,
-                    &ulProblem);
+    ret = GetDeviceStatus(pszDeviceInstance,
+                          &ulStatus,
+                          &ulProblem);
+    if (ret != CR_SUCCESS)
+    {
+        DPRINT1("%S has no device node, cr 0x%lx\n", pszDeviceInstance, ret);
+        goto done;
+    }
 
     if (ulStatus & DN_STARTED)
     {
