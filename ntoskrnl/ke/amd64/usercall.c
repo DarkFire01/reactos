@@ -205,6 +205,24 @@ KiUserModeCallout(
     KiUserCallbackExit(&CallbackTrapFrame);
 }
 
+/**
+ * @brief Counts the user callbacks the thread is nested in.
+ */
+static
+ULONG
+NTAPI
+KiCallbackNestingLevel(
+    _In_ PKTHREAD Thread)
+{
+    PKCALLOUT_FRAME Frame;
+    ULONG Level = 0;
+
+    for (Frame = Thread->CallbackStack; Frame != NULL; Frame = (PKCALLOUT_FRAME)Frame->CallbackStack)
+        Level++;
+
+    return Level;
+}
+
 VOID
 KiSetupUserCalloutFrame(
     _Out_ PUCALLOUT_FRAME UserCalloutFrame,
@@ -250,6 +268,10 @@ KeUserModeCallback(
     ULONG GdiBatchCount = 0;
     ASSERT(KeGetCurrentThread()->ApcState.KernelApcInProgress == FALSE);
     ASSERT(KeGetPreviousMode() == UserMode);
+
+    /* Windows allows 31 nested callbacks and fails deeper ones */
+    if (KiCallbackNestingLevel(KeGetCurrentThread()) >= 31)
+        return STATUS_STACK_OVERFLOW;
 
     /* Get the current user-mode stack */
     UserStackPointer = KiGetUserModeStackAddress();

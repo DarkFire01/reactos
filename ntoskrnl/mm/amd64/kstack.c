@@ -15,7 +15,9 @@
 #include <mm/ARM3/miarm.h>
 
 /* Each stack gets this many PTEs, guard page included. Unoptimized builds use larger stacks */
-#if KERNEL_LARGE_STACK_SIZE > (31 * 4096)
+#if KERNEL_LARGE_STACK_SIZE > (63 * 4096)
+#define MI_STACK_PAGES 128
+#elif KERNEL_LARGE_STACK_SIZE > (31 * 4096)
 #define MI_STACK_PAGES 64
 #else
 #define MI_STACK_PAGES 32
