@@ -108,6 +108,10 @@ typedef struct
      * index. Taken after any FCB resource, and before BitmapResource. */
     ERESOURCE IndexResource;
 
+    /* Guards MFTContext and MasterFileTable. Record I/O maps through them
+     * shared; growing the MFT rewrites them exclusive. Taken before BitmapResource. */
+    ERESOURCE MftResource;
+
     /* In-memory copy of $Bitmap, loaded at mount. BitmapResource guards
      * the copy and keeps it in step with the disk. */
     ERESOURCE BitmapResource;
@@ -583,6 +587,7 @@ typedef struct _NTFS_ATTR_CONTEXT
     ULONGLONG           FileMFTIndex;
     ULONGLONG           FileOwnerMFTIndex; /* If attribute list attribute, reference the original file */
     PNTFS_ATTR_RECORD    pRecord;
+    ULONG               ExtentCount;       /* Records the attribute's runs are spread over */
 } NTFS_ATTR_CONTEXT, *PNTFS_ATTR_CONTEXT;
 
 #define FCB_CACHE_INITIALIZED   0x0001
@@ -721,6 +726,13 @@ NTSTATUS
 ConvertDataRunsToLargeMCB(PUCHAR DataRun,
                           PLARGE_MCB DataRunsMCB,
                           PULONGLONG pNextVBN);
+
+NTSTATUS
+NTAPI
+NtfsAddDataRunsToLargeMcb(
+    _In_ PUCHAR DataRun,
+    _Inout_ PLARGE_MCB DataRunsMCB,
+    _Inout_ PULONGLONG pNextVBN);
 
 NTSTATUS
 ConvertLargeMCBToDataRuns(PLARGE_MCB DataRunsMCB,
@@ -1330,6 +1342,18 @@ NTSTATUS
 ReadFileRecord(PDEVICE_EXTENSION Vcb,
                ULONGLONG index,
                PFILE_RECORD_HEADER file);
+
+NTSTATUS
+NTAPI
+NtfsCheckFileReference(
+    _In_ PFILE_RECORD_HEADER FileRecord,
+    _In_ ULONGLONG Reference);
+
+NTSTATUS
+NTAPI
+NtfsReadFcbRecord(
+    _In_ PNTFS_FCB Fcb,
+    _Out_ PFILE_RECORD_HEADER FileRecord);
 
 /* NTFS duplicates a file's sizes, timestamps and attributes into the $FILE_NAME
  * of its entry in the parent directory's index, so a directory can be

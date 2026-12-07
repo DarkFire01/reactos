@@ -297,7 +297,7 @@ NtfsGetStreamInformation(PNTFS_FCB Fcb,
         return STATUS_INSUFFICIENT_RESOURCES;
     }
 
-    Status = ReadFileRecord(DeviceExt, Fcb->MFTIndex, FileRecord);
+    Status = NtfsReadFcbRecord(Fcb, FileRecord);
     if (!NT_SUCCESS(Status))
     {
         DPRINT1("Can't find record!\n");
@@ -649,7 +649,7 @@ NtfsSetEndOfFile(PNTFS_FCB Fcb,
 
     // read the file record
     DPRINT("Reading file record...\n");
-    Status = ReadFileRecord(DeviceExt, Fcb->MFTIndex, FileRecord);
+    Status = NtfsReadFcbRecord(Fcb, FileRecord);
     if (!NT_SUCCESS(Status))
     {
         // We couldn't get the file's record. Free the memory and return the error
@@ -847,7 +847,7 @@ NtfsSetBasicInformation(PDEVICE_EXTENSION DeviceExt,
         return STATUS_INSUFFICIENT_RESOURCES;
     }
 
-    Status = ReadFileRecord(DeviceExt, Fcb->MFTIndex, FileRecord);
+    Status = NtfsReadFcbRecord(Fcb, FileRecord);
     if (!NT_SUCCESS(Status))
     {
         DPRINT1("Can't find record for %wS!\n", Fcb->ObjectName);
@@ -940,12 +940,61 @@ NtfsSetBasicInformation(PDEVICE_EXTENSION DeviceExt,
 */
 static
 NTSTATUS
+NtfsFindLongFileName(
+    _In_ PDEVICE_EXTENSION DeviceExt,
+    _In_ PFILE_RECORD_HEADER FileRecord,
+    _Outptr_ PFILENAME_ATTRIBUTE *LongName,
+    _Out_ PULONGLONG ParentMft);
+
+/**
+* @name NtfsCheckDeletable
+*
+* Deleting frees the whole record. That's only right for the unnamed stream of
+* a file with a single name; a named stream or another hard link would go too.
+*/
+static
+NTSTATUS
+NTAPI
+NtfsCheckDeletable(
+    _In_ PDEVICE_EXTENSION DeviceExt,
+    _In_ PNTFS_FCB Fcb)
+{
+    PFILE_RECORD_HEADER FileRecord;
+    PFILENAME_ATTRIBUTE LongName;
+    ULONGLONG ParentMft;
+    NTSTATUS Status;
+
+    if (Fcb->Stream[0] != UNICODE_NULL)
+    {
+        DPRINT1("Deleting stream '%S' of %wS on its own isn't supported\n", Fcb->Stream, Fcb->PathName);
+        return STATUS_NOT_IMPLEMENTED;
+    }
+
+    FileRecord = ExAllocateFromNPagedLookasideList(&DeviceExt->FileRecLookasideList);
+    if (FileRecord == NULL)
+        return STATUS_INSUFFICIENT_RESOURCES;
+
+    Status = NtfsReadFcbRecord(Fcb, FileRecord);
+    if (NT_SUCCESS(Status))
+        Status = NtfsFindLongFileName(DeviceExt, FileRecord, &LongName, &ParentMft);
+
+    if (Status == STATUS_NOT_IMPLEMENTED)
+        DPRINT1("%wS has more than one link, deleting one isn't supported\n", Fcb->PathName);
+
+    ExFreeToNPagedLookasideList(&DeviceExt->FileRecLookasideList, FileRecord);
+    return Status;
+}
+
+static
+NTSTATUS
 NtfsSetDispositionInformation(PDEVICE_EXTENSION DeviceExt,
                               PNTFS_FCB Fcb,
                               PFILE_OBJECT FileObject,
                               BOOLEAN CaseSensitive,
                               PFILE_DISPOSITION_INFORMATION DispositionInfo)
 {
+    NTSTATUS Status;
+
     DPRINT("NtfsSetDispositionInformation(%p, %p, %p, %s, %p)\n",
            DeviceExt, Fcb, FileObject, CaseSensitive ? "TRUE" : "FALSE", DispositionInfo);
 
@@ -969,10 +1018,13 @@ NtfsSetDispositionInformation(PDEVICE_EXTENSION DeviceExt,
     if (Fcb->Entry.FileAttributes & NTFS_FILE_TYPE_READ_ONLY)
         return STATUS_CANNOT_DELETE;
 
+    Status = NtfsCheckDeletable(DeviceExt, Fcb);
+    if (!NT_SUCCESS(Status))
+        return Status;
+
     if (NtfsFCBIsDirectory(Fcb))
     {
         BOOLEAN Empty;
-        NTSTATUS Status;
 
         /* A lookup treats an unreadable sub-node as a miss, which here would
          * delete a directory that still has children. This check fails instead. */
@@ -1696,7 +1748,7 @@ NtfsSetRenameInformation(
         goto Quit;
     }
 
-    Status = ReadFileRecord(DeviceExt, Fcb->MFTIndex, FileRecord);
+    Status = NtfsReadFcbRecord(Fcb, FileRecord);
     if (!NT_SUCCESS(Status))
         goto Quit;
 
@@ -1793,6 +1845,18 @@ NtfsSetInformation(PNTFS_IRP_CONTEXT IrpContext)
         return NtfsMarkIrpContextForQueue(IrpContext);
     }
 
+    /* A paging write to resident data rewrites the record under this one alone */
+    if (!ExAcquireResourceExclusiveLite(&Fcb->PagingIoResource,
+                                        BooleanFlagOn(IrpContext->Flags, IRPCONTEXT_CANWAIT)))
+    {
+        ExReleaseResourceLite(&Fcb->MainResource);
+
+        if (FileInformationClass == FileRenameInformation)
+            ExReleaseResourceLite(&DeviceExt->DirResource);
+
+        return NtfsMarkIrpContextForQueue(IrpContext);
+    }
+
     switch (FileInformationClass)
     {
         PFILE_END_OF_FILE_INFORMATION EndOfFileInfo;
@@ -1878,6 +1942,7 @@ NtfsSetInformation(PNTFS_IRP_CONTEXT IrpContext)
             Status = STATUS_NOT_IMPLEMENTED;
     }
 
+    ExReleaseResourceLite(&Fcb->PagingIoResource);
     ExReleaseResourceLite(&Fcb->MainResource);
 
     if (FileInformationClass == FileRenameInformation)

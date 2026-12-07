@@ -608,6 +608,13 @@ AddRun(PNTFS_VCB Vcb,
     if (!AttrContext->pRecord->IsNonResident)
         return STATUS_INVALID_PARAMETER;
 
+    /* The run would have to go in the last extension record */
+    if (AttrContext->ExtentCount > 1)
+    {
+        DPRINT1("Can't grow attribute 0x%lx, it spans %lu records\n", AttrContext->pRecord->Type, AttrContext->ExtentCount);
+        return STATUS_NOT_IMPLEMENTED;
+    }
+
     if (AttrContext->pRecord->NonResident.AllocatedSize != 0)
         NextVBN = AttrContext->pRecord->NonResident.HighestVCN + 1;
 
@@ -843,10 +850,7 @@ ConvertDataRunsToLargeMCB(PUCHAR DataRun,
                           PLARGE_MCB DataRunsMCB,
                           PULONGLONG pNextVBN)
 {
-    LONGLONG  DataRunOffset;
-    ULONGLONG DataRunLength;
-    LONGLONG  DataRunStartLCN;
-    ULONGLONG LastLCN = 0;
+    NTSTATUS Status;
 
     // Initialize the MCB, potentially catch an exception
     _SEH2_TRY{
@@ -854,6 +858,34 @@ ConvertDataRunsToLargeMCB(PUCHAR DataRun,
     } _SEH2_EXCEPT(EXCEPTION_EXECUTE_HANDLER) {
         _SEH2_YIELD(return _SEH2_GetExceptionCode());
     } _SEH2_END;
+
+    Status = NtfsAddDataRunsToLargeMcb(DataRun, DataRunsMCB, pNextVBN);
+    if (!NT_SUCCESS(Status))
+        FsRtlUninitializeLargeMcb(DataRunsMCB);
+
+    return Status;
+}
+
+/**
+* @name NtfsAddDataRunsToLargeMcb
+*
+* Decodes one mapping pairs array into an initialized map. Each extent of an
+* attribute has its own array, and the cluster deltas restart at zero in each.
+*
+* @param pNextVBN
+* VCN the first run starts at. Receives the VCN after the last run.
+*/
+NTSTATUS
+NTAPI
+NtfsAddDataRunsToLargeMcb(
+    _In_ PUCHAR DataRun,
+    _Inout_ PLARGE_MCB DataRunsMCB,
+    _Inout_ PULONGLONG pNextVBN)
+{
+    LONGLONG  DataRunOffset;
+    ULONGLONG DataRunLength;
+    LONGLONG  DataRunStartLCN;
+    ULONGLONG LastLCN = 0;
 
     while (*DataRun != 0)
     {
@@ -874,7 +906,6 @@ ConvertDataRunsToLargeMCB(PUCHAR DataRun,
                     ExRaiseStatus(STATUS_UNSUCCESSFUL);
                 }
             } _SEH2_EXCEPT(EXCEPTION_EXECUTE_HANDLER) {
-                FsRtlUninitializeLargeMcb(DataRunsMCB);
                 _SEH2_YIELD(return _SEH2_GetExceptionCode());
             } _SEH2_END;
 
@@ -1121,6 +1152,12 @@ FreeClusters(PNTFS_VCB Vcb,
     if (!AttrContext->pRecord->IsNonResident)
     {
         return STATUS_INVALID_PARAMETER;
+    }
+
+    if (AttrContext->ExtentCount > 1)
+    {
+        DPRINT1("Can't shrink attribute 0x%lx, it spans %lu records\n", AttrContext->pRecord->Type, AttrContext->ExtentCount);
+        return STATUS_NOT_IMPLEMENTED;
     }
 
     /* Same lock NtfsAllocateClusters() holds over the bitmap copy */

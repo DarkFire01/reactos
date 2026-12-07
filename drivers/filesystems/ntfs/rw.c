@@ -175,7 +175,7 @@ NtfsReadFile(PDEVICE_EXTENSION DeviceExt,
         return STATUS_INSUFFICIENT_RESOURCES;
     }
 
-    Status = ReadFileRecord(DeviceExt, Fcb->MFTIndex, FileRecord);
+    Status = NtfsReadFcbRecord(Fcb, FileRecord);
     if (!NT_SUCCESS(Status))
     {
         DPRINT1("Can't find record!\n");
@@ -501,7 +501,8 @@ NtfsRead(PNTFS_IRP_CONTEXT IrpContext)
     return Status;
 }
 
-/* Grows the stream to NewEnd. The caller holds the main resource exclusive. */
+/* Grows the stream to NewEnd. The caller holds the main and paging resources
+ * exclusive, from before it read FileRecord. */
 static
 NTSTATUS
 NTAPI
@@ -519,9 +520,6 @@ NtfsGrowStream(
     NTSTATUS Status;
 
     DataSize.QuadPart = NewEnd;
-
-    /* Paging writes look the runs up again, keep them out while those change */
-    ExAcquireResourceExclusiveLite(&Fcb->PagingIoResource, TRUE);
 
     /* Reserve room past the new end, so the appends that follow fit
      * without touching the bitmap or the run list. Cleanup gives back
@@ -546,9 +544,6 @@ NtfsGrowStream(
 
     // set the attribute data length
     Status = SetAttributeDataLength(FileObject, Fcb, DataContext, AttributeOffset, FileRecord, &DataSize);
-
-    ExReleaseResourceLite(&Fcb->PagingIoResource);
-
     if (!NT_SUCCESS(Status))
         return Status;
 
@@ -673,7 +668,7 @@ NTSTATUS NtfsWriteFile(PDEVICE_EXTENSION DeviceExt,
 
     // read the FILE_RECORD_HEADER from the drive (or cache)
     DPRINT("Reading file record...\n");
-    Status = ReadFileRecord(DeviceExt, Fcb->MFTIndex, FileRecord);
+    Status = NtfsReadFcbRecord(Fcb, FileRecord);
     if (!NT_SUCCESS(Status))
     {
         // We couldn't get the file's record. Free the memory and return the error
@@ -840,7 +835,10 @@ NtfsGrowFileForWrite(
     if (FileRecord == NULL)
         return STATUS_INSUFFICIENT_RESOURCES;
 
-    Status = ReadFileRecord(DeviceExt, Fcb->MFTIndex, FileRecord);
+    /* A paging write to resident data rewrites the record; keep it out until ours is back */
+    ExAcquireResourceExclusiveLite(&Fcb->PagingIoResource, TRUE);
+
+    Status = NtfsReadFcbRecord(Fcb, FileRecord);
     if (NT_SUCCESS(Status))
     {
         Status = FindAttribute(DeviceExt, FileRecord, AttributeData, Fcb->Stream, wcslen(Fcb->Stream), &DataContext, &AttributeOffset);
@@ -851,6 +849,7 @@ NtfsGrowFileForWrite(
         }
     }
 
+    ExReleaseResourceLite(&Fcb->PagingIoResource);
     ExFreeToNPagedLookasideList(&DeviceExt->FileRecLookasideList, FileRecord);
 
     return Status;
@@ -1185,6 +1184,11 @@ NtfsWrite(PNTFS_IRP_CONTEXT IrpContext)
             CcPurgeCacheSection(&Fcb->SectionObjectPointers, &ByteOffset, Length, FALSE);
         }
 
+        /* Writing resident data or growing rewrites the record, which a
+         * paging write to resident data does too */
+        if (!(Irp->Flags & IRP_PAGING_IO))
+            ExAcquireResourceExclusiveLite(&Fcb->PagingIoResource, TRUE);
+
         Status = NtfsWriteFile(DeviceExt,
                                FileObject,
                                Buffer,
@@ -1194,6 +1198,9 @@ NtfsWrite(PNTFS_IRP_CONTEXT IrpContext)
                                BooleanFlagOn(IrpContext->Stack->Flags, SL_CASE_SENSITIVE),
                                Irp,
                                &ReturnedWriteLength);
+
+        if (!(Irp->Flags & IRP_PAGING_IO))
+            ExReleaseResourceLite(&Fcb->PagingIoResource);
     }
 
     IrpContext->Irp->IoStatus.Status = Status;

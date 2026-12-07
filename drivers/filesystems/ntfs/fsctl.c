@@ -480,6 +480,9 @@ NtfsMountVolume(PDEVICE_OBJECT DeviceObject,
     Vcb->Identifier.Type = NTFS_TYPE_VCB;
     Vcb->Identifier.Size = sizeof(NTFS_TYPE_VCB);
 
+    /* Reading the volume data already goes through the MFT */
+    ExInitializeResourceLite(&Vcb->MftResource);
+
     Status = NtfsGetVolumeData(DeviceToMount,
                                Vcb);
     if (!NT_SUCCESS(Status))
@@ -603,6 +606,9 @@ ByeBye:
         if (Lookaside)
             ExDeleteNPagedLookasideList(&Vcb->FileRecLookasideList);
 
+        if (Vcb != NULL)
+            ExDeleteResourceLite(&Vcb->MftResource);
+
         if (NewDeviceObject)
             IoDeleteDevice(NewDeviceObject);
     }
@@ -660,6 +666,9 @@ GetNfsVolumeData(PDEVICE_EXTENSION DeviceExt,
     DataBuffer->MftZoneStart.QuadPart = 0; // FIXME
     DataBuffer->MftZoneEnd.QuadPart = 0; // FIXME
 
+    /* Growing the MFT rewrites this record in place */
+    KeEnterCriticalRegion();
+    ExAcquireResourceSharedLite(&DeviceExt->MftResource, TRUE);
     Status = FindFirstAttribute(&Context, DeviceExt, DeviceExt->MasterFileTable, FALSE, &Attribute);
     while (NT_SUCCESS(Status))
     {
@@ -674,6 +683,8 @@ GetNfsVolumeData(PDEVICE_EXTENSION DeviceExt,
         Status = FindNextAttribute(&Context, &Attribute);
     }
     FindCloseAttribute(&Context);
+    ExReleaseResourceLite(&DeviceExt->MftResource);
+    KeLeaveCriticalRegion();
 
     Irp->IoStatus.Information = sizeof(NTFS_VOLUME_DATA_BUFFER);
 

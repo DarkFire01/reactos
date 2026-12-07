@@ -455,6 +455,49 @@ NtfsOpenRootFCB(PNTFS_VCB Vcb)
 }
 
 
+/**
+* @name NtfsGrabFCBForRecord
+*
+* Finds the FCB already open on a stream of a file, whatever name it was opened
+* by. A file reached through a hard link or its 8.3 name is still one file, and
+* two FCBs would each cache it and rewrite its record under their own locks.
+*
+* @return
+* The FCB with a reference added, or NULL.
+*/
+static
+PNTFS_FCB
+NTAPI
+NtfsGrabFCBForRecord(
+    _In_ PNTFS_VCB Vcb,
+    _In_ ULONGLONG MFTIndex,
+    _In_ PCWSTR Stream)
+{
+    PLIST_ENTRY Entry;
+    PNTFS_FCB Found = NULL;
+    KIRQL OldIrql;
+
+    KeAcquireSpinLock(&Vcb->FcbListLock, &OldIrql);
+
+    for (Entry = Vcb->FcbListHead.Flink; Entry != &Vcb->FcbListHead; Entry = Entry->Flink)
+    {
+        PNTFS_FCB Fcb = CONTAINING_RECORD(Entry, NTFS_FCB, FcbListEntry);
+
+        if (Fcb->MFTIndex == MFTIndex &&
+            !(Fcb->Flags & (FCB_IS_VOLUME | FCB_IS_VOLUME_STREAM | FCB_DELETED)) &&
+            _wcsicmp(Fcb->Stream, Stream) == 0)
+        {
+            Fcb->RefCount++;
+            Found = Fcb;
+            break;
+        }
+    }
+
+    KeReleaseSpinLock(&Vcb->FcbListLock, OldIrql);
+
+    return Found;
+}
+
 NTSTATUS
 NtfsMakeFCBFromDirEntry(PNTFS_VCB Vcb,
                         PNTFS_FCB DirectoryFCB,
@@ -476,6 +519,13 @@ NtfsMakeFCBFromDirEntry(PNTFS_VCB Vcb,
     if (!FileName)
     {
         return STATUS_OBJECT_NAME_NOT_FOUND; // Not sure that's the best here
+    }
+
+    rcFCB = NtfsGrabFCBForRecord(Vcb, MFTIndex & NTFS_MFT_MASK, Stream ? Stream : L"");
+    if (rcFCB != NULL)
+    {
+        *fileFCB = rcFCB;
+        return STATUS_SUCCESS;
     }
 
     if (DirectoryFCB && Name)
@@ -660,6 +710,7 @@ NtfsDirFindFile(PNTFS_VCB Vcb,
         Status = FindAttribute(Vcb, FileRecord, AttributeData, Colon, wcslen(Colon), &DataContext, NULL);
         if (!NT_SUCCESS(Status))
         {
+            ExFreeToNPagedLookasideList(&Vcb->FileRecLookasideList, FileRecord);
             return STATUS_OBJECT_NAME_NOT_FOUND;
         }
         ReleaseAttributeContext(DataContext);
@@ -823,7 +874,7 @@ NtfsReadFCBAttribute(PNTFS_VCB Vcb,
         return STATUS_INSUFFICIENT_RESOURCES;
     }
 
-    Status = ReadFileRecord(Vcb, pFCB->MFTIndex, FileRecord);
+    Status = NtfsReadFcbRecord(pFCB, FileRecord);
     if (!NT_SUCCESS(Status))
     {
         ExFreeToNPagedLookasideList(&Vcb->FileRecLookasideList, FileRecord);

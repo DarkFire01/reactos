@@ -99,6 +99,53 @@ NtfsMakeAbsoluteFilename(PFILE_OBJECT pFileObject,
 }
 
 
+/**
+* @name NtfsCheckFileId
+*
+* Validates a file ID given to an open by ID: it has to name the base record of
+* a file in use, with the sequence number that record has now.
+*
+* @return
+* STATUS_INVALID_PARAMETER for an ID that doesn't name a file.
+*/
+static
+NTSTATUS
+NTAPI
+NtfsCheckFileId(
+    _In_ PDEVICE_EXTENSION DeviceExt,
+    _In_ ULONGLONG FileId)
+{
+    PFILE_RECORD_HEADER FileRecord;
+    ULONGLONG RecordCount;
+    NTSTATUS Status;
+
+    KeEnterCriticalRegion();
+    ExAcquireResourceSharedLite(&DeviceExt->MftResource, TRUE);
+    RecordCount = AttributeDataLength(DeviceExt->MFTContext->pRecord) / DeviceExt->NtfsInfo.BytesPerFileRecord;
+    ExReleaseResourceLite(&DeviceExt->MftResource);
+    KeLeaveCriticalRegion();
+
+    if ((FileId & NTFS_MFT_MASK) >= RecordCount)
+        return STATUS_INVALID_PARAMETER;
+
+    FileRecord = ExAllocateFromNPagedLookasideList(&DeviceExt->FileRecLookasideList);
+    if (FileRecord == NULL)
+        return STATUS_INSUFFICIENT_RESOURCES;
+
+    Status = ReadFileRecord(DeviceExt, FileId & NTFS_MFT_MASK, FileRecord);
+    if (NT_SUCCESS(Status) &&
+        (FileRecord->Ntfs.Type != NRH_FILE_TYPE ||
+         !(FileRecord->Flags & FRH_IN_USE) ||
+         FileRecord->BaseFileRecord != 0 ||
+         FileRecord->SequenceNumber != (USHORT)(FileId >> 48)))
+    {
+        Status = STATUS_INVALID_PARAMETER;
+    }
+
+    ExFreeToNPagedLookasideList(&DeviceExt->FileRecLookasideList, FileRecord);
+    return Status;
+}
+
 static
 NTSTATUS
 NtfsMoonWalkID(PDEVICE_EXTENSION DeviceExt,
@@ -120,18 +167,16 @@ NtfsMoonWalkID(PDEVICE_EXTENSION DeviceExt,
         return STATUS_INSUFFICIENT_RESOURCES;
     }
 
+    /* Id and the parent links carry sequence numbers; each record has to match */
     while (TRUE)
     {
-        Status = ReadFileRecord(DeviceExt, Id, MftRecord);
+        Status = ReadFileRecord(DeviceExt, Id & NTFS_MFT_MASK, MftRecord);
         if (!NT_SUCCESS(Status))
             break;
 
-        ASSERT(MftRecord->Ntfs.Type == NRH_FILE_TYPE);
-        if (!(MftRecord->Flags & FRH_IN_USE))
-        {
-            Status = STATUS_OBJECT_PATH_NOT_FOUND;
+        Status = NtfsCheckFileReference(MftRecord, Id);
+        if (!NT_SUCCESS(Status))
             break;
-        }
 
         FileName = GetBestFileNameFromRecord(DeviceExt, MftRecord);
         if (FileName == NULL)
@@ -148,8 +193,8 @@ NtfsMoonWalkID(PDEVICE_EXTENSION DeviceExt,
         ASSERT(WritePosition < MAX_PATH);
         FullPath[WritePosition] = L'\\';
 
-        Id = FileName->DirectoryFileReferenceNumber & NTFS_MFT_MASK;
-        if (Id == NTFS_FILE_ROOT)
+        Id = FileName->DirectoryFileReferenceNumber;
+        if ((Id & NTFS_MFT_MASK) == NTFS_FILE_ROOT)
             break;
     }
 
@@ -560,19 +605,25 @@ NtfsCreateFile(PDEVICE_OBJECT DeviceObject,
 
     if ((RequestedOptions & FILE_OPEN_BY_FILE_ID) == FILE_OPEN_BY_FILE_ID)
     {
+        ULONGLONG FileId;
         ULONGLONG MFTId;
 
         if (FileObject->FileName.Length != sizeof(ULONGLONG))
             return STATUS_INVALID_PARAMETER;
 
-        MFTId = (*(PULONGLONG)FileObject->FileName.Buffer) & NTFS_MFT_MASK;
+        FileId = *(PULONGLONG)FileObject->FileName.Buffer;
+        Status = NtfsCheckFileId(DeviceExt, FileId);
+        if (!NT_SUCCESS(Status))
+            return Status;
+
+        MFTId = FileId & NTFS_MFT_MASK;
         if (MFTId < NTFS_FILE_FIRST_USER_FILE)
         {
             Status = NtfsOpenFileById(DeviceExt, FileObject, MFTId, &Fcb);
         }
         else
         {
-            Status = NtfsMoonWalkID(DeviceExt, MFTId, &FullPath);
+            Status = NtfsMoonWalkID(DeviceExt, FileId, &FullPath);
         }
 
         if (!NT_SUCCESS(Status))
@@ -696,14 +747,13 @@ NtfsCreateFile(PDEVICE_OBJECT DeviceObject,
             // TODO: check for appropriate access
 
             ExAcquireResourceExclusiveLite(&(Fcb->MainResource), TRUE);
+            ExAcquireResourceExclusiveLite(&Fcb->PagingIoResource, TRUE);
 
             fileRecord = ExAllocateFromNPagedLookasideList(&Fcb->Vcb->FileRecLookasideList);
             if (fileRecord)
             {
 
-                Status = ReadFileRecord(Fcb->Vcb,
-                                        Fcb->MFTIndex,
-                                        fileRecord);
+                Status = NtfsReadFcbRecord(Fcb, fileRecord);
                 if (!NT_SUCCESS(Status))
                     goto DoneOverwriting;
 
@@ -725,6 +775,7 @@ NtfsCreateFile(PDEVICE_OBJECT DeviceObject,
             if (dataContext)
                 ReleaseAttributeContext(dataContext);
 
+            ExReleaseResourceLite(&Fcb->PagingIoResource);
             ExReleaseResourceLite(&(Fcb->MainResource));
 
             if (!NT_SUCCESS(Status))
