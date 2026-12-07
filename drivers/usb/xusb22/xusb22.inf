@@ -1,0 +1,64 @@
+; Xbox 360 controllers, wireless receivers and Play & Charge cables
+
+[Version]
+Signature="$Windows NT$"
+Class=XnaComposite
+ClassGUID={D61CA365-5AF4-4486-998B-9DB4734C6CA3}
+Provider=%ReactOS%
+DriverVer=12/06/2026,1.0
+
+[ClassInstall32]
+AddReg=XnaComposite_AddReg
+
+[XnaComposite_AddReg]
+HKR,,,,%XnaComposite.ClassName%
+HKR,,NoInstallClass,,1
+HKR,,IconPath,0x00010000,"%%SystemRoot%%\System32\setupapi.dll,-40"
+
+[SourceDisksFiles]
+xusb22.sys = 3426
+
+[ControlFlags]
+ExcludeFromSelect = *
+
+[DestinationDirs]
+DefaultDestDir = 12
+
+[Manufacturer]
+%GenericMfg%=Generic
+
+[Generic]
+%Xusb.WiredDesc%=Xusb_Inst,USB\Vid_045E&Pid_028E
+%Xusb.ReceiverDesc%=Xusb_Inst,USB\Vid_045E&Pid_0719
+%Xusb.WiredDesc%=Xusb_Inst,USB\MS_COMP_XUSB10
+%Xusb.ReceiverDesc%=Xusb_Inst,USB\MS_COMP_XUSB20
+%Xusb.ChargeDesc%=Xusb_Inst,USB\Vid_045E&Pid_028F
+
+[Xusb_Inst.NT]
+CopyFiles=Xusb_CopyFiles
+AddReg=Xusb_AddReg
+
+[Xusb_CopyFiles]
+xusb22.sys
+
+[Xusb_AddReg]
+HKR,,"AudioOutTerminalType",0x00010001,0x00000306
+
+[Xusb_Inst.NT.Services]
+AddService=xusb22,0x00000002,Xusb_Service
+
+[Xusb_Service]
+DisplayName    = %Xusb.ServiceDesc%
+ServiceType    = 1
+StartType      = 3
+ErrorControl   = 0
+ServiceBinary  = %12%\xusb22.sys
+
+[Strings]
+ReactOS="ReactOS Project"
+GenericMfg="(Standard system devices)"
+XnaComposite.ClassName="Xbox 360 Peripherals"
+Xusb.WiredDesc="Xbox 360 Controller for Windows"
+Xusb.ReceiverDesc="Xbox 360 Wireless Receiver for Windows"
+Xusb.ChargeDesc="Xbox 360 Wireless Controller via Play & Charge Kit"
+Xusb.ServiceDesc="Xbox 360 Common Controller Driver"
