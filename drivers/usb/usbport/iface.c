@@ -652,7 +652,24 @@ USB_BUSIFFN
 USBDI_QueryBusTime(IN PVOID BusContext,
                    OUT PULONG CurrentFrame)
 {
-    DPRINT1("USBDI_QueryBusTime: UNIMPLEMENTED. FIXME.\n");
+    PDEVICE_OBJECT PdoDevice;
+    PUSBPORT_RHDEVICE_EXTENSION PdoExtension;
+    PUSBPORT_DEVICE_EXTENSION FdoExtension;
+    PUSBPORT_REGISTRATION_PACKET Packet;
+    KIRQL OldIrql;
+
+    if (CurrentFrame == NULL)
+        return STATUS_INVALID_PARAMETER;
+
+    PdoDevice = BusContext;
+    PdoExtension = PdoDevice->DeviceExtension;
+    FdoExtension = PdoExtension->FdoDevice->DeviceExtension;
+    Packet = &FdoExtension->MiniPortInterface->Packet;
+
+    KeAcquireSpinLock(&FdoExtension->MiniportSpinLock, &OldIrql);
+    *CurrentFrame = Packet->Get32BitFrameNumber(FdoExtension->MiniPortExt);
+    KeReleaseSpinLock(&FdoExtension->MiniportSpinLock, OldIrql);
+
     return STATUS_SUCCESS;
 }
 
