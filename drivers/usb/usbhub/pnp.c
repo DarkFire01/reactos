@@ -1748,7 +1748,11 @@ USBH_PdoQueryId(IN PUSBHUB_PORT_PDO_EXTENSION PortExtension,
             }
             else
             {
-                RtlStringCbPrintfExW(Buffer,
+                /* MS OS IDs lead the list, ahead of the class IDs */
+                EndBuffer = Buffer;
+                USBH_MsOsAppendCompatibleIds(PortExtension, &EndBuffer, &Remaining);
+
+                RtlStringCbPrintfExW(EndBuffer,
                                      Remaining,
                                      &EndBuffer,
                                      &Remaining,
