@@ -15,6 +15,11 @@
 #define MODULE_INVOLVED_IN_ARM3
 #include "ARM3/miarm.h"
 
+/* GLOBALS *******************************************************************/
+
+/* Last shutdown phase the memory manager went through */
+static ULONG MiShutdownPhase;
+
 /* PRIVATE FUNCTIONS *********************************************************/
 
 VOID
@@ -63,6 +68,8 @@ MmShutdownSystem(IN ULONG Phase)
     {
         ASSERT(Phase == 2);
 
-        UNIMPLEMENTED;
+        /* Paging files were closed in the earlier phases, only the state is left to record */
+        if (MiShutdownPhase < 2)
+            MiShutdownPhase = 2;
     }
 }
