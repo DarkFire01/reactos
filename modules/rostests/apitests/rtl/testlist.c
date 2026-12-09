@@ -6,6 +6,7 @@
 extern void func_RtlCaptureContext(void);
 extern void func_RtlIntSafe(void);
 extern void func_RtlUnwind(void);
+extern void func_RtlUnwindEx(void);
 extern void func_RtlVirtualUnwind(void);
 
 const struct test winetest_testlist[] =
@@ -17,6 +18,7 @@ const struct test winetest_testlist[] =
 #endif
 #ifdef _M_AMD64
     { "RtlCaptureContext",        func_RtlCaptureContext },
+    { "RtlUnwindEx",              func_RtlUnwindEx },
     { "RtlVirtualUnwind",         func_RtlVirtualUnwind },
 #endif
 
