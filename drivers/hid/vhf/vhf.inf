@@ -1,0 +1,82 @@
+; Virtual HID Framework: vhf.sys service and the HID devices it creates
+
+[Version]
+Signature="$Windows NT$"
+Class=HIDClass
+ClassGUID={745A17A0-74D3-11D0-B6FE-00A0C90F57DA}
+Provider=%ReactOS%
+DriverVer=12/08/2026,1.0
+
+[SourceDisksFiles]
+vhf.sys       = 3426
+mshidkmdf.sys = 3426
+
+[ControlFlags]
+ExcludeFromSelect = *
+
+[DestinationDirs]
+DefaultDestDir = 12
+
+[Manufacturer]
+%GenericMfg%=Generic
+
+[Generic]
+%Vhf.DeviceDesc%=Vhf_Device,HID_DEVICE_SYSTEM_VHF
+; Only here so other INFs can Include/Needs the service sections
+%Vhf.ServiceDesc%=Vhf_Service_Inst
+
+; HID child of vhf.sys, driven by mshidkmdf over hidclass
+[Vhf_Device.NT]
+CopyFiles=Vhf_Device_CopyFiles
+
+[Vhf_Device_CopyFiles]
+mshidkmdf.sys
+
+[Vhf_Device.NT.HW]
+AddReg=Vhf_Device_HwAddReg
+
+[Vhf_Device_HwAddReg]
+HKR,,"DeviceResetNotificationEnabled",0x00010001,1
+
+[Vhf_Device.NT.Services]
+AddService=mshidkmdf,0x00000002,MsHidKmdf_Service
+
+[MsHidKmdf_Service]
+DisplayName    = %MsHidKmdf.ServiceDesc%
+ServiceType    = 1
+StartType      = 3
+ErrorControl   = 1
+ServiceBinary  = %12%\mshidkmdf.sys
+
+; vhf.sys as the function driver of a device
+[Vhf_Service_Inst.NT]
+CopyFiles=Vhf_Service_CopyFiles
+
+[Vhf_Service_CopyFiles]
+vhf.sys
+
+[Vhf_Service_Inst.NT.HW]
+AddReg=Vhf_Service_HwAddReg
+
+[Vhf_Service_HwAddReg]
+HKR,,"VhfMode",0x00010001,2
+
+[Vhf_Service_Inst.NT.Services]
+AddService=vhf,0x00000002,Vhf_Service
+
+[Vhf_Service]
+DisplayName    = %Vhf.ServiceDesc%
+Description    = %Vhf.ServiceLongDesc%
+ServiceType    = 1
+StartType      = 3
+ErrorControl   = 1
+ServiceBinary  = %12%\vhf.sys
+LoadOrderGroup = Base
+
+[Strings]
+ReactOS="ReactOS Project"
+GenericMfg="(Standard system devices)"
+Vhf.DeviceDesc="Virtual HID Framework (VHF) HID device"
+Vhf.ServiceDesc="Virtual HID Framework (VHF) Driver"
+Vhf.ServiceLongDesc="Kernel mode driver that implements the Virtual HID Framework (VHF)"
+MsHidKmdf.ServiceDesc="Pass-through HID to KMDF Filter Driver"
