@@ -764,6 +764,25 @@ UserClientShutdown(IN PCSR_PROCESS CsrProcess,
         return CsrShutdownCsrProcess;
     }
 
+    /*
+     * System and service processes are never terminated here. Their windows
+     * are notified, then the console server sends them the shutdown event.
+     */
+    if (CsrProcess->ShutdownFlags & (SHUTDOWN_OTHERCONTEXT | SHUTDOWN_SYSTEMCONTEXT))
+    {
+        if (!(Flags & EWX_FORCE))
+        {
+            result = NotifyUserProcessForShutdown(CsrProcess, &ShutdownSettings, Flags);
+            if (result == CsrShutdownCancelled)
+            {
+                DPRINT1("Process 0x%x aborted shutdown\n", CsrProcess->ClientId.UniqueProcess);
+                return result;
+            }
+        }
+
+        return CsrShutdownNonCsrProcess;
+    }
+
     /* Notify the process for shutdown if needed */
     result = NotifyUserProcessForShutdown(CsrProcess, &ShutdownSettings, Flags);
     if (result == CsrShutdownCancelled || result == CsrShutdownNonCsrProcess)

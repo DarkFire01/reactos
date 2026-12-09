@@ -14,7 +14,46 @@
 #define NDEBUG
 #include <debug.h>
 
+/* Tells the client control dispatcher to skip its default exit handler */
+#define CONSRV_CTRL_KEEP_PROCESS 0x80000000
+
 /* FUNCTIONS ******************************************************************/
+
+static
+BOOLEAN
+ConSrvIsSystemProcess(
+    _In_ PCSR_PROCESS CsrProcess)
+{
+    return (CsrProcess->ShutdownFlags & (CsrShutdownSystem | CsrShutdownOther)) != 0;
+}
+
+static
+ULONG
+ConSrvShutdownCtrlEvent(
+    _In_ PCSR_PROCESS CsrProcess,
+    _In_ ULONG Flags)
+{
+    ULONG CtrlEvent;
+
+    CtrlEvent = (Flags & EWX_SHUTDOWN) ? CTRL_SHUTDOWN_EVENT : CTRL_LOGOFF_EVENT;
+    if (ConSrvIsSystemProcess(CsrProcess))
+        CtrlEvent |= CONSRV_CTRL_KEEP_PROCESS;
+
+    return CtrlEvent;
+}
+
+static
+ULONG
+ConSrvShutdownWaitTime(
+    _In_ PCSR_PROCESS CsrProcess)
+{
+    /* The SCM stops every service before it returns, so it gets the longer wait */
+    if (ServicesProcessId != 0 &&
+        HandleToUlong(CsrProcess->ClientId.UniqueProcess) == ServicesProcessId)
+        return ShutdownSettings.WaitToKillServiceTimeout;
+
+    return ShutdownSettings.WaitToKillAppTimeout;
+}
 
 static void
 NotifyConsoleProcessForShutdown(IN PCSR_PROCESS CsrProcess,
@@ -24,9 +63,9 @@ NotifyConsoleProcessForShutdown(IN PCSR_PROCESS CsrProcess,
     DPRINT1("ConsoleClientShutdown(0x%p, 0x%x) - Console process [0x%x, 0x%x]\n",
              CsrProcess, Flags, CsrProcess->ClientId.UniqueProcess, CsrProcess->ClientId.UniqueThread);
 
-    /* Send a log-off event. In reality this should be way more complex */
-    ConSrvConsoleCtrlEventTimeout(CTRL_LOGOFF_EVENT, ProcessData,
-                                  ShutdownSettings.WaitToKillAppTimeout);
+    ConSrvConsoleCtrlEventTimeout(ConSrvShutdownCtrlEvent(CsrProcess, Flags),
+                                  ProcessData,
+                                  ConSrvShutdownWaitTime(CsrProcess));
 }
 
 static BOOL
@@ -44,6 +83,18 @@ NTAPI
 NonConsoleProcessShutdown(IN PCSR_PROCESS Process,
                           IN ULONG Flags)
 {
+    /* System and service processes get the event but are left running */
+    if (ConSrvIsSystemProcess(Process))
+    {
+        DPRINT1("Sending shutdown event to system process %x\n", Process->ClientId.UniqueProcess);
+        ConSrvConsoleCtrlEventTimeout(ConSrvShutdownCtrlEvent(Process, Flags),
+                                      ConsoleGetPerProcessData(Process),
+                                      ConSrvShutdownWaitTime(Process));
+
+        CsrDereferenceProcess(Process);
+        return CsrShutdownCsrProcess;
+    }
+
     if (NotifyGenericProcessForShutdown(Process, Flags))
     {
         /* Terminate this process */

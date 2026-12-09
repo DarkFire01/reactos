@@ -56,6 +56,9 @@ typedef struct tagSHUTDOWN_SETTINGS
 
 extern SHUTDOWN_SETTINGS ShutdownSettings;
 
+/* Registered by services.exe through RegisterServicesProcess */
+extern ULONG_PTR ServicesProcessId;
+
 VOID FASTCALL
 GetTimeouts(IN PSHUTDOWN_SETTINGS ShutdownSettings);
 
