@@ -189,11 +189,12 @@ OpenInputDevice(
                                NULL,
                                NULL);
 
+    /* Read only and shared for writing, so an app can still open the device without read access */
     Status = ZwOpenFile(&DeviceInfo->Handle,
-                        FILE_ALL_ACCESS,
+                        FILE_READ_DATA | SYNCHRONIZE,
                         &ObjectAttributes,
                         &Iosb,
-                        0,
+                        FILE_SHARE_WRITE,
                         0);
     if (!NT_SUCCESS(Status))
     {
