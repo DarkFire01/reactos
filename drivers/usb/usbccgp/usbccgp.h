@@ -35,6 +35,7 @@ typedef struct
     UCHAR ResetPortActive;                                   // reset port active
     UCHAR CyclePortActive;                                   // cycle port active
     KSPIN_LOCK Lock;                                         // reset / cycle port list lock
+    DEVICE_POWER_STATE DevicePowerState;                     // last D state that went down the stack
 }FDO_DEVICE_EXTENSION, *PFDO_DEVICE_EXTENSION;
 
 #define USBCCPG_TAG 'cbsu'
