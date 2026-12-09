@@ -11,7 +11,35 @@
 
 #include <hal.h>
 
+/* GLOBALS *******************************************************************/
+
+/* Microseconds the reset path waits on the CMOS lock before going on without it */
+#define HALP_REBOOT_LOCK_WAIT_US    1000
+
 /* PRIVATE FUNCTIONS *********************************************************/
+
+/**
+ * @brief
+ * Takes the CMOS lock for the reset path. A holder that never lets go,
+ * such as a processor that died with it, must not keep the machine up.
+ */
+static
+VOID
+HalpTakeCmosLockForReboot(VOID)
+{
+    ULONG Waited;
+
+    _disable();
+
+    for (Waited = 0; Waited < HALP_REBOOT_LOCK_WAIT_US; Waited++)
+    {
+        if (KeTryToAcquireSpinLockAtDpcLevel(&HalpSystemHardwareLock))
+            return;
+
+        YieldProcessor();
+        KeStallExecutionProcessor(1);
+    }
+}
 
 DECLSPEC_NORETURN
 VOID
@@ -21,15 +49,17 @@ HalpReboot(VOID)
     UCHAR Data;
     PVOID ZeroPageMapping;
 
-    /* Map the first physical page */
-    PhysicalAddress.QuadPart = 0;
-    ZeroPageMapping = HalpMapPhysicalMemory64(PhysicalAddress, 1);
-
-    /* Enable warm reboot */
-    ((PUSHORT)ZeroPageMapping)[0x239] = 0x1234;
+    /* The warm boot flag only means something to a BIOS */
+    if (!HalBootViaEfi)
+    {
+        PhysicalAddress.QuadPart = 0;
+        ZeroPageMapping = HalpMapPhysicalMemory64(PhysicalAddress, 1);
+        if (ZeroPageMapping)
+            ((PUSHORT)ZeroPageMapping)[0x239] = 0x1234;
+    }
 
     /* Lock CMOS Access (and disable interrupts) */
-    HalpAcquireCmosSpinLock();
+    HalpTakeCmosLockForReboot();
 
     /* Setup control register B */
     WRITE_PORT_UCHAR((PUCHAR)0x70, 0x0B);
@@ -53,13 +83,14 @@ HalpReboot(VOID)
     WRITE_PORT_UCHAR((PUCHAR)0x70, 0x15);
     KeStallExecutionProcessor(1);
 
-    /* Flush write buffers and send the reset command */
+    /* Flush write buffers and send the reset command, a second time if the first was lost */
     KeFlushWriteBuffer();
+    HalpWriteResetCommand();
     HalpWriteResetCommand();
 
     /* Halt the CPU */
-    __halt();
-    UNREACHABLE;
+    for (;;)
+        __halt();
 }
 
 /* PUBLIC FUNCTIONS **********************************************************/
@@ -73,30 +104,30 @@ NTAPI
 HalReturnToFirmware(
     _In_ FIRMWARE_REENTRY Action)
 {
-    /* Check what kind of action this is */
     switch (Action)
     {
-        /* All recognized actions */
-        case HalHaltRoutine:
         case HalPowerDownRoutine:
+        {
+            /* Soft off first, a machine that stays on gets reset instead */
+            HalpPowerOffMachine();
+            break;
+        }
+
+        case HalHaltRoutine:
         case HalRestartRoutine:
         case HalRebootRoutine:
-        {
-            /* Acquire the display */
-            InbvAcquireDisplayOwnership();
+            break;
 
-            /* Call the internal reboot function */
-            HalpReboot();
-        }
-
-        /* Anything else */
         default:
         {
-            /* Print message and break */
             DbgPrint("HalReturnToFirmware called!\n");
             DbgBreakPoint();
+            break;
         }
     }
+
+    /* The display is left alone, its device may already be in D3 */
+    HalpReboot();
 }
 #endif // _MINIHAL_
 

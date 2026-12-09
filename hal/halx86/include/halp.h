@@ -615,6 +615,10 @@ VOID
 NTAPI
 HalpWriteResetCommand(VOID);
 
+VOID
+NTAPI
+HalpPowerOffMachine(VOID);
+
 CODE_SEG("INIT")
 VOID
 NTAPI

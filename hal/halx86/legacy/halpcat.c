@@ -51,6 +51,14 @@ HalpWriteResetCommand(VOID)
     WRITE_PORT_UCHAR((PUCHAR)0x64, 0xFE);
 }
 
+VOID
+NTAPI
+HalpPowerOffMachine(VOID)
+{
+    /* No ACPI soft off without ACPI, the caller resets instead */
+    NOTHING;
+}
+
 CODE_SEG("INIT")
 VOID
 NTAPI
