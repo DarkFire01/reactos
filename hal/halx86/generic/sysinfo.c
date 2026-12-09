@@ -171,6 +171,7 @@ HaliQuerySystemInformation(IN HAL_QUERY_INFORMATION_CLASS InformationClass,
         REPORT_THIS_CASE(HalHypervisorInformation);
         REPORT_THIS_CASE(HalPlatformTimerInformation);
         REPORT_THIS_CASE(HalAcpiAuditInformation);
+        REPORT_THIS_CASE(HalIrtInformation);
     }
 #undef REPORT_THIS_CASE
 
