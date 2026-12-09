@@ -34,36 +34,6 @@
 
 /**
  * @brief
- * Reports the HID child of Pad to the bus child list as present or missing.
- */
-static
-NTSTATUS
-NTAPI
-XusbIndicateChild(
-    _In_ PXUSB_PAD Pad,
-    _In_ BOOLEAN Present)
-{
-    XUSB_CHILD_ID ChildId;
-    WDFCHILDLIST List;
-
-    List = WdfFdoGetDefaultChildList(Pad->Bus->Device);
-    if (List == NULL)
-        return STATUS_UNSUCCESSFUL;
-
-    /* Descriptions are compared byte for byte, padding included */
-    RtlZeroMemory(&ChildId, sizeof(ChildId));
-    WDF_CHILD_IDENTIFICATION_DESCRIPTION_HEADER_INIT(&ChildId.Header, sizeof(ChildId));
-    ChildId.Pad = Pad;
-    ChildId.Kind = XUSB_CHILD_GAME_HID;
-
-    if (Present)
-        return WdfChildListAddOrUpdateChildDescriptionAsPresent(List, &ChildId.Header, NULL);
-
-    return WdfChildListUpdateChildDescriptionAsMissing(List, &ChildId.Header);
-}
-
-/**
- * @brief
  * Makes sure the pad has a HID object and its child is announced. Returns FALSE if
  * either step fails.
  */
@@ -93,7 +63,7 @@ XusbChildArrived(
         return TRUE;
 
     Pad->HidIndicated = TRUE;
-    if (NT_ERROR(XusbIndicateChild(Pad, TRUE)))
+    if (NT_ERROR(XusbIndicate(Pad->Bus, Pad, XUSB_CHILD_GAME_HID, TRUE)))
     {
         Pad->HidIndicated = FALSE;
         return FALSE;
@@ -116,7 +86,7 @@ XusbChildGone(
     struct _XUSB_HID *Hid;
     KIRQL Irql;
 
-    if (Pad->HidIndicated && NT_ERROR(XusbIndicateChild(Pad, FALSE)))
+    if (Pad->HidIndicated && NT_ERROR(XusbIndicate(Pad->Bus, Pad, XUSB_CHILD_GAME_HID, FALSE)))
         return;
 
     KeAcquireSpinLock(&Pad->Lock, &Irql);
@@ -438,6 +408,7 @@ XusbPadConnected(
     if (!XusbChildArrived(Pad, Subtype))
         return;
 
+    XusbNotifyJumped(Pad, TRUE);
     Pad->Announced = TRUE;
 }
 
@@ -447,6 +418,7 @@ XusbPadDisconnected(
     _In_ PXUSB_PAD Pad)
 {
     Pad->Announced = FALSE;
+    XusbNotifyJumped(Pad, FALSE);
     XusbDestroyController(Pad);
     XusbClearPort(Pad);
     XusbChildGone(Pad);
@@ -504,17 +476,6 @@ XusbRequestBattery(
     XUSB_PACKET Packet;
 
     XusbFormatBatteryQuery(Pad->Bus->WirelessFormat, &Packet);
-    XusbWrite(Pad, &Packet, NULL);
-}
-
-VOID
-NTAPI
-XusbPollConnection(
-    _In_ PXUSB_PAD Pad)
-{
-    XUSB_PACKET Packet;
-
-    XusbFormatConnectionQuery(Pad->Bus->WirelessFormat, &Packet);
     XusbWrite(Pad, &Packet, NULL);
 }
 
@@ -750,13 +711,20 @@ XusbProcessStatus(
     Pad->ProductId = Caps[16] | (Caps[17] << 8);
 }
 
+/**
+ * @brief
+ * Every report that is not a state report goes to the pad and to the headset at the
+ * same index.
+ */
 static
 VOID
 NTAPI
 XusbProcessReport(
     _In_ PXUSB_PAD Pad,
-    _In_reads_(XUSB_REPORT_MAX) const UCHAR *Report)
+    _In_reads_(XUSB_REPORT_MAX) const UCHAR *Report,
+    _In_ SIZE_T Length)
 {
+    PXUSB_BUS Bus = Pad->Bus;
     UCHAR State[XUSB_RAW_STATE_SIZE];
     const UCHAR *Found;
     BOOLEAN Guide;
@@ -764,9 +732,12 @@ XusbProcessReport(
     if (!Pad->AcceptReports)
         return;
 
-    if (!XusbDecodeState(Pad->Bus->WirelessFormat, Report, &Found))
+    if (!XusbDecodeState(Bus->WirelessFormat, Report, &Found))
     {
         XusbProcessStatus(Pad, Report);
+
+        if (Pad->Index < Bus->AudioCount)
+            XusbAudioStatusReport(Bus->Audio[Pad->Index], Report, Length);
         return;
     }
 
@@ -814,6 +785,6 @@ XusbEvtReadComplete(
 
     /* The reader keeps two reads in flight; their completions must not overlap */
     KeAcquireSpinLock(&Pad->ReportLock, &Irql);
-    XusbProcessReport(Pad, Report);
+    XusbProcessReport(Pad, Report, NumBytesTransferred);
     KeReleaseSpinLock(&Pad->ReportLock, Irql);
 }

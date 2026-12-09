@@ -44,7 +44,6 @@ static EVT_WDF_DEVICE_SELF_MANAGED_IO_FLUSH XusbEvtSelfManagedIoFlush;
 static EVT_WDF_OBJECT_CONTEXT_CLEANUP XusbEvtDeviceCleanup;
 static EVT_WDF_OBJECT_CONTEXT_DESTROY XusbEvtDeviceDestroy;
 static EVT_WDF_IO_IN_CALLER_CONTEXT XusbEvtIoInCallerContext;
-static EVT_WDF_TIMER XusbEvtPollTimer;
 static DRIVER_CANCEL XusbSystemButtonCancel;
 
 #ifdef ALLOC_PRAGMA
@@ -171,6 +170,37 @@ XusbClearPort(
             XusbGlobals.Ports[Slot] = NULL;
     }
     KeReleaseSpinLock(&XusbGlobals.Lock, Irql);
+}
+
+/**
+ * @brief
+ * Reports a child of the bus present or missing. Owner and Kind name the child.
+ */
+NTSTATUS
+NTAPI
+XusbIndicate(
+    _In_ PXUSB_BUS Bus,
+    _In_ PVOID Owner,
+    _In_ ULONG Kind,
+    _In_ BOOLEAN Present)
+{
+    XUSB_CHILD_ID ChildId;
+    WDFCHILDLIST List;
+
+    List = WdfFdoGetDefaultChildList(Bus->Device);
+    if (List == NULL)
+        return STATUS_UNSUCCESSFUL;
+
+    /* Descriptions are compared byte for byte, padding included */
+    RtlZeroMemory(&ChildId, sizeof(ChildId));
+    WDF_CHILD_IDENTIFICATION_DESCRIPTION_HEADER_INIT(&ChildId.Header, sizeof(ChildId));
+    ChildId.Owner = Owner;
+    ChildId.Kind = Kind;
+
+    if (Present)
+        return WdfChildListAddOrUpdateChildDescriptionAsPresent(List, &ChildId.Header, NULL);
+
+    return WdfChildListUpdateChildDescriptionAsMissing(List, &ChildId.Header);
 }
 
 /**
@@ -333,7 +363,8 @@ XusbEvtIoInCallerContext(
 
 /**
  * @brief
- * Detaches every pad from XInput. The pads stay allocated until the device cleanup.
+ * Detaches every pad from XInput and takes the headsets down. The objects stay
+ * allocated until the device is destroyed.
  */
 VOID
 NTAPI
@@ -341,6 +372,7 @@ XusbCleanupChildren(
     _In_ PXUSB_BUS Bus)
 {
     PXUSB_PAD Pad;
+    UCHAR Index;
 
     if (Bus->ChildrenGone)
         return;
@@ -359,19 +391,11 @@ XusbCleanupChildren(
         XusbClearPort(Pad);
         XusbPadDisconnected(Pad);
     }
-}
 
-static
-VOID
-NTAPI
-XusbEvtPollTimer(
-    _In_ WDFTIMER Timer)
-{
-    PXUSB_BUS Bus = XusbBusGet(WdfTimerGetParentObject(Timer));
-    UCHAR Index;
+    for (Index = 0; Index < Bus->AudioCount; Index++)
+        XusbAudioSurpriseRemoval(Bus->Audio[Index]);
 
-    for (Index = 0; Index < Bus->PadCount; Index++)
-        XusbPollConnection(Bus->Pads[Index]);
+    XusbChargeD0Exit(Bus);
 }
 
 /**
@@ -449,14 +473,21 @@ XusbEvtPrepareHardware(
         Status = XusbOpenUsbDevice(Bus);
         if (!NT_SUCCESS(Status))
             return STATUS_INSUFFICIENT_RESOURCES;
+
+        /* The call button borrows the device's IDs unless the registry names others */
+        if (Bus->Settings.LiveCallButtonVidPid == 0)
+            Bus->Settings.LiveCallButtonVidPid = ((ULONG)Bus->Descriptor.idVendor << 16) | Bus->Descriptor.idProduct;
     }
 
     /* Names the HID children, so it has to be there before they are created */
     if (Bus->ProductName == NULL)
         XusbQueryProductName(Bus);
 
-    if (Bus->PadsCreated == 0 && !Bus->ChildrenGone)
+    if (!Bus->Enumerated && !Bus->ChildrenGone)
+    {
+        Bus->Enumerated = TRUE;
         XusbCreateChildren(Bus);
+    }
 
     return STATUS_SUCCESS;
 }
@@ -524,10 +555,11 @@ XusbEvtD0Entry(
             XusbQueryDeviceId(Pad);
     }
 
-    /* Stands in for the headset poll that makes the receiver report its links */
-    if (Bus->HasWireless && !Bus->ChildrenGone)
-        WdfTimerStart(Bus->PollTimer, WDF_REL_TIMEOUT_IN_MS(XUSB_POLL_PERIOD_MS));
+    for (Index = 0; Index < Bus->AudioCount; Index++)
+        XusbAudioD0Entry(Bus->Audio[Index]);
 
+    XusbChargeD0Entry(Bus);
+    XusbWorkResume(&Bus->Work);
     return STATUS_SUCCESS;
 }
 
@@ -546,7 +578,11 @@ XusbEvtD0Exit(
     for (Index = 0; Index < Bus->PadCount; Index++)
         XusbStopPadPipes(Bus->Pads[Index]);
 
-    WdfTimerStop(Bus->PollTimer, FALSE);
+    for (Index = 0; Index < Bus->AudioCount; Index++)
+        XusbAudioD0Exit(Bus->Audio[Index]);
+
+    XusbChargeD0Exit(Bus);
+    XusbWorkPause(&Bus->Work);
     return STATUS_SUCCESS;
 }
 
@@ -557,14 +593,21 @@ XusbEvtSurpriseRemoval(
     _In_ WDFDEVICE Device)
 {
     PXUSB_BUS Bus = XusbBusGet(Device);
+    UCHAR Index;
 
-    WdfTimerStop(Bus->PollTimer, FALSE);
+    XusbWorkHalt(&Bus->Work);
+
+    for (Index = 0; Index < Bus->AudioCount; Index++)
+        XusbAudioSurpriseRemoval(Bus->Audio[Index]);
+
+    XusbChargeD0Exit(Bus);
     XusbCleanupChildren(Bus);
 }
 
 /**
  * @brief
- * Ends the guide button waits before the framework purges the queues.
+ * Ends the guide button waits before the framework purges the queues, and stops
+ * the periodic work for good while its objects still exist.
  */
 static
 VOID
@@ -575,6 +618,8 @@ XusbEvtSelfManagedIoFlush(
     PXUSB_BUS Bus = XusbBusGet(Device);
     WDFREQUEST Request;
     UCHAR Index;
+
+    XusbWorkFlush(&Bus->Work);
 
     for (Index = 0; Index < Bus->PadsCreated; Index++)
     {
@@ -633,10 +678,19 @@ XusbEvtDeviceDestroy(
         Bus->Pads[Bus->PadsCreated] = NULL;
     }
 
-    while (Bus->ExtraSlotCount != 0)
+    while (Bus->AudioCount != 0)
     {
-        Bus->ExtraSlotCount -= 1;
-        XusbFreeSlot(Bus->ExtraSlots[Bus->ExtraSlotCount]);
+        Bus->AudioCount -= 1;
+        XusbDestroyAudio(Bus->Audio[Bus->AudioCount]);
+        Bus->Audio[Bus->AudioCount] = NULL;
+    }
+
+    XusbDestroyCharge(Bus);
+
+    if (Bus->PmdPresent)
+    {
+        Bus->PmdPresent = FALSE;
+        XusbFreeSlot(Bus->PmdSlot);
     }
 
     if (Bus->ProductName != NULL)
@@ -690,6 +744,8 @@ XusbReadKeySettings(
     XusbQuerySetting(Key, L"WheelUsage", &Settings->WheelUsage);
     XusbQuerySetting(Key, L"WheelPedalUsage", &Settings->PedalUsage);
     XusbQuerySetting(Key, L"FlightStickUsage", &Settings->FlightUsage);
+    XusbQuerySetting(Key, L"AudioOutTerminalType", &Settings->AudioOutTerminalType);
+    XusbQuerySetting(Key, L"LiveCallButtonVidPid", &Settings->LiveCallButtonVidPid);
 
     /* Opened with the same access the original asks for */
     RtlInitUnicodeString(&Text, L"WirelessVidPids");
@@ -746,31 +802,18 @@ XusbReadSettings(
 static
 NTSTATUS
 NTAPI
-XusbCreateQueueAndTimer(
+XusbCreateQueue(
     _In_ PXUSB_BUS Bus)
 {
     WDF_IO_QUEUE_CONFIG QueueConfig;
-    WDF_TIMER_CONFIG TimerConfig;
-    WDF_OBJECT_ATTRIBUTES Attributes;
     WDFQUEUE Queue;
-    NTSTATUS Status;
 
     WDF_IO_QUEUE_CONFIG_INIT_DEFAULT_QUEUE(&QueueConfig, WdfIoQueueDispatchParallel);
     QueueConfig.EvtIoDeviceControl = XusbEvtIoDeviceControl;
     QueueConfig.EvtIoDefault = XusbEvtIoDefault;
     QueueConfig.EvtIoStop = XusbEvtIoStop;
 
-    Status = WdfIoQueueCreate(Bus->Device, &QueueConfig, WDF_NO_OBJECT_ATTRIBUTES, &Queue);
-    if (!NT_SUCCESS(Status))
-        return Status;
-
-    WDF_TIMER_CONFIG_INIT_PERIODIC(&TimerConfig, XusbEvtPollTimer, XUSB_POLL_PERIOD_MS);
-    TimerConfig.AutomaticSerialization = FALSE;
-
-    WDF_OBJECT_ATTRIBUTES_INIT(&Attributes);
-    Attributes.ParentObject = Bus->Device;
-
-    return WdfTimerCreate(&TimerConfig, &Attributes, &Bus->PollTimer);
+    return WdfIoQueueCreate(Bus->Device, &QueueConfig, WDF_NO_OBJECT_ATTRIBUTES, &Queue);
 }
 
 static
@@ -797,7 +840,7 @@ XusbEvtDeviceAdd(
     WdfDeviceInitSetDeviceType(DeviceInit, FILE_DEVICE_BUS_EXTENDER);
     WdfDeviceInitSetExclusive(DeviceInit, FALSE);
 
-    /* HID children are named by pad, see XUSB_CHILD_ID */
+    /* Children are named by owner and kind, see XUSB_CHILD_ID */
     WDF_CHILD_LIST_CONFIG_INIT(&ChildConfig, sizeof(XUSB_CHILD_ID), XusbEvtChildCreate);
     ChildConfig.EvtChildListIdentificationDescriptionCleanup = XusbEvtChildIdCleanup;
     WdfFdoInitSetDefaultChildListConfig(DeviceInit, &ChildConfig, WDF_NO_OBJECT_ATTRIBUTES);
@@ -844,7 +887,11 @@ XusbEvtDeviceAdd(
     PowerCaps.IdealDxStateForSx = PowerDeviceD3;
     WdfDeviceSetPowerCapabilities(Device, &PowerCaps);
 
-    Status = XusbCreateQueueAndTimer(Bus);
+    Status = XusbCreateQueue(Bus);
+    if (!NT_SUCCESS(Status))
+        return Status;
+
+    Status = XusbWorkCreate(Bus);
     if (!NT_SUCCESS(Status))
         return Status;
 

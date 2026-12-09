@@ -73,7 +73,8 @@ typedef enum _XUSB_HID_KIND
     XusbHidArcade,
     XusbHidFlight,
     XusbHidDance,
-    XusbHidGuitar
+    XusbHidGuitar,
+    XusbHidCallButton
 } XUSB_HID_KIND;
 
 /* Indexes into XUSB_HID.Usage */
@@ -88,12 +89,15 @@ typedef enum _XUSB_HID_KIND
 #define XUSB_USE_PEDAL_B    2
 #define XUSB_USE_COUNT      6
 
-/** One emulated HID device. The pad and the PDO each hold a reference. */
+/** One emulated HID device. The owner and the PDO each hold a reference. */
 typedef struct _XUSB_HID
 {
     LONG References;
+    PXUSB_BUS Bus;
     PXUSB_PAD Pad;
+    PXUSB_AUDIO Audio;
     XUSB_HID_KIND Kind;
+    BOOLEAN Pressed;
     UCHAR Subtype;
     UCHAR Usage[XUSB_USE_COUNT];
     WDFDEVICE Device;
@@ -241,6 +245,14 @@ static const UCHAR XusbGuitarDial[116] =
     0x01, 0x81, 0x03, 0xC0
 };
 
+/* Headset call button: one vendor defined bit on the consumer page */
+static const UCHAR XusbCallButton[35] =
+{
+    0x05, 0x0C, 0x09, 0x01, 0xA1, 0x01, 0x06, 0x00, 0xFF, 0x0A, 0x07, 0xFD, 0x15, 0x00, 0x25, 0x01,
+    0x95, 0x01, 0x75, 0x01, 0x81, 0x02, 0x75, 0x07, 0x95, 0x01, 0x81, 0x03, 0x75, 0x08, 0x95, 0x03,
+    0x81, 0x03, 0xC0
+};
+
 static const UCHAR XusbGuitarNoDial[101] =
 {
     0x05, 0x01, 0x09, 0x05, 0xA1, 0x01, 0xA1, 0x00, 0x09, 0x35, 0x15, 0x00, 0x26, 0xFF, 0xFF, 0x35,
@@ -258,6 +270,7 @@ static const UCHAR XusbGuitarNoDial[101] =
 #define XUSB_FLIGHT_REPORT  12
 #define XUSB_SMALL_REPORT   4
 #define XUSB_GUITAR_REPORT  10
+#define XUSB_BUTTON_REPORT  4
 
 /* Raw state layout, see XusbDecodeState */
 #define XUSB_STATE_BUTTONS  1
@@ -344,6 +357,22 @@ XusbKindFromSubtype(
     }
 }
 
+/* idVendor and idProduct are filled in when the PDO is created */
+static
+VOID
+NTAPI
+XusbHidInitDescriptor(
+    _Inout_ PXUSB_HID Hid)
+{
+    Hid->DeviceDescriptor.bLength = sizeof(USB_DEVICE_DESCRIPTOR);
+    Hid->DeviceDescriptor.bDescriptorType = USB_DEVICE_DESCRIPTOR_TYPE;
+    Hid->DeviceDescriptor.bcdUSB = 0x0200;
+    Hid->DeviceDescriptor.bDeviceClass = 0x03;
+    Hid->DeviceDescriptor.bMaxPacketSize0 = XUSB_HID_PACKET;
+    Hid->DeviceDescriptor.iProduct = 1;
+    Hid->DeviceDescriptor.bNumConfigurations = 1;
+}
+
 /**
  * @brief
  * Allocates the HID object of a pad. Usage overrides come from the bus settings and
@@ -364,6 +393,7 @@ XusbHidCreate(
         return NULL;
 
     Hid->References = 1;
+    Hid->Bus = Pad->Bus;
     Hid->Pad = Pad;
     Hid->Subtype = Subtype & XUSB_SUBTYPE_MASK;
     Hid->Kind = XusbKindFromSubtype(Hid->Subtype);
@@ -399,15 +429,35 @@ XusbHidCreate(
             break;
     }
 
-    /* idVendor and idProduct are filled in when the PDO is created */
-    Hid->DeviceDescriptor.bLength = sizeof(USB_DEVICE_DESCRIPTOR);
-    Hid->DeviceDescriptor.bDescriptorType = USB_DEVICE_DESCRIPTOR_TYPE;
-    Hid->DeviceDescriptor.bcdUSB = 0x0200;
-    Hid->DeviceDescriptor.bDeviceClass = 0x03;
-    Hid->DeviceDescriptor.bMaxPacketSize0 = XUSB_HID_PACKET;
-    Hid->DeviceDescriptor.iProduct = 1;
-    Hid->DeviceDescriptor.bNumConfigurations = 1;
+    XusbHidInitDescriptor(Hid);
+    return Hid;
+}
 
+/**
+ * @brief
+ * Allocates the call button HID object of a headset.
+ */
+_Must_inspect_result_
+PXUSB_HID
+NTAPI
+XusbHidCreateCallButton(
+    _In_ PXUSB_AUDIO Audio)
+{
+    PXUSB_HID Hid;
+
+    Hid = ExAllocatePoolZero(NonPagedPoolNx, sizeof(*Hid), XUSB_HID_TAG);
+    if (Hid == NULL)
+        return NULL;
+
+    Hid->References = 1;
+    Hid->Bus = Audio->Bus;
+    Hid->Audio = Audio;
+    Hid->Kind = XusbHidCallButton;
+    KeInitializeSpinLock(&Hid->Lock);
+    InitializeListHead(&Hid->Pending);
+    ExInitializeRundownProtection(&Hid->Rundown);
+
+    XusbHidInitDescriptor(Hid);
     return Hid;
 }
 
@@ -491,6 +541,11 @@ XusbHidReportDescriptor(
                 Table = XusbGuitarDial;
                 Size = sizeof(XusbGuitarDial);
             }
+            break;
+
+        case XusbHidCallButton:
+            Table = XusbCallButton;
+            Size = sizeof(XusbCallButton);
             break;
 
         default:
@@ -817,7 +872,18 @@ XusbHidFillUrb(
 
     Urb->UrbHeader.Status = USBD_STATUS_SUCCESS;
 
-    Size = XusbHidBuildReport(Hid, State, Report);
+    /* The call button reports one DWORD that is 1 while it is held */
+    if (Hid->Kind == XusbHidCallButton)
+    {
+        RtlZeroMemory(Report, sizeof(Report));
+        Report[0] = Hid->Pressed ? 1 : 0;
+        Size = XUSB_BUTTON_REPORT;
+    }
+    else
+    {
+        Size = XusbHidBuildReport(Hid, State, Report);
+    }
+
     RtlCopyMemory(Transfer->TransferBuffer, Report, min(Size, Transfer->TransferBufferLength));
     Transfer->TransferBufferLength = Size;
 }
@@ -899,6 +965,30 @@ XusbHidPost(
     }
 
     ExReleaseRundownProtection(&Hid->Rundown);
+}
+
+BOOLEAN
+NTAPI
+XusbHidButtonPressed(
+    _In_ PXUSB_HID Hid)
+{
+    return Hid->Pressed;
+}
+
+/**
+ * @brief
+ * Records the call button state and sends it to a pending read.
+ */
+VOID
+NTAPI
+XusbHidPostButton(
+    _In_ PXUSB_HID Hid,
+    _In_ BOOLEAN Pressed)
+{
+    UCHAR Unused[XUSB_RAW_STATE_SIZE] = {0};
+
+    Hid->Pressed = Pressed;
+    XusbHidPost(Hid, Unused);
 }
 
 /**
@@ -1393,7 +1483,6 @@ XusbHidEvtPdoCleanup(
  * @brief
  * Name based (version 5) GUID of Blob in Namespace, as in RFC 4122.
  */
-static
 VOID
 NTAPI
 XusbNameGuid(
@@ -1455,6 +1544,9 @@ XusbDesignation(
         case XusbHidDance:
             return (Hid->Subtype == XUSB_SUBTYPE_DRUMS) ? L"Drum Kit" : L"Dance Pad";
 
+        case XusbHidCallButton:
+            return L"LiveButton";
+
         default:
             return L"Controller";
     }
@@ -1465,7 +1557,6 @@ XusbDesignation(
  * The bus product string, unless it is missing or the plain "Controller" of the
  * retail wired pad.
  */
-static
 PCWSTR
 NTAPI
 XusbBaseName(
@@ -1492,11 +1583,30 @@ XusbHidName(
                                  XUSB_NAME_CHARS,
                                  L"%s (%s)",
                                  XusbDesignation(Hid),
-                                 XusbBaseName(Hid->Pad->Bus));
+                                 XusbBaseName(Hid->Bus));
     if (NT_ERROR(Status))
         RtlZeroMemory(Hid->Name, sizeof(Hid->Name));
 
     return Hid->Name;
+}
+
+/**
+ * @brief
+ * Container ID text: braces, lower case hex.
+ */
+NTSTATUS
+NTAPI
+XusbFormatGuid(
+    _In_ const GUID *Guid,
+    _Out_writes_(Chars) PWSTR Text,
+    _In_ SIZE_T Chars)
+{
+    return RtlStringCchPrintfW(Text, Chars,
+                               L"{%08x-%04x-%04x-%02x%02x-%02x%02x%02x%02x%02x%02x}",
+                               Guid->Data1, Guid->Data2, Guid->Data3,
+                               Guid->Data4[0], Guid->Data4[1], Guid->Data4[2],
+                               Guid->Data4[3], Guid->Data4[4], Guid->Data4[5],
+                               Guid->Data4[6], Guid->Data4[7]);
 }
 
 static
@@ -1612,12 +1722,53 @@ XusbWirelessIds(
     if (NT_ERROR(Status))
         return Status;
 
-    Status = RtlStringCchPrintfW(ContainerText, RTL_NUMBER_OF(ContainerText),
-                                 L"{%08x-%04x-%04x-%02x%02x-%02x%02x%02x%02x%02x%02x}",
-                                 Container.Data1, Container.Data2, Container.Data3,
-                                 Container.Data4[0], Container.Data4[1], Container.Data4[2],
-                                 Container.Data4[3], Container.Data4[4], Container.Data4[5],
-                                 Container.Data4[6], Container.Data4[7]);
+    Status = XusbFormatGuid(&Container, ContainerText, RTL_NUMBER_OF(ContainerText));
+    if (NT_ERROR(Status))
+        return STATUS_INTERNAL_ERROR;
+
+    RtlInitUnicodeString(&Text, ContainerText);
+    return WdfPdoInitAssignContainerID(ChildInit, &Text);
+}
+
+/**
+ * @brief
+ * The XUSB\Audio hardware IDs and container ID of a call button, shared with the
+ * headset's audio child.
+ */
+static
+NTSTATUS
+NTAPI
+XusbCallButtonIds(
+    _In_ PXUSB_HID Hid,
+    _In_ PWDFDEVICE_INIT ChildInit)
+{
+    WCHAR Type[32];
+    WCHAR ContainerText[48];
+    UNICODE_STRING Text;
+    GUID Container;
+    NTSTATUS Status;
+
+    Status = XusbAudioContainer(Hid->Audio, &Container);
+    if (NT_ERROR(Status))
+        return Status;
+
+    Status = RtlStringCchPrintfW(Type, RTL_NUMBER_OF(Type), L"XUSB\\Audio\\Type_%02X", Hid->Audio->Type);
+    if (NT_ERROR(Status))
+        return Status;
+
+    Status = XusbAddHardwareId(ChildInit, Type);
+    if (NT_ERROR(Status))
+        return Status;
+
+    Status = XusbAddHardwareId(ChildInit, L"XUSB\\Audio");
+    if (NT_ERROR(Status))
+        return Status;
+
+    Status = XusbAddHardwareId(ChildInit, L"XUSB");
+    if (NT_ERROR(Status))
+        return Status;
+
+    Status = XusbFormatGuid(&Container, ContainerText, RTL_NUMBER_OF(ContainerText));
     if (NT_ERROR(Status))
         return STATUS_INTERNAL_ERROR;
 
@@ -1639,8 +1790,16 @@ XusbHidIds(
     _Out_ PUSHORT ProductId)
 {
     PXUSB_PAD Pad = Hid->Pad;
-    PXUSB_BUS Bus = Pad->Bus;
+    PXUSB_BUS Bus = Hid->Bus;
     ULONG Override = 0;
+
+    /* The call button takes its IDs from the registry, the device's own by default */
+    if (Pad == NULL)
+    {
+        *VendorId = (USHORT)(Bus->Settings.LiveCallButtonVidPid >> 16);
+        *ProductId = (USHORT)Bus->Settings.LiveCallButtonVidPid;
+        return;
+    }
 
     if (Pad->Wireless && Hid->Subtype < XUSB_VIDPID_ENTRIES)
         Override = Bus->Settings.WirelessVidPids[Hid->Subtype];
@@ -1723,6 +1882,8 @@ XusbHidCreatePdo(
     _Inout_ PWDFDEVICE_INIT ChildInit)
 {
     PXUSB_PAD Pad = Hid->Pad;
+    PCWSTR Tag = (Pad != NULL) ? L"IG" : L"IC";
+    UCHAR Slot = (Pad != NULL) ? Pad->Slot : Hid->Audio->Slot;
     WDF_PNPPOWER_EVENT_CALLBACKS PnpPower;
     WDF_OBJECT_ATTRIBUTES Attributes;
     UNICODE_STRING Text;
@@ -1744,7 +1905,7 @@ XusbHidCreatePdo(
     WdfDeviceInitSetExclusive(ChildInit, FALSE);
 
     Status = RtlStringCchPrintfW(Id, RTL_NUMBER_OF(Id), L"USB\\VID_%04X&PID_%04X&%s_%02X",
-                                 VendorId, ProductId, L"IG", Pad->Slot);
+                                 VendorId, ProductId, Tag, Slot);
     if (NT_ERROR(Status))
         return STATUS_INTERNAL_ERROR;
 
@@ -1755,12 +1916,15 @@ XusbHidCreatePdo(
     if (NT_ERROR(Status))
         return Status;
 
-    if (Pad->Wireless)
-    {
+    if (Pad == NULL)
+        Status = XusbCallButtonIds(Hid, ChildInit);
+    else if (Pad->Wireless)
         Status = XusbWirelessIds(Hid, ChildInit);
-        if (NT_ERROR(Status))
-            return Status;
-    }
+    else
+        Status = STATUS_SUCCESS;
+
+    if (NT_ERROR(Status))
+        return Status;
 
     /* The HID class match; a failure here is not fatal */
     RtlInitUnicodeString(&Text, L"USB\\Class_03&Subclass_00&Prot_00");
@@ -1774,14 +1938,14 @@ XusbHidCreatePdo(
         }
     }
 
-    RtlStringCchPrintfW(Instance, RTL_NUMBER_OF(Instance), L"%02X", Pad->Slot);
+    RtlStringCchPrintfW(Instance, RTL_NUMBER_OF(Instance), L"%02X", Slot);
     RtlInitUnicodeString(&Text, Instance);
     Status = WdfPdoInitAssignInstanceID(ChildInit, &Text);
     if (NT_ERROR(Status))
         return Status;
 
     Status = RtlStringCchPrintfW(Where, RTL_NUMBER_OF(Where), L"XBOX_360_DEVICE_%02X:%02X",
-                                 XusbBusIndex(Pad->Bus), Pad->Slot);
+                                 XusbBusIndex(Hid->Bus), Slot);
     if (NT_ERROR(Status))
         return STATUS_INTERNAL_ERROR;
 
@@ -1834,6 +1998,7 @@ XusbEvtChildCreate(
     _In_ PWDFDEVICE_INIT ChildInit)
 {
     PXUSB_CHILD_ID ChildId;
+    PXUSB_PAD Pad;
     PXUSB_HID Hid;
     NTSTATUS Status;
     KIRQL Irql;
@@ -1846,14 +2011,32 @@ XusbEvtChildCreate(
         return STATUS_INVALID_PARAMETER;
 
     ChildId = CONTAINING_RECORD(IdentificationDescription, XUSB_CHILD_ID, Header);
-    if (ChildId->Kind != XUSB_CHILD_GAME_HID || ChildId->Pad == NULL)
+    if (ChildId->Owner == NULL)
         return STATUS_INTERNAL_ERROR;
 
-    KeAcquireSpinLock(&ChildId->Pad->Lock, &Irql);
-    Hid = ChildId->Pad->Hid;
-    if (Hid != NULL)
-        XusbHidReference(Hid);
-    KeReleaseSpinLock(&ChildId->Pad->Lock, Irql);
+    switch (ChildId->Kind)
+    {
+        case XUSB_CHILD_GAME_HID:
+            Pad = ChildId->Owner;
+            KeAcquireSpinLock(&Pad->Lock, &Irql);
+            Hid = Pad->Hid;
+            if (Hid != NULL)
+                XusbHidReference(Hid);
+            KeReleaseSpinLock(&Pad->Lock, Irql);
+            break;
+
+        case XUSB_CHILD_AUDIO:
+            return XusbAudioCreatePdo(ChildId->Owner, ChildInit);
+
+        case XUSB_CHILD_CALL_BUTTON:
+            Hid = ((PXUSB_AUDIO)ChildId->Owner)->CallButton;
+            if (Hid != NULL)
+                XusbHidReference(Hid);
+            break;
+
+        default:
+            return STATUS_INTERNAL_ERROR;
+    }
 
     if (Hid == NULL)
         return STATUS_INTERNAL_ERROR;
@@ -1865,7 +2048,7 @@ XusbEvtChildCreate(
 
 /**
  * @brief
- * The framework dropped its copy of a description; the pad may announce a child again.
+ * The framework dropped its copy of a description; a pad may announce its child again.
  */
 VOID
 NTAPI
@@ -1881,6 +2064,6 @@ XusbEvtChildIdCleanup(
         return;
 
     ChildId = CONTAINING_RECORD(IdentificationDescription, XUSB_CHILD_ID, Header);
-    if (ChildId->Pad != NULL)
-        ChildId->Pad->HidIndicated = FALSE;
+    if (ChildId->Kind == XUSB_CHILD_GAME_HID && ChildId->Owner != NULL)
+        ((PXUSB_PAD)ChildId->Owner)->HidIndicated = FALSE;
 }

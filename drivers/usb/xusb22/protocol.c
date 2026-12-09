@@ -268,3 +268,162 @@ XusbFormatCapsQuery(
     else
         XusbPacketNone(Packet);
 }
+
+/**
+ * @brief
+ * Receiver connection report, read for the headset bit.
+ */
+_Success_(return != FALSE)
+BOOLEAN
+NTAPI
+XusbDecodeHeadset(
+    _In_ BOOLEAN Wireless,
+    _In_reads_(XUSB_REPORT_MAX) const UCHAR *Report,
+    _Out_ PBOOLEAN Headset)
+{
+    if (!Wireless || Report[0] != 0x08)
+        return FALSE;
+
+    *Headset = (Report[1] & 0x40) ? TRUE : FALSE;
+    return TRUE;
+}
+
+/* Shortest wired headset status report per report type */
+static const UCHAR XusbAudioStatusMinimum[6] = { 3, 3, 3, 0, 0, 3 };
+
+/**
+ * @brief
+ * Turns a headset status report into the common 14 byte form: type, length, data.
+ */
+_Success_(return != FALSE)
+BOOLEAN
+NTAPI
+XusbDecodeAudioStatus(
+    _In_ BOOLEAN Wireless,
+    _In_reads_(XUSB_REPORT_MAX) const UCHAR *Report,
+    _In_ SIZE_T Length,
+    _Out_writes_(XUSB_AUDIO_STATUS_SIZE) PUCHAR Status)
+{
+    UCHAR Selector;
+
+    RtlZeroMemory(Status, XUSB_AUDIO_STATUS_SIZE);
+
+    if (!Wireless)
+    {
+        if (Length == 0 || Report[0] >= RTL_NUMBER_OF(XusbAudioStatusMinimum))
+            return FALSE;
+
+        if (Length < XusbAudioStatusMinimum[Report[0]])
+            return FALSE;
+
+        RtlCopyMemory(Status, Report, XUSB_AUDIO_STATUS_SIZE);
+        return TRUE;
+    }
+
+    if (Report[0] != 0x01)
+        return FALSE;
+
+    switch (Report[1])
+    {
+        case 0x00:
+            Status[0] = 0;
+            Status[1] = 3;
+            Status[2] = 1;
+            return TRUE;
+
+        case 0x01:
+            if (Report[4] != 0x01)
+                return FALSE;
+
+            Status[0] = 6;
+            Status[1] = 0x0E;
+            RtlCopyMemory(&Status[2], &Report[5], 5);
+            Status[7] = Report[10];
+            Status[9] = Report[11] | Report[12];
+            Status[10] = Report[13];
+            Status[11] = Report[14];
+            Status[12] = Report[15];
+            Status[13] = Report[16];
+            return TRUE;
+
+        case 0xFF:
+            if ((Report[2] & 0x07) != 0)
+                return FALSE;
+
+            Selector = Report[3] & 0x3F;
+            Status[0] = 7;
+            Status[1] = 3;
+            Status[2] = (Selector <= 2) ? Selector : 0xFF;
+            return TRUE;
+
+        default:
+            return FALSE;
+    }
+}
+
+VOID
+NTAPI
+XusbFormatMute(
+    _In_ BOOLEAN Wireless,
+    _In_ BOOLEAN Mute,
+    _Out_ PXUSB_PACKET Packet)
+{
+    const UCHAR Bytes[] = {0x01, 0x03, 0x09, (UCHAR)(Mute ? 1 : 0)};
+
+    if (Wireless)
+        XusbPacketBytes(Packet, XUSB_RECEIVER_PACKET, Bytes, sizeof(Bytes));
+    else
+        XusbPacketNone(Packet);
+}
+
+VOID
+NTAPI
+XusbFormatMicEncoding(
+    _In_ BOOLEAN Wireless,
+    _In_ UCHAR Encoding,
+    _Out_ PXUSB_PACKET Packet)
+{
+    if (Wireless)
+    {
+        const UCHAR Bytes[] = {0x01, 0x03, 0x08, (UCHAR)(Encoding & 0x7F)};
+        XusbPacketBytes(Packet, XUSB_RECEIVER_PACKET, Bytes, sizeof(Bytes));
+    }
+    else
+    {
+        const UCHAR Bytes[] = {0x00, 0x03, Encoding};
+        XusbPacketBytes(Packet, sizeof(Bytes), Bytes, sizeof(Bytes));
+    }
+}
+
+VOID
+NTAPI
+XusbFormatStatusQuery(
+    _In_ BOOLEAN Wireless,
+    _Out_ PXUSB_PACKET Packet)
+{
+    const UCHAR Bytes[] = {0x01, 0x01, 0x0F, 0x00, 0x02, 0x00};
+
+    if (Wireless)
+        XusbPacketBytes(Packet, XUSB_RECEIVER_PACKET, Bytes, sizeof(Bytes));
+    else
+        XusbPacketNone(Packet);
+}
+
+/**
+ * @brief
+ * Tells the receiver which player the headset belongs to; Port is 1 based, 0 for none.
+ */
+VOID
+NTAPI
+XusbFormatVport(
+    _In_ BOOLEAN Wireless,
+    _In_ UCHAR Port,
+    _Out_ PXUSB_PACKET Packet)
+{
+    const UCHAR Bytes[] = {0x01, 0x01, 0x0F, 0x00, 0x02, 0x01, Port};
+
+    if (Wireless)
+        XusbPacketBytes(Packet, XUSB_RECEIVER_PACKET, Bytes, sizeof(Bytes));
+    else
+        XusbPacketNone(Packet);
+}

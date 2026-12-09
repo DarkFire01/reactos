@@ -1,10 +1,14 @@
 
 list(APPEND SOURCE
+    audio.c
+    charge.c
     driver.c
+    g726.c
     hid.c
     pad.c
     protocol.c
     usbio.c
+    work.c
     xinput.c
     xusb22.h)
 

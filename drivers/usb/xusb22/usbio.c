@@ -22,6 +22,8 @@
 
 static EVT_WDF_REQUEST_COMPLETION_ROUTINE XusbControlComplete;
 static EVT_WDF_REQUEST_COMPLETION_ROUTINE XusbWriteComplete;
+static EVT_WDF_REQUEST_COMPLETION_ROUTINE XusbWriterComplete;
+static EVT_WDF_REQUEST_COMPLETION_ROUTINE XusbAbortComplete;
 
 /**
  * @brief
@@ -131,43 +133,7 @@ Fail:
 
 /**
  * @brief
- * Holds an interface slot for an object this driver does not model yet, so pads
- * get the same slot numbers as on Windows.
- */
-static
-VOID
-NTAPI
-XusbReserveSlot(
-    _In_ PXUSB_BUS Bus)
-{
-    UCHAR Slot;
-
-    if (Bus->ExtraSlotCount >= XUSB_MAX_EXTRA_SLOTS)
-        return;
-
-    Slot = XusbAllocateSlot();
-    if (Slot != XUSB_NO_SLOT)
-        Bus->ExtraSlots[Bus->ExtraSlotCount++] = Slot;
-}
-
-/* Headsets, one per pad slot, take an interface slot each */
-static
-VOID
-NTAPI
-XusbAddAudio(
-    _In_ PXUSB_BUS Bus)
-{
-    if (Bus->AudioCount >= XUSB_MAX_PADS)
-        return;
-
-    Bus->AudioCount++;
-    XusbReserveSlot(Bus);
-}
-
-/**
- * @brief
- * Sorts one vendor interface by protocol. Headsets and the charge cable are not
- * handled yet; their interfaces only set the bus kind and hold a slot.
+ * Sorts one vendor interface by protocol and creates the object that serves it.
  */
 static
 VOID
@@ -177,6 +143,7 @@ XusbAddInterface(
     _In_ USHORT Offset)
 {
     PUSB_INTERFACE_DESCRIPTOR Interface;
+    USHORT Descriptor;
     PXUSB_PAD First;
 
     Interface = (PUSB_INTERFACE_DESCRIPTOR)((PUCHAR)Bus->Config + Offset);
@@ -213,11 +180,20 @@ XusbAddInterface(
             break;
 
         case XUSB_PROTO_PMD:
-            if (Bus->PmdPresent || XusbFindXusbDescriptor(Bus, Offset) == 0)
+            if (Bus->PmdPresent)
+                break;
+
+            /* Only an interface with a vendor descriptor keeps its slot */
+            Descriptor = XusbFindXusbDescriptor(Bus, Offset);
+            if (Descriptor == 0)
+                break;
+
+            Bus->PmdSlot = XusbAllocateSlot();
+            if (Bus->PmdSlot == XUSB_NO_SLOT)
                 break;
 
             Bus->PmdPresent = TRUE;
-            XusbReserveSlot(Bus);
+            Bus->PmdSubtype = (Descriptor + 4 < Bus->ConfigLength) ? ((PUCHAR)Bus->Config)[Descriptor + 4] : 0;
             First = (Bus->PadCount != 0) ? Bus->Pads[0] : NULL;
             if (First != NULL && First->Controller.Exists)
                 First->Controller.Pmd = TRUE;
@@ -225,7 +201,7 @@ XusbAddInterface(
 
         case XUSB_PROTO_WIRED_AUDIO:
             Bus->Kind = XUSB_BUS_WIRED;
-            XusbAddAudio(Bus);
+            XusbCreateAudio(Bus, Offset);
             break;
 
         case XUSB_PROTO_WIRELESS_PAD:
@@ -237,7 +213,12 @@ XusbAddInterface(
         case XUSB_PROTO_WIRELESS_AUDIO:
             Bus->Kind = XUSB_BUS_WIRELESS;
             Bus->HasWireless = TRUE;
-            XusbAddAudio(Bus);
+            XusbCreateAudio(Bus, Offset);
+            break;
+
+        case XUSB_PROTO_CHARGE:
+            if (Bus->Charge == NULL)
+                XusbCreateCharge(Bus);
             break;
 
         default:
@@ -247,7 +228,8 @@ XusbAddInterface(
 
 /**
  * @brief
- * Walks bNumInterfaces interface descriptors, alternate settings included.
+ * Walks bNumInterfaces interface descriptors, alternate settings included, then
+ * starts the headset work.
  */
 VOID
 NTAPI
@@ -257,6 +239,7 @@ XusbCreateChildren(
     ULONG Remaining;
     ULONG Start = 0;
     USHORT Offset;
+    UCHAR Index;
 
     if (Bus->Config == NULL)
         return;
@@ -265,11 +248,14 @@ XusbCreateChildren(
     {
         Offset = XusbNextInterface(Bus, Start);
         if (Offset == XUSB_NO_OFFSET)
-            return;
+            break;
 
         Start = Offset + ((PUCHAR)Bus->Config)[Offset];
         XusbAddInterface(Bus, Offset);
     }
+
+    for (Index = 0; Index < Bus->AudioCount; Index++)
+        XusbAudioStart(Bus->Audio[Index]);
 }
 
 /**
@@ -415,6 +401,29 @@ XusbPipeByAddress(
 
 /**
  * @brief
+ * The configured pipe at Address on interface InterfaceNumber, or NULL.
+ */
+WDFUSBPIPE
+NTAPI
+XusbOpenPipe(
+    _In_ PXUSB_BUS Bus,
+    _In_ UCHAR InterfaceNumber,
+    _In_ UCHAR Address,
+    _Out_ PWDF_USB_PIPE_INFORMATION Info)
+{
+    WDFUSBINTERFACE Interface;
+
+    WDF_USB_PIPE_INFORMATION_INIT(Info);
+
+    Interface = XusbInterfaceByNumber(Bus, InterfaceNumber);
+    if (Interface == NULL)
+        return NULL;
+
+    return XusbPipeByAddress(Interface, Address, Info);
+}
+
+/**
+ * @brief
  * Preallocates the write requests of the OUT pipe so writes from the read path
  * never allocate.
  */
@@ -552,17 +561,19 @@ XusbControlComplete(
 
 /**
  * @brief
- * Sends a vendor IN control transfer with a zeroed buffer of Length bytes. Done runs
- * on completion with the buffer, unless sending fails.
+ * Sends a control transfer with a buffer of Length bytes, a copy of Data or zeros.
+ * Done runs on completion with the buffer, unless sending fails.
  */
+static
 NTSTATUS
 NTAPI
-XusbSendControl(
+XusbSendControlTransfer(
     _In_ PXUSB_BUS Bus,
     _In_ UCHAR RequestType,
     _In_ UCHAR Request,
     _In_ USHORT Value,
     _In_ USHORT Index,
+    _In_reads_bytes_opt_(Length) const UCHAR *Data,
     _In_ USHORT Length,
     _In_ PXUSB_CONTROL_DONE Done,
     _In_ PVOID Owner,
@@ -590,7 +601,10 @@ XusbSendControl(
     if (!NT_SUCCESS(Status))
         goto Fail;
 
-    RtlZeroMemory(WdfMemoryGetBuffer(Memory, NULL), Length);
+    if (Data != NULL)
+        RtlCopyMemory(WdfMemoryGetBuffer(Memory, NULL), Data, Length);
+    else
+        RtlZeroMemory(WdfMemoryGetBuffer(Memory, NULL), Length);
 
     Transfer = XusbTransferGet(Transmit);
     Transfer->Done = Done;
@@ -620,6 +634,55 @@ XusbSendControl(
 Fail:
     WdfObjectDelete(Transmit);
     return Status;
+}
+
+/**
+ * @brief
+ * Sends a vendor IN control transfer with a zeroed buffer of Length bytes.
+ */
+NTSTATUS
+NTAPI
+XusbSendControl(
+    _In_ PXUSB_BUS Bus,
+    _In_ UCHAR RequestType,
+    _In_ UCHAR Request,
+    _In_ USHORT Value,
+    _In_ USHORT Index,
+    _In_ USHORT Length,
+    _In_ PXUSB_CONTROL_DONE Done,
+    _In_ PVOID Owner,
+    _In_ ULONG Cookie)
+{
+    return XusbSendControlTransfer(Bus, RequestType, Request, Value, Index, NULL, Length, Done, Owner, Cookie);
+}
+
+/**
+ * @brief
+ * Sends a vendor OUT control transfer to the device with a copy of Data.
+ */
+NTSTATUS
+NTAPI
+XusbSendControlOut(
+    _In_ PXUSB_BUS Bus,
+    _In_ UCHAR Request,
+    _In_ USHORT Value,
+    _In_ USHORT Index,
+    _In_reads_bytes_(Length) const UCHAR *Data,
+    _In_ USHORT Length,
+    _In_ PXUSB_CONTROL_DONE Done,
+    _In_ PVOID Owner,
+    _In_ ULONG Cookie)
+{
+    return XusbSendControlTransfer(Bus,
+                                   XUSB_VENDOR_DEVICE_OUT,
+                                   Request,
+                                   Value,
+                                   Index,
+                                   Data,
+                                   Length,
+                                   Done,
+                                   Owner,
+                                   Cookie);
 }
 
 static
@@ -759,5 +822,192 @@ XusbWrite(
     Pad->FreeSlots[Pad->FreeCount++] = (UCHAR)(Slot - Pad->Slots);
     KeReleaseSpinLock(&Pad->Lock, Irql);
 
+    return FALSE;
+}
+
+/**
+ * @brief
+ * Preallocates Count writes of up to XUSB_WRITER_SIZE bytes for an OUT pipe.
+ */
+NTSTATUS
+NTAPI
+XusbWriterCreate(
+    _Out_ PXUSB_WRITER Writer,
+    _In_ WDFUSBPIPE Pipe,
+    _In_ UCHAR Count)
+{
+    WDF_OBJECT_ATTRIBUTES Attributes;
+    NTSTATUS Status;
+    UCHAR Index;
+
+    RtlZeroMemory(Writer, sizeof(*Writer));
+    KeInitializeSpinLock(&Writer->Lock);
+    Writer->Pipe = Pipe;
+
+    for (Index = 0; Index < min(Count, XUSB_WRITER_SLOTS); Index++)
+    {
+        WDF_OBJECT_ATTRIBUTES_INIT(&Attributes);
+        Attributes.ParentObject = Pipe;
+        Status = WdfRequestCreate(&Attributes, WdfUsbTargetPipeGetIoTarget(Pipe), &Writer->Requests[Index]);
+        if (!NT_SUCCESS(Status))
+            return Status;
+
+        WDF_OBJECT_ATTRIBUTES_INIT(&Attributes);
+        Attributes.ParentObject = Writer->Requests[Index];
+        Status = WdfMemoryCreate(&Attributes,
+                                 NonPagedPoolNx,
+                                 XUSB_POOL_TAG,
+                                 XUSB_WRITER_SIZE,
+                                 &Writer->Memory[Index],
+                                 NULL);
+        if (!NT_SUCCESS(Status))
+            return Status;
+
+        Writer->Count += 1;
+        Writer->Free[Writer->FreeCount++] = Index;
+    }
+
+    return STATUS_SUCCESS;
+}
+
+static
+VOID
+NTAPI
+XusbWriterGiveBack(
+    _In_ PXUSB_WRITER Writer,
+    _In_ WDFREQUEST Request)
+{
+    WDF_REQUEST_REUSE_PARAMS Reuse;
+    KIRQL Irql;
+    UCHAR Index;
+
+    WDF_REQUEST_REUSE_PARAMS_INIT(&Reuse, WDF_REQUEST_REUSE_NO_FLAGS, STATUS_SUCCESS);
+    WdfRequestReuse(Request, &Reuse);
+
+    for (Index = 0; Index < Writer->Count; Index++)
+    {
+        if (Writer->Requests[Index] != Request)
+            continue;
+
+        KeAcquireSpinLock(&Writer->Lock, &Irql);
+        Writer->Free[Writer->FreeCount++] = Index;
+        KeReleaseSpinLock(&Writer->Lock, Irql);
+        return;
+    }
+}
+
+static
+VOID
+NTAPI
+XusbWriterComplete(
+    _In_ WDFREQUEST Request,
+    _In_ WDFIOTARGET Target,
+    _In_ PWDF_REQUEST_COMPLETION_PARAMS Params,
+    _In_ WDFCONTEXT Context)
+{
+    UNREFERENCED_PARAMETER(Target);
+    UNREFERENCED_PARAMETER(Params);
+
+    XusbWriterGiveBack(Context, Request);
+}
+
+/**
+ * @brief
+ * Queues Data on the writer's pipe. Fails without a free write or for an empty packet.
+ */
+BOOLEAN
+NTAPI
+XusbWriterSend(
+    _In_ PXUSB_WRITER Writer,
+    _In_reads_bytes_(Length) const UCHAR *Data,
+    _In_ ULONG Length)
+{
+    WDFMEMORY_OFFSET Range;
+    WDFREQUEST Request;
+    WDFMEMORY Memory;
+    NTSTATUS Status;
+    KIRQL Irql;
+    UCHAR Index;
+
+    if (Writer->Pipe == NULL || Length == 0 || Length > XUSB_WRITER_SIZE)
+        return FALSE;
+
+    KeAcquireSpinLock(&Writer->Lock, &Irql);
+    if (Writer->FreeCount == 0)
+    {
+        KeReleaseSpinLock(&Writer->Lock, Irql);
+        return FALSE;
+    }
+
+    Writer->FreeCount -= 1;
+    Index = Writer->Free[Writer->FreeCount];
+    KeReleaseSpinLock(&Writer->Lock, Irql);
+
+    Request = Writer->Requests[Index];
+    Memory = Writer->Memory[Index];
+    RtlCopyMemory(WdfMemoryGetBuffer(Memory, NULL), Data, Length);
+
+    Range.BufferOffset = 0;
+    Range.BufferLength = Length;
+
+    Status = WdfUsbTargetPipeFormatRequestForWrite(Writer->Pipe, Request, Memory, &Range);
+    if (NT_SUCCESS(Status))
+    {
+        WdfRequestSetCompletionRoutine(Request, XusbWriterComplete, Writer);
+        if (WdfRequestSend(Request, WdfUsbTargetPipeGetIoTarget(Writer->Pipe), WDF_NO_SEND_OPTIONS))
+            return TRUE;
+    }
+
+    XusbWriterGiveBack(Writer, Request);
+    return FALSE;
+}
+
+static
+VOID
+NTAPI
+XusbAbortComplete(
+    _In_ WDFREQUEST Request,
+    _In_ WDFIOTARGET Target,
+    _In_ PWDF_REQUEST_COMPLETION_PARAMS Params,
+    _In_ WDFCONTEXT Context)
+{
+    UNREFERENCED_PARAMETER(Target);
+    UNREFERENCED_PARAMETER(Params);
+    UNREFERENCED_PARAMETER(Context);
+
+    WdfObjectDelete(Request);
+}
+
+/**
+ * @brief
+ * Sends ABORT_PIPE for Pipe without waiting for it.
+ */
+BOOLEAN
+NTAPI
+XusbAbortPipe(
+    _In_ WDFUSBPIPE Pipe)
+{
+    WDF_OBJECT_ATTRIBUTES Attributes;
+    WDFREQUEST Request;
+    NTSTATUS Status;
+
+    if (Pipe == NULL)
+        return FALSE;
+
+    WDF_OBJECT_ATTRIBUTES_INIT(&Attributes);
+    Attributes.ParentObject = Pipe;
+    Status = WdfRequestCreate(&Attributes, WdfUsbTargetPipeGetIoTarget(Pipe), &Request);
+    if (!NT_SUCCESS(Status))
+        return FALSE;
+
+    Status = WdfUsbTargetPipeFormatRequestForAbort(Pipe, Request);
+    if (NT_SUCCESS(Status))
+    {
+        WdfRequestSetCompletionRoutine(Request, XusbAbortComplete, NULL);
+        if (WdfRequestSend(Request, WdfUsbTargetPipeGetIoTarget(Pipe), WDF_NO_SEND_OPTIONS))
+            return TRUE;
+    }
+
+    WdfObjectDelete(Request);
     return FALSE;
 }

@@ -44,6 +44,7 @@ PsGetProcessInheritedFromUniqueProcessId(
 #define XUSB_EX_BUS_ENTRY      27
 #define XUSB_EX_SLOT_ENTRY     59
 #define XUSB_EX_RECORD         7
+#define XUSB_EX_AUDIO_RECORDS  31
 #define XUSB_EX_HEADER         5
 
 /* XInput battery and device type codes */
@@ -75,7 +76,6 @@ PsGetProcessInheritedFromUniqueProcessId(
 #define XUSB_XBOX_APP_MARK     0xCACA
 
 #define XUSB_NEXUS_MAX_MS      500
-#define XUSB_NO_AUDIO_PORT     0xFF
 #define XUSB_SHARE_UNSUPPORTED 1
 
 /* SE_GROUP_ENABLED, which the kernel headers leave out */
@@ -321,13 +321,14 @@ XusbProcessWaits(
     BOOLEAN Chord;
     USHORT Buttons;
     ULONG NexusPid;
+    UCHAR AudioPort;
     KIRQL Irql;
 
     if (IsListEmpty(&Pad->WaitRequests))
         return;
 
     /* Claims a player slot as a side effect, like the original */
-    XusbGetPort(Pad);
+    AudioPort = XusbAudioPortByte(Pad);
 
     InitializeListHead(&Done);
 
@@ -352,7 +353,7 @@ XusbProcessWaits(
 
         Buffer[2] = XUSB_WAIT_INPUT;
         Buffer[3] = Pad->Index;
-        Buffer[4] = XUSB_NO_AUDIO_PORT;
+        Buffer[4] = AudioPort;
         RtlCopyMemory(&Buffer[5], Image, sizeof(Image));
 
         Buttons = XusbGetWord(&Buffer[11]);
@@ -549,6 +550,7 @@ XusbPutSlotEntry(
     _In_opt_ PXUSB_BUS Bus,
     _Out_writes_(XUSB_EX_SLOT_ENTRY) PUCHAR Entry)
 {
+    PXUSB_AUDIO Audio;
     PUCHAR Record;
     PXUSB_PAD Pad;
     UCHAR Index;
@@ -559,9 +561,7 @@ XusbPutSlotEntry(
 
     Entry[0] = 1;
     Entry[1] = Bus->PadCount;
-
-    /* Headset slots are not created, so their count is 0 */
-    Entry[2] = 0;
+    Entry[2] = Bus->AudioCount;
 
     for (Index = 0; Index < Entry[1]; Index++)
     {
@@ -580,6 +580,25 @@ XusbPutSlotEntry(
         Record[4] = Pad->Wireless ? 1 : 0;
         Record[5] = Pad->BatteryType;
         Record[6] = Pad->BatteryLevel;
+    }
+
+    for (Index = 0; Index < Entry[2] && Index < XUSB_MAX_PADS; Index++)
+    {
+        Record = &Entry[XUSB_EX_AUDIO_RECORDS + Index * XUSB_EX_RECORD];
+        Record[0] = 0;
+        Record[1] = 0;
+
+        Audio = Bus->Audio[Index];
+        if (Audio == NULL)
+            continue;
+
+        Record[0] = Audio->Present ? 1 : 0;
+        Record[1] = Audio->Active ? 1 : 0;
+        Record[2] = Audio->InterfaceNumber;
+        Record[3] = Audio->Vport;
+        Record[4] = Audio->Known ? 1 : 0;
+        Record[5] = Audio->BatteryType;
+        Record[6] = Audio->BatteryLevel;
     }
 }
 
@@ -861,7 +880,7 @@ XusbGetState0100(
     Pad = XusbPadByIndex(Io->Bus, Io->In[0]);
 
     RtlZeroMemory(Io->Out, XUSB_STATE_0100_SIZE);
-    Io->Out[2] = XUSB_NO_AUDIO_PORT;
+    Io->Out[2] = XUSB_NO_SLOT;
 
     if (Pad == NULL)
         return;
@@ -874,8 +893,7 @@ XusbGetState0100(
 
     RtlZeroMemory(Answer, sizeof(Answer));
     Answer[0] = 1;
-    Answer[2] = XUSB_NO_AUDIO_PORT;
-    XusbGetPort(Pad);
+    Answer[2] = XusbAudioPortByte(Pad);
 
     Controller = &Pad->Controller;
 
@@ -996,8 +1014,7 @@ XusbGetState0101(
     /* Byte 3 is left as it came in */
     XusbPutWord(Out, XUSB_REVISION);
     Out[2] = 1;
-    Out[4] = XUSB_NO_AUDIO_PORT;
-    XusbGetPort(Pad);
+    Out[4] = XusbAudioPortByte(Pad);
 
     XusbFocusState0101(Io, &Deliver, &GuideOk, &Special);
     Controller = &Pad->Controller;
@@ -1176,6 +1193,7 @@ NTAPI
 XusbGetBattery(
     _Inout_ PXUSB_IO Io)
 {
+    PXUSB_AUDIO Audio;
     PXUSB_PAD Pad;
     UCHAR Index;
     UCHAR Type;
@@ -1222,7 +1240,19 @@ XusbGetBattery(
     }
     else if (Type == 1)
     {
-        /* No headset is ever found on the port, so it reads as disconnected */
+        /* The index names a headset port; no headset reads as disconnected */
+        Audio = XusbAudioByPort(Index);
+        if (Audio != NULL && !Audio->Known)
+        {
+            Io->Out[2] = XUSB_BATTERY_WIRED;
+            Io->Out[3] = XUSB_BATTERY_FULL;
+        }
+        else if (Audio != NULL)
+        {
+            Io->Out[2] = XusbBatteryType(Audio->BatteryType);
+            Io->Out[3] = (Audio->BatteryLevel <= XUSB_BATTERY_FULL) ? Audio->BatteryLevel : XUSB_BATTERY_LOW;
+        }
+
         Io->Status = STATUS_SUCCESS;
     }
 }
@@ -1233,6 +1263,8 @@ NTAPI
 XusbGetAudioDevice(
     _Inout_ PXUSB_IO Io)
 {
+    PXUSB_AUDIO Audio;
+
     if (Io->In == NULL || Io->Out == NULL || Io->InLength < 2)
         return;
 
@@ -1242,10 +1274,18 @@ XusbGetAudioDevice(
     if (Io->InLength < 3 || Io->OutLength < 7)
         return;
 
-    /* No headset objects exist, so the port byte never matches one */
     XusbPutLong(Io->Out, XUSB_REVISION);
     XusbPutWord(&Io->Out[4], 0);
-    Io->Out[6] = XUSB_NO_AUDIO_PORT;
+    Io->Out[6] = XUSB_NO_SLOT;
+
+    /* The vendor and product words overwrite the top of the revision */
+    Audio = (Io->In[2] != XUSB_NO_PORT) ? XusbAudioByPort(Io->In[2]) : NULL;
+    if (Audio != NULL)
+    {
+        XusbPutWord(&Io->Out[2], Audio->Bus->Descriptor.idVendor);
+        XusbPutWord(&Io->Out[4], Audio->Bus->Descriptor.idProduct);
+        Io->Out[6] = Audio->Slot;
+    }
 
     Io->Information = 7;
     Io->Status = STATUS_SUCCESS;
