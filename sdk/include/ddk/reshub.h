@@ -185,7 +185,7 @@ typedef struct _PNP_SERIAL_BUS_DESCRIPTOR
  * @param[in,out] FileName
  * Needs room for RESOURCE_HUB_CONNECTION_PATH_SIZE bytes.
  */
-FORCEINLINE
+static __inline
 NTSTATUS
 RESOURCE_HUB_CREATE_PATH_FROM_ID(
     _Inout_ PUNICODE_STRING FileName,
