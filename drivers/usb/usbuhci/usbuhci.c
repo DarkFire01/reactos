@@ -2281,7 +2281,7 @@ UhciIsochTransfer(IN PVOID uhciExtension,
         while (PacketIndex < IsoTransfer->TotalPackets)
         {
             PUSBPORT_ENDPOINT_PROPERTIES EndpointProperties;
-            ULONG DeviceAddress, EndpointNumber, Direction;
+            ULONG DeviceAddress, EndpointNumber;
             PUSBPORT_ISO_PACKET_DATA Packet = &IsoTransfer->Packets[PacketIndex];
 
             ITD = UhciAllocateTD(UhciExtension, UhciEndpoint);
@@ -2295,7 +2295,6 @@ UhciIsochTransfer(IN PVOID uhciExtension,
             EndpointProperties = &UhciEndpoint->EndpointProperties;
             DeviceAddress = EndpointProperties->DeviceAddress;
             EndpointNumber = EndpointProperties->EndpointAddress & 0x0F;
-            Direction = (EndpointProperties->EndpointAddress & USB_ENDPOINT_DIRECTION_MASK) ? 1 : 0;
 
             /* Initialize iTD hardware structure */
             RtlZeroMemory(&ITD->HwTD, sizeof(UHCI_TD));
@@ -2795,7 +2794,6 @@ UhciPollIsoEndpoint(IN PUHCI_EXTENSION UhciExtension,
     PLIST_ENTRY Entry;
     PLIST_ENTRY ITDEntry;
     PUHCI_TRANSFER Transfer;
-    BOOLEAN StillActive;
     ULONG DeviceSpeed;
     ULONG ActiveCount;
 
@@ -2830,7 +2828,6 @@ UhciPollIsoEndpoint(IN PUHCI_EXTENSION UhciExtension,
                     else
                     {
                         /* still active */
-                        StillActive = TRUE;
                         ActiveCount++;
                         DPRINT("ITD %p still active Buffer %p ScheduledFrame %x CurrentFrame %x\n", ITD, ITD->HwTD.Buffer, ITD->ScheduledFrame, UhciGet32BitFrameNumber(UhciExtension));
                     }
