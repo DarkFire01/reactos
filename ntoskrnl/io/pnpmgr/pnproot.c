@@ -1021,9 +1021,8 @@ PnpRootFdoPnpControl(
             break;
 
         default:
-            // The root device object can receive only the minor codes above
-            ASSERT(FALSE);
-            DPRINT("IRP_MJ_PNP / Unknown minor function 0x%lx\n", IrpSp->MinorFunction);
+            /* Other minors sent up the root stack keep the status they came with */
+            DPRINT("IRP_MJ_PNP / Unhandled minor function 0x%lx\n", IrpSp->MinorFunction);
             break;
     }
 
