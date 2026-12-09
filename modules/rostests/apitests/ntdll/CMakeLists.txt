@@ -53,6 +53,7 @@ list(APPEND SOURCE
     NtAdjustPrivilegesToken.c
     NtAlertThreadByThreadId.c
     NtAllocateVirtualMemory.c
+    NtAlpcPort.c
     NtApphelpCacheControl.c
     NtCompareTokens.c
     NtContinue.c

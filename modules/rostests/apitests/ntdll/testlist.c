@@ -38,6 +38,7 @@ extern void func_NtAdjustGroupsToken(void);
 extern void func_NtAdjustPrivilegesToken(void);
 extern void func_NtAlertThreadByThreadId(void);
 extern void func_NtAllocateVirtualMemory(void);
+extern void func_NtAlpcPort(void);
 extern void func_NtApphelpCacheControl(void);
 extern void func_NtCompareTokens(void);
 extern void func_NtContinue(void);
@@ -183,6 +184,7 @@ const struct test winetest_testlist[] =
     { "NtAdjustPrivilegesToken",        func_NtAdjustPrivilegesToken },
     { "NtAlertThreadByThreadId",        func_NtAlertThreadByThreadId },
     { "NtAllocateVirtualMemory",        func_NtAllocateVirtualMemory },
+    { "NtAlpcPort",                     func_NtAlpcPort },
     { "NtApphelpCacheControl",          func_NtApphelpCacheControl },
     { "NtCompareTokens",                func_NtCompareTokens },
     { "NtContinue",                     func_NtContinue },
