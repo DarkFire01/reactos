@@ -414,8 +414,32 @@ DxgkpDriverStoreQueryProblem(
     return "physical adapter index out of range, or the miniport image path has no FileRepository folder";
 }
 
+/* Whether a query reads a registry value, not the driver store path */
+static
+BOOLEAN
+NTAPI
+DxgkpIsRegistryValueQuery(
+    _In_ const D3DKMT_QUERYADAPTERINFO *pQuery)
+{
+    D3DKMT_QUERYADAPTERINFO Query;
+    ULONG QueryType;
+
+    if (!DxgkpCaptureForTrace(&Query, pQuery, sizeof(Query)) ||
+        (Query.Type != DL_KMTQAITYPE_QUERYREGISTRY) ||
+        (Query.pPrivateDriverData == NULL) ||
+        (Query.PrivateDriverDataSize < sizeof(QueryType)))
+    {
+        return FALSE;
+    }
+
+    if (!DxgkpCaptureForTrace(&QueryType, Query.pPrivateDriverData, sizeof(QueryType)))
+        return FALSE;
+
+    return QueryType != DL_QUERYREGISTRY_DRIVERSTOREPATH;
+}
+
 /*
- * Which registry values a user mode driver missed: dxgkrnl fails absent ones, as on Windows.
+ * Which registry values a user mode driver could not read. Absent values are not logged.
  * Driver store path queries are always logged with their result, CUDA and NVENC need them.
  */
 static
@@ -482,8 +506,12 @@ DxgkpTraceQueryRegistry(
         return;
     }
 
-    if (NT_SUCCESS(Status) || (InterlockedIncrement(&FailureCount) > 64))
+    /* dxgkrnl queries values as required, so an absent optional value fails like on Windows */
+    if (NT_SUCCESS(Status) || (Status == STATUS_OBJECT_NAME_NOT_FOUND) ||
+        (InterlockedIncrement(&FailureCount) > 64))
+    {
         return;
+    }
 
     DPRINT1("win32k: QueryAdapterInfo(QUERYREGISTRY type %lu flags 0x%lX, '%S', value type %lu, physical adapter %lu, "
             "%lu bytes, adapter 0x%X) -> 0x%lX in %s\n",
@@ -1762,6 +1790,9 @@ NtGdiDdDDIQueryAdapterInfo(_Inout_ const D3DKMT_QUERYADAPTERINFO* unnamedParam1)
 
     Status = pfn((PVOID)unnamedParam1);
     DxgkpTraceQueryRegistry(pfn, unnamedParam1, Status);
+    if (Status == STATUS_OBJECT_NAME_NOT_FOUND && DxgkpIsRegistryValueQuery(unnamedParam1))
+        return Status;
+
     DXGKMT_RETURN("QueryAdapterInfo", Status);
 }
 
