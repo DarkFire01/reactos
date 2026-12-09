@@ -1,3 +1,4 @@
+add_subdirectory(dc1-controller)
 add_subdirectory(ucx01000)
 add_subdirectory(urscx01000)
 add_subdirectory(urssynopsys)

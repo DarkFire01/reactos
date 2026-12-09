@@ -1,0 +1,86 @@
+; Xbox One and Xbox Series controllers on USB, and third party pads that use the same protocol
+
+[Version]
+Signature="$Windows NT$"
+Class=XboxComposite
+ClassGUID={05F5CFE2-4733-4950-A6BB-07AAD01A3A84}
+Provider=%ReactOS%
+DriverVer=12/07/2026,1.0
+
+[ClassInstall32]
+AddReg=XboxComposite_AddReg
+
+[XboxComposite_AddReg]
+HKR,,,,%XboxComposite.ClassName%
+HKR,,NoInstallClass,,1
+HKR,,IconPath,0x00010000,"%%SystemRoot%%\System32\setupapi.dll,-40"
+
+[SourceDisksFiles]
+dc1-controller.sys = 3426
+xboxgip.sys = 3426
+
+[ControlFlags]
+ExcludeFromSelect = *
+
+[DestinationDirs]
+DefaultDestDir = 12
+
+[Manufacturer]
+%GenericMfg%=Generic
+
+[Generic]
+%Dc1.PadDesc%=Dc1_Inst,USB\VID_045E&PID_02D1
+%Dc1.UpdateDesc%=Dc1_Inst,USB\VID_045E&PID_02D2
+%Dc1.PadDesc%=Dc1_Inst,USB\VID_045E&PID_02DD
+%Dc1.EliteDesc%=Dc1_Inst,USB\VID_045E&PID_02E3
+%Dc1.PadDesc%=Dc1_Inst,USB\VID_045E&PID_02EA
+%Dc1.EliteDesc%=Dc1_Inst,USB\VID_045E&PID_0B00
+%Dc1.AdaptiveDesc%=Dc1_Inst,USB\VID_045E&PID_0B06
+%Dc1.AdaptiveDesc%=Dc1_Inst,USB\VID_045E&PID_0B0A
+%Dc1.SeriesDesc%=Dc1_Inst,USB\VID_045E&PID_0B12
+%Dc1.GenericDesc%=Dc1_Inst,USB\MS_COMP_XGIP10
+
+[Dc1_Inst.NT]
+CopyFiles=Dc1_CopyFiles
+
+[Dc1_CopyFiles]
+dc1-controller.sys
+xboxgip.sys
+
+[Dc1_Inst.NT.HW]
+AddReg=Dc1_HwAddReg
+
+; The protocol driver sits on top of the USB transport
+[Dc1_HwAddReg]
+HKR,,"UpperFilters",0x00010000,"xboxgip"
+
+[Dc1_Inst.NT.Services]
+AddService=dc1-controller,0x00000002,Dc1_Service
+AddService=xboxgip,,Gip_Service
+
+[Dc1_Service]
+DisplayName    = %Dc1.ServiceDesc%
+ServiceType    = 1
+StartType      = 3
+ErrorControl   = 1
+ServiceBinary  = %12%\dc1-controller.sys
+
+[Gip_Service]
+DisplayName    = %Gip.ServiceDesc%
+ServiceType    = 1
+StartType      = 3
+ErrorControl   = 1
+ServiceBinary  = %12%\xboxgip.sys
+
+[Strings]
+ReactOS="ReactOS Project"
+GenericMfg="(Standard system devices)"
+XboxComposite.ClassName="Xbox Peripherals"
+Dc1.PadDesc="Xbox One Controller"
+Dc1.UpdateDesc="Xbox One Controller (Firmware Update)"
+Dc1.EliteDesc="Xbox Elite Controller"
+Dc1.AdaptiveDesc="Xbox Adaptive Controller"
+Dc1.SeriesDesc="Xbox Wireless Controller"
+Dc1.GenericDesc="Xbox Gaming Device"
+Dc1.ServiceDesc="Xbox Peripherals USB Transport"
+Gip.ServiceDesc="Xbox Gaming Input Protocol"
