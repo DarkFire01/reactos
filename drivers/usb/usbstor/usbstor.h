@@ -147,6 +147,7 @@ typedef struct
     PIO_WORKITEM ResetDeviceWorkItem;
     ULONG Flags;
     IRP_CONTEXT CurrentIrpContext;
+    DEVICE_POWER_STATE DevicePowerState;                                                 // last D state sent down the stack
 }FDO_DEVICE_EXTENSION, *PFDO_DEVICE_EXTENSION;
 
 typedef struct

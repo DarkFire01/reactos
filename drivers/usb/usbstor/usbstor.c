@@ -157,6 +157,95 @@ USBSTOR_DispatchSystemControl(
     }
 }
 
+/**
+ * @brief
+ * Completes the system power IRP held while the device went to Dx.
+ */
+static
+VOID
+NTAPI
+USBSTOR_FdoDevicePowerComplete(
+    _In_ PDEVICE_OBJECT DeviceObject,
+    _In_ UCHAR MinorFunction,
+    _In_ POWER_STATE PowerState,
+    _In_opt_ PVOID Context,
+    _In_ PIO_STATUS_BLOCK IoStatus)
+{
+    PIRP SystemIrp = Context;
+
+    UNREFERENCED_PARAMETER(DeviceObject);
+    UNREFERENCED_PARAMETER(MinorFunction);
+    UNREFERENCED_PARAMETER(PowerState);
+
+    /* A device that refused Dx does not hold the system back */
+    if (!NT_SUCCESS(IoStatus->Status))
+        DPRINT1("Dx request failed with 0x%lx\n", IoStatus->Status);
+
+    PoStartNextPowerIrp(SystemIrp);
+    IoCompleteRequest(SystemIrp, IO_NO_INCREMENT);
+}
+
+/**
+ * @brief
+ * The FDO owns the power policy of the USB device, so a system state change
+ * becomes a D IRP after the lower drivers have seen the S IRP.
+ */
+static
+NTSTATUS
+NTAPI
+USBSTOR_FdoSystemPowerComplete(
+    _In_ PDEVICE_OBJECT DeviceObject,
+    _In_ PIRP Irp,
+    _In_opt_ PVOID Context)
+{
+    PFDO_DEVICE_EXTENSION DeviceExtension = Context;
+    POWER_STATE State;
+    NTSTATUS Status;
+
+    UNREFERENCED_PARAMETER(DeviceObject);
+
+    if (!NT_SUCCESS(Irp->IoStatus.Status))
+    {
+        PoStartNextPowerIrp(Irp);
+        return STATUS_CONTINUE_COMPLETION;
+    }
+
+    if (IoGetCurrentIrpStackLocation(Irp)->Parameters.Power.State.SystemState == PowerSystemWorking)
+    {
+        /* Resume does not wait on the device */
+        if (DeviceExtension->DevicePowerState > PowerDeviceD0)
+        {
+            State.DeviceState = PowerDeviceD0;
+            PoRequestPowerIrp(DeviceExtension->PhysicalDeviceObject,
+                              IRP_MN_SET_POWER,
+                              State,
+                              NULL,
+                              NULL,
+                              NULL);
+        }
+
+        PoStartNextPowerIrp(Irp);
+        return STATUS_CONTINUE_COMPLETION;
+    }
+
+    /* D3 is valid for every sleep state and for shutdown */
+    State.DeviceState = PowerDeviceD3;
+    Status = PoRequestPowerIrp(DeviceExtension->PhysicalDeviceObject,
+                               IRP_MN_SET_POWER,
+                               State,
+                               USBSTOR_FdoDevicePowerComplete,
+                               Irp,
+                               NULL);
+    if (!NT_SUCCESS(Status))
+    {
+        PoStartNextPowerIrp(Irp);
+        return STATUS_CONTINUE_COMPLETION;
+    }
+
+    /* USBSTOR_FdoDevicePowerComplete finishes the S IRP */
+    return STATUS_MORE_PROCESSING_REQUIRED;
+}
+
 NTSTATUS
 NTAPI
 USBSTOR_DispatchPower(
@@ -164,12 +253,35 @@ USBSTOR_DispatchPower(
     PIRP Irp)
 {
     PFDO_DEVICE_EXTENSION DeviceExtension;
+    PIO_STACK_LOCATION IoStack;
 
     // get common device extension
     DeviceExtension = (PFDO_DEVICE_EXTENSION)DeviceObject->DeviceExtension;
 
     if (DeviceExtension->Common.IsFDO)
     {
+        IoStack = IoGetCurrentIrpStackLocation(Irp);
+
+        if (IoStack->MinorFunction == IRP_MN_SET_POWER)
+        {
+            if (IoStack->Parameters.Power.Type == SystemPowerState)
+            {
+                /* The completion routine may hold the IRP for the D IRP */
+                IoMarkIrpPending(Irp);
+                IoCopyCurrentIrpStackLocationToNext(Irp);
+                IoSetCompletionRoutine(Irp,
+                                       USBSTOR_FdoSystemPowerComplete,
+                                       DeviceExtension,
+                                       TRUE,
+                                       TRUE,
+                                       TRUE);
+                PoCallDriver(DeviceExtension->LowerDeviceObject, Irp);
+                return STATUS_PENDING;
+            }
+
+            DeviceExtension->DevicePowerState = IoStack->Parameters.Power.State.DeviceState;
+        }
+
         PoStartNextPowerIrp(Irp);
         IoSkipCurrentIrpStackLocation(Irp);
         return PoCallDriver(DeviceExtension->LowerDeviceObject, Irp);
