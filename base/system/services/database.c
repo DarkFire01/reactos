@@ -1143,7 +1143,8 @@ ScmDeleteMarkedServices(VOID)
             {
                 dwError = ScmDeleteRegKey(hServicesKey, CurrentService->lpServiceName);
                 RegCloseKey(hServicesKey);
-                if (dwError == ERROR_SUCCESS)
+                /* A record that still has handles open is freed by its last dereference */
+                if (dwError == ERROR_SUCCESS && CurrentService->RefCount == 0)
                 {
                     RemoveEntryList(&CurrentService->ServiceListEntry);
                     HeapFree(GetProcessHeap(), 0, CurrentService);
@@ -1276,8 +1277,10 @@ ScmShutdownServiceDatabase(VOID)
 {
     DPRINT("ScmShutdownServiceDatabase() called\n");
 
+    /* RPC and watcher threads keep running, so the lock stays alive */
+    ScmLockDatabaseExclusive();
     ScmDeleteMarkedServices();
-    RtlDeleteResource(&DatabaseLock);
+    ScmUnlockDatabase();
 
     DPRINT("ScmShutdownServiceDatabase() done\n");
 }
@@ -2343,39 +2346,171 @@ ScmAutoStartServices(VOID)
 }
 
 
+/* Bounds for waiting on services after SERVICE_CONTROL_SHUTDOWN */
+#define SCM_SHUTDOWN_WAIT_DEFAULT 20000
+#define SCM_SHUTDOWN_WAIT_LIMIT   30000
+
+typedef struct _SCM_SHUTDOWN_TARGET
+{
+    PSERVICE Service;
+    HANDLE hControlPipe;
+    HANDLE hProcess;
+} SCM_SHUTDOWN_TARGET, *PSCM_SHUTDOWN_TARGET;
+
+
+static
+BOOL
+ScmWantsShutdownControl(
+    _In_ PSERVICE Service)
+{
+    if (Service->lpImage == NULL ||
+        !(Service->Status.dwControlsAccepted & SERVICE_ACCEPT_SHUTDOWN))
+        return FALSE;
+
+    return (Service->Status.dwCurrentState != SERVICE_STOPPED &&
+            Service->Status.dwCurrentState != SERVICE_STOP_PENDING);
+}
+
+
+static
+BOOL
+ScmShutdownTargetDone(
+    _In_ PSCM_SHUTDOWN_TARGET Target)
+{
+    if (Target->Service->Status.dwCurrentState == SERVICE_STOPPED)
+        return TRUE;
+
+    return (Target->hProcess != NULL &&
+            WaitForSingleObject(Target->hProcess, 0) == WAIT_OBJECT_0);
+}
+
+
 VOID
 ScmAutoShutdownServices(VOID)
 {
     PLIST_ENTRY ServiceEntry;
     PSERVICE CurrentService;
+    PSCM_SHUTDOWN_TARGET Targets;
+    HANDLE hSelf = GetCurrentProcess();
+    DWORD TargetCount = 0;
+    DWORD PendingCount;
+    DWORD Index;
+    DWORD WaitHint;
+    DWORD WaitTime = 0;
+    DWORD StartTime;
 
     DPRINT("ScmAutoShutdownServices() called\n");
 
-    /* Lock the service database exclusively */
+    /* Snapshot the services under the lock, the controls go out without it */
     ScmLockDatabaseExclusive();
 
-    ServiceEntry = ServiceListHead.Flink;
-    while (ServiceEntry != &ServiceListHead)
+    for (ServiceEntry = ServiceListHead.Flink;
+         ServiceEntry != &ServiceListHead;
+         ServiceEntry = ServiceEntry->Flink)
     {
         CurrentService = CONTAINING_RECORD(ServiceEntry, SERVICE, ServiceListEntry);
-
-        if ((CurrentService->Status.dwControlsAccepted & SERVICE_ACCEPT_SHUTDOWN) &&
-            (CurrentService->Status.dwCurrentState == SERVICE_RUNNING ||
-             CurrentService->Status.dwCurrentState == SERVICE_START_PENDING))
-        {
-            /* Send the shutdown notification */
-            DPRINT("Shutdown service: %S\n", CurrentService->lpServiceName);
-            ScmControlService(CurrentService->lpImage->hControlPipe,
-                              CurrentService->lpServiceName,
-                              SERVICE_CONTROL_SHUTDOWN,
-                              (SERVICE_STATUS_HANDLE)CurrentService);
-        }
-
-        ServiceEntry = ServiceEntry->Flink;
+        if (ScmWantsShutdownControl(CurrentService))
+            TargetCount++;
     }
 
-    /* Unlock the service database */
+    Targets = NULL;
+    if (TargetCount != 0)
+        Targets = HeapAlloc(GetProcessHeap(), HEAP_ZERO_MEMORY, TargetCount * sizeof(*Targets));
+
+    if (Targets == NULL)
+    {
+        ScmUnlockDatabase();
+        DPRINT("ScmAutoShutdownServices() done\n");
+        return;
+    }
+
+    TargetCount = 0;
+    for (ServiceEntry = ServiceListHead.Flink;
+         ServiceEntry != &ServiceListHead;
+         ServiceEntry = ServiceEntry->Flink)
+    {
+        CurrentService = CONTAINING_RECORD(ServiceEntry, SERVICE, ServiceListEntry);
+        if (!ScmWantsShutdownControl(CurrentService))
+            continue;
+
+        /* Own handles keep the pipe usable if the image record goes away */
+        if (!DuplicateHandle(hSelf, CurrentService->lpImage->hControlPipe,
+                             hSelf, &Targets[TargetCount].hControlPipe,
+                             0, FALSE, DUPLICATE_SAME_ACCESS))
+            continue;
+
+        if (CurrentService->lpImage->hProcess == NULL ||
+            !DuplicateHandle(hSelf, CurrentService->lpImage->hProcess,
+                             hSelf, &Targets[TargetCount].hProcess,
+                             SYNCHRONIZE, FALSE, 0))
+            Targets[TargetCount].hProcess = NULL;
+
+        ScmReferenceService(CurrentService);
+        Targets[TargetCount].Service = CurrentService;
+        TargetCount++;
+    }
+
     ScmUnlockDatabase();
+
+    for (Index = 0; Index < TargetCount; Index++)
+    {
+        DPRINT("Shutdown service: %S\n", Targets[Index].Service->lpServiceName);
+        ScmControlService(Targets[Index].hControlPipe,
+                          Targets[Index].Service->lpServiceName,
+                          SERVICE_CONTROL_SHUTDOWN,
+                          (SERVICE_STATUS_HANDLE)Targets[Index].Service);
+    }
+
+    /* Give the services the largest wait hint they asked for, within limits */
+    for (Index = 0; Index < TargetCount; Index++)
+    {
+        WaitHint = Targets[Index].Service->Status.dwWaitHint;
+        if (WaitHint == 0)
+            WaitHint = SCM_SHUTDOWN_WAIT_DEFAULT;
+
+        if (WaitHint > WaitTime)
+            WaitTime = WaitHint;
+    }
+
+    if (WaitTime > SCM_SHUTDOWN_WAIT_LIMIT)
+        WaitTime = SCM_SHUTDOWN_WAIT_LIMIT;
+
+    StartTime = GetTickCount();
+    for (;;)
+    {
+        PendingCount = 0;
+        for (Index = 0; Index < TargetCount; Index++)
+        {
+            if (!ScmShutdownTargetDone(&Targets[Index]))
+                PendingCount++;
+        }
+
+        if (PendingCount == 0)
+            break;
+
+        if (GetTickCount() - StartTime > WaitTime)
+        {
+            DPRINT1("%lu services still running after %lu ms\n", PendingCount, WaitTime);
+            break;
+        }
+
+        Sleep(10);
+    }
+
+    ScmLockDatabaseExclusive();
+
+    for (Index = 0; Index < TargetCount; Index++)
+    {
+        ScmDereferenceService(Targets[Index].Service);
+
+        CloseHandle(Targets[Index].hControlPipe);
+        if (Targets[Index].hProcess != NULL)
+            CloseHandle(Targets[Index].hProcess);
+    }
+
+    ScmUnlockDatabase();
+
+    HeapFree(GetProcessHeap(), 0, Targets);
 
     DPRINT("ScmAutoShutdownServices() done\n");
 }

@@ -163,8 +163,8 @@ ScmHandleServiceCrash(
     SC_ACTION Action;
     HANDLE Thread;
 
-    /* A stop the service asked for is not a failure */
-    if (PreviousState == SERVICE_STOP_PENDING || Service->bDeleted)
+    /* A stop the service asked for is not a failure, nor is a process ended by the shutdown */
+    if (PreviousState == SERVICE_STOP_PENDING || Service->bDeleted || ScmShutdown)
         return;
 
     ScmGetFailureAction(Service, &Action);
@@ -331,6 +331,20 @@ ScmUnwatchServiceImage(
         CloseHandle(Image->hWatchProcess);
         Image->hWatchProcess = NULL;
     }
+}
+
+/**
+ * @brief
+ * Tells whether the process of a service image has already ended.
+ */
+BOOL
+ScmIsServiceImageGone(
+    _In_ PSERVICE_IMAGE Image)
+{
+    if (Image->hProcess == NULL || Image->hProcess == INVALID_HANDLE_VALUE)
+        return FALSE;
+
+    return (WaitForSingleObject(Image->hProcess, 0) == WAIT_OBJECT_0);
 }
 
 /* EOF */

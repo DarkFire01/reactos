@@ -228,7 +228,8 @@ ShutdownHandlerRoutine(DWORD dwCtrlType)
 {
     DPRINT1("ShutdownHandlerRoutine() called\n");
 
-    if (dwCtrlType & (CTRL_SHUTDOWN_EVENT | CTRL_LOGOFF_EVENT))
+    /* A logoff leaves the services running, only the system shutdown stops them */
+    if (dwCtrlType == CTRL_SHUTDOWN_EVENT)
     {
         DPRINT1("Shutdown event received\n");
         ScmShutdown = TRUE;
@@ -236,8 +237,7 @@ ShutdownHandlerRoutine(DWORD dwCtrlType)
         ScmAutoShutdownServices();
         ScmShutdownServiceDatabase();
 
-        /* Set the shutdown event */
-        SetEvent(hScmShutdownEvent);
+        /* The main thread keeps waiting: RPC threads still use the SCM state until the system goes down */
     }
 
     return TRUE;

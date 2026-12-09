@@ -1616,8 +1616,9 @@ ScmStopThread(PVOID pParam)
     WCHAR szLogBuffer[80];
     LPCWSTR lpLogStrings[2];
 
-    /* Check if we are about to stop this service */
-    if (lpService->lpImage->dwImageRunCount == 1)
+    /* Check if we are about to stop this service, a dead process has no dispatcher left to stop */
+    if (lpService->lpImage->dwImageRunCount == 1 &&
+        !ScmIsServiceImageGone(lpService->lpImage))
     {
         /* Stop the dispatcher thread.
          * We must not send a control message while holding the database lock, otherwise it can cause timeouts

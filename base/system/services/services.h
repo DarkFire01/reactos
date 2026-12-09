@@ -204,6 +204,7 @@ VOID ScmRemoveServiceImage(PSERVICE_IMAGE pServiceImage);
 
 VOID ScmWatchServiceImage(PSERVICE_IMAGE Image);
 VOID ScmUnwatchServiceImage(PSERVICE_IMAGE Image);
+BOOL ScmIsServiceImageGone(PSERVICE_IMAGE Image);
 PSERVICE ScmGetServiceEntryByName(LPCWSTR lpServiceName);
 PSERVICE ScmGetServiceEntryByDisplayName(LPCWSTR lpDisplayName);
 PSERVICE ScmGetServiceEntryByResumeCount(DWORD dwResumeCount);
