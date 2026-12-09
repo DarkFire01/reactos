@@ -17,6 +17,10 @@ DBG_DEFAULT_CHANNEL(UserDce);
 static LIST_ENTRY LEDce;
 static INT DCECount = 0; // Count of DCE in system.
 
+/* The window LockWindowUpdate holds back, and the thread that locked it */
+static PWND gpwndUpdateLocked = NULL;
+static PTHREADINFO gptiUpdateLocker = NULL;
+
 #define DCX_CACHECOMPAREMASK (DCX_CLIPSIBLINGS | DCX_CLIPCHILDREN | \
                               DCX_NORESETATTRS | DCX_LOCKWINDOWUPDATE | \
                               DCX_LAYEREDWIN | DCX_CACHE | DCX_WINDOW | \
@@ -67,6 +71,21 @@ DceGetDceFromDC(HDC hdc)
     return NULL;
 }
 
+/**
+ * @brief Is this window the one LockWindowUpdate holds back, or a child of it?
+ */
+static
+BOOL
+FASTCALL
+DceIsUpdateLocked(
+    _In_ PWND Window)
+{
+    if (!gpwndUpdateLocked)
+        return FALSE;
+
+    return (Window == gpwndUpdateLocked) || IntIsChildWindow(gpwndUpdateLocked, Window);
+}
+
 static
 PREGION FASTCALL
 DceGetVisRgn(PWND Window, ULONG Flags, HWND hWndChild, ULONG CFlags)
@@ -76,6 +95,10 @@ DceGetVisRgn(PWND Window, ULONG Flags, HWND hWndChild, ULONG CFlags)
 
     /* A composed window UpdateLayeredWindow drew shows only its layer, so its own painting goes nowhere */
     if (TopLevel && IntGetLayeredWindowLayer(TopLevel, NULL))
+        return IntSysCreateRectpRgn(0, 0, 0, 0);
+
+    /* Only a DCX_LOCKWINDOWUPDATE DC draws into a locked window */
+    if (!(Flags & DCX_LOCKWINDOWUPDATE) && DceIsUpdateLocked(Window))
         return IntSysCreateRectpRgn(0, 0, 0, 0);
 
     Rgn = VIS_ComputeVisibleRegion( Window,
@@ -245,7 +268,10 @@ DceUpdateVisRgn(DCE *Dce, PWND Window, ULONG Flags)
       DesktopWindow = UserGetWindowObject(IntGetDesktopWindow());
       if (NULL != DesktopWindow)
       {
-         RgnVisible = IntSysCreateRectpRgnIndirect(&DesktopWindow->rcWindow);
+         if (!(Flags & DCX_LOCKWINDOWUPDATE) && DceIsUpdateLocked(DesktopWindow))
+            RgnVisible = IntSysCreateRectpRgn(0, 0, 0, 0);
+         else
+            RgnVisible = IntSysCreateRectpRgnIndirect(&DesktopWindow->rcWindow);
       }
       else
       {
@@ -1043,6 +1069,103 @@ UserGethWnd( HDC hdc, PWNDOBJ *pwndo)
      }
   }
   return hWnd;
+}
+
+/**
+ * @brief Locks a window against drawing, or lifts the lock when Window is NULL.
+ *
+ * Only one window is locked at a time, and only the thread that locked it can unlock it.
+ */
+static
+BOOL
+FASTCALL
+co_UserLockWindowUpdate(
+    _In_opt_ PWND Window)
+{
+    PTHREADINFO pti = PsGetCurrentThreadWin32Thread();
+    USER_REFERENCE_ENTRY Ref;
+    PWND Unlocked;
+    PWND Repaint;
+
+    if (gptiUpdateLocker && gptiUpdateLocker != pti)
+    {
+        EngSetLastError(ERROR_SCREEN_ALREADY_LOCKED);
+        return FALSE;
+    }
+
+    /* Locking while locked, or unlocking while not, is refused */
+    if ((Window != NULL) == (gpwndUpdateLocked != NULL))
+    {
+        EngSetLastError(ERROR_INVALID_PARAMETER);
+        return FALSE;
+    }
+
+    if (Window)
+    {
+        UserReferenceObject(Window);
+        gpwndUpdateLocked = Window;
+        gptiUpdateLocker = pti;
+        DceResetActiveDCEs(Window);
+        return TRUE;
+    }
+
+    Unlocked = gpwndUpdateLocked;
+    gpwndUpdateLocked = NULL;
+    gptiUpdateLocker = NULL;
+    DceResetActiveDCEs(Unlocked);
+
+    /* Nothing kept what the tree skipped, so repaint from its layered ancestor or the whole desktop */
+    for (Repaint = Unlocked; Repaint; Repaint = Repaint->spwndParent)
+    {
+        if (Repaint->ExStyle & WS_EX_LAYERED)
+            break;
+    }
+
+    if (!Repaint)
+        Repaint = UserGetDesktopWindow();
+
+    if (Repaint)
+    {
+        UserRefObjectCo(Repaint, &Ref);
+        co_UserRedrawWindow(Repaint, NULL, NULL, RDW_INVALIDATE | RDW_ERASE | RDW_FRAME | RDW_ALLCHILDREN);
+        UserDerefObjectCo(Repaint);
+    }
+
+    UserDereferenceObject(Unlocked);
+    return TRUE;
+}
+
+/**
+ * @brief Drops the update lock of a window that is being freed, without repainting.
+ */
+VOID
+FASTCALL
+DceDropUpdateLock(
+    _In_ PWND Window)
+{
+    if (Window != gpwndUpdateLocked)
+        return;
+
+    gpwndUpdateLocked = NULL;
+    gptiUpdateLocker = NULL;
+    UserDereferenceObject(Window);
+}
+
+BOOL
+APIENTRY
+NtUserLockWindowUpdate(
+    _In_opt_ HWND hWnd)
+{
+    PWND Window = NULL;
+    BOOL Ret = FALSE;
+
+    UserEnterExclusive();
+
+    if (!hWnd || (Window = UserGetWindowObject(hWnd)))
+        Ret = co_UserLockWindowUpdate(Window);
+
+    UserLeave();
+    return Ret;
 }
 
 HDC APIENTRY
