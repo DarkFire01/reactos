@@ -1,0 +1,69 @@
+; XInput filter for Xbox One and Xbox Series controllers exposed as HID by xboxgip
+
+[Version]
+Signature="$Windows NT$"
+Class=HIDClass
+ClassGUID={745A17A0-74D3-11D0-B6FE-00A0C90F57DA}
+Provider=%ReactOS%
+DriverVer=12/07/2026,1.0
+
+[SourceDisksFiles]
+xinputhid.sys = 3426
+
+[ControlFlags]
+ExcludeFromSelect = *
+
+[DestinationDirs]
+DefaultDestDir = 12
+
+[Manufacturer]
+%GenericMfg%=Generic
+
+[Generic]
+%XInputHid.PadDesc%=XInputHid_Inst,HID\VID_045E&PID_02FF&IG_00
+%XInputHid.OneDesc%=XInputHid_Inst,HID\VID_045E&PID_02D1&IG_00
+%XInputHid.OneDesc%=XInputHid_Inst,HID\VID_045E&PID_02DD&IG_00
+%XInputHid.OneDesc%=XInputHid_Inst,HID\VID_045E&PID_02EA&IG_00
+%XInputHid.OneDesc%=XInputHid_Inst,HID\VID_045E&PID_0B00&IG_00
+%XInputHid.EliteDesc%=XInputHid_Inst,HID\VID_045E&PID_02E3&IG_00
+%XInputHid.AdaptiveDesc%=XInputHid_Inst,HID\VID_045E&PID_0B0A&IG_00
+%XInputHid.SeriesDesc%=XInputHid_Inst,HID\VID_045E&PID_0B13&IG_00
+
+[XInputHid_Inst.NT]
+CopyFiles=XInputHid_CopyFiles
+AddReg=XInputHid_AddReg
+
+[XInputHid_CopyFiles]
+xinputhid.sys
+
+; XInput interface, HID read filtering and the self opened read target
+[XInputHid_AddReg]
+HKR,,"DevicePropertyFlags",0x00010001,0x0000000E
+
+[XInputHid_Inst.NT.HW]
+AddReg=XInputHid_HwAddReg
+
+[XInputHid_HwAddReg]
+HKR,,"UpperFilters",0x00010008,"xinputhid"
+
+; No function driver: hidclass reports the collection as a raw PDO
+[XInputHid_Inst.NT.Services]
+AddService=xinputhid,,XInputHid_Service
+
+[XInputHid_Service]
+DisplayName    = %XInputHid.ServiceDesc%
+ServiceType    = 1
+StartType      = 3
+ErrorControl   = 1
+ServiceBinary  = %12%\xinputhid.sys
+LoadOrderGroup = Base
+
+[Strings]
+ReactOS="ReactOS Project"
+GenericMfg="(Standard system devices)"
+XInputHid.PadDesc="XINPUT compatible HID device"
+XInputHid.OneDesc="Xbox One Wireless Controller"
+XInputHid.EliteDesc="Xbox Elite Wireless Controller"
+XInputHid.AdaptiveDesc="Xbox Adaptive Controller"
+XInputHid.SeriesDesc="Xbox Wireless Controller"
+XInputHid.ServiceDesc="XINPUT HID Filter Driver"

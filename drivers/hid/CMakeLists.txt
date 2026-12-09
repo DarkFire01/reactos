@@ -6,6 +6,7 @@ add_subdirectory(kbdhid)
 add_subdirectory(mshidkmdf)
 add_subdirectory(mouhid)
 add_subdirectory(mtconfig)
+add_subdirectory(xinputhid)
 
 if(ARCH STREQUAL "arm64")
     add_subdirectory(j5touch)

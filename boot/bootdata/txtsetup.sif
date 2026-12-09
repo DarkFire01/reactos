@@ -176,6 +176,7 @@ ialpss2i_i2c.sys = 1,,,,,,,4,,,,1,4
 mshidkmdf.sys = 1,,,,,,,4,,,,1,4
 hidi2c.sys   = 1,,,,,,,4,,,,1,4
 xusb22.sys   = 1,,,,,,,4,,,,1,4
+xinputhid.sys = 1,,,,,,,4,,,,1,4
 xboxgip.sys   = 1,,,,,,,4,,,,1,4
 dc1-controller.sys = 1,,,,,,,4,,,,1,4
 cng.sys      = 1,,,,,,,4,,,,1,4
