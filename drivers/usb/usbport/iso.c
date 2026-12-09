@@ -151,7 +151,7 @@ USBPORT_InitializeIsoTransfer(PDEVICE_OBJECT FdoDevice,
          */
         if (PktBytes > 0 && SgTable->SgElementCount > 0)
         {
-            PHYSICAL_ADDRESS HeadPhys, EndPhys;
+            PHYSICAL_ADDRESS HeadPhys;
             ULONG HeadEntry, TailEntry;
 
             HeadPhys = USBPORT_LookupSgPhysicalAddr(SgTable,
@@ -164,9 +164,10 @@ USBPORT_InitializeIsoTransfer(PDEVICE_OBJECT FdoDevice,
             /* Does this packet span into another SG entry? */
             if (PktBytes > 1)
             {
-                EndPhys = USBPORT_LookupSgPhysicalAddr(SgTable,
-                                              UrbPkt->Offset + PktBytes - 1,
-                                              &TailEntry);
+                /* Only the entry index of the last byte matters */
+                USBPORT_LookupSgPhysicalAddr(SgTable,
+                                             UrbPkt->Offset + PktBytes - 1,
+                                             &TailEntry);
 
                 if (TailEntry != HeadEntry)
                 {
@@ -237,7 +238,6 @@ USBPORT_CompleteIsoTransfer(IN PVOID MiniPortExtension,
                             IN PVOID TransferParameters,
                             IN ULONG TransferLength)
 {
-    PUSBPORT_ENDPOINT Endpoint;
     PUSBPORT_TRANSFER Transfer;
     PUSBPORT_ISO_TRANSFER_DATA IsoBlock;
     struct _URB_ISOCH_TRANSFER *IsoUrb;
@@ -252,9 +252,6 @@ USBPORT_CompleteIsoTransfer(IN PVOID MiniPortExtension,
         DPRINT1("USBPORT_CompleteIsoTransfer: Invalid MiniPortEndpoint\n");
         return 0;
     }
-
-    Endpoint = (PUSBPORT_ENDPOINT)((ULONG_PTR)MiniPortEndpoint -
-                                   sizeof(USBPORT_ENDPOINT));
 
     Transfer = CONTAINING_RECORD(TransferParameters,
                                  USBPORT_TRANSFER,

@@ -157,7 +157,6 @@ EHCI_AllocITD(IN PEHCI_EXTENSION EhciExtension,
 {
     PEHCI_HCD_ITD ITD;
     ULONG ix = 0;
-    ULONG Size;
 
     DPRINT_EHCI("EHCI_AllocITD: EhciEndpoint - %p\n", EhciEndpoint);
 
@@ -166,9 +165,6 @@ EHCI_AllocITD(IN PEHCI_EXTENSION EhciExtension,
         RegPacket.UsbPortBugCheck(EhciExtension);
         return NULL;
     }
-
-    ITD = EhciEndpoint->FirstITD;
-    Size = ROUND_UP(sizeof(EHCI_HCD_ITD), 32);
 
     ITD = EhciEndpoint->FirstITD;
     do
@@ -1277,10 +1273,6 @@ EHCI_TakeControlHC(IN PEHCI_EXTENSION EhciExtension)
     LARGE_INTEGER CurrentTime;
     EHCI_LEGACY_EXTENDED_CAPABILITY LegacyCapability;
     UCHAR OffsetEECP;
-    EHCI_HC_CAPABILITY_PARAMS CapParameters;
-
-    CapParameters = EhciExtension->CapabilityRegisters->CapParameters;
-    //ASSERT(CapParameters.Addressing64bitCapability == 0);
 
     DPRINT("EHCI_TakeControlHC: EhciExtension - %p\n", EhciExtension);
 
