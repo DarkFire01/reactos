@@ -1414,6 +1414,12 @@ ObCreateObjectType(IN PUNICODE_STRING TypeName,
         LocalObjectType->DefaultObject = UlongToPtr(FIELD_OFFSET(LPCP_PORT_OBJECT,
                                                                  WaitEvent));
     }
+    else if ((TypeName->Length == 18) && !(wcscmp(TypeName->Buffer, L"ALPC Port")))
+    {
+        /* Waitable ALPC ports signal their semaphore, others keep it signaled */
+        LocalObjectType->DefaultObject = UlongToPtr(FIELD_OFFSET(ALPC_PORT,
+                                                                 Semaphore));
+    }
     else
     {
         /* No default Object */

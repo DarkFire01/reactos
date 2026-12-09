@@ -39,6 +39,7 @@ list(APPEND SOURCE
     wine_debug.c
     access.c
     acl.c
+    alpcattr.c
     appverifier.c
     appcontainer.c
     assert.c

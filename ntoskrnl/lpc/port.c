@@ -81,8 +81,8 @@ LpcInitSystem(VOID)
                                    'McpL',
                                    32);
 
-    /* We're done */
-    return TRUE;
+    /* ALPC ports live next to the legacy LPC ports */
+    return AlpcInitSystem();
 }
 
 BOOLEAN

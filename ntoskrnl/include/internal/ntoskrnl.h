@@ -69,6 +69,7 @@
 #include "kd64.h"
 #include "fsrtl.h"
 #include "lpc.h"
+#include "alpc.h"
 #include "rtl.h"
 #include "dbgk.h"
 #include "test.h"

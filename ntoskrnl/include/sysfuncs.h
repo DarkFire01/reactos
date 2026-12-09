@@ -137,7 +137,7 @@
     SVC_(AlpcCancelMessage, 3)
     SVC_(AlpcConnectPort, 11)
 #if (NTDDI_VERSION >= NTDDI_WIN8)
-//SVC_(AlpcConnectPortEx, 0) // FIXME
+// AlpcConnectPortEx is in the NT6 tail below so existing ids stay put
 #endif // (NTDDI_VERSION >= NTDDI_WIN8)
     SVC_(AlpcCreatePort, 3)
     SVC_(AlpcCreatePortSection, 6)
@@ -723,4 +723,5 @@
     SVC_(GetCompleteWnfStateSubscription, 6)
     SVC_(MapViewOfSectionEx, 9)
     SVC_(FlushBuffersFileEx, 5)
+    SVC_(AlpcConnectPortEx, 11)
 #endif
