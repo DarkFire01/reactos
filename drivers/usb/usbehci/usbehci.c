@@ -920,7 +920,8 @@ EHCI_AlignHwStructure(IN PEHCI_EXTENSION EhciExtension,
     VAddress = *VirtualAddress;
 
     PAddress = ROUND_UP(PAddress, 32);
-    VAddress = ROUND_UP(VAddress, 32);
+    /* ROUND_UP works in ULONG and would cut a 64-bit pointer */
+    VAddress = ALIGN_UP_BY(VAddress, 32);
 
     NewPAddress = (ULONG)(ULONG_PTR)PAGE_ALIGN(PAddress + Size);
 
