@@ -200,6 +200,16 @@ typedef struct _USBHUB_FDO_EXTENSION {
   PIRP PowerIrp;
 } USBHUB_FDO_EXTENSION, *PUSBHUB_FDO_EXTENSION;
 
+/* MS OS 1.0 descriptor state of a port PDO */
+#define USBHUB_MSOS_FLAG_QUERY               0x00000001
+#define USBHUB_MSOS_FLAG_VENDOR_CODE         0x00000002
+#define USBHUB_MSOS_FLAG_SKIP_CONTAINER_ID   0x00000004
+
+/* hubg MsOsDescriptorMode values */
+#define USBHUB_MSOS_MODE_DEFAULT             0
+#define USBHUB_MSOS_MODE_ALWAYS_QUERY        1
+#define USBHUB_MSOS_MODE_DISABLED            2
+
 typedef struct _USBHUB_PORT_PDO_EXTENSION {
   COMMON_DEVICE_EXTENSION Common;
   ULONG PortPdoFlags;
@@ -232,6 +242,11 @@ typedef struct _USBHUB_PORT_PDO_EXTENSION {
   PIRP PdoWaitWakeIrp;
   LIST_ENTRY PortPowerList;
   KSPIN_LOCK PortPowerListSpinLock;
+  ULONG MsOsFlags;
+  UCHAR MsOsVendorCode;
+  BOOLEAN MsOsHasCompatibleId;
+  UCHAR MsOsCompatibleId[8];
+  UCHAR MsOsSubCompatibleId[8];
 } USBHUB_PORT_PDO_EXTENSION, *PUSBHUB_PORT_PDO_EXTENSION;
 
 typedef struct _USBHUB_URB_TIMEOUT_CONTEXT {
@@ -652,6 +667,31 @@ USBH_ResetDevice(
   IN USHORT Port,
   IN BOOLEAN IsKeepDeviceData,
   IN BOOLEAN IsWait);
+
+/* msos.c */
+
+VOID
+NTAPI
+USBH_MsOsInitialize(
+    _In_ PUNICODE_STRING RegistryPath);
+
+NTSTATUS
+NTAPI
+USBH_MsOsGetDescriptor(
+    _In_ PUSBHUB_PORT_PDO_EXTENSION PortExtension);
+
+VOID
+NTAPI
+USBH_MsOsGetCompatibleId(
+    _In_ PUSBHUB_PORT_PDO_EXTENSION PortExtension,
+    _In_ PUSB_CONFIGURATION_DESCRIPTOR ConfigDescriptor);
+
+VOID
+NTAPI
+USBH_MsOsAppendCompatibleIds(
+    _In_ PUSBHUB_PORT_PDO_EXTENSION PortExtension,
+    _Inout_ PWCHAR *Cursor,
+    _Inout_ size_t *Remaining);
 
 NTSTATUS
 NTAPI

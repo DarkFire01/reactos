@@ -4,6 +4,7 @@ add_definitions(-DDEBUG_MODE)
 list(APPEND SOURCE
     debug.c
     ioctl.c
+    msos.c
     pnp.c
     power.c
     usbhub.c)

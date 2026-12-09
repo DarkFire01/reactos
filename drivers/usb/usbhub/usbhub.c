@@ -4145,6 +4145,9 @@ USBH_ProcessDeviceInformation(IN PUSBHUB_PORT_PDO_EXTENSION PortExtension)
         return Status;
     }
 
+    /* Composite devices leave the MS OS compat ID to the generic parent */
+    USBH_MsOsGetCompatibleId(PortExtension, ConfigDescriptor);
+
     Pid = USBD_ParseConfigurationDescriptorEx(ConfigDescriptor,
                                               ConfigDescriptor,
                                               -1,
@@ -4536,6 +4539,15 @@ USBH_CreateDevice(IN PUSBHUB_FDO_EXTENSION HubExtension,
     {
         DPRINT1("USBH_CreateDevice: USBD_InitializeDeviceEx() failed - %lX\n", Status);
         PortExtension->DeviceHandle = NULL;
+        goto ErrorExit;
+    }
+
+    /* The MS OS string is read ahead of the serial number string */
+    Status = USBH_MsOsGetDescriptor(PortExtension);
+
+    if (!NT_SUCCESS(Status) && Status != STATUS_NOT_SUPPORTED)
+    {
+        DPRINT1("USBH_CreateDevice: USBH_MsOsGetDescriptor() failed - %lX\n", Status);
         goto ErrorExit;
     }
 
@@ -5146,6 +5158,7 @@ DriverEntry(IN PDRIVER_OBJECT DriverObject,
     DriverObject->MajorFunction[IRP_MJ_SYSTEM_CONTROL] = USBH_HubDispatch;
 
     USBH_RegQueryGenericUSBDeviceString(&GenericUSBDeviceString);
+    USBH_MsOsInitialize(RegistryPath);
 
     return STATUS_SUCCESS;
 }
