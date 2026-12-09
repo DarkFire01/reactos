@@ -6902,8 +6902,17 @@ NtAllocateVirtualMemory(IN HANDLE ProcessHandle,
                                AllocationType);
         if (!NT_SUCCESS(Status))
         {
-            DPRINT1("Failed to insert the VAD for %p, 0x%Ix bytes, type 0x%lx, highest %p: 0x%lx\n",
-                    (PVOID)StartingAddress, PRegionSize, AllocationType, (PVOID)HighestAddress, Status);
+            /* A fixed address that is already in use fails on Windows too, callers retry elsewhere */
+            if (Status == STATUS_CONFLICTING_ADDRESSES)
+            {
+                DPRINT("Failed to insert the VAD for %p, 0x%Ix bytes, type 0x%lx: 0x%lx\n",
+                       (PVOID)StartingAddress, PRegionSize, AllocationType, Status);
+            }
+            else
+            {
+                DPRINT1("Failed to insert the VAD for %p, 0x%Ix bytes, type 0x%lx, highest %p: 0x%lx\n",
+                        (PVOID)StartingAddress, PRegionSize, AllocationType, (PVOID)HighestAddress, Status);
+            }
             ExFreePoolWithTag(Vad, 'SdaV');
             goto FailPathNoLock;
         }
