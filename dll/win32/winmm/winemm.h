@@ -177,6 +177,9 @@ const char*     WINMM_ErrorToString(MMRESULT error);
 
 void		TIME_MMTimeStop(void);
 
+VOID JOY_Init(VOID);
+VOID JOY_Cleanup(VOID);
+
 MMRESULT WINMM_CheckCallback(DWORD_PTR dwCallback, DWORD fdwOpen, BOOL mixer) DECLSPEC_HIDDEN;
 
 /* Global variables */

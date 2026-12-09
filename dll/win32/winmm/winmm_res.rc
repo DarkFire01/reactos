@@ -936,4 +936,7 @@ MCI_SEQ_NONE_S,			"none"
 MCI_SEQ_MAPPER_S, 		"mapper"
 WAVE_FORMAT_PCM_S, 		"pcm"
 WAVE_MAPPER_S, 			"mapper"
+
+/* Product name of every joystick, see JOY_DRIVER_NAME_ID */
+3029,				"Microsoft PC-joystick driver"
 END

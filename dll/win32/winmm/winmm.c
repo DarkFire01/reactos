@@ -163,12 +163,14 @@ BOOL WINAPI DllMain(HINSTANCE hInstDLL, DWORD fdwReason, LPVOID fImpLoad)
 
 	if (!WINMM_CreateIData(hInstDLL))
 	    return FALSE;
+        JOY_Init();
         if (!MMDRV_Init()) {
             WINMM_DeleteIData();
             return FALSE;
 	}
 	break;
     case DLL_PROCESS_DETACH:
+        JOY_Cleanup();
         /* close all opened MCI drivers */
         MCI_SendCommand(MCI_ALL_DEVICE_ID, MCI_CLOSE, MCI_WAIT, 0L);
         MMDRV_Exit();
