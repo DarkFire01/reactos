@@ -577,7 +577,9 @@ IopConnectPassiveVector(
                           0,
                           FALSE);
     KeInitializeEvent(&Passive->PassiveLock, SynchronizationEvent, TRUE);
+#ifdef _WIN64
     Passive->Interrupt.Reserved = &Passive->PassiveLock;
+#endif
 
     Status = PsCreateSystemThread(&ThreadHandle, THREAD_ALL_ACCESS, NULL, NULL, NULL,
                                   IopPassiveInterruptWorker, Passive);
