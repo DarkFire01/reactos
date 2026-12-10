@@ -2,6 +2,8 @@
 # Version is set individually for rtl / rtl_vista
 remove_definitions(-D_WIN32_WINNT=0x502)
 
+include_directories(${REACTOS_SOURCE_DIR}/sdk/lib/cryptlib)
+
 add_definitions(
     -D_NTOSKRNL_
     -DNO_RTL_INLINES
@@ -159,7 +161,7 @@ endif()
 add_asm_files(rtl_asm ${ASM_SOURCE})
 add_library(rtl ${SOURCE} ${rtl_asm})
 target_compile_definitions(rtl PRIVATE _WIN32_WINNT=0x502)
-target_link_libraries(rtl PRIVATE pseh)
+target_link_libraries(rtl PRIVATE pseh cryptlib)
 add_pch(rtl rtl.h SOURCE)
 add_dependencies(rtl psdk asm)
 

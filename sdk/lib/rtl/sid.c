@@ -9,6 +9,7 @@
 /* INCLUDES *****************************************************************/
 
 #include <rtl.h>
+#include <sha1.h>
 #define NDEBUG
 #include <debug.h>
 
@@ -404,8 +405,13 @@ RtlConvertSidToUnicodeString(IN PUNICODE_STRING String,
     return STATUS_SUCCESS;
 }
 
-/*
- * @unimplemented
+/**
+ * @brief
+ * Builds S-1-5-80 followed by the SHA-1 of the upper case service name as five
+ * subauthorities.
+ *
+ * @return
+ * STATUS_BUFFER_TOO_SMALL with the required length when the buffer is missing or short.
  */
 NTSTATUS
 NTAPI
@@ -414,8 +420,51 @@ RtlCreateServiceSid(
     _Out_writes_bytes_opt_(*ServiceSidLength) PSID ServiceSid,
     _Inout_ PULONG ServiceSidLength)
 {
-    UNIMPLEMENTED;
-    return STATUS_NOT_IMPLEMENTED;
+    static SID_IDENTIFIER_AUTHORITY NtAuthority = {SECURITY_NT_AUTHORITY};
+    WCHAR Chunk[64];
+    ULONG Digest[5];
+    ULONG Required;
+    ULONG Remaining;
+    ULONG Count;
+    ULONG Index;
+    PCWCH Source;
+    SHA_CTX Context;
+
+    PAGED_CODE_RTL();
+
+    if (ServiceName == NULL)
+        return STATUS_INVALID_PARAMETER;
+
+    Required = RtlLengthRequiredSid(SECURITY_SERVICE_ID_RID_COUNT);
+    if (ServiceSid == NULL || *ServiceSidLength < Required)
+    {
+        *ServiceSidLength = Required;
+        return STATUS_BUFFER_TOO_SMALL;
+    }
+
+    /* Hash the upper case name in pieces so no buffer has to be allocated */
+    A_SHAInit(&Context);
+    Source = ServiceName->Buffer;
+    Remaining = ServiceName->Length / sizeof(WCHAR);
+    while (Remaining != 0)
+    {
+        Count = min(Remaining, (ULONG)RTL_NUMBER_OF(Chunk));
+        for (Index = 0; Index < Count; Index++)
+            Chunk[Index] = RtlUpcaseUnicodeChar(Source[Index]);
+
+        A_SHAUpdate(&Context, (const unsigned char *)Chunk, Count * sizeof(WCHAR));
+        Source += Count;
+        Remaining -= Count;
+    }
+    A_SHAFinal(&Context, Digest);
+
+    RtlInitializeSid(ServiceSid, &NtAuthority, SECURITY_SERVICE_ID_RID_COUNT);
+    *RtlSubAuthoritySid(ServiceSid, 0) = SECURITY_SERVICE_ID_BASE_RID;
+    for (Index = 0; Index < RTL_NUMBER_OF(Digest); Index++)
+        *RtlSubAuthoritySid(ServiceSid, Index + 1) = Digest[Index];
+
+    *ServiceSidLength = Required;
+    return STATUS_SUCCESS;
 }
 
 /* EOF */
