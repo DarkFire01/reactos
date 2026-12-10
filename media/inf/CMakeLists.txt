@@ -36,7 +36,8 @@ list(APPEND INF_FILES
     volume.inf
     wdma_usb.inf
     wdmaudio.inf
-    wmiacpi.inf)
+    wmiacpi.inf
+    wudfrd.inf)
 
 list(APPEND UTF8_INF_FILES
     defltwk.inf

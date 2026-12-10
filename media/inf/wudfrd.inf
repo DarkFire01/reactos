@@ -1,0 +1,92 @@
+; WUDFRD.INF
+;
+; Base sections for devices driven by the User Mode Driver Framework reflector.
+; A UMDF device INF pulls these in with Include=wudfrd.inf and Needs=WUDFRD.NT,
+; WUDFRD.NT.HW and WUDFRD.NT.Services in the matching DDInstall sections.
+; To load the reflector as a filter instead, use WUDFRD_UpperFilter.NT or
+; WUDFRD_LowerFilter.NT in all of them and also name the .Filters section.
+
+[Version]
+Signature = "$Windows NT$"
+LayoutFile = layout.inf
+Class = System
+ClassGUID = {4D36E97D-E325-11CE-BFC1-08002BE10318}
+Provider = %ReactOS%
+DriverVer = 12/10/2026,1.00
+
+[ControlFlags]
+ExcludeFromSelect = *
+
+[Manufacturer]
+%ReactOS% = ReactOS,NTamd64
+
+[ReactOS]
+%WUDFRD.DeviceDesc% = WUDFRD
+%WUDFRD.DeviceDesc% = WUDFRD_UpperFilter
+%WUDFRD.DeviceDesc% = WUDFRD_LowerFilter
+
+[ReactOS.NTamd64]
+%WUDFRD.DeviceDesc% = WUDFRD
+%WUDFRD.DeviceDesc% = WUDFRD_UpperFilter
+%WUDFRD.DeviceDesc% = WUDFRD_LowerFilter
+
+; Function driver
+
+[WUDFRD.NT]
+; Empty on purpose so Include/Needs always finds it
+
+[WUDFRD.NT.HW]
+; Empty on purpose so Include/Needs always finds it
+
+[WUDFRD.NT.Services]
+AddService = WUDFRd, 0x000001fa, WUDFRD_Service_Inst
+
+; Upper filter
+
+[WUDFRD_UpperFilter.NT]
+; Empty on purpose so Include/Needs always finds it
+
+[WUDFRD_UpperFilter.NT.HW]
+; Empty on purpose so Include/Needs always finds it
+
+[WUDFRD_UpperFilter.NT.Filters]
+AddFilter = WUDFRd,, WUDFRD_UpperFilter_Position
+
+[WUDFRD_UpperFilter.NT.Services]
+AddService = WUDFRd, 0x000001f8, WUDFRD_Service_Inst
+
+[WUDFRD_UpperFilter_Position]
+FilterPosition = Upper
+
+; Lower filter
+
+[WUDFRD_LowerFilter.NT]
+; Empty on purpose so Include/Needs always finds it
+
+[WUDFRD_LowerFilter.NT.HW]
+; Empty on purpose so Include/Needs always finds it
+
+[WUDFRD_LowerFilter.NT.Filters]
+AddFilter = WUDFRd,, WUDFRD_LowerFilter_Position
+
+[WUDFRD_LowerFilter.NT.Services]
+AddService = WUDFRd, 0x000001f8, WUDFRD_Service_Inst
+
+[WUDFRD_LowerFilter_Position]
+FilterPosition = Lower
+
+; Service
+
+[WUDFRD_Service_Inst]
+DisplayName = %WUDFRD.ServiceName%
+ServiceType = 1
+StartType = 3
+ErrorControl = 1
+ServiceBinary = %12%\WUDFRd.sys
+
+; Strings
+
+[Strings]
+ReactOS = "ReactOS Team"
+WUDFRD.DeviceDesc = "User Mode Driver Framework Device"
+WUDFRD.ServiceName = "User Mode Driver Framework Reflector"
