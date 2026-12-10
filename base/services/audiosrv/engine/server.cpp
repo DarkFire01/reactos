@@ -1231,6 +1231,19 @@ AeWaitForJacks(
     }
 
     Wait = WaitForMultipleObjects(Count, Events, FALSE, Timeout);
+    if (Wait == WAIT_FAILED)
+    {
+        static BOOL Logged;
+
+        /* A bad handle fails at once, so the thread would spin without the sleep */
+        if (!Logged)
+        {
+            Logged = TRUE;
+            DPRINT1("Waiting on %lu jack events failed, error %lu, first handle %p\n", Count, GetLastError(), Events[0]);
+        }
+        Sleep(Timeout);
+        return;
+    }
     if (Wait >= WAIT_OBJECT_0 + Count)
         return;
     Endpoint = Endpoints[Wait - WAIT_OBJECT_0];

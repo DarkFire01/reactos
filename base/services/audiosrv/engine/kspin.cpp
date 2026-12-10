@@ -575,8 +575,9 @@ AeKsStreamOpen(
         if (Error != ERROR_SUCCESS)
             goto Fail;
     }
-    else
+    else if (!Stream->RealTime)
     {
+        /* A WaveRT pin counts its free halves in RtFree and never hands packets back */
         Stream->PacketFree = AE_KS_PACKETS;
     }
 

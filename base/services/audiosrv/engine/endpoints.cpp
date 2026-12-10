@@ -553,6 +553,42 @@ AeReadJack(
     return TRUE;
 }
 
+/* Logs every jack the driver describes for a connector it calls unplugged */
+static
+VOID
+AeLogJacks(
+    _In_ HANDLE Filter,
+    _In_ ULONG Pin,
+    _In_ PCWSTR Name)
+{
+    KSP_PIN Property;
+    PKSMULTIPLE_ITEM Items;
+    PKSJACK_DESCRIPTION Jack;
+    BYTE Buffer[sizeof(KSMULTIPLE_ITEM) + 8 * sizeof(KSJACK_DESCRIPTION)];
+    ULONG Returned = 0, Index;
+
+    ZeroMemory(&Property, sizeof(Property));
+    Property.Property.Set = AeJackSet;
+    Property.Property.Id = KSPROPERTY_JACK_DESCRIPTION;
+    Property.Property.Flags = KSPROPERTY_TYPE_GET;
+    Property.PinId = Pin;
+    ZeroMemory(Buffer, sizeof(Buffer));
+    if (AeKsIoctl(Filter, IOCTL_KS_PROPERTY, &Property, sizeof(Property), Buffer, sizeof(Buffer), &Returned) != ERROR_SUCCESS ||
+        Returned < sizeof(KSMULTIPLE_ITEM))
+    {
+        return;
+    }
+
+    Items = (PKSMULTIPLE_ITEM)Buffer;
+    Jack = (PKSJACK_DESCRIPTION)(Items + 1);
+    for (Index = 0; Index < Items->Count && Returned >= sizeof(KSMULTIPLE_ITEM) + (Index + 1) * sizeof(KSJACK_DESCRIPTION); Index++)
+    {
+        DPRINT1("'%S' pin %lu jack %lu of %lu: color %06lx, location %u/%u, connection %u, %s\n", Name, Pin, Index,
+                Items->Count, Jack[Index].Color, Jack[Index].GeoLocation, Jack[Index].GenLocation,
+                Jack[Index].PortConnection, Jack[Index].IsConnected ? "connected" : "unplugged");
+    }
+}
+
 /* A pin's name from KS, which looks up its name or category in the media categories */
 static
 BOOL
@@ -896,6 +932,8 @@ AeAddEndpoint(
     }
     if (Filter)
         AeReadJack(Filter, Connector->Pin, &Connected, &Internal);
+    if (Filter && !Connected)
+        AeLogJacks(Filter, Connector->Pin, Name);
     if (Filter && Filter != WaveFilter)
         CloseHandle(Filter);
 
@@ -1061,7 +1099,7 @@ AeAddFilter(
         if (!BridgeCount)
         {
             StringCchCopyW(Connectors[0].FilterPath, AE_PATH_LENGTH, Wave->Path);
-                    Connectors[0].Pin = Pin;
+            Connectors[0].Pin = Pin;
             Connectors[0].EntryPin = Pin;
             Connectors[0].Physical = FALSE;
             AeAddEndpoint(Flow, Wave, Filter, Pin, Pin, Ranges, &Connectors[0], TopologyPath);
@@ -1166,6 +1204,10 @@ AeAddFilters(VOID)
         Interface.cbSize = sizeof(Interface);
         if (!SetupDiEnumDeviceInterfaces(DeviceInfo, NULL, &AeAudioCategory, Index, &Interface))
             break;
+
+        /* The list also holds interfaces of subdevices the driver never registered this boot */
+        if (!(Interface.Flags & SPINT_ACTIVE))
+            continue;
 
         ZeroMemory(Detail, Size);
         Detail->cbSize = sizeof(*Detail);
