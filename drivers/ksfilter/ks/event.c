@@ -74,6 +74,19 @@ KspSynchronizedEventRoutine(
     return Result;
 }
 
+/* Unlinks an entry; an item with a remove handler unlinks it there */
+static
+VOID
+KspRemoveEventEntry(
+    _In_ PFILE_OBJECT FileObject,
+    _Inout_ PKSEVENT_ENTRY EventEntry)
+{
+    if (EventEntry->EventItem && EventEntry->EventItem->RemoveHandler)
+        EventEntry->EventItem->RemoveHandler(FileObject, EventEntry);
+    else
+        RemoveEntryList(&EventEntry->ListEntry);
+}
+
 BOOLEAN
 NTAPI
 SyncAddEvent(
@@ -448,7 +461,7 @@ KspDisableEvent(
         if (EventEntry->EventData == EventData && EventEntry->FileObject == Ctx->FileObject)
         {
             /* found the entry */
-            RemoveEntryList(&EventEntry->ListEntry);
+            KspRemoveEventEntry(Ctx->FileObject, EventEntry);
             Ctx->EventEntry = EventEntry;
             return TRUE;
         }
@@ -537,6 +550,7 @@ KsDiscardEvent(
 }
 
 
+/* Takes the next entry of the file object off the list */
 BOOLEAN
 NTAPI
 KspFreeEventList(
@@ -545,28 +559,20 @@ KspFreeEventList(
     PLIST_ENTRY Entry;
     PKSEVENT_ENTRY EventEntry;
 
-    /* check valid input */
     if (!Ctx || !Ctx->List)
         return FALSE;
 
-    if (IsListEmpty(Ctx->List))
-        return FALSE;
-
-    /* remove first entry */
-    Entry = RemoveHeadList(Ctx->List);
-    if (!Entry)
+    for (Entry = Ctx->List->Flink; Entry != Ctx->List; Entry = Entry->Flink)
     {
-        /* list is empty, bye-bye */
-        return FALSE;
+        EventEntry = CONTAINING_RECORD(Entry, KSEVENT_ENTRY, ListEntry);
+        if (EventEntry->FileObject != Ctx->FileObject)
+            continue;
+
+        KspRemoveEventEntry(Ctx->FileObject, EventEntry);
+        Ctx->EventEntry = EventEntry;
+        return TRUE;
     }
-
-    /* get event entry */
-    EventEntry = (PKSEVENT_ENTRY)CONTAINING_RECORD(Entry, KSEVENT_ENTRY, ListEntry);
-
-    /* store event entry */
-    Ctx->EventEntry = EventEntry;
-    /* return success */
-    return TRUE;
+    return FALSE;
 }
 
 
@@ -595,6 +601,7 @@ KsFreeEventList(
         {
             KsDiscardEvent(Ctx.EventEntry);
         }
+        Ctx.EventEntry = NULL;
     }
 }
 
