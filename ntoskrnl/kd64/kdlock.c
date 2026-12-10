@@ -12,6 +12,15 @@
 #define NDEBUG
 #include <debug.h>
 
+/* GLOBALS *******************************************************************/
+
+/* Longest one debugger entry waits for the port, and the step it waits in */
+#define KD_PORT_WAIT_LIMIT_US   2000000
+#define KD_PORT_WAIT_STEP_US    10
+
+/* Set once a wait ran out, so a port that stays held costs one wait, not one per entry */
+BOOLEAN KdpPortWaitExpired;
+
 /* PRIVATE FUNCTIONS *********************************************************/
 
 VOID
@@ -28,6 +37,52 @@ KdpPortUnlock(VOID)
 {
     /* Release the lock */
     KiReleaseSpinLock(&KdpDebuggerLock);
+}
+
+/**
+ * @brief
+ * Checks whether the current thread already holds the debugger port.
+ *
+ * @return
+ * TRUE when it does. Only checked builds record the holder, so free builds
+ * always answer FALSE.
+ */
+BOOLEAN
+NTAPI
+KdpIsPortHeldByCaller(VOID)
+{
+#if DBG
+    return *(volatile KSPIN_LOCK *)&KdpDebuggerLock == ((KSPIN_LOCK)KeGetCurrentThread() | 1);
+#else
+    return FALSE;
+#endif
+}
+
+/**
+ * @brief
+ * Waits for the processor holding the debugger port to give it back.
+ *
+ * @param[in,out] Waited
+ * Microseconds this debugger entry has waited so far; updated.
+ *
+ * @return
+ * TRUE when the port is free, FALSE when the entry ran out of time.
+ */
+BOOLEAN
+NTAPI
+KdpWaitForPortRelease(
+    _Inout_ PULONG Waited)
+{
+    while (*(volatile KSPIN_LOCK *)&KdpDebuggerLock != 0)
+    {
+        if (*Waited >= KD_PORT_WAIT_LIMIT_US)
+            return FALSE;
+
+        KeStallExecutionProcessor(KD_PORT_WAIT_STEP_US);
+        *Waited += KD_PORT_WAIT_STEP_US;
+    }
+
+    return TRUE;
 }
 
 BOOLEAN

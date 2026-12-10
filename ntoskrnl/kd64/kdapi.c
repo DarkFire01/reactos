@@ -1894,6 +1894,9 @@ KdEnterDebugger(IN PKTRAP_FRAME TrapFrame,
                 IN PKEXCEPTION_FRAME ExceptionFrame)
 {
     BOOLEAN Enable;
+    BOOLEAN CanWait;
+    ULONG Waited = 0;
+    ULONG Retries = 0;
 
     /* Check if we have a trap frame */
     if (TrapFrame)
@@ -1909,16 +1912,48 @@ KdEnterDebugger(IN PKTRAP_FRAME TrapFrame,
         KdTimerStop.QuadPart = 0;
     }
 
-    /* Save the current IRQL */
-    KeGetCurrentPrcb()->DebuggerSavedIRQL = KeGetCurrentIrql();
+    /* Only an entry that freezes the others itself may let them run again */
+    CanWait = (KeNumberProcessors > 1) &&
+              !KdEnteredDebugger &&
+              (KeGetCurrentPrcb()->IpiFrozen == IPI_FROZEN_STATE_RUNNING) &&
+              !KdpIsPortHeldByCaller();
 
-    /* Freeze all CPUs, raising also the IRQL to HIGH_LEVEL */
-    Enable = KeFreezeExecution(TrapFrame, ExceptionFrame);
+    for (;;)
+    {
+        /* Save the current IRQL; a thaw below may have moved the thread */
+        KeGetCurrentPrcb()->DebuggerSavedIRQL = KeGetCurrentIrql();
 
-    /* Lock the port, save its state and set the debugger entered flag */
-    KdpPortLocked = KeTryToAcquireSpinLockAtDpcLevel(&KdpDebuggerLock);
+        /* Freeze all CPUs, raising also the IRQL to HIGH_LEVEL */
+        Enable = KeFreezeExecution(TrapFrame, ExceptionFrame);
+
+        /* Lock the port */
+        KdpPortLocked = KeTryToAcquireSpinLockAtDpcLevel(&KdpDebuggerLock);
+        if (KdpPortLocked || !CanWait || KdpPortWaitExpired)
+            break;
+
+        /*
+         * The freeze is an NMI, so a processor can stop inside KdPollBreakIn
+         * with the transport half way through an update. Let it finish.
+         */
+        KeThawExecution(Enable);
+        Retries++;
+        if (!KdpWaitForPortRelease(&Waited) || Retries >= KD_PORT_RETRY_LIMIT)
+            KdpPortWaitExpired = TRUE;
+    }
+
+    /* A port that was given back clears an earlier expired wait */
+    if (KdpPortLocked)
+        KdpPortWaitExpired = FALSE;
+
+    /* Save the port state and set the debugger entered flag */
     KdSave(FALSE);
     KdEnteredDebugger = TRUE;
+
+    if (Retries != 0)
+    {
+        KdpDprintf("KD: break-in poll held the port, entry waited %lu us over %lu tries, %s\n",
+                   Waited, Retries, KdpPortLocked ? "port acquired" : "gave up");
+    }
 
     /* Check freeze flag */
     if (KiFreezeFlag & 1)

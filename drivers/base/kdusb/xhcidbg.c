@@ -86,6 +86,10 @@
 #define ENDPOINT_MAX_PACKET         1024
 
 #define XHCI_EVENT_RING_SIZE        1024
+
+/* EventPosition packs the event ring index with the cycle bit expected there */
+#define XHCI_EVENT_INDEX_MASK       0x0000FFFF
+#define XHCI_EVENT_CYCLE_SHIFT      16
 #define XHCI_OUT_TRANSFERS          30
 #define XHCI_IN_TRANSFERS           31
 #define XHCI_OUT_PAGES              33
@@ -178,8 +182,7 @@ typedef struct _XHCI_DEBUG
     ULONG CapabilitiesLength;
     PUCHAR Operational;
     PUCHAR Dbc;
-    ULONG EventIndex;
-    ULONG EventCycle;
+    volatile LONG EventPosition;
     ULONG OutIndex;
     ULONG OutCycle;
     ULONG InIndex;
@@ -636,8 +639,7 @@ XhciEnableDebugCapability(VOID)
     ULONG Index;
 
     /* The controller starts both rings over, so the driver has to as well */
-    XhciDebug.EventIndex = 0;
-    XhciDebug.EventCycle = 1;
+    XhciDebug.EventPosition = DBC_TRB_CYCLE << XHCI_EVENT_CYCLE_SHIFT;
     XhciDebug.OutIndex = 0;
     XhciDebug.OutCycle = 0;
     XhciDebug.InIndex = 0;
@@ -834,6 +836,10 @@ XhciRecoverFromReset(VOID)
  * A completed TRB keeps its buffer and gets the Transfer Event type, the
  * completion code in the top byte of Status, and the bytes moved below it.
  *
+ * Each event is claimed before it is applied. The kernel freezes processors
+ * with an NMI, so a break-in poll can stop in here while the debugger runs
+ * the link; when it resumes it must not apply those events a second time.
+ *
  * @return
  * STATUS_SUCCESS when events were handled, STATUS_IO_TIMEOUT when there
  * were none, or STATUS_CONNECTION_RESET when the capability was disabled.
@@ -847,45 +853,65 @@ XhciProcessEvents(VOID)
     NTSTATUS Status = STATUS_IO_TIMEOUT;
     PXHCI_TRB Event;
     PXHCI_TRB Trb;
-    ULONG Index = XhciDebug.EventIndex;
-    ULONG Cycle = XhciDebug.EventCycle;
+    ULONG64 Parameter;
+    ULONG EventStatus;
+    ULONG Control;
+    LONG Position;
+    LONG Next;
+    ULONG Index;
+    ULONG Cycle;
     ULONG Moved;
     ULONG Completion;
 
     if (!(XhciReadDbc(DBC_DCCTRL) & DBC_DCCTRL_DCE))
         return STATUS_CONNECTION_RESET;
 
-    for (Event = &Dma->EventRing[Index];
-         (Event->Control & DBC_TRB_CYCLE) == Cycle;
-         Event = &Dma->EventRing[Index])
+    for (;;)
     {
+        Position = XhciDebug.EventPosition;
+        Index = Position & XHCI_EVENT_INDEX_MASK;
+        Cycle = (ULONG)Position >> XHCI_EVENT_CYCLE_SHIFT;
+
+        /* The controller sets the cycle bit last, so read it before the rest */
+        Event = &Dma->EventRing[Index];
+        Control = *(volatile ULONG *)&Event->Control;
+        if ((Control & DBC_TRB_CYCLE) != Cycle)
+            break;
+
+        KeMemoryBarrier();
+        Parameter = *(volatile ULONG64 *)&Event->Parameter;
+        EventStatus = *(volatile ULONG *)&Event->Status;
+
+        Index = (Index + 1) % XHCI_EVENT_RING_SIZE;
+        if (Index == 0)
+            Cycle ^= DBC_TRB_CYCLE;
+
+        Next = (LONG)(Index | (Cycle << XHCI_EVENT_CYCLE_SHIFT));
+        if (InterlockedCompareExchange(&XhciDebug.EventPosition, Next, Position) != Position)
+            continue;
+
         Status = STATUS_SUCCESS;
 
-        if ((Event->Control & DBC_TRB_TYPE_MASK) == DBC_TRB_TYPE(DBC_TRB_TYPE_TRANSFER_EVENT) &&
-            Event->Parameter >= XhciDebug.DmaAddress &&
-            Event->Parameter < XhciDebug.DmaAddress + XhciDebug.DmaLength)
+        if ((Control & DBC_TRB_TYPE_MASK) == DBC_TRB_TYPE(DBC_TRB_TYPE_TRANSFER_EVENT) &&
+            Parameter >= XhciDebug.DmaAddress &&
+            Parameter < XhciDebug.DmaAddress + XhciDebug.DmaLength)
         {
-            Trb = (PXHCI_TRB)((PUCHAR)Dma + (ULONG_PTR)(Event->Parameter - XhciDebug.DmaAddress));
+            Trb = (PXHCI_TRB)((PUCHAR)Dma + (ULONG_PTR)(Parameter - XhciDebug.DmaAddress));
 
             /* The event reports what was left over, keep what was moved */
-            Moved = ((Trb->Status & DBC_TRB_LENGTH_MASK) - Event->Status) & DBC_TRB_RESULT_MASK;
-            Completion = DBC_TRB_COMPLETION(Event->Status);
+            Moved = ((Trb->Status & DBC_TRB_LENGTH_MASK) - EventStatus) & DBC_TRB_RESULT_MASK;
+            Completion = DBC_TRB_COMPLETION(EventStatus);
             if (Completion == DBC_TRB_COMPLETION_SHORT_PACKET)
                 Completion = DBC_TRB_COMPLETION_SUCCESS;
 
             Trb->Status = Moved | (Completion << 24);
             Trb->Control = (Trb->Control & ~DBC_TRB_TYPE_MASK) | DBC_TRB_TYPE(DBC_TRB_TYPE_TRANSFER_EVENT);
         }
-
-        Index = (Index + 1) % XHCI_EVENT_RING_SIZE;
-        if (Index == 0)
-            Cycle ^= DBC_TRB_CYCLE;
     }
 
     if (NT_SUCCESS(Status))
     {
-        XhciDebug.EventIndex = Index;
-        XhciDebug.EventCycle = Cycle;
+        Index = XhciDebug.EventPosition & XHCI_EVENT_INDEX_MASK;
         XhciWriteDbc64(DBC_DCERDP, XhciBusAddress(&Dma->EventRing[Index]));
     }
 

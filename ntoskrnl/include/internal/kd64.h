@@ -165,6 +165,21 @@ KdpPortUnlock(
     VOID
 );
 
+/* Times a debugger entry thaws the others to let a break-in poll finish */
+#define KD_PORT_RETRY_LIMIT 16
+
+BOOLEAN
+NTAPI
+KdpIsPortHeldByCaller(
+    VOID
+);
+
+BOOLEAN
+NTAPI
+KdpWaitForPortRelease(
+    _Inout_ PULONG Waited
+);
+
 BOOLEAN
 NTAPI
 KdpPollBreakInWithPortLock(
@@ -528,6 +543,7 @@ extern BOOLEAN KdIgnoreUmExceptions;
 extern BOOLEAN KdPreviouslyEnabled;
 extern BOOLEAN KdpDebuggerStructuresInitialized;
 extern BOOLEAN KdEnteredDebugger;
+extern BOOLEAN KdpPortWaitExpired;
 extern KDPC KdpTimeSlipDpc;
 extern KTIMER KdpTimeSlipTimer;
 extern WORK_QUEUE_ITEM KdpTimeSlipWorkItem;
