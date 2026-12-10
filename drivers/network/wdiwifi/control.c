@@ -40,22 +40,30 @@ WdiIndicateDot11(
     NdisMIndicateStatusEx(Adapter->MiniportAdapterHandle, &Indication);
 }
 
+/* The scan confirm carries the scan's status and answers the scan request it ends */
 _Use_decl_annotations_
 VOID
 NTAPI
 WdiIndicateScanConfirm(
     PWDI_ADAPTER Adapter,
+    PVOID RequestId,
     NDIS_STATUS ScanStatus)
 {
-    DOT11_BYTE_ARRAY ByteArray;
+    NDIS_STATUS_INDICATION Indication;
+    ULONG Status = ScanStatus;
 
-    RtlZeroMemory(&ByteArray, sizeof(ByteArray));
-    ByteArray.Header.Type = NDIS_OBJECT_TYPE_DEFAULT;
-    ByteArray.Header.Revision = DOT11_BSS_ENTRY_BYTE_ARRAY_REVISION_1;
-    ByteArray.Header.Size = sizeof(ByteArray);
+    RtlZeroMemory(&Indication, sizeof(Indication));
+    Indication.Header.Type = NDIS_OBJECT_TYPE_STATUS_INDICATION;
+    Indication.Header.Revision = NDIS_STATUS_INDICATION_REVISION_1;
+    Indication.Header.Size = NDIS_SIZEOF_STATUS_INDICATION_REVISION_1;
+    Indication.SourceHandle = Adapter->MiniportAdapterHandle;
+    Indication.PortNumber = NDIS_DEFAULT_PORT_NUMBER;
+    Indication.StatusCode = NDIS_STATUS_DOT11_SCAN_CONFIRM;
+    Indication.RequestId = RequestId;
+    Indication.StatusBuffer = &Status;
+    Indication.StatusBufferSize = sizeof(Status);
 
-    UNREFERENCED_PARAMETER(ScanStatus);
-    WdiIndicateDot11(Adapter, NDIS_STATUS_DOT11_SCAN_CONFIRM, &ByteArray, sizeof(ByteArray));
+    NdisMIndicateStatusEx(Adapter->MiniportAdapterHandle, &Indication);
 }
 
 _Use_decl_annotations_
@@ -739,9 +747,22 @@ WdiSet(
         }
 
         case OID_DOT11_SCAN_REQUEST:
+        {
+            PWDI_PENDING_SCAN Scan;
+            NDIS_STATUS Status;
+
+            Status = WdiParseScanRequest(Buffer, BufferLength, &Scan);
+            if (Status != NDIS_STATUS_SUCCESS)
+            {
+                DPRINT1("Scan request of %lu bytes refused (0x%x)\n", BufferLength, Status);
+                return Status;
+            }
+
+            Scan->RequestId = OidRequest->RequestId;
             OidRequest->DATA.SET_INFORMATION.BytesRead = BufferLength;
-            WdiStartScan(Adapter);
+            WdiStartScan(Adapter, Scan);
             return NDIS_STATUS_SUCCESS;
+        }
 
         case OID_DOT11_CONNECT_REQUEST:
             OidRequest->DATA.SET_INFORMATION.BytesRead = BufferLength;

@@ -310,6 +310,9 @@ WdiSendCommand(
 
     OutputLength = max((ULONG)sizeof(WDI_MESSAGE_HEADER) + TlvLength, WDI_MIN_RESPONSE_LENGTH);
 
+    if (TlvLength != 0)
+        WdiLogTlvs(Task ? "TLVs sent with WDI task" : "TLVs sent with WDI message", MessageId, Tlvs, TlvLength);
+
     for (;;)
     {
         TransactionId = WdiNextTransactionId(Adapter);
@@ -381,6 +384,11 @@ WdiSendCommand(
         else
         {
             Status = Header->Status;
+            if (Written > sizeof(*Header))
+            {
+                WdiLogTlvs("TLVs returned for WDI message", MessageId,
+                           Request->Buffer + sizeof(*Header), Written - sizeof(*Header));
+            }
         }
     }
 
@@ -506,6 +514,8 @@ WdiReceiveIndication(
 {
     PWDI_MESSAGE_HEADER Header = Buffer;
     BOOLEAN Ends = FALSE;
+    BOOLEAN HardwareOn;
+    BOOLEAN SoftwareOn;
     KIRQL OldIrql;
 
     if (Length < sizeof(*Header) || Header == NULL)
@@ -516,6 +526,15 @@ WdiReceiveIndication(
 
     if (MessageId == WDI_INDICATION_BSS_ENTRY_LIST)
         WdiRecordBssList(Adapter, (const UCHAR *)(Header + 1), Length - sizeof(*Header));
+
+    /* Scans are not asked of a radio that is off */
+    if (MessageId == WDI_INDICATION_RADIO_STATUS &&
+        WdiParseRadioStatus((const UCHAR *)(Header + 1), Length - sizeof(*Header), &HardwareOn, &SoftwareOn))
+    {
+        DPRINT1("WLAN radio hardware %s software %s\n", HardwareOn ? "on" : "off", SoftwareOn ? "on" : "off");
+        Adapter->Caps.HardwareRadioOn = HardwareOn;
+        Adapter->Caps.SoftwareRadioOn = SoftwareOn;
+    }
 
     /* A finished connection or a disconnection moves the reported link state */
     if (MessageId == WDI_INDICATION_CONNECT_COMPLETE)
@@ -546,6 +565,10 @@ WdiReceiveIndication(
         DPRINT1("Unsolicited WDI indication %u, port %u, transaction %lu, status 0x%x, %lu bytes\n",
                 MessageId, Header->PortId, Header->TransactionId, Header->Status, Length);
     }
+
+    /* BSS lists are summed up by the scan instead */
+    if (MessageId != WDI_INDICATION_BSS_ENTRY_LIST && Length > sizeof(*Header))
+        WdiLogTlvs("TLVs of WDI indication", MessageId, (const UCHAR *)(Header + 1), Length - sizeof(*Header));
 }
 
 /* An NDIS status indication carries the message id in its code and the message in its buffer */

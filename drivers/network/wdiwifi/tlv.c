@@ -26,6 +26,16 @@
 #define WDI_LINK_QUALITY_ENTRY_LENGTH       3
 #define WDI_SCAN_MODE_LENGTH                10
 #define WDI_SCAN_DWELL_TIME_LENGTH          12
+#define WDI_RADIO_STATE_LENGTH              2
+
+/* Dwell times of a scan nobody tuned, in milliseconds */
+#define WDI_SCAN_ACTIVE_DWELL_MS            80
+#define WDI_SCAN_PASSIVE_DWELL_MS           110
+#define WDI_SCAN_MAX_TIME_MS                4000
+
+/* How much of each TLV value the debug dump shows, and how many bytes a line */
+#define WDI_LOG_BYTES_PER_TLV               64
+#define WDI_LOG_BYTES_PER_LINE              32
 
 /* The 802.11 element id of the SSID, first in a beacon or probe response body */
 #define WDI_IE_SSID                         0
@@ -267,11 +277,13 @@ WdiParseCapabilities(
 
     RtlZeroMemory(Firmware, sizeof(Firmware));
     RtlCopyMemory(Firmware, Value, min(ValueLength, sizeof(Firmware) - 1));
-    DPRINT1("WLAN firmware %s, MAC %02x:%02x:%02x:%02x:%02x:%02x\n",
+    DPRINT1("WLAN firmware %s, MAC %02x:%02x:%02x:%02x:%02x:%02x, radio hardware %s software %s\n",
             Firmware,
             Caps->PermanentAddress.Address[0], Caps->PermanentAddress.Address[1],
             Caps->PermanentAddress.Address[2], Caps->PermanentAddress.Address[3],
-            Caps->PermanentAddress.Address[4], Caps->PermanentAddress.Address[5]);
+            Caps->PermanentAddress.Address[4], Caps->PermanentAddress.Address[5],
+            Caps->HardwareRadioOn ? "on" : "off",
+            Caps->SoftwareRadioOn ? "on" : "off");
 
     if (!WdiTlvFind(Tlvs, Length, WDI_TLV_STATION_ATTRIBUTES, &Value, &ValueLength))
     {
@@ -414,8 +426,14 @@ WdiParsePortAttributes(
 
 /**
  * @brief
- * Builds the TLVs of a WDI_TASK_SCAN for every network on every channel,
- * with the dwell times and scan mode of an ordinary background scan.
+ * Builds the TLVs of a WDI_TASK_SCAN, or measures them. One pass with the
+ * default dwell times, results indicated as they come.
+ *
+ * @param[in] Scan
+ * The BSSID, SSIDs, IEs, scan type and trigger the request asked for.
+ *
+ * @param[out] Buffer
+ * Where the TLVs go, or NULL to measure.
  *
  * @return
  * The length of the TLVs.
@@ -424,32 +442,136 @@ _Use_decl_annotations_
 ULONG
 NTAPI
 WdiBuildScan(
+    PCWDI_PENDING_SCAN Scan,
     PUCHAR Buffer)
 {
-    static const UCHAR Broadcast[6] = { 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF };
     UCHAR Mode[WDI_SCAN_MODE_LENGTH];
     UCHAR Dwell[WDI_SCAN_DWELL_TIME_LENGTH];
     ULONG Length = 0;
+    ULONG i;
 
-    /* One pass, active or passive as the channel allows, results indicated as they come */
     Mode[0] = 1;
-    WdiWrite32(Mode + 1, WDI_SCAN_TYPE_AUTO);
+    WdiWrite32(Mode + 1, Scan->ScanType);
     Mode[5] = TRUE;
-    WdiWrite32(Mode + 6, WDI_SCAN_TRIGGER_BACKGROUND);
+    WdiWrite32(Mode + 6, Scan->Trigger);
 
-    WdiWrite32(Dwell + 0, 80);
-    WdiWrite32(Dwell + 4, 110);
-    WdiWrite32(Dwell + 8, 4000);
+    WdiWrite32(Dwell + 0, WDI_SCAN_ACTIVE_DWELL_MS);
+    WdiWrite32(Dwell + 4, WDI_SCAN_PASSIVE_DWELL_MS);
+    WdiWrite32(Dwell + 8, WDI_SCAN_MAX_TIME_MS);
 
-    WdiTlvAppend(Buffer, &Length, WDI_TLV_BSSID, Broadcast, sizeof(Broadcast));
+    WdiTlvAppend(Buffer, &Length, WDI_TLV_BSSID, Scan->Bssid.Address, sizeof(Scan->Bssid.Address));
 
-    /* An empty SSID asks for every network */
-    WdiTlvAppend(Buffer, &Length, WDI_TLV_SSID, NULL, 0);
+    /* Without SSIDs in the request an empty one asks for every network */
+    if (Scan->SsidCount == 0)
+        WdiTlvAppend(Buffer, &Length, WDI_TLV_SSID, NULL, 0);
+    for (i = 0; i < Scan->SsidCount; i++)
+    {
+        WdiTlvAppend(Buffer, &Length, WDI_TLV_SSID,
+                     Scan->Ssids[i].ucSSID, (UINT16)Scan->Ssids[i].uSSIDLength);
+    }
+
+    if (Scan->IeLength != 0)
+        WdiTlvAppend(Buffer, &Length, WDI_TLV_VENDOR_SPECIFIC_IE, Scan->Ies, (UINT16)Scan->IeLength);
 
     WdiTlvAppend(Buffer, &Length, WDI_TLV_SCAN_MODE, Mode, sizeof(Mode));
     WdiTlvAppend(Buffer, &Length, WDI_TLV_SCAN_DWELL_TIME, Dwell, sizeof(Dwell));
 
     return Length;
+}
+
+/**
+ * @brief
+ * Reads the radio state from a WDI_INDICATION_RADIO_STATUS.
+ *
+ * @return
+ * TRUE when the indication carries a radio state.
+ */
+_Use_decl_annotations_
+BOOLEAN
+NTAPI
+WdiParseRadioStatus(
+    const UCHAR *Tlvs,
+    ULONG Length,
+    PBOOLEAN HardwareOn,
+    PBOOLEAN SoftwareOn)
+{
+    const UCHAR *Value;
+    USHORT ValueLength;
+
+    *HardwareOn = FALSE;
+    *SoftwareOn = FALSE;
+
+    if (!WdiTlvFind(Tlvs, Length, WDI_TLV_RADIO_STATE, &Value, &ValueLength) ||
+        ValueLength != WDI_RADIO_STATE_LENGTH)
+    {
+        return FALSE;
+    }
+
+    *HardwareOn = Value[0] != 0;
+    *SoftwareOn = Value[1] != 0;
+    return TRUE;
+}
+
+/**
+ * @brief
+ * Writes a run of TLVs to the debug log, each with the head of its value
+ * in hex.
+ *
+ * @param[in] What
+ * What the TLVs belong to, for the first line.
+ *
+ * @param[in] MessageId
+ * The WDI message they came with.
+ *
+ * @param[in] Tlvs
+ * The TLVs after the WDI header.
+ *
+ * @param[in] Length
+ * Their length.
+ */
+_Use_decl_annotations_
+VOID
+NTAPI
+WdiLogTlvs(
+    PCSTR What,
+    UINT16 MessageId,
+    const UCHAR *Tlvs,
+    ULONG Length)
+{
+    static const CHAR Digits[] = "0123456789abcdef";
+    CHAR Line[3 * WDI_LOG_BYTES_PER_LINE + 1];
+    const UCHAR *Value;
+    USHORT ValueLength;
+    USHORT Type;
+    ULONG Offset = 0;
+    ULONG Shown;
+    ULONG Count;
+    ULONG i;
+    ULONG j;
+
+    DPRINT1("%s %u, %lu TLV bytes\n", What, MessageId, Length);
+
+    while (WdiTlvNext(Tlvs, Length, &Offset, &Type, &Value, &ValueLength))
+    {
+        Shown = min(ValueLength, WDI_LOG_BYTES_PER_TLV);
+        DPRINT1("  TLV 0x%x, %u bytes%s\n", Type, ValueLength, Shown < ValueLength ? ", head:" : "");
+
+        for (i = 0; i < Shown; i += Count)
+        {
+            Count = min(Shown - i, WDI_LOG_BYTES_PER_LINE);
+            for (j = 0; j < Count; j++)
+            {
+                Line[3 * j] = Digits[Value[i + j] >> 4];
+                Line[3 * j + 1] = Digits[Value[i + j] & 0xF];
+                Line[3 * j + 2] = ' ';
+            }
+            Line[3 * Count] = ANSI_NULL;
+            DPRINT1("    %s\n", Line);
+        }
+    }
+
+    if (Offset != Length)
+        DPRINT1("  %lu bytes at %lu do not parse as a TLV\n", Length - Offset, Offset);
 }
 
 /* The SSID element of a beacon or probe response body */

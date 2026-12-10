@@ -4,8 +4,8 @@
  * PURPOSE:     Scanning for networks
  * COPYRIGHT:   Copyright 2026 Justin Miller <justin.miller@reactos.org>
  *
- * Until scans are asked for from above, one runs when the adapter comes up
- * and what it finds goes to the debug log.
+ * Scans run when the management service asks for one with
+ * OID_DOT11_SCAN_REQUEST, and what they find goes to the debug log too.
  */
 
 #include "wdiwifi.h"
@@ -129,22 +129,107 @@ WdiLogBssTable(
     }
 }
 
-static
-VOID
+/* What a scan request from above becomes. The dot11 scan types have the
+   values of the WDI ones; the forced flag makes it a scan the user asked for */
+_Use_decl_annotations_
+NDIS_STATUS
 NTAPI
-WdiScanWorker(
-    _In_ PVOID WorkItemContext,
-    _In_ NDIS_HANDLE NdisIoWorkItemHandle)
+WdiParseScanRequest(
+    const DOT11_SCAN_REQUEST_V2 *Request,
+    ULONG Length,
+    PWDI_PENDING_SCAN *Scan)
 {
-    PWDI_ADAPTER Adapter = WorkItemContext;
+    const DOT11_SSID *Ssids;
+    PWDI_PENDING_SCAN NewScan;
+    ULONG Room;
+    ULONG SsidBytes;
+    ULONG ScanType;
+    ULONG i;
+
+    *Scan = NULL;
+
+    if (Length < FIELD_OFFSET(DOT11_SCAN_REQUEST_V2, ucBuffer))
+        return NDIS_STATUS_INVALID_LENGTH;
+    Room = Length - FIELD_OFFSET(DOT11_SCAN_REQUEST_V2, ucBuffer);
+
+    /* The SSID list and the IEs both have to lie inside the buffer */
+    if (Request->uNumOfdot11SSIDs > MAXULONG / sizeof(DOT11_SSID))
+        return NDIS_STATUS_FAILURE;
+    SsidBytes = Request->uNumOfdot11SSIDs * sizeof(DOT11_SSID);
+    if (Request->udot11SSIDsOffset > MAXULONG - SsidBytes)
+        return NDIS_STATUS_FAILURE;
+    if (Request->udot11SSIDsOffset + SsidBytes > Room)
+        return NDIS_STATUS_INVALID_LENGTH;
+    if (Request->uIEsOffset > MAXULONG - Request->uIEsLength)
+        return NDIS_STATUS_FAILURE;
+    if (Request->uIEsOffset + Request->uIEsLength > Room)
+        return NDIS_STATUS_INVALID_LENGTH;
+
+    /* The IEs go down as one TLV */
+    if (Request->uIEsLength > MAXUSHORT)
+        return NDIS_STATUS_INVALID_LENGTH;
+
+    if (Request->dot11BSSType != dot11_BSS_type_infrastructure &&
+        Request->dot11BSSType != dot11_BSS_type_independent &&
+        Request->dot11BSSType != dot11_BSS_type_any)
+    {
+        return NDIS_STATUS_NOT_SUPPORTED;
+    }
+
+    ScanType = (ULONG)Request->dot11ScanType & ~(ULONG)dot11_scan_type_forced;
+    if (ScanType != dot11_scan_type_active &&
+        ScanType != dot11_scan_type_passive &&
+        ScanType != dot11_scan_type_auto)
+    {
+        return NDIS_STATUS_NOT_SUPPORTED;
+    }
+
+    Ssids = (const DOT11_SSID *)(Request->ucBuffer + Request->udot11SSIDsOffset);
+    for (i = 0; i < Request->uNumOfdot11SSIDs; i++)
+    {
+        if (Ssids[i].uSSIDLength > DOT11_SSID_MAX_LENGTH)
+            return NDIS_STATUS_INVALID_LENGTH;
+    }
+
+    /* Both lengths fit in Room, so neither the sum nor the header overflows */
+    NewScan = ExAllocatePoolWithTag(NonPagedPool,
+                                    FIELD_OFFSET(WDI_PENDING_SCAN, Data) + (SIZE_T)SsidBytes + Request->uIEsLength,
+                                    WDI_TAG);
+    if (NewScan == NULL)
+        return NDIS_STATUS_RESOURCES;
+
+    NewScan->RequestId = NULL;
+    RtlCopyMemory(NewScan->Bssid.Address, Request->dot11BSSID, sizeof(NewScan->Bssid.Address));
+    NewScan->ScanType = ScanType;
+    NewScan->Trigger = ((ULONG)Request->dot11ScanType & (ULONG)dot11_scan_type_forced) ?
+                       WDI_SCAN_TRIGGER_MANUAL : WDI_SCAN_TRIGGER_BACKGROUND;
+
+    NewScan->SsidCount = Request->uNumOfdot11SSIDs;
+    NewScan->Ssids = (PDOT11_SSID)NewScan->Data;
+    RtlCopyMemory(NewScan->Ssids, Ssids, SsidBytes);
+
+    NewScan->IeLength = Request->uIEsLength;
+    NewScan->Ies = NewScan->Data + SsidBytes;
+    RtlCopyMemory(NewScan->Ies, Request->ucBuffer + Request->uIEsOffset, Request->uIEsLength);
+
+    *Scan = NewScan;
+    return NDIS_STATUS_SUCCESS;
+}
+
+/* Runs one scan on the station port and reads back what it found */
+static
+NDIS_STATUS
+WdiRunScan(
+    _In_ PWDI_ADAPTER Adapter,
+    _In_ PCWDI_PENDING_SCAN Scan)
+{
     PWDI_PORT Port = NULL;
     NDIS_STATUS Status;
     KIRQL OldIrql;
-    UCHAR Tlvs[64];
+    UCHAR Tlv[8];
+    PUCHAR Tlvs;
     ULONG Length;
     ULONG i;
-
-    UNREFERENCED_PARAMETER(NdisIoWorkItemHandle);
 
     for (i = 0; i < RTL_NUMBER_OF(Adapter->Ports); i++)
     {
@@ -156,67 +241,142 @@ WdiScanWorker(
     }
 
     if (Port == NULL)
-        goto Done;
+        return NDIS_STATUS_INVALID_STATE;
+
+    /* A radio that is off is not asked to scan */
+    if (!Adapter->Caps.HardwareRadioOn || !Adapter->Caps.SoftwareRadioOn)
+    {
+        DPRINT1("WLAN scan refused, radio hardware %s software %s\n",
+                Adapter->Caps.HardwareRadioOn ? "on" : "off",
+                Adapter->Caps.SoftwareRadioOn ? "on" : "off");
+        return NDIS_STATUS_FAILURE;
+    }
 
     KeAcquireSpinLock(&Adapter->BssLock, &OldIrql);
     Adapter->BssCount = 0;
     KeReleaseSpinLock(&Adapter->BssLock, OldIrql);
 
-    DPRINT1("WLAN scan started on port %u\n", Port->PortId);
+    Length = WdiBuildScan(Scan, NULL);
+    Tlvs = ExAllocatePoolWithTag(PagedPool, Length, WDI_TAG);
+    if (Tlvs == NULL)
+        return NDIS_STATUS_RESOURCES;
+    WdiBuildScan(Scan, Tlvs);
 
-    Length = WdiBuildScan(Tlvs);
+    DPRINT1("WLAN scan started on port %u, type %lu, trigger %lu, %lu SSIDs, %lu IE bytes\n",
+            Port->PortId, Scan->ScanType, Scan->Trigger, Scan->SsidCount, Scan->IeLength);
+
     Status = WdiSendCommand(Adapter, WDI_TASK_SCAN, Port->PortId, Tlvs, Length, TRUE, NULL);
+    ExFreePoolWithTag(Tlvs, WDI_TAG);
     if (Status != NDIS_STATUS_SUCCESS)
     {
         DPRINT1("WLAN scan failed (0x%x)\n", Status);
-        goto Done;
+        return Status;
     }
 
     /* A miniport that keeps its own BSS cache hands it over when asked */
     if (Adapter->BssCount == 0)
     {
-        Length = WdiTlvPut(Tlvs, WDI_TLV_SSID, NULL, 0);
-        Status = WdiSendCommand(Adapter, WDI_GET_BSS_ENTRY_LIST, Port->PortId, Tlvs, Length, FALSE, NULL);
-        if (Status != NDIS_STATUS_SUCCESS)
-            DPRINT1("Reading the BSS list failed (0x%x)\n", Status);
+        Length = WdiTlvPut(Tlv, WDI_TLV_SSID, NULL, 0);
+        if (WdiSendCommand(Adapter, WDI_GET_BSS_ENTRY_LIST, Port->PortId, Tlv, Length, FALSE, NULL) != NDIS_STATUS_SUCCESS)
+            DPRINT1("Reading the BSS list failed\n");
     }
 
     WdiLogBssTable(Adapter);
+    return NDIS_STATUS_SUCCESS;
+}
 
-Done:
-    /* Tell whoever asked the scan is finished; the networks are read with
-       OID_DOT11_ENUM_BSS_LIST */
-    WdiIndicateScanConfirm(Adapter, NDIS_STATUS_SUCCESS);
-    KeSetEvent(&Adapter->ScanIdle, IO_NO_INCREMENT, FALSE);
+/* Runs the queued scan requests one after another, newest wins */
+static
+VOID
+NTAPI
+WdiScanWorker(
+    _In_ PVOID WorkItemContext,
+    _In_ NDIS_HANDLE NdisIoWorkItemHandle)
+{
+    PWDI_ADAPTER Adapter = WorkItemContext;
+    PWDI_PENDING_SCAN Scan;
+    NDIS_STATUS Status;
+    PVOID RequestId;
+    KIRQL OldIrql;
+
+    UNREFERENCED_PARAMETER(NdisIoWorkItemHandle);
+
+    for (;;)
+    {
+        KeAcquireSpinLock(&Adapter->ScanLock, &OldIrql);
+        Scan = Adapter->NextScan;
+        Adapter->NextScan = NULL;
+        if (Scan == NULL)
+        {
+            Adapter->ScanRunning = FALSE;
+            KeSetEvent(&Adapter->ScanIdle, IO_NO_INCREMENT, FALSE);
+        }
+        KeReleaseSpinLock(&Adapter->ScanLock, OldIrql);
+
+        if (Scan == NULL)
+            break;
+
+        RequestId = Scan->RequestId;
+        Status = WdiRunScan(Adapter, Scan);
+        ExFreePoolWithTag(Scan, WDI_TAG);
+
+        /* The networks are read with OID_DOT11_ENUM_BSS_LIST */
+        WdiIndicateScanConfirm(Adapter, RequestId, Status);
+    }
 }
 
 /**
  * @brief
- * Starts a scan on the station port from a work item.
+ * Queues a scan for the station port. A scan already running is let finish
+ * and this one runs after it. One still waiting is dropped with an aborted confirm.
  *
  * @param[in] Adapter
  * The adapter, brought up.
+ *
+ * @param[in] Scan
+ * The scan, from WdiParseScanRequest. The scan code frees it.
  */
 _Use_decl_annotations_
 VOID
 NTAPI
 WdiStartScan(
-    PWDI_ADAPTER Adapter)
+    PWDI_ADAPTER Adapter,
+    PWDI_PENDING_SCAN Scan)
 {
+    PWDI_PENDING_SCAN Replaced;
+    PVOID RequestId;
+    BOOLEAN Queue;
+    KIRQL OldIrql;
+
     if (Adapter->ScanWorkItem == NULL)
+    {
+        RequestId = Scan->RequestId;
+        ExFreePoolWithTag(Scan, WDI_TAG);
+        WdiIndicateScanConfirm(Adapter, RequestId, NDIS_STATUS_FAILURE);
         return;
+    }
 
-    KeClearEvent(&Adapter->ScanIdle);
-    NdisQueueIoWorkItem(Adapter->ScanWorkItem, WdiScanWorker, Adapter);
-}
+    KeAcquireSpinLock(&Adapter->ScanLock, &OldIrql);
+    Replaced = Adapter->NextScan;
+    Adapter->NextScan = Scan;
+    Queue = !Adapter->ScanRunning;
+    if (Queue)
+    {
+        Adapter->ScanRunning = TRUE;
+        KeClearEvent(&Adapter->ScanIdle);
+    }
+    KeReleaseSpinLock(&Adapter->ScanLock, OldIrql);
 
-_Use_decl_annotations_
-VOID
-NTAPI
-WdiStartTestScan(
-    PWDI_ADAPTER Adapter)
-{
-    WdiStartScan(Adapter);
+    /* Every request gets its confirm, even one that never ran */
+    if (Replaced != NULL)
+    {
+        RequestId = Replaced->RequestId;
+        ExFreePoolWithTag(Replaced, WDI_TAG);
+        WdiIndicateScanConfirm(Adapter, RequestId, NDIS_STATUS_REQUEST_ABORTED);
+    }
+
+    if (Queue)
+        NdisQueueIoWorkItem(Adapter->ScanWorkItem, WdiScanWorker, Adapter);
 }
 
 /**

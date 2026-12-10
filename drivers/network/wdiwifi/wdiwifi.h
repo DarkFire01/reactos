@@ -182,6 +182,21 @@ typedef struct _WDI_BSS
 
 #define WDI_MAX_BSS                         64
 
+/* What an OID_DOT11_SCAN_REQUEST asked for, kept until its work item runs */
+typedef struct _WDI_PENDING_SCAN
+{
+    PVOID RequestId;
+    WDI_MAC_ADDRESS Bssid;
+    UINT32 ScanType;
+    UINT32 Trigger;
+    ULONG SsidCount;
+    PDOT11_SSID Ssids;
+    ULONG IeLength;
+    PUCHAR Ies;
+    UCHAR Data[ANYSIZE_ARRAY];
+} WDI_PENDING_SCAN, *PWDI_PENDING_SCAN;
+typedef const WDI_PENDING_SCAN *PCWDI_PENDING_SCAN;
+
 /* Packed lengths of the WDI wire structures a BSS entry and a connect carry.
    The connection settings grew with the WDI version, so its length is picked
    at build time and the buffer holds the largest form */
@@ -261,9 +276,13 @@ typedef struct _WDI_ADAPTER
     PNDIS_MINIPORT_PAUSE_PARAMETERS PauseParameters;
     PNDIS_MINIPORT_RESTART_PARAMETERS RestartParameters;
 
-    /* Scans run on their own work item; halt waits for the one in flight */
+    /* Scans run on their own work item; halt waits for the one in flight.
+       A request that comes while one runs waits in NextScan */
     NDIS_HANDLE ScanWorkItem;
     KEVENT ScanIdle;
+    KSPIN_LOCK ScanLock;
+    BOOLEAN ScanRunning;
+    PWDI_PENDING_SCAN NextScan;
     KSPIN_LOCK BssLock;
     ULONG BssCount;
     WDI_BSS Bss[WDI_MAX_BSS];
@@ -472,7 +491,24 @@ WdiTlvNext(
 ULONG
 NTAPI
 WdiBuildScan(
+    _In_ PCWDI_PENDING_SCAN Scan,
     _Out_writes_bytes_opt_(return) PUCHAR Buffer);
+
+VOID
+NTAPI
+WdiLogTlvs(
+    _In_z_ PCSTR What,
+    _In_ UINT16 MessageId,
+    _In_reads_bytes_(Length) const UCHAR *Tlvs,
+    _In_ ULONG Length);
+
+BOOLEAN
+NTAPI
+WdiParseRadioStatus(
+    _In_reads_bytes_(Length) const UCHAR *Tlvs,
+    _In_ ULONG Length,
+    _Out_ PBOOLEAN HardwareOn,
+    _Out_ PBOOLEAN SoftwareOn);
 
 BOOLEAN
 NTAPI
@@ -493,6 +529,7 @@ VOID
 NTAPI
 WdiIndicateScanConfirm(
     _In_ PWDI_ADAPTER Adapter,
+    _In_opt_ PVOID RequestId,
     _In_ NDIS_STATUS ScanStatus);
 
 VOID
@@ -532,15 +569,18 @@ WdiSetPower(
 
 /* scan.c */
 
-VOID
+NDIS_STATUS
 NTAPI
-WdiStartTestScan(
-    _In_ PWDI_ADAPTER Adapter);
+WdiParseScanRequest(
+    _In_reads_bytes_(Length) const DOT11_SCAN_REQUEST_V2 *Request,
+    _In_ ULONG Length,
+    _Outptr_ PWDI_PENDING_SCAN *Scan);
 
 VOID
 NTAPI
 WdiStartScan(
-    _In_ PWDI_ADAPTER Adapter);
+    _In_ PWDI_ADAPTER Adapter,
+    _In_ __drv_aliasesMem PWDI_PENDING_SCAN Scan);
 
 VOID
 NTAPI

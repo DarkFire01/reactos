@@ -510,6 +510,7 @@ WdiInitializeAdapter(
     KeInitializeEvent(&Adapter->ScanIdle, NotificationEvent, TRUE);
     KeInitializeEvent(&Adapter->ConnectIdle, NotificationEvent, TRUE);
     KeInitializeSpinLock(&Adapter->BssLock);
+    KeInitializeSpinLock(&Adapter->ScanLock);
 
     /* An open network until the dot11 OIDs ask for something else */
     Adapter->DesiredAuth = DOT11_AUTH_ALGO_80211_OPEN;
@@ -600,7 +601,6 @@ WdiInitializeAdapter(
         goto Failed;
 
     DPRINT1("WLAN adapter up, WDI 0x%lx\n", Adapter->PeerVersion);
-    WdiStartTestScan(Adapter);
     return NDIS_STATUS_SUCCESS;
 
 Failed:
