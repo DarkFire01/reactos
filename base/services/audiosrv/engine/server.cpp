@@ -79,6 +79,12 @@ static volatile DWORD AeRescanUntil;
 static
 VOID
 AeRescan(VOID);
+
+static
+VOID
+AeWaitForJacks(
+    _In_ DWORD Timeout);
+
 static PSECURITY_DESCRIPTOR AePipeSecurity;
 
 VOID
@@ -720,6 +726,44 @@ AeSetSession(
     return S_OK;
 }
 
+/* One line per stream a client opens, or why it could not */
+static
+VOID
+AeLogOpenStream(
+    _In_ AE_CONNECTION *Connection,
+    _In_ const AE_OPEN_STREAM_REQUEST *Request,
+    _In_ const AE_OPEN_STREAM_REPLY *Reply,
+    _In_ HRESULT Hr)
+{
+    const WAVEFORMATEX *Format = (const WAVEFORMATEX *)Request->Format;
+    PCSTR Kind = "unknown";
+    PAE_STREAM Stream;
+
+    if (Request->Kind == AE_STREAM_RENDER)
+        Kind = "render";
+    else if (Request->Kind == AE_STREAM_CAPTURE)
+        Kind = "capture";
+    else if (Request->Kind == AE_STREAM_LOOPBACK)
+        Kind = "loopback";
+    else if (Request->Kind == AE_STREAM_PROCESS_LOOPBACK)
+        Kind = "process loopback";
+
+    if (FAILED(Hr))
+    {
+        DPRINT1("Process %lu could not open a %s stream on %.*S (%lu Hz %u ch %u bit), hr %lx\n", Connection->ProcessId,
+                Kind, (int)ARRAYSIZE(Request->EndpointId), Request->EndpointId, Format->nSamplesPerSec,
+                Format->nChannels, Format->wBitsPerSample, Hr);
+        return;
+    }
+
+    Stream = AeFindStream(Connection, Reply->StreamId);
+    DPRINT1("Process %lu opened %s stream %lu on endpoint %lu '%S': %lu Hz %u ch %u bit, %s, %lu frames\n",
+            Connection->ProcessId, Kind, Reply->StreamId, Stream ? Stream->Endpoint : AE_NO_ENDPOINT,
+            Stream ? AeEndpoints[Stream->Endpoint].Description : L"?", Format->nSamplesPerSec, Format->nChannels,
+            Format->wBitsPerSample, (Request->StreamFlags & AUDCLNT_STREAMFLAGS_EVENTCALLBACK) ? "event driven" : "polled",
+            Reply->BufferFrames);
+}
+
 static
 HRESULT
 AeDispatch(
@@ -783,6 +827,7 @@ AeDispatch(
             ZeroMemory(&Reply->OpenStream, sizeof(Reply->OpenStream));
             Hr = AeOpenStream(Connection, &Request->OpenStream, &Reply->OpenStream);
             *ReplySize = sizeof(Reply->OpenStream);
+            AeLogOpenStream(Connection, &Request->OpenStream, &Reply->OpenStream, Hr);
             break;
 
         case AeCommandCloseStream:
@@ -804,6 +849,8 @@ AeDispatch(
                     break;
                 case AeCommandStart:
                     Hr = AeStartStream(Stream, TRUE);
+                    if (FAILED(Hr))
+                        DPRINT1("Starting stream %lu of process %lu failed, hr %lx\n", Stream->Id, Stream->ProcessId, Hr);
                     break;
                 case AeCommandStop:
                     Hr = AeStartStream(Stream, FALSE);
@@ -879,9 +926,14 @@ AeDispatch(
             if (Size < sizeof(Request->SetDefault) || Request->SetDefault.Endpoint >= AeEndpointCount ||
                 Request->SetDefault.Role >= AE_ROLE_COUNT || !AeEndpoints[Request->SetDefault.Endpoint].Present)
             {
+                DPRINT1("Refused to make endpoint %lu the default\n", (Size >= sizeof(Request->SetDefault)) ?
+                        Request->SetDefault.Endpoint : AE_NO_ENDPOINT);
                 Hr = E_INVALIDARG;
                 break;
             }
+            DPRINT1("Process %lu makes endpoint %lu '%S' the default for role %lu\n", Connection->ProcessId,
+                    Request->SetDefault.Endpoint, AeEndpoints[Request->SetDefault.Endpoint].Description,
+                    Request->SetDefault.Role);
             AeSaveDefault(Request->SetDefault.Endpoint, Request->SetDefault.Role);
             AeLoadDefaults();
             InterlockedIncrement(&AeState->DefaultSequence);
@@ -983,6 +1035,7 @@ AeListenThread(
                                 AePipeSecurity ? &Attributes : NULL);
         if (Pipe == INVALID_HANDLE_VALUE)
         {
+            DPRINT1("Creating the engine pipe failed, error %lu\n", GetLastError());
             Sleep(1000);
             continue;
         }
@@ -1035,7 +1088,7 @@ AeHousekeeping(
 
     while (!AeStopping)
     {
-        Sleep(AE_HOUSEKEEPING_MS);
+        AeWaitForJacks(AE_HOUSEKEEPING_MS);
 
         EnterCriticalSection(&AeLock);
         for (Session = 0; Session < AE_MAX_SESSIONS; Session++)
@@ -1114,6 +1167,98 @@ AeRescan(VOID)
     AeAddSystemSessions();
     InterlockedIncrement(&AeState->DeviceSequence);
     InterlockedIncrement(&AeState->DefaultSequence);
+    AeSignalChange();
+    LeaveCriticalSection(&AeLock);
+}
+
+/* Marks the endpoint's streams unusable for good and wakes their clients to find out */
+static
+VOID
+AeInvalidateStreams(
+    _In_ ULONG Endpoint)
+{
+    PLIST_ENTRY Entry;
+    PAE_STREAM Stream;
+
+    for (Entry = AeStreams.Flink; Entry != &AeStreams; Entry = Entry->Flink)
+    {
+        Stream = CONTAINING_RECORD(Entry, AE_STREAM, Link);
+        if (Stream->Endpoint != Endpoint || Stream->Kind == AE_STREAM_PROCESS_LOOPBACK)
+            continue;
+        InterlockedExchange(&Stream->Shared->Invalidated, TRUE);
+        AeSignalStream(Stream);
+    }
+}
+
+/* Reads a jack again; an endpoint it unplugged loses its streams */
+static
+BOOL
+AeJackChanged(
+    _In_ ULONG Endpoint)
+{
+    if (!AeUpdateJack(Endpoint))
+        return FALSE;
+    if (AeEndpoints[Endpoint].DeviceState == DEVICE_STATE_UNPLUGGED)
+        AeInvalidateStreams(Endpoint);
+    return TRUE;
+}
+
+/**
+ * @brief
+ * Waits up to Timeout for a jack event. Endpoints whose jack changed state get the default
+ * roles worked out again, and clients are told.
+ */
+static
+VOID
+AeWaitForJacks(
+    _In_ DWORD Timeout)
+{
+    HANDLE Events[AE_MAX_ENDPOINTS];
+    ULONG Endpoints[AE_MAX_ENDPOINTS];
+    ULONG Defaults[2][AE_ROLE_COUNT];
+    ULONG Count, Endpoint, Index;
+    BOOL Changed;
+    DWORD Wait;
+
+    EnterCriticalSection(&AeLock);
+    Count = AeState ? AeGetJackEvents(Events, Endpoints) : 0;
+    LeaveCriticalSection(&AeLock);
+
+    if (!Count)
+    {
+        Sleep(Timeout);
+        return;
+    }
+
+    Wait = WaitForMultipleObjects(Count, Events, FALSE, Timeout);
+    if (Wait >= WAIT_OBJECT_0 + Count)
+        return;
+    Endpoint = Endpoints[Wait - WAIT_OBJECT_0];
+
+    EnterCriticalSection(&AeLock);
+    Changed = AeJackChanged(Endpoint);
+
+    /* An event that leaves its own endpoint as it was may be about another connector */
+    if (!Changed)
+    {
+        for (Index = 0; Index < AeEndpointCount; Index++)
+        {
+            if (AeJackChanged(Index))
+                Changed = TRUE;
+        }
+    }
+    if (!Changed)
+    {
+        LeaveCriticalSection(&AeLock);
+        return;
+    }
+
+    CopyMemory(Defaults, AeState->DefaultEndpoint, sizeof(Defaults));
+    AeLoadDefaults();
+    AeAddSystemSessions();
+    InterlockedIncrement(&AeState->DeviceSequence);
+    if (memcmp(Defaults, AeState->DefaultEndpoint, sizeof(Defaults)))
+        InterlockedIncrement(&AeState->DefaultSequence);
     AeSignalChange();
     LeaveCriticalSection(&AeLock);
 }

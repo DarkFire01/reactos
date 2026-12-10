@@ -2109,6 +2109,12 @@ typedef struct {
 } KSE_NODE, *PKSE_NODE;
 
 typedef struct {
+  KSEVENT Event;
+  ULONG PinId;
+  ULONG Reserved;
+} KSE_PIN, *PKSE_PIN;
+
+typedef struct {
   ULONG CreateFlags;
   ULONG Node;
 } KSNODE_CREATE, *PKSNODE_CREATE;

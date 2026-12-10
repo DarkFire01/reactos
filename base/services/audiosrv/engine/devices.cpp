@@ -480,13 +480,16 @@ AeOpenDevice(
     _Out_ PAE_KS_STREAM Stream)
 {
     WCHAR FilterPath[AE_PATH_LENGTH];
+    WCHAR Name[AE_NAME_LENGTH];
     WAVEFORMATEXTENSIBLE Format;
     HDEVNOTIFY Notify;
     ULONG Pin, Attempt;
+    DWORD Error = ERROR_SUCCESS;
     BOOL Wanted;
 
     EnterCriticalSection(&AeLock);
     StringCchCopyW(FilterPath, ARRAYSIZE(FilterPath), Device->FilterPath);
+    StringCchCopyW(Name, ARRAYSIZE(Name), Device->Description);
     Pin = Device->StreamPin;
     Format = Device->DeviceFormatEx;
     Wanted = Device->Present && !Device->ReleaseRequested;
@@ -496,9 +499,11 @@ AeOpenDevice(
     {
         if (Attempt)
             Sleep(AE_OPEN_RETRY_MS);
-        if (AeKsStreamOpen(FilterPath, Pin, Device->Flow, &Format, Device->PeriodFrames, Stream) != ERROR_SUCCESS)
+        Error = AeKsStreamOpen(Name, FilterPath, Pin, Device->Flow, &Format, Device->PeriodFrames, Stream);
+        if (Error != ERROR_SUCCESS)
             continue;
 
+        Device->OpenError = ERROR_SUCCESS;
         Notify = AeRegisterHandleNotification(Stream->Filter);
         EnterCriticalSection(&AeLock);
         Device->OpenFilter = Stream->Filter;
@@ -506,6 +511,13 @@ AeOpenDevice(
         InterlockedExchange(&Device->StreamOpen, TRUE);
         LeaveCriticalSection(&AeLock);
         return TRUE;
+    }
+
+    /* A device that keeps failing the same way is logged once */
+    if (Wanted && Error != Device->OpenError)
+    {
+        DPRINT1("%S: could not open pin %lu, error %lu; trying again every %lu ms\n", Name, Pin, Error, AE_REOPEN_MS);
+        Device->OpenError = Error;
     }
     return FALSE;
 }
@@ -557,7 +569,7 @@ AeNextDeviceRegion(
     _Outptr_result_bytebuffer_(*Bytes) BYTE **Data,
     _Out_ PULONG Bytes)
 {
-    DWORD Error;
+    DWORD Error = ERROR_SUCCESS, Now;
 
     *Data = NULL;
     *Bytes = 0;
@@ -569,9 +581,21 @@ AeNextDeviceRegion(
             *Stalls = 0;
             return AeDeviceData;
         }
-        if (Error == WAIT_TIMEOUT && ++*Stalls < AE_DEVICE_STALLS)
+
+        /* Stalls holds when the pin stopped making progress, never 0 while it waits */
+        Now = GetTickCount() | 1;
+        if (Error == WAIT_TIMEOUT && !*Stalls)
+            *Stalls = Now;
+        if (Error == WAIT_TIMEOUT && Now - *Stalls < AE_DEVICE_STALL_MS)
             return AeDeviceWait;
     }
+
+    if (Device->ReleaseRequested)
+        DPRINT1("%S: closing pin %lu, PnP wants the device\n", Stream->Name, Stream->PinId);
+    else if (Error == WAIT_TIMEOUT)
+        DPRINT1("%S: closing pin %lu, no progress for %lu ms\n", Stream->Name, Stream->PinId, AE_DEVICE_STALL_MS);
+    else
+        DPRINT1("%S: closing pin %lu, error %lu\n", Stream->Name, Stream->PinId, Error);
 
     AeCloseDevice(Device, Stream);
     *Stalls = 0;
@@ -590,7 +614,7 @@ AeRenderThread(
     AE_KS_STREAM Stream;
     AE_DEVICE_STEP Step;
     HANDLE Timer;
-    DWORD LastOpen;
+    DWORD LastOpen, Error;
     ULONG Bytes, Frames, Done, Chunk, Stalls = 0;
     float *Mix, *Temp;
     BYTE *Data;
@@ -637,8 +661,10 @@ AeRenderThread(
             AeMixRenderPeriod(Device, Chunk, Mix, Temp);
             AeFromFloat(&Device->DeviceFormat, Mix, Data + Done * BlockAlign, Chunk);
         }
-        if (AeKsStreamCommit(&Stream) != ERROR_SUCCESS)
+        Error = AeKsStreamCommit(&Stream);
+        if (Error != ERROR_SUCCESS)
         {
+            DPRINT1("%S: closing pin %lu, handing it a packet failed, error %lu\n", Stream.Name, Stream.PinId, Error);
             AeCloseDevice(Device, &Stream);
             Open = FALSE;
             LastOpen = GetTickCount();
@@ -700,7 +726,7 @@ AeCaptureThread(
     AE_KS_STREAM Stream;
     AE_DEVICE_STEP Step;
     HANDLE Timer;
-    DWORD LastOpen;
+    DWORD LastOpen, Error;
     ULONG Bytes, Frames, Done, Chunk, Stalls = 0;
     float *Converted;
     BYTE *Data;
@@ -746,8 +772,10 @@ AeCaptureThread(
             AeToFloat(&Device->DeviceFormat, Data + Done * BlockAlign, Converted, Chunk);
             AeDistributeCapture(Device, Converted, Chunk);
         }
-        if (AeKsStreamCommit(&Stream) != ERROR_SUCCESS)
+        Error = AeKsStreamCommit(&Stream);
+        if (Error != ERROR_SUCCESS)
         {
+            DPRINT1("%S: closing pin %lu, handing it a packet failed, error %lu\n", Stream.Name, Stream.PinId, Error);
             AeCloseDevice(Device, &Stream);
             Open = FALSE;
             LastOpen = GetTickCount();
@@ -824,6 +852,12 @@ AeHandleDeviceEvent(
     ULONG Index, Waited;
 
     EnterCriticalSection(&AeLock);
+    if (AeHandleJackDeviceEvent(EventType, Handle))
+    {
+        LeaveCriticalSection(&AeLock);
+        return NO_ERROR;
+    }
+
     for (Index = 0; Index < AeEndpointCount && !Device; Index++)
     {
         if (AeEndpoints[Index].FilterNotify && AeEndpoints[Index].OpenFilter == Handle)

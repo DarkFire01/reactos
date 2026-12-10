@@ -30,6 +30,9 @@
 #include <ndk/psfuncs.h>
 #include <audioengine.h>
 
+#define NDEBUG
+#include <debug.h>
+
 /* Engine period; all endpoints mix this much at a time */
 #define AE_PERIOD_100NS         100000
 #define AE_DEVICE_BUFFERS       4
@@ -40,8 +43,8 @@
 /* How often a device thread without its device tries to open it again */
 #define AE_REOPEN_MS            1000
 
-/* Waits of a pin without progress before its device counts as gone */
-#define AE_DEVICE_STALLS        5
+/* Time a pin may go without progress before its device counts as gone */
+#define AE_DEVICE_STALL_MS      1000
 
 /* Longest a removal request waits for a device thread to close its pin */
 #define AE_RELEASE_WAIT_MS      5000
@@ -208,6 +211,20 @@ typedef struct _AE_ENDPOINT
     WCHAR Description[AE_NAME_LENGTH];
     WCHAR DeviceName[AE_NAME_LENGTH];
 
+    /* The pin of the connector, and the filter it is on */
+    WCHAR ConnectorPath[AE_PATH_LENGTH];
+    ULONG ConnectorPin;
+
+    /* The jack change event enabled on the connector, and the PnP watch on its filter */
+    HANDLE JackFilter;
+    HANDLE JackEvent;
+    KSEVENTDATA JackEventData;
+    WCHAR JackPath[AE_PATH_LENGTH];
+    ULONG JackPin;
+    HANDLE JackNotifyHandle;
+    HDEVNOTIFY JackNotify;
+    DWORD JackError;
+
     /* What the device is opened with, and what clients mix in */
     AE_FORMAT DeviceFormat;
     WAVEFORMATEXTENSIBLE DeviceFormatEx;
@@ -229,6 +246,9 @@ typedef struct _AE_ENDPOINT
     HDEVNOTIFY FilterNotify;
     volatile LONG StreamOpen;
     volatile LONG ReleaseRequested;
+
+    /* The last open failure logged, so a device that keeps failing is logged once */
+    DWORD OpenError;
 } AE_ENDPOINT, *PAE_ENDPOINT;
 
 extern AE_ENDPOINT AeEndpoints[AE_MAX_ENDPOINTS];
@@ -252,6 +272,20 @@ AeSaveEndpointVolume(
 PAE_ENDPOINT
 AeFindEndpoint(
     _In_ PCWSTR Id);
+
+ULONG
+AeGetJackEvents(
+    _Out_writes_(AE_MAX_ENDPOINTS) PHANDLE Events,
+    _Out_writes_(AE_MAX_ENDPOINTS) PULONG Endpoints);
+
+BOOL
+AeUpdateJack(
+    _In_ ULONG Endpoint);
+
+BOOL
+AeHandleJackDeviceEvent(
+    _In_ DWORD EventType,
+    _In_ HANDLE Handle);
 
 /* Range and taper of endpoints without hardware volume */
 #define AE_VOLUME_MIN_DB        -96.0f
@@ -368,10 +402,12 @@ typedef struct _AE_KS_STREAM
 {
     HANDLE Filter;
     HANDLE Pin;
+    ULONG PinId;
     ULONG Flow;
     ULONG FrameBytes;
     KSSTATE State;
     BOOL RealTime;
+    WCHAR Name[AE_NAME_LENGTH];
 
     ULONG PacketBytes;
     BYTE *Packets;
@@ -389,6 +425,14 @@ typedef struct _AE_KS_STREAM
     ULONG RtNext;
     ULONG RtLast;
     ULONG RtFree;
+
+    /* Without notifications the stream follows the hardware position */
+    BOOL RtPolling;
+    ULONG RtHalfMs;
+    DWORD RtRunTick;
+    ULONGLONG RtRunPosition;
+    BOOL RtMoved;
+    BOOL RtStuckLogged;
 } AE_KS_STREAM, *PAE_KS_STREAM;
 
 DWORD
@@ -440,6 +484,7 @@ AeKsRangesTake(
 
 DWORD
 AeKsStreamOpen(
+    _In_ PCWSTR Name,
     _In_ PCWSTR FilterPath,
     _In_ ULONG PinId,
     _In_ ULONG Flow,

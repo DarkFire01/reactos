@@ -463,6 +463,12 @@ public:
 
     Exit:
         LeaveCriticalSection(&m_Lock);
+        if (FAILED(Hr) && Hr != AUDCLNT_E_ALREADY_INITIALIZED)
+        {
+            DPRINT1("IAudioClient::Initialize mode %d flags %lx, %lu Hz %u ch %u bit failed, hr %lx\n", ShareMode,
+                    StreamFlags, Format ? Format->nSamplesPerSec : 0, Format ? Format->nChannels : 0,
+                    Format ? Format->wBitsPerSample : 0, Hr);
+        }
         return Hr;
     }
 
@@ -600,6 +606,8 @@ public:
         else if (SUCCEEDED(Hr))
             Hr = StreamCommand(AeCommandStart, NULL);
         LeaveCriticalSection(&m_Lock);
+        if (FAILED(Hr) && Hr != AUDCLNT_E_NOT_STOPPED)
+            DPRINT1("IAudioClient::Start of stream %lu failed, hr %lx\n", m_StreamId, Hr);
         return Hr;
     }
 
@@ -912,7 +920,7 @@ private:
 
         if (!m_Initialized)
             return AUDCLNT_E_NOT_INITIALIZED;
-        if (m_Connection != MmdGetConnection())
+        if (m_Connection != MmdGetConnection() || (m_Shared && m_Shared->Invalidated))
             return AUDCLNT_E_DEVICE_INVALIDATED;
         State = MmdGetState();
         if (m_Kind != AE_STREAM_PROCESS_LOOPBACK &&

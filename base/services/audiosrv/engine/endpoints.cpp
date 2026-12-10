@@ -104,6 +104,7 @@ static const GUID AeAudioCategory = { STATIC_KSCATEGORY_AUDIO };
 static const GUID AeTopologySet = { STATIC_KSPROPSETID_Topology };
 static const GUID AeJackSet = { STATIC_KSPROPSETID_Jack };
 static const GUID AePinSet = { STATIC_KSPROPSETID_Pin };
+static const GUID AePinCapsChangeSet = { STATIC_KSEVENTSETID_PinCapsChange };
 
 /* One audio device interface while the endpoints are built */
 typedef struct _AE_FILTER
@@ -510,8 +511,8 @@ AeAppendTopologyStep(
 
 /**
  * @brief
- * Whether a connector has a jack, and whether anything is plugged into it. Connectors whose
- * driver does not describe its jacks count as connected.
+ * Whether a connector has a jack, and whether anything is plugged into it. The first jack of
+ * the connector decides; connectors whose driver does not describe its jacks count as connected.
  */
 static
 BOOL
@@ -524,7 +525,6 @@ AeReadJack(
     KSP_PIN Property;
     PKSMULTIPLE_ITEM Items = NULL;
     PKSJACK_DESCRIPTION Jack;
-    ULONG Index;
     BYTE Buffer[sizeof(KSMULTIPLE_ITEM) + 8 * sizeof(KSJACK_DESCRIPTION)];
     ULONG Returned = 0;
 
@@ -548,12 +548,7 @@ AeReadJack(
     if (!Items->Count || Returned < sizeof(KSMULTIPLE_ITEM) + Items->Count * sizeof(KSJACK_DESCRIPTION))
         return FALSE;
 
-    *Connected = FALSE;
-    for (Index = 0; Index < Items->Count; Index++)
-    {
-        if (Jack[Index].IsConnected)
-            *Connected = TRUE;
-    }
+    *Connected = Jack[0].IsConnected != FALSE;
     *Internal = Jack[0].GenLocation == eGenLocInternal || Jack[0].PortConnection == ePortConnIntegratedDevice;
     return TRUE;
 }
@@ -591,7 +586,8 @@ AeChooseDeviceFormat(
     _In_ ULONG Pin,
     _In_ const KSMULTIPLE_ITEM *Ranges,
     _In_opt_ HKEY Properties,
-    _Out_ WAVEFORMATEXTENSIBLE *Format)
+    _Out_ WAVEFORMATEXTENSIBLE *Format,
+    _Out_ PCSTR *Source)
 {
     static const DWORD Rates[] = { 48000, 44100 };
     static const WORD Channels[] = { 2, 1 };
@@ -614,6 +610,7 @@ AeChooseDeviceFormat(
         if (Format->Format.wFormatTag == WAVE_FORMAT_EXTENSIBLE && AeDecodeFormat(&Format->Format, &Decoded) &&
             AeKsRangesTake(Ranges, Format))
         {
+            *Source = "saved";
             return;
         }
     }
@@ -634,7 +631,15 @@ AeChooseDeviceFormat(
         Format->Samples.wValidBitsPerSample = (WORD)Decoded.ValidBits;
         Format->dwChannelMask = Decoded.ChannelMask;
         Format->SubFormat = (Decoded.SampleType == AeSampleFloat) ? KSDATAFORMAT_SUBTYPE_IEEE_FLOAT : KSDATAFORMAT_SUBTYPE_PCM;
-        return;
+
+        /* A proposal outside the pin's own ranges is not trusted */
+        if (AeKsRangesTake(Ranges, Format))
+        {
+            *Source = "proposed by the driver";
+            return;
+        }
+        DPRINT1("Pin %lu proposed %lu Hz %u ch %u bit, outside its data ranges\n", Pin, Format->Format.nSamplesPerSec,
+                Format->Format.nChannels, Format->Format.wBitsPerSample);
     }
 
     for (ChannelIndex = 0; ChannelIndex < ARRAYSIZE(Channels); ChannelIndex++)
@@ -655,12 +660,17 @@ AeChooseDeviceFormat(
                 Format->dwChannelMask = AeDefaultChannelMask(Channels[ChannelIndex]);
                 Format->SubFormat = KSDATAFORMAT_SUBTYPE_PCM;
                 if (AeKsRangesTake(Ranges, Format))
+                {
+                    *Source = "from the data ranges";
                     return;
+                }
             }
         }
     }
 
     /* Nothing matched; the device thread plays silence if the pin refuses this too */
+    DPRINT1("Pin %lu has no data range the engine can use; trying 48000 Hz 2 ch 16 bit\n", Pin);
+    *Source = "fallback";
     ZeroMemory(Format, sizeof(*Format));
     Format->Format.wFormatTag = WAVE_FORMAT_EXTENSIBLE;
     Format->Format.nChannels = 2;
@@ -858,6 +868,7 @@ AeAddEndpoint(
     const AE_CONNECTOR_KIND *Kind;
     PAE_ENDPOINT Device = NULL;
     PAE_ENDPOINT_STATE State;
+    PCSTR FormatSource = "kept while busy";
     WCHAR Name[AE_NAME_LENGTH];
     GUID Guid, Category;
     ULONG Index, FormFactor;
@@ -914,7 +925,10 @@ AeAddEndpoint(
     }
 
     if (!Device && !AeFindSavedGuid(Flow, TopologyPath, &Guid) && FAILED(CoCreateGuid(&Guid)))
+    {
+        DPRINT1("No id for endpoint '%S' of pin %lu\n", Name, StreamPin);
         return;
+    }
 
     for (Index = 0; !Device && Index < AeEndpointCount; Index++)
     {
@@ -927,7 +941,10 @@ AeAddEndpoint(
     if (!Device)
     {
         if (AeEndpointCount == AE_MAX_ENDPOINTS)
+        {
+            DPRINT1("No room for endpoint '%S' of pin %lu, %u endpoints already\n", Name, StreamPin, AE_MAX_ENDPOINTS);
             return;
+        }
         Index = AeEndpointCount++;
         Device = &AeEndpoints[Index];
         ZeroMemory(Device, sizeof(*Device));
@@ -942,6 +959,8 @@ AeAddEndpoint(
     StringCchCopyW(Device->TopologyPath, ARRAYSIZE(Device->TopologyPath), TopologyPath);
     StringCchCopyW(Device->Description, ARRAYSIZE(Device->Description), Name);
     StringCchCopyW(Device->DeviceName, ARRAYSIZE(Device->DeviceName), Wave->DeviceName);
+    StringCchCopyW(Device->ConnectorPath, ARRAYSIZE(Device->ConnectorPath), Connector->FilterPath);
+    Device->ConnectorPin = Connector->Pin;
     Device->DeviceState = Connected ? DEVICE_STATE_ACTIVE : DEVICE_STATE_UNPLUGGED;
     Device->Present = Connected;
 
@@ -951,7 +970,7 @@ AeAddEndpoint(
         Key = AeOpenEndpointKey(Flow, &Guid, FALSE);
         if (Key && RegOpenKeyExW(Key, L"Properties", 0, KEY_READ, &Properties) != ERROR_SUCCESS)
             Properties = NULL;
-        AeChooseDeviceFormat(WaveFilter, StreamPin, Ranges, Properties, &Device->DeviceFormatEx);
+        AeChooseDeviceFormat(WaveFilter, StreamPin, Ranges, Properties, &Device->DeviceFormatEx, &FormatSource);
         if (Properties)
             RegCloseKey(Properties);
         if (Key)
@@ -977,6 +996,12 @@ AeAddEndpoint(
 
     AeWriteEndpointProperties(Device, Wave, FormFactor, &Category);
     AeLoadEndpointVolume(Index);
+
+    DPRINT1("Endpoint %lu '%S' (%S): %s, stream pin %lu, connector pin %lu%s, jack %s%s, %lu Hz %lu ch %lu bit (%s)\n",
+            Index, Name, Wave->DeviceName, Flow == AE_FLOW_RENDER ? "render" : "capture", StreamPin, Connector->Pin,
+            Connector->Physical ? " of the topology filter" : "", Connected ? "connected" : "unplugged",
+            Internal ? ", internal" : "", Device->DeviceFormat.SamplesPerSec, Device->DeviceFormat.Channels,
+            Device->DeviceFormat.ValidBits, FormatSource);
 }
 
 /**
@@ -999,7 +1024,10 @@ AeAddFilter(
     HANDLE Filter;
 
     if (AeKsOpenFilter(Wave->Path, &Filter) != ERROR_SUCCESS)
+    {
+        DPRINT1("Opening audio filter %S failed, error %lu\n", Wave->Path, GetLastError());
         return;
+    }
     TopologyPath = (PWSTR)HeapAlloc(GetProcessHeap(), 0, AE_TOPOLOGY_LENGTH * sizeof(WCHAR));
     if (!TopologyPath ||
         AeKsPinProperty(Filter, 0, KSPROPERTY_PIN_CTYPES, &PinCount, sizeof(PinCount), NULL) != ERROR_SUCCESS)
@@ -1120,7 +1148,10 @@ AeAddFilters(VOID)
 
     DeviceInfo = SetupDiGetClassDevsW(&AeAudioCategory, NULL, NULL, DIGCF_PRESENT | DIGCF_DEVICEINTERFACE);
     if (DeviceInfo == INVALID_HANDLE_VALUE)
+    {
+        DPRINT1("Listing audio filters failed, error %lu\n", GetLastError());
         return;
+    }
 
     Size = FIELD_OFFSET(SP_DEVICE_INTERFACE_DETAIL_DATA_W, DevicePath) + AE_PATH_LENGTH * sizeof(WCHAR);
     Detail = (PSP_DEVICE_INTERFACE_DETAIL_DATA_W)HeapAlloc(GetProcessHeap(), 0, Size);
@@ -1150,6 +1181,232 @@ AeAddFilters(VOID)
 
     HeapFree(GetProcessHeap(), 0, Detail);
     SetupDiDestroyDeviceInfoList(DeviceInfo);
+}
+
+/* Turns off the jack event of an endpoint and closes the filter it was enabled on */
+static
+VOID
+AeDisableJackEvent(
+    _Inout_ PAE_ENDPOINT Device)
+{
+    if (!Device->JackFilter)
+        return;
+
+    AeKsIoctl(Device->JackFilter, IOCTL_KS_DISABLE_EVENT, &Device->JackEventData, sizeof(Device->JackEventData),
+              NULL, 0, NULL);
+    CloseHandle(Device->JackFilter);
+    Device->JackFilter = NULL;
+}
+
+/* Stops watching the jack of an endpoint for good, PnP watch included */
+static
+VOID
+AeCloseJack(
+    _Inout_ PAE_ENDPOINT Device)
+{
+    HDEVNOTIFY Notify = Device->JackNotify;
+
+    AeDisableJackEvent(Device);
+    Device->JackNotify = NULL;
+    Device->JackNotifyHandle = NULL;
+    if (Notify)
+        AeUnregisterHandleNotification(Notify);
+}
+
+/**
+ * @brief
+ * Opens the filter of an endpoint's connector and has its driver signal the endpoint's jack
+ * event when something is plugged into the connector or pulled out of it.
+ */
+static
+VOID
+AeOpenJack(
+    _Inout_ PAE_ENDPOINT Device)
+{
+    KSE_PIN Request;
+    DWORD Error;
+
+    StringCchCopyW(Device->JackPath, ARRAYSIZE(Device->JackPath), Device->ConnectorPath);
+    Device->JackPin = Device->ConnectorPin;
+
+    if (!Device->JackEvent)
+        Device->JackEvent = CreateEventW(NULL, FALSE, FALSE, NULL);
+    if (!Device->JackEvent)
+        return;
+
+    Error = AeKsOpenFilter(Device->JackPath, &Device->JackFilter);
+    if (Error == ERROR_SUCCESS)
+    {
+        ZeroMemory(&Request, sizeof(Request));
+        Request.Event.Set = AePinCapsChangeSet;
+        Request.Event.Id = KSEVENT_PINCAPS_JACKINFOCHANGE;
+        Request.Event.Flags = KSEVENT_TYPE_ENABLE;
+        Request.PinId = Device->JackPin;
+
+        /* KS knows the event by the address of this data, so it lives in the endpoint */
+        ZeroMemory(&Device->JackEventData, sizeof(Device->JackEventData));
+        Device->JackEventData.NotificationType = KSEVENTF_EVENT_HANDLE;
+        Device->JackEventData.EventHandle.Event = Device->JackEvent;
+
+        Error = AeKsIoctl(Device->JackFilter, IOCTL_KS_ENABLE_EVENT, &Request, sizeof(Request), &Device->JackEventData,
+                          sizeof(Device->JackEventData), NULL);
+        if (Error != ERROR_SUCCESS)
+        {
+            CloseHandle(Device->JackFilter);
+            Device->JackFilter = NULL;
+        }
+    }
+
+    if (Error != ERROR_SUCCESS)
+    {
+        if (Error != Device->JackError)
+            DPRINT1("Endpoint %lu '%S': no jack change events, error %lu\n", Device->Index, Device->Description, Error);
+        Device->JackError = Error;
+        return;
+    }
+
+    Device->JackError = ERROR_SUCCESS;
+    Device->JackNotifyHandle = Device->JackFilter;
+    Device->JackNotify = AeRegisterHandleNotification(Device->JackFilter);
+}
+
+/* Watches the jack of every endpoint there is a device for, and of none other */
+static
+VOID
+AeWatchJacks(VOID)
+{
+    PAE_ENDPOINT Device;
+    ULONG Index;
+
+    for (Index = 0; Index < AeEndpointCount; Index++)
+    {
+        Device = &AeEndpoints[Index];
+        if (Device->DeviceState == DEVICE_STATE_NOTPRESENT)
+        {
+            AeCloseJack(Device);
+            continue;
+        }
+
+        /* A filter PnP asked for stays closed until the removal ends */
+        if (!Device->JackFilter && Device->JackNotify)
+            continue;
+        if (Device->JackFilter && Device->JackPin == Device->ConnectorPin &&
+            !_wcsicmp(Device->JackPath, Device->ConnectorPath))
+        {
+            continue;
+        }
+
+        AeCloseJack(Device);
+        AeOpenJack(Device);
+    }
+}
+
+/**
+ * @brief
+ * The jack events the housekeeping thread waits on, and their endpoints. The engine lock must
+ * be held.
+ */
+ULONG
+AeGetJackEvents(
+    _Out_writes_(AE_MAX_ENDPOINTS) PHANDLE Events,
+    _Out_writes_(AE_MAX_ENDPOINTS) PULONG Endpoints)
+{
+    ULONG Index, Count = 0;
+
+    for (Index = 0; Index < AeEndpointCount; Index++)
+    {
+        if (!AeEndpoints[Index].JackFilter)
+            continue;
+        Events[Count] = AeEndpoints[Index].JackEvent;
+        Endpoints[Count] = Index;
+        Count++;
+    }
+    return Count;
+}
+
+/**
+ * @brief
+ * Reads the jack of an endpoint again after its driver signaled a change, and publishes the
+ * state it puts the endpoint in. The engine lock must be held.
+ *
+ * @return
+ * TRUE if the endpoint went from active to unplugged or back.
+ */
+BOOL
+AeUpdateJack(
+    _In_ ULONG Endpoint)
+{
+    PAE_ENDPOINT Device;
+    BOOL Connected, Internal;
+    ULONG State;
+    HKEY Key;
+
+    if (Endpoint >= AeEndpointCount)
+        return FALSE;
+    Device = &AeEndpoints[Endpoint];
+    if (!Device->JackFilter || Device->DeviceState == DEVICE_STATE_NOTPRESENT)
+        return FALSE;
+
+    AeReadJack(Device->JackFilter, Device->JackPin, &Connected, &Internal);
+    State = Connected ? DEVICE_STATE_ACTIVE : DEVICE_STATE_UNPLUGGED;
+    if (State == Device->DeviceState)
+        return FALSE;
+
+    Device->DeviceState = State;
+    Device->Present = Connected;
+    AeState->Endpoints[Endpoint].DeviceState = State;
+
+    Key = AeOpenEndpointKey(Device->Flow, &Device->Guid, FALSE);
+    if (Key)
+    {
+        AeWriteDword(Key, L"DeviceState", State);
+        RegCloseKey(Key);
+    }
+
+    DPRINT1("Endpoint %lu '%S': jack %s, state %lu\n", Endpoint, Device->Description,
+            Connected ? "plugged in" : "unplugged", State);
+    return TRUE;
+}
+
+/**
+ * @brief
+ * PnP news about a filter a jack event is enabled on: the filter is let go of when its device
+ * is asked to go, and watched again if it stays. The engine lock must be held.
+ *
+ * @return
+ * TRUE if the handle was a jack filter.
+ */
+BOOL
+AeHandleJackDeviceEvent(
+    _In_ DWORD EventType,
+    _In_ HANDLE Handle)
+{
+    PAE_ENDPOINT Device = NULL;
+    ULONG Index;
+
+    for (Index = 0; Index < AeEndpointCount && !Device; Index++)
+    {
+        if (AeEndpoints[Index].JackNotify && AeEndpoints[Index].JackNotifyHandle == Handle)
+            Device = &AeEndpoints[Index];
+    }
+    if (!Device)
+        return FALSE;
+
+    if (EventType == DBT_DEVICEQUERYREMOVE)
+    {
+        AeDisableJackEvent(Device);
+    }
+    else if (EventType == DBT_DEVICEQUERYREMOVEFAILED)
+    {
+        AeCloseJack(Device);
+        if (Device->DeviceState != DEVICE_STATE_NOTPRESENT)
+            AeOpenJack(Device);
+    }
+    else if (EventType == DBT_DEVICEREMOVECOMPLETE)
+    {
+        AeCloseJack(Device);
+    }
+    return TRUE;
 }
 
 /**
@@ -1197,6 +1454,7 @@ AeBuildEndpoints(VOID)
                 AeUnregisterHandleNotification(Notify);
         }
     }
+    AeWatchJacks();
     AeState->EndpointCount = AeEndpointCount;
     AeLoadDefaults();
 }
@@ -1258,6 +1516,11 @@ AeLoadDefaults(VOID)
                     Best = Index;
                     BestTime = Time;
                 }
+            }
+            if (AeState->DefaultEndpoint[Flow][Role] != Best)
+            {
+                DPRINT1("Default %s endpoint for role %lu is now %lu '%S'\n", Flow == AE_FLOW_RENDER ? "render" : "capture",
+                        Role, Best, (Best == AE_NO_ENDPOINT) ? L"none" : AeEndpoints[Best].Description);
             }
             AeState->DefaultEndpoint[Flow][Role] = Best;
         }

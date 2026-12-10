@@ -19,6 +19,11 @@ static const GUID AeKsSubtypeFloat = { STATIC_KSDATAFORMAT_SUBTYPE_IEEE_FLOAT };
 static const GUID AeKsSpecifierWave = { STATIC_KSDATAFORMAT_SPECIFIER_WAVEFORMATEX };
 static const GUID AeKsWildcard = { STATIC_GUID_NULL };
 
+static const PCSTR AeKsStateNames[] = { "STOP", "ACQUIRE", "PAUSE", "RUN" };
+
+/* How long after RUN a position that has not moved is worth a log line */
+#define AE_KS_STUCK_MS          500
+
 /**
  * @brief
  * Sends a KS request and waits for it; KS handles are opened for overlapped I/O.
@@ -279,6 +284,50 @@ AeKsSetState(
     return AeKsIoctl(Pin, IOCTL_KS_PROPERTY, &Property, sizeof(Property), &State, sizeof(State), NULL);
 }
 
+/* Where the hardware is in an RT buffer */
+static
+BOOL
+AeKsRtPosition(
+    _In_ PAE_KS_STREAM Stream,
+    _Out_ ULONGLONG *PlayOffset)
+{
+    KSPROPERTY Property;
+    KSAUDIO_POSITION Position;
+
+    Property.Set = AeKsAudioSet;
+    Property.Id = KSPROPERTY_AUDIO_POSITION;
+    Property.Flags = KSPROPERTY_TYPE_GET;
+    if (AeKsIoctl(Stream->Pin, IOCTL_KS_PROPERTY, &Property, sizeof(Property), &Position, sizeof(Position), NULL) != ERROR_SUCCESS)
+        return FALSE;
+
+    *PlayOffset = Position.PlayOffset;
+    return TRUE;
+}
+
+/* Moves a stream's pin to a state; every transition goes to the debug log */
+static
+DWORD
+AeKsStreamState(
+    _Inout_ PAE_KS_STREAM Stream,
+    _In_ KSSTATE State)
+{
+    DWORD Error = AeKsSetState(Stream->Pin, State);
+
+    DPRINT1("%S: pin %lu %s -> %s, error %lu\n", Stream->Name, Stream->PinId,
+            AeKsStateNames[Stream->State], AeKsStateNames[State], Error);
+    if (Error != ERROR_SUCCESS)
+        return Error;
+
+    Stream->State = State;
+    if (State == KSSTATE_RUN && Stream->RealTime)
+    {
+        Stream->RtRunTick = GetTickCount();
+        if (!AeKsRtPosition(Stream, &Stream->RtRunPosition))
+            Stream->RtRunPosition = 0;
+    }
+    return ERROR_SUCCESS;
+}
+
 /* Creates the pin in the given format, extensible first and then as plain PCM or float */
 static
 DWORD
@@ -335,16 +384,26 @@ AeKsCreatePin(
         if (Error == ERROR_SUCCESS)
             return ERROR_SUCCESS;
         *Pin = NULL;
+        DPRINT1("KsCreatePin on pin %lu as %s failed, error %lu\n", PinId,
+                Attempt ? "plain WAVEFORMATEX" : "WAVEFORMATEXTENSIBLE", Error);
     }
     return Error;
 }
 
-/* Asks a WaveRT pin for its cyclic buffer; fails on pins that stream packets */
+/**
+ * @brief
+ * Asks a WaveRT pin for a cyclic buffer of two halves and an event for each half. A pin that
+ * takes the buffer but not the event is followed by its position instead.
+ *
+ * @return
+ * ERROR_SUCCESS, or the error of the buffer request on pins that stream packets.
+ */
 static
 DWORD
 AeKsGetRtBuffer(
     _Inout_ PAE_KS_STREAM Stream,
-    _In_ ULONG RequestedBytes)
+    _In_ ULONG RequestedBytes,
+    _In_ ULONG SamplesPerSec)
 {
     KSRTAUDIO_BUFFER_PROPERTY_WITH_NOTIFICATION Property;
     KSRTAUDIO_NOTIFICATION_EVENT_PROPERTY Event;
@@ -361,27 +420,52 @@ AeKsGetRtBuffer(
     ZeroMemory(&Buffer, sizeof(Buffer));
     Error = AeKsIoctl(Stream->Pin, IOCTL_KS_PROPERTY, &Property, sizeof(Property), &Buffer, sizeof(Buffer), NULL);
     if (Error != ERROR_SUCCESS)
+    {
+        DPRINT1("%S: pin %lu took no %lu byte WaveRT buffer, error %lu\n", Stream->Name, Stream->PinId, RequestedBytes, Error);
         return Error;
+    }
     if (!Buffer.BufferAddress || Buffer.ActualBufferSize < 2 * Stream->FrameBytes)
+    {
+        DPRINT1("%S: pin %lu gave an unusable WaveRT buffer %p of %lu bytes\n", Stream->Name, Stream->PinId,
+                Buffer.BufferAddress, Buffer.ActualBufferSize);
         return ERROR_INVALID_DATA;
+    }
 
-    Stream->RtEvent = CreateEventW(NULL, FALSE, FALSE, NULL);
-    if (!Stream->RtEvent)
-        return GetLastError();
-
-    ZeroMemory(&Event, sizeof(Event));
-    Event.Property.Set = AeKsRtAudioSet;
-    Event.Property.Id = KSPROPERTY_RTAUDIO_REGISTER_NOTIFICATION_EVENT;
-    Event.Property.Flags = KSPROPERTY_TYPE_GET;
-    Event.NotificationEvent = Stream->RtEvent;
-    Error = AeKsIoctl(Stream->Pin, IOCTL_KS_PROPERTY, &Event, sizeof(Event), NULL, 0, NULL);
-    if (Error != ERROR_SUCCESS)
-        return Error;
-
-    Stream->RtRegistered = TRUE;
+    Stream->RealTime = TRUE;
     Stream->RtBuffer = (BYTE *)Buffer.BufferAddress;
     Stream->RtHalfBytes = (Buffer.ActualBufferSize / 2) / Stream->FrameBytes * Stream->FrameBytes;
+    Stream->RtHalfMs = (ULONG)((ULONGLONG)(Stream->RtHalfBytes / Stream->FrameBytes) * 1000 / max(SamplesPerSec, 1));
     ZeroMemory(Stream->RtBuffer, Buffer.ActualBufferSize);
+
+    Stream->RtEvent = CreateEventW(NULL, FALSE, FALSE, NULL);
+    if (Stream->RtEvent)
+    {
+        ZeroMemory(&Event, sizeof(Event));
+        Event.Property.Set = AeKsRtAudioSet;
+        Event.Property.Id = KSPROPERTY_RTAUDIO_REGISTER_NOTIFICATION_EVENT;
+        Event.Property.Flags = KSPROPERTY_TYPE_GET;
+        Event.NotificationEvent = Stream->RtEvent;
+        Error = AeKsIoctl(Stream->Pin, IOCTL_KS_PROPERTY, &Event, sizeof(Event), NULL, 0, NULL);
+        Stream->RtRegistered = (Error == ERROR_SUCCESS);
+    }
+    else
+    {
+        Error = GetLastError();
+    }
+
+    if (!Stream->RtRegistered)
+    {
+        DPRINT1("%S: pin %lu took no notification event, error %lu; following its position\n",
+                Stream->Name, Stream->PinId, Error);
+        if (Stream->RtEvent)
+            CloseHandle(Stream->RtEvent);
+        Stream->RtEvent = NULL;
+        Stream->RtPolling = TRUE;
+    }
+
+    DPRINT1("%S: pin %lu WaveRT buffer %lu bytes (asked %lu) at %p, halves of %lu bytes / %lu ms, %s\n",
+            Stream->Name, Stream->PinId, Buffer.ActualBufferSize, RequestedBytes, Buffer.BufferAddress,
+            Stream->RtHalfBytes, Stream->RtHalfMs, Stream->RtRegistered ? "event per half" : "polled");
     return ERROR_SUCCESS;
 }
 
@@ -410,6 +494,7 @@ AeKsFreePackets(
  */
 DWORD
 AeKsStreamOpen(
+    _In_ PCWSTR Name,
     _In_ PCWSTR FilterPath,
     _In_ ULONG PinId,
     _In_ ULONG Flow,
@@ -421,6 +506,8 @@ AeKsStreamOpen(
     DWORD Error;
 
     ZeroMemory(Stream, sizeof(*Stream));
+    StringCchCopyW(Stream->Name, ARRAYSIZE(Stream->Name), Name);
+    Stream->PinId = PinId;
     Stream->Flow = Flow;
     Stream->FrameBytes = Format->Format.nBlockAlign;
     if (!Stream->FrameBytes || !PeriodFrames)
@@ -428,26 +515,26 @@ AeKsStreamOpen(
 
     Error = AeKsOpenFilter(FilterPath, &Stream->Filter);
     if (Error != ERROR_SUCCESS)
+    {
+        DPRINT1("%S: opening filter %S failed, error %lu\n", Name, FilterPath, Error);
         return Error;
+    }
 
     Error = AeKsCreatePin(Stream->Filter, PinId, Flow, Format, &Stream->Pin);
     if (Error != ERROR_SUCCESS)
-        goto Fail;
-
-    if (AeKsGetRtBuffer(Stream, 2 * PeriodFrames * Stream->FrameBytes) == ERROR_SUCCESS)
     {
-        Stream->RealTime = TRUE;
+        DPRINT1("%S: pin %lu refused %lu Hz %u ch %u bit, error %lu\n", Name, PinId, Format->Format.nSamplesPerSec,
+                Format->Format.nChannels, Format->Format.wBitsPerSample, Error);
+        goto Fail;
+    }
+
+    if (AeKsGetRtBuffer(Stream, 2 * PeriodFrames * Stream->FrameBytes, Format->Format.nSamplesPerSec) == ERROR_SUCCESS)
+    {
         Stream->RtLast = 1;
         Stream->RtFree = (Flow == AE_FLOW_RENDER) ? 2 : 0;
     }
     else
     {
-        /* A pin without the RT properties may still have taken some of them */
-        if (Stream->RtEvent)
-            CloseHandle(Stream->RtEvent);
-        Stream->RtEvent = NULL;
-        Stream->RtRegistered = FALSE;
-
         Stream->PacketBytes = PeriodFrames * Stream->FrameBytes;
         Stream->Packets = (BYTE *)HeapAlloc(GetProcessHeap(), HEAP_ZERO_MEMORY, Stream->PacketBytes * AE_KS_PACKETS);
         if (!Stream->Packets)
@@ -466,12 +553,11 @@ AeKsStreamOpen(
         }
     }
 
-    Error = AeKsSetState(Stream->Pin, KSSTATE_ACQUIRE);
+    Error = AeKsStreamState(Stream, KSSTATE_ACQUIRE);
     if (Error == ERROR_SUCCESS)
-        Error = AeKsSetState(Stream->Pin, KSSTATE_PAUSE);
+        Error = AeKsStreamState(Stream, KSSTATE_PAUSE);
     if (Error != ERROR_SUCCESS)
         goto Fail;
-    Stream->State = KSSTATE_PAUSE;
 
     /* Capture records from the start; render fills its buffers first */
     if (Flow == AE_FLOW_CAPTURE)
@@ -480,17 +566,25 @@ AeKsStreamOpen(
         {
             Error = AeKsSubmit(Stream, Index);
             if (Error != ERROR_SUCCESS)
+            {
+                DPRINT1("%S: pin %lu refused a read packet, error %lu\n", Name, PinId, Error);
                 goto Fail;
+            }
         }
-        Error = AeKsSetState(Stream->Pin, KSSTATE_RUN);
+        Error = AeKsStreamState(Stream, KSSTATE_RUN);
         if (Error != ERROR_SUCCESS)
             goto Fail;
-        Stream->State = KSSTATE_RUN;
     }
     else
     {
         Stream->PacketFree = AE_KS_PACKETS;
     }
+
+    DPRINT1("%S: pin %lu streaming %lu Hz %u ch %u/%u bit %s, %s\n", Name, PinId, Format->Format.nSamplesPerSec,
+            Format->Format.nChannels, Format->Format.wBitsPerSample,
+            (Format->Format.wFormatTag == WAVE_FORMAT_EXTENSIBLE) ? Format->Samples.wValidBitsPerSample : Format->Format.wBitsPerSample,
+            IsEqualGUID(Format->SubFormat, AeKsSubtypeFloat) ? "float" : "PCM",
+            Stream->RealTime ? "WaveRT" : "standard streaming");
     return ERROR_SUCCESS;
 
 Fail:
@@ -527,24 +621,29 @@ AeKsSubmit(
     return ERROR_SUCCESS;
 }
 
-/* The half of an RT buffer the hardware is in, from its position */
+/* Logs the first sign of the hardware moving after RUN, or that it is not moving */
 static
-BOOL
-AeKsRtHardwareHalf(
-    _In_ PAE_KS_STREAM Stream,
-    _Out_ PULONG Half)
+VOID
+AeKsNotePosition(
+    _Inout_ PAE_KS_STREAM Stream,
+    _In_ ULONGLONG Play)
 {
-    KSPROPERTY Property;
-    KSAUDIO_POSITION Position;
+    DWORD Elapsed = GetTickCount() - Stream->RtRunTick;
 
-    Property.Set = AeKsAudioSet;
-    Property.Id = KSPROPERTY_AUDIO_POSITION;
-    Property.Flags = KSPROPERTY_TYPE_GET;
-    if (AeKsIoctl(Stream->Pin, IOCTL_KS_PROPERTY, &Property, sizeof(Property), &Position, sizeof(Position), NULL) != ERROR_SUCCESS)
-        return FALSE;
+    if (Stream->RtMoved || Stream->State != KSSTATE_RUN)
+        return;
 
-    *Half = (Position.PlayOffset >= Stream->RtHalfBytes) ? 1 : 0;
-    return TRUE;
+    if (Play != Stream->RtRunPosition)
+    {
+        Stream->RtMoved = TRUE;
+        DPRINT1("%S: pin %lu position moved to %I64u, %lu ms after RUN\n", Stream->Name, Stream->PinId, Play, Elapsed);
+    }
+    else if (Elapsed >= AE_KS_STUCK_MS && !Stream->RtStuckLogged)
+    {
+        Stream->RtStuckLogged = TRUE;
+        DPRINT1("%S: pin %lu position still %I64u %lu ms after RUN; the DMA engine is not running\n",
+                Stream->Name, Stream->PinId, Play, Elapsed);
+    }
 }
 
 /**
@@ -562,35 +661,59 @@ AeKsStreamNext(
     _Outptr_result_bytebuffer_(*Bytes) BYTE **Data,
     _Out_ PULONG Bytes)
 {
+    ULONGLONG Play;
     ULONG Index, Half;
-    DWORD Error, Done;
+    DWORD Error, Done, Wait;
+    BOOL Signaled;
 
     *Data = NULL;
     *Bytes = 0;
 
     if (Stream->Flow == AE_FLOW_RENDER && Stream->State != KSSTATE_RUN && !Stream->RtFree && !Stream->PacketFree)
     {
-        Error = AeKsSetState(Stream->Pin, KSSTATE_RUN);
+        Error = AeKsStreamState(Stream, KSSTATE_RUN);
         if (Error != ERROR_SUCCESS)
             return Error;
-        Stream->State = KSSTATE_RUN;
     }
 
     if (Stream->RealTime)
     {
         if (!Stream->RtFree)
         {
-            if (WaitForSingleObject(Stream->RtEvent, Timeout) != WAIT_OBJECT_0)
-                return WAIT_TIMEOUT;
+            /* Followed by position, a stream looks a few times per half */
+            Wait = Timeout;
+            if (Stream->RtPolling)
+                Wait = min(Timeout, Stream->RtHalfMs / 2 + 1);
+
+            Signaled = FALSE;
+            if (Stream->RtEvent)
+                Signaled = (WaitForSingleObject(Stream->RtEvent, Wait) == WAIT_OBJECT_0);
+            else
+                Sleep(Wait);
 
             /* The half the hardware just left; a late wake for a half already done waits again */
-            Half = Stream->RtLast;
-            if (AeKsRtHardwareHalf(Stream, &Half))
-                Half ^= 1;
-            else
+            if (AeKsRtPosition(Stream, &Play))
+            {
+                AeKsNotePosition(Stream, Play);
+                Half = (Play >= Stream->RtHalfBytes) ? 0 : 1;
+            }
+            else if (Signaled)
+            {
                 Half = Stream->RtLast ^ 1;
+            }
+            else
+            {
+                return WAIT_TIMEOUT;
+            }
             if (Half == Stream->RtLast)
                 return WAIT_TIMEOUT;
+
+            if (!Signaled && !Stream->RtPolling)
+            {
+                DPRINT1("%S: pin %lu notification did not come in %lu ms but the position moved; following the position\n",
+                        Stream->Name, Stream->PinId, Wait);
+                Stream->RtPolling = TRUE;
+            }
             Stream->RtNext = Half;
             Stream->RtFree = 1;
         }
@@ -659,10 +782,11 @@ AeKsStreamClose(
     if (Stream->Pin)
     {
         if (Stream->State == KSSTATE_RUN)
-            AeKsSetState(Stream->Pin, KSSTATE_PAUSE);
+            AeKsStreamState(Stream, KSSTATE_PAUSE);
         if (Stream->State >= KSSTATE_PAUSE)
-            AeKsSetState(Stream->Pin, KSSTATE_ACQUIRE);
-        AeKsSetState(Stream->Pin, KSSTATE_STOP);
+            AeKsStreamState(Stream, KSSTATE_ACQUIRE);
+        if (Stream->State != KSSTATE_STOP)
+            AeKsStreamState(Stream, KSSTATE_STOP);
 
         /* Stopping returns queued packets; anything left is cancelled */
         CancelIo(Stream->Pin);

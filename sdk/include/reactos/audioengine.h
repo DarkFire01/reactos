@@ -155,6 +155,9 @@ typedef struct _AE_STREAM_SHARED
 
     /* IAudioStreamVolume, written by the client */
     float Volume[AE_MAX_CHANNELS];
+
+    /* Set by the engine when the endpoint of the stream is unplugged; the stream stays unusable */
+    volatile LONG Invalidated;
 } AE_STREAM_SHARED, *PAE_STREAM_SHARED;
 
 /* Stream kinds and options for AE_OPEN_STREAM */

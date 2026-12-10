@@ -63,6 +63,23 @@ static HANDLE MmdWatchEvent;
 static HANDLE MmdWatchThread;
 static MMD_SEEN MmdSeen;
 
+/* The last reason a connection failed, so a missing engine is logged once */
+static PCSTR MmdConnectFailure;
+
+static
+HRESULT
+MmdConnectFailed(
+    _In_ PCSTR Reason,
+    _In_ DWORD Error)
+{
+    if (Reason != MmdConnectFailure)
+    {
+        DPRINT1("Connecting to the audio engine failed: %s, error %lu\n", Reason, Error);
+        MmdConnectFailure = Reason;
+    }
+    return AUDCLNT_E_SERVICE_NOT_RUNNING;
+}
+
 static
 BOOL
 MmdTransact(
@@ -123,7 +140,7 @@ MmdConnect(VOID)
     if (Pipe == INVALID_HANDLE_VALUE && GetLastError() == ERROR_PIPE_BUSY && WaitNamedPipeW(AE_PIPE_NAME, MMD_PIPE_WAIT_MS))
         Pipe = CreateFileW(AE_PIPE_NAME, GENERIC_READ | GENERIC_WRITE, 0, NULL, OPEN_EXISTING, 0, NULL);
     if (Pipe == INVALID_HANDLE_VALUE)
-        return AUDCLNT_E_SERVICE_NOT_RUNNING;
+        return MmdConnectFailed("no pipe", GetLastError());
 
     ZeroMemory(&Request, sizeof(Request.Hello));
     Request.Header.Command = AeCommandHello;
@@ -134,7 +151,7 @@ MmdConnect(VOID)
         !MmdTransact(Pipe, &Request, sizeof(Request.Hello), &Reply, &Read) || FAILED(Reply.Header.Status))
     {
         CloseHandle(Pipe);
-        return AUDCLNT_E_SERVICE_NOT_RUNNING;
+        return MmdConnectFailed("hello refused", GetLastError());
     }
 
     /* A view of an earlier engine stays mapped; another thread may still be reading it */
@@ -147,8 +164,11 @@ MmdConnect(VOID)
         if (State)
             UnmapViewOfFile(State);
         CloseHandle(Pipe);
-        return AUDCLNT_E_SERVICE_NOT_RUNNING;
+        return MmdConnectFailed("no state section of this version", GetLastError());
     }
+    if (MmdConnectFailure)
+        DPRINT1("Connected to the audio engine\n");
+    MmdConnectFailure = NULL;
     MmdState = State;
     MmdConnection++;
     MemoryBarrier();
@@ -226,11 +246,15 @@ MmdCall(
         }
         else
         {
+            DPRINT1("Audio engine request %lu failed on the pipe, error %lu\n", Command, GetLastError());
             MmdDisconnect();
             Hr = AUDCLNT_E_SERVICE_NOT_RUNNING;
         }
     }
     LeaveCriticalSection(&MmdLock);
+
+    if (FAILED(Hr) && Hr != AUDCLNT_E_SERVICE_NOT_RUNNING)
+        DPRINT1("Audio engine request %lu failed, hr %lx\n", Command, Hr);
     return Hr;
 }
 
