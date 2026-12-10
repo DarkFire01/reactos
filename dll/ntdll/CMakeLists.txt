@@ -38,6 +38,7 @@ list(APPEND SOURCE
     ldr/ldrpe.c
     ldr/ldrutils.c
     ldr/verifier.c
+    rtl/alpclist.c
     rtl/wnf.c)
 
 if(ARCH STREQUAL "i386")

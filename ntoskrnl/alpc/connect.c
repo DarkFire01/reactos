@@ -193,6 +193,15 @@ AlpcpSendConnectionRequest(
     if (!NT_SUCCESS(Status))
         return Status;
 
+    Status = AlpcpChargeMessageQuota(Message);
+    if (NT_SUCCESS(Status))
+        Status = AlpcpChargeMessageData(Message, Captured->Header.u1.s1.DataLength);
+    if (!NT_SUCCESS(Status))
+    {
+        AlpcpDiscardNewMessage(Message);
+        return Status;
+    }
+
     AlpcpSetMessageData(Message, Captured);
     Message->PortMessage.u1.s1.DataLength = Captured->Header.u1.s1.DataLength;
     Message->PortMessage.u1.s1.TotalLength = ALPCP_HEADER_LENGTH + Captured->Header.u1.s1.DataLength;
@@ -204,6 +213,8 @@ AlpcpSendConnectionRequest(
                                Port,
                                Message->PortMessage.MessageId,
                                Message->PortMessage.CallbackId);
+
+    AlpcpDeliverSendView(ConnectionPort, Attributes);
 
     InitializeListHead(&FreeList);
     AlpcpAcquireLock();
@@ -238,7 +249,7 @@ AlpcpSendConnectionRequest(
             Message->WaitBlock = WaitBlock;
         }
 
-        CallbackPort = AlpcpQueueMessage(ConnectionPort, Message);
+        CallbackPort = AlpcpQueueMessage(ConnectionPort, Message, Flags & 0xFFFF0000, &FreeList);
         *Request = Message;
         Status = STATUS_SUCCESS;
     }
@@ -247,7 +258,7 @@ AlpcpSendConnectionRequest(
         AlpcpRetireMessage(Message, &FreeList);
 
     AlpcpReleaseLock();
-    AlpcpNotifyCallback(CallbackPort, Flags & 0xFFFF0000);
+    AlpcpSignalPort(CallbackPort, Flags & 0xFFFF0000);
     AlpcpReleaseSendAttributes(&OldAttributes);
     AlpcpFreeMessageList(&FreeList);
     return Status;
@@ -883,6 +894,9 @@ NtAlpcAcceptConnectPort(
 
     if (NT_SUCCESS(Status))
     {
+        /* The reply view is mapped for the client that asked */
+        AlpcpDeliverSendView(Client, &ReplyAttributes);
+
         AlpcpAcquireLock();
         Status = AlpcpLookupMessage(ConnectionPort, Header.MessageId, Header.CallbackId, &Request);
         if (NT_SUCCESS(Status) && Request->u1.s1.Canceled)
@@ -916,13 +930,14 @@ NtAlpcAcceptConnectPort(
                                        &Captured,
                                        TRUE,
                                        NULL,
+                                       ALPCP_DISPATCH_DEFERRED_SIGNAL,
                                        &FreeList,
                                        &OldOwner,
                                        &CallbackPort);
         }
 
         AlpcpReleaseLock();
-        AlpcpNotifyCallback(CallbackPort, ALPCP_DISPATCH_DEFERRED_SIGNAL);
+        AlpcpSignalPort(CallbackPort, ALPCP_DISPATCH_DEFERRED_SIGNAL);
 
         if (NT_SUCCESS(Status))
             AlpcpWriteContextAttribute(&ReplyAttributes, Port, Header.MessageId, CallbackId);

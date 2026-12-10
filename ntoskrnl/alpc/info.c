@@ -8,11 +8,6 @@
 #define NDEBUG
 #include <debug.h>
 
-/* PORT_MESSAGE type bit that marks the 32 bit header layout */
-#define ALPCP_MSGTYPE_HEADER32          0x1000
-
-/* Size of the 32 bit PORT_MESSAGE header */
-#define ALPCP_HEADER32_LENGTH           0x18
 
 /* NtAlpcOpenSender* flag pair that selects the 32 bit header layout */
 #define ALPCP_OPEN_HEADER32_MASK        0xC0000000
@@ -779,7 +774,7 @@ AlpcpAssociateCompletionPort(
         Port->CompletionKey = Information->CompletionKey;
         Completion = NULL;
 
-        for (Count = Port->MainQueueLength; Count; Count--)
+        for (Count = Port->MainQueueLength; Count; Count -= 1)
             IoSetIoCompletion(Port->CompletionPort, Port->CompletionKey, NULL, STATUS_SUCCESS, 0, FALSE);
     }
     AlpcpReleaseLock();
@@ -790,16 +785,601 @@ AlpcpAssociateCompletionPort(
     return Status;
 }
 
+/* Completion lists. Registered ranges are kept sorted by process and address. */
+
+static LIST_ENTRY AlpcpCompletionListRanges = { &AlpcpCompletionListRanges, &AlpcpCompletionListRanges };
+
 /**
- * @brief Check a completion list registration. kb keeps no completion lists, so a valid one is refused.
+ * @brief Record the user range of a new list. Fails when the process already has a list there.
+ */
+static
+BOOLEAN
+NTAPI
+AlpcpInsertListRange(
+    _Inout_ PALPC_COMPLETION_LIST List)
+{
+    PALPC_COMPLETION_LIST Current;
+    PLIST_ENTRY Entry;
+
+    AlpcpAcquireLock();
+
+    for (Entry = AlpcpCompletionListRanges.Flink; Entry != &AlpcpCompletionListRanges; Entry = Entry->Flink)
+    {
+        Current = CONTAINING_RECORD(Entry, ALPC_COMPLETION_LIST, Entry);
+        if ((ULONG_PTR)Current->OwnerProcess > (ULONG_PTR)List->OwnerProcess)
+            break;
+
+        if (Current->OwnerProcess != List->OwnerProcess)
+            continue;
+
+        if ((ULONG_PTR)Current->UserVa >= (ULONG_PTR)List->UserLimit)
+            break;
+
+        if ((ULONG_PTR)Current->UserLimit > (ULONG_PTR)List->UserVa)
+        {
+            AlpcpReleaseLock();
+            return FALSE;
+        }
+    }
+
+    /* Goes in front of the first range past it */
+    InsertTailList(Entry, &List->Entry);
+
+    AlpcpReleaseLock();
+    return TRUE;
+}
+
+static
+VOID
+NTAPI
+AlpcpRemoveListRange(
+    _Inout_ PALPC_COMPLETION_LIST List)
+{
+    AlpcpAcquireLock();
+    RemoveEntryList(&List->Entry);
+    AlpcpReleaseLock();
+}
+
+C_ASSERT(FIELD_OFFSET(ALPC_COMPLETION_LIST_HEADER, State) == 0x40);
+C_ASSERT(FIELD_OFFSET(ALPC_COMPLETION_LIST_HEADER, PostCount) == 0x80);
+C_ASSERT(FIELD_OFFSET(ALPC_COMPLETION_LIST_HEADER, ReturnCount) == 0xC0);
+C_ASSERT(FIELD_OFFSET(ALPC_COMPLETION_LIST_HEADER, UserLock) == 0x140);
+C_ASSERT(FIELD_OFFSET(ALPC_COMPLETION_LIST_HEADER, EndMagic) == 0x148);
+
+/**
+ * @brief Attribute buffer size a 32 bit receiver needs for the given attribute flags.
+ */
+ULONG
+NTAPI
+AlpcpAttributeSize32(
+    _In_ ULONG Flags)
+{
+    ULONG Size = 2 * sizeof(ULONG);
+
+    if (Flags & ALPC_MESSAGE_SECURITY_ATTRIBUTE)
+        Size += 3 * sizeof(ULONG);
+    if (Flags & ALPC_MESSAGE_VIEW_ATTRIBUTE)
+        Size += 4 * sizeof(ULONG);
+    if (Flags & ALPC_MESSAGE_CONTEXT_ATTRIBUTE)
+        Size += 5 * sizeof(ULONG);
+    if (Flags & ALPC_MESSAGE_HANDLE_ATTRIBUTE)
+        Size += 4 * sizeof(ULONG);
+    if (Flags & ALPC_MESSAGE_TOKEN_ATTRIBUTE)
+        Size += 3 * sizeof(ULONGLONG);
+    if (Flags & ALPC_MESSAGE_WORK_ON_BEHALF_ATTRIBUTE)
+        Size += sizeof(ULONGLONG);
+
+    return Size;
+}
+
+/**
+ * @brief Lay out a locked list buffer: header page, ring entries, block bitmap and data blocks.
+ */
+static
+VOID
+NTAPI
+AlpcpFormatCompletionList(
+    _Inout_ PALPC_COMPLETION_LIST List,
+    _In_ ULONG Size)
+{
+    PALPC_COMPLETION_LIST_HEADER Header = List->SystemVa;
+    ULONG ListBytes, BitmapBytes, Rest;
+
+    RtlZeroMemory(Header, Size);
+    Header->StartMagic = 0xDEADBEEFBAADF00DULL;
+    Header->EndMagic = 0xBAADF00DDEADBEEFULL;
+
+    /* Two ring entries per 64 byte block, one bitmap bit per data block */
+    ListBytes = ROUND_TO_PAGES(2 * sizeof(ULONG) * (Size / 64));
+    Rest = Size - ListBytes - PAGE_SIZE;
+    BitmapBytes = ROUND_TO_PAGES(Rest / 512);
+
+    List->TotalSize = Size;
+    List->Header = Header;
+    List->List = (PUCHAR)Header + PAGE_SIZE;
+    List->ListSize = ListBytes;
+    List->Bitmap = (PUCHAR)List->List + ListBytes;
+    List->BitmapSize = BitmapBytes;
+    List->BitmapLimit = (Rest / 64) - (BitmapBytes / 64);
+    List->Data = (PUCHAR)List->Bitmap + BitmapBytes;
+    List->DataSize = Rest - BitmapBytes;
+    List->DataUserVa = (PUCHAR)List->UserVa + PAGE_SIZE + ListBytes + BitmapBytes;
+
+    Header->TotalSize = Size;
+    Header->ListOffset = PAGE_SIZE;
+    Header->ListSize = ListBytes;
+    Header->BitmapOffset = PAGE_SIZE + ListBytes;
+    Header->BitmapSize = BitmapBytes;
+    Header->DataOffset = PAGE_SIZE + ListBytes + BitmapBytes;
+    Header->DataSize = Rest - BitmapBytes;
+    Header->State.u1.s1.Head = 0xFFFFFF;
+    Header->State.u1.s1.Tail = 0xFFFFFF;
+    Header->State.u1.s1.ActiveThreadCount = 0;
+    Header->AttributeFlags = List->AttributeFlags;
+    Header->AttributeSize = List->AttributeSize;
+
+    RtlFillMemory(List->List, ListBytes, 0xFF);
+}
+
+/* Posting into a list. The kernel is the only one setting bitmap bits and it does so under AlpcpLock. */
+
+/**
+ * @brief Find a run of clear bitmap bits in [FirstWord, EndWord). Runs may cross words.
+ *
+ * @return The first bit of the run, or MAXULONG.
+ */
+static
+ULONG
+NTAPI
+AlpcpFindClearBits(
+    _In_ volatile ULONG *Bitmap,
+    _In_ ULONG FirstWord,
+    _In_ ULONG EndWord,
+    _In_ ULONG Count)
+{
+    ULONG Word, Bit, Value, Run = 0, Start = MAXULONG;
+
+    for (Word = FirstWord; Word < EndWord; Word += 1)
+    {
+        Value = Bitmap[Word];
+        for (Bit = 0; Bit < 32; Bit += 1)
+        {
+            if (Value & (1UL << Bit))
+            {
+                Run = 0;
+                Start = MAXULONG;
+                continue;
+            }
+
+            if (Start == MAXULONG)
+                Start = (Word * 32) + Bit;
+
+            Run += 1;
+            if (Run == Count)
+                return Start;
+        }
+    }
+
+    return MAXULONG;
+}
+
+/**
+ * @brief Set or clear a run of bitmap bits. The owner process clears bits concurrently.
+ */
+static
+VOID
+NTAPI
+AlpcpMarkListBits(
+    _Inout_ volatile LONG *Bitmap,
+    _In_ ULONG Start,
+    _In_ ULONG Count,
+    _In_ BOOLEAN Set)
+{
+    ULONG Bit, Take;
+    LONG Mask;
+
+    while (Count)
+    {
+        Bit = Start % 32;
+        Take = min(32 - Bit, Count);
+        Mask = (Take == 32) ? (LONG)MAXULONG : (LONG)(((1UL << Take) - 1) << Bit);
+
+        if (Set)
+            InterlockedOr(&Bitmap[Start / 32], Mask);
+        else
+            InterlockedAnd(&Bitmap[Start / 32], ~Mask);
+
+        Start += Take;
+        Count -= Take;
+    }
+}
+
+/**
+ * @brief Take room for Count 64 byte blocks, starting at the hint and wrapping to 0 once.
+ */
+static
+ULONG
+NTAPI
+AlpcpAllocateListBlocks(
+    _Inout_ PALPC_COMPLETION_LIST List,
+    _In_ ULONG Count)
+{
+    ULONG Hint, Start, EndWord = List->BitmapLimit / 32;
+
+    Hint = (List->BitmapNextHint < List->BitmapLimit) ? (List->BitmapNextHint & ~31UL) : 0;
+
+    Start = AlpcpFindClearBits(List->Bitmap, Hint / 32, EndWord, Count);
+    if ((Start == MAXULONG) && Hint)
+        Start = AlpcpFindClearBits(List->Bitmap, 0, Hint / 32, Count);
+
+    if (Start == MAXULONG)
+        return MAXULONG;
+
+    AlpcpMarkListBits(List->Bitmap, Start, Count, TRUE);
+    List->BitmapNextHint = Start + Count;
+    return Start;
+}
+
+/**
+ * @brief Append a data offset to the ring the owner process pops from.
+ *
+ * @param[out] Idle
+ * The ring was empty and no worker thread was registered.
+ *
+ * @param[out] Workers
+ * Registered worker threads at the time of the push.
+ */
+static
+BOOLEAN
+NTAPI
+AlpcpPushListEntry(
+    _Inout_ PALPC_COMPLETION_LIST List,
+    _In_ ULONG Offset,
+    _Out_ PBOOLEAN Idle,
+    _Out_ PULONG Workers)
+{
+    PALPC_COMPLETION_LIST_HEADER Header = List->Header;
+    volatile ULONG *Ring = List->List;
+    ALPC_COMPLETION_LIST_STATE Old, New;
+    ULONG Entries = (ULONG)(List->ListSize / sizeof(ULONG));
+    ULONG Attempt, Next;
+
+    for (Attempt = 0; Attempt < Entries; Attempt += 1)
+    {
+        Old.u1.Value = *(volatile ULONGLONG *)&Header->State.u1.Value;
+        New = Old;
+
+        if ((Old.u1.s1.Head == 0xFFFFFF) && (Old.u1.s1.Tail == 0xFFFFFF))
+        {
+            Ring[0] = Offset;
+            New.u1.s1.Head = 0;
+            New.u1.s1.Tail = 0;
+            *Idle = (Old.u1.s1.ActiveThreadCount == 0);
+        }
+        else
+        {
+            if ((Old.u1.s1.Head >= Entries) || (Old.u1.s1.Tail >= Entries))
+                return FALSE;
+
+            /* One past the tail reaching the head means the ring is full */
+            Next = (ULONG)((Old.u1.s1.Tail + 1) % Entries);
+            if (Next == Old.u1.s1.Head)
+                return FALSE;
+
+            Ring[Next] = Offset;
+            New.u1.s1.Tail = Next;
+            *Idle = FALSE;
+        }
+
+        if (InterlockedCompareExchange64((volatile LONG64 *)&Header->State.u1.Value,
+                                         (LONG64)New.u1.Value,
+                                         (LONG64)Old.u1.Value) == (LONG64)Old.u1.Value)
+        {
+            *Workers = (ULONG)Old.u1.s1.ActiveThreadCount;
+            return TRUE;
+        }
+    }
+
+    return FALSE;
+}
+
+/**
+ * @brief Copy the header and data of a message into a list block.
+ *
+ * @return Bytes written, which is where the attribute padding starts.
+ */
+static
+ULONG
+NTAPI
+AlpcpCopyMessageToList(
+    _In_ PALPC_PORT Port,
+    _In_ PKALPC_MESSAGE Message,
+    _In_ BOOLEAN Wow64,
+    _Out_ PUCHAR Block)
+{
+    PPORT_MESSAGE Source = &Message->PortMessage;
+    PALPCP_PORT_MESSAGE32 Header32;
+    PPORT_MESSAGE Header;
+    ULONG Length = Source->u1.s1.DataLength;
+
+    if (Wow64)
+    {
+        Header32 = (PALPCP_PORT_MESSAGE32)Block;
+        Header32->DataLength = Source->u1.s1.DataLength;
+        Header32->TotalLength = (USHORT)(Length + ALPCP_HEADER32_LENGTH);
+        Header32->Type = Source->u2.s2.Type | ALPCP_MSGTYPE_HEADER32;
+        Header32->DataInfoOffset = Source->u2.s2.DataInfoOffset ?
+            (USHORT)(Source->u2.s2.DataInfoOffset - (ALPCP_HEADER_LENGTH - ALPCP_HEADER32_LENGTH)) : 0;
+        Header32->UniqueProcess = PtrToUlong(Source->ClientId.UniqueProcess);
+        Header32->UniqueThread = PtrToUlong(Source->ClientId.UniqueThread);
+        Header32->MessageId = Source->MessageId;
+        Header32->CallbackId = Source->CallbackId;
+        if (Port->PortAttributes.Flags & ALPC_PORFLG_LPC_MODE)
+            Header32->Type &= ALPCP_TYPE_LPC_MASK;
+
+        RtlCopyMemory(Block + ALPCP_HEADER32_LENGTH, AlpcpMessageData(Message), Length);
+        return ALPCP_HEADER32_LENGTH + Length;
+    }
+
+    Header = (PPORT_MESSAGE)Block;
+    *Header = *Source;
+    if (Port->PortAttributes.Flags & ALPC_PORFLG_LPC_MODE)
+        Header->u2.s2.Type &= ALPCP_TYPE_LPC_MASK;
+
+    RtlCopyMemory(Block + ALPCP_HEADER_LENGTH, AlpcpMessageData(Message), Length);
+    return Source->u1.s1.TotalLength;
+}
+
+/**
+ * @brief Copy a new message into the completion list of its port. Caller holds the lock.
+ *
+ * The message goes to the PendingQueue when it needs an answer or keeps attributes; a plain
+ * datagram is retired into FreeList.
+ *
+ * @param[out] Signal
+ * A completion packet is due. FALSE when enough worker threads already run.
+ *
+ * @return TRUE when the message went into the list. FALSE leaves it to the main queue.
+ */
+BOOLEAN
+NTAPI
+AlpcpPostToCompletionList(
+    _Inout_ PALPC_PORT Port,
+    _Inout_ PKALPC_MESSAGE Message,
+    _Inout_ PLIST_ENTRY FreeList,
+    _Out_ PBOOLEAN Signal)
+{
+    PALPC_COMPLETION_LIST List = Port->CompletionList;
+    PKALPC_MESSAGE_ATTRIBUTES Attributes = &Message->MessageAttributes;
+    PALPC_MESSAGE_ATTRIBUTES Exposed;
+    ULONG Carried = 0, Size, Pad = 0, Blocks, Start, Written, Workers;
+    USHORT TotalLength = Message->PortMessage.u1.s1.TotalLength;
+    BOOLEAN Wow64, Idle;
+    PUCHAR Block;
+
+    *Signal = FALSE;
+
+    if (!List || !Port->u1.s1.EnableCompletionList)
+        return FALSE;
+
+    if (Attributes->SecurityData)
+        Carried |= ALPC_MESSAGE_SECURITY_ATTRIBUTE;
+    if (Attributes->View)
+        Carried |= ALPC_MESSAGE_VIEW_ATTRIBUTE;
+    if (Attributes->HandleData)
+        Carried |= ALPC_MESSAGE_HANDLE_ATTRIBUTE;
+    if (Attributes->WorkOnBehalfTicket)
+        Carried |= ALPC_MESSAGE_WORK_ON_BEHALF_ATTRIBUTE;
+
+    /* The list must be able to report everything the message carries */
+    if (Carried & ~List->AttributeFlags)
+        return FALSE;
+
+    if (((Message->PortMessage.u2.s2.Type & 0xFF) == LPC_PORT_CLOSED) &&
+        !(List->AttributeFlags & ALPC_MESSAGE_CONTEXT_ATTRIBUTE))
+    {
+        return FALSE;
+    }
+
+    Wow64 = Port->u1.s1.Wow64CompletionList;
+    Size = TotalLength;
+    if (List->AttributeFlags)
+    {
+        Pad = ALIGN_UP_BY(TotalLength, Wow64 ? sizeof(ULONG) : sizeof(ULONGLONG)) - TotalLength;
+        Size += Pad + List->AttributeSize;
+    }
+    if (Wow64)
+        Size -= ALPCP_HEADER_LENGTH - ALPCP_HEADER32_LENGTH;
+
+    Blocks = (Size + 63) / 64;
+    Start = AlpcpAllocateListBlocks(List, Blocks);
+    if (Start == MAXULONG)
+        return FALSE;
+
+    Block = (PUCHAR)List->Data + ((SIZE_T)Start * 64);
+    Written = AlpcpCopyMessageToList(Port, Message, Wow64, Block);
+
+    if (List->AttributeFlags)
+    {
+        Exposed = (PALPC_MESSAGE_ATTRIBUTES)(Block + Written + Pad);
+        RtlZeroMemory(Exposed, List->AttributeSize);
+        Exposed->AllocatedAttributes = List->AttributeFlags;
+        AlpcpExposeListAttributes(Port, Message, Wow64, Exposed);
+    }
+
+    if (!AlpcpPushListEntry(List, Start * 64, &Idle, &Workers))
+    {
+        /* A full ring sends the message the regular way */
+        AlpcpMarkListBits(List->Bitmap, Start, Blocks, FALSE);
+        return FALSE;
+    }
+
+    InterlockedIncrement((volatile LONG *)&List->Header->PostCount);
+    List->Header->LastMessageId = Message->PortMessage.MessageId;
+    List->Header->LastCallbackId = Message->PortMessage.CallbackId;
+
+    if (!Message->u1.s1.ReleaseMessage ||
+        (Carried & (ALPC_MESSAGE_SECURITY_ATTRIBUTE | ALPC_MESSAGE_VIEW_ATTRIBUTE | ALPC_MESSAGE_HANDLE_ATTRIBUTE)))
+    {
+        Message->PortMessage.u2.s2.Type |= LPC_CONTINUATION_REQUIRED;
+        AlpcpInsertMessage(Port, Message, ALPCP_QUEUE_PENDING, FALSE);
+    }
+    else
+    {
+        Message->PortMessage.u2.s2.Type &= ~LPC_CONTINUATION_REQUIRED;
+        AlpcpRetireMessage(Message, FreeList);
+    }
+
+    /* Enough running workers already pick up what was posted */
+    *Signal = Idle || (Workers < List->ConcurrencyCount);
+    return TRUE;
+}
+
+/**
+ * @brief Release a list taken off its port. Called without the lock.
+ */
+VOID
+NTAPI
+AlpcpFreeCompletionList(
+    _In_opt_ PALPC_COMPLETION_LIST List)
+{
+    if (!List)
+        return;
+
+    MmUnlockPages(List->Mdl);
+    IoFreeMdl(List->Mdl);
+    AlpcpRemoveListRange(List);
+    ExFreePoolWithTag(List, TAG_ALPC_COMPLETION_LIST);
+}
+
+/**
+ * @brief Take the list off a port. The caller frees it once the lock is gone.
+ */
+PALPC_COMPLETION_LIST
+NTAPI
+AlpcpDetachCompletionList(
+    _Inout_ PALPC_PORT Port)
+{
+    PALPC_COMPLETION_LIST List = Port->CompletionList;
+
+    Port->CompletionList = NULL;
+    Port->u1.s1.HasCompletionList = FALSE;
+    return List;
+}
+
+/**
+ * @brief Lock a caller buffer as the completion list of a connection port.
+ */
+static
+NTSTATUS
+NTAPI
+AlpcpInitializeCompletionList(
+    _Inout_ PALPC_PORT Port,
+    _In_ PVOID Buffer,
+    _In_ ULONG Size,
+    _In_ ULONG ConcurrencyCount,
+    _In_ ULONG AttributeFlags,
+    _In_ BOOLEAN Wow64,
+    _In_ KPROCESSOR_MODE PreviousMode)
+{
+    PALPC_COMPLETION_LIST List;
+    BOOLEAN Registered = FALSE, Locked = FALSE;
+    NTSTATUS Status = STATUS_SUCCESS;
+
+    List = ExAllocatePoolZero(PagedPool, sizeof(*List), TAG_ALPC_COMPLETION_LIST);
+    if (!List)
+        return STATUS_INSUFFICIENT_RESOURCES;
+
+    List->OwnerProcess = PsGetCurrentProcess();
+    List->UserVa = Buffer;
+    List->UserLimit = (PUCHAR)Buffer + Size;
+    List->ConcurrencyCount = ConcurrencyCount;
+    List->AttributeFlags = AttributeFlags;
+    List->AttributeSize = Wow64 ? AlpcpAttributeSize32(AttributeFlags) : AlpcGetHeaderSize(AttributeFlags);
+
+    if (!AlpcpInsertListRange(List))
+    {
+        Status = STATUS_CONFLICTING_ADDRESSES;
+        goto Cleanup;
+    }
+    Registered = TRUE;
+
+    List->Mdl = IoAllocateMdl(Buffer, Size, FALSE, FALSE, NULL);
+    if (!List->Mdl)
+    {
+        Status = STATUS_INSUFFICIENT_RESOURCES;
+        goto Cleanup;
+    }
+
+    _SEH2_TRY
+    {
+        MmProbeAndLockPages(List->Mdl, PreviousMode, IoModifyAccess);
+        Locked = TRUE;
+    }
+    _SEH2_EXCEPT(EXCEPTION_EXECUTE_HANDLER)
+    {
+        Status = _SEH2_GetExceptionCode();
+    }
+    _SEH2_END;
+
+    if (!NT_SUCCESS(Status))
+        goto Cleanup;
+
+    List->SystemVa = MmGetSystemAddressForMdlSafe(List->Mdl, NormalPagePriority | MdlMappingNoExecute);
+    if (!List->SystemVa)
+    {
+        Status = STATUS_INSUFFICIENT_RESOURCES;
+        goto Cleanup;
+    }
+
+    AlpcpFormatCompletionList(List, Size);
+
+    AlpcpAcquireLock();
+    if (Port->CompletionList)
+    {
+        Status = STATUS_PORT_ALREADY_HAS_COMPLETION_LIST;
+    }
+    else if (Port->u1.s1.Closed)
+    {
+        Status = STATUS_PORT_CLOSED;
+    }
+    else
+    {
+        Port->CompletionList = List;
+        Port->u1.s1.Wow64CompletionList = Wow64;
+        Port->u1.s1.HasCompletionList = TRUE;
+        Port->u1.s1.HadCompletionList = TRUE;
+        Port->u1.s1.EnableCompletionList = TRUE;
+        List = NULL;
+    }
+    AlpcpReleaseLock();
+
+Cleanup:
+    if (List)
+    {
+        if (Locked)
+            MmUnlockPages(List->Mdl);
+        if (List->Mdl)
+            IoFreeMdl(List->Mdl);
+        if (Registered)
+            AlpcpRemoveListRange(List);
+        ExFreePoolWithTag(List, TAG_ALPC_COMPLETION_LIST);
+    }
+
+    return Status;
+}
+
+/**
+ * @brief Class 6: check a completion list registration and set the list up.
  */
 static
 NTSTATUS
 NTAPI
 AlpcpRegisterCompletionList(
-    _In_ PALPC_PORT Port,
+    _Inout_ PALPC_PORT Port,
     _In_ PVOID Information,
-    _In_ ULONG Length)
+    _In_ ULONG Length,
+    _In_ KPROCESSOR_MODE PreviousMode)
 {
     PALPC_PORT_COMPLETION_LIST_INFORMATION Native = Information;
     PALPCP_COMPLETION_LIST_INFO32 Packed = Information;
@@ -838,8 +1418,58 @@ AlpcpRegisterCompletionList(
         return STATUS_INVALID_PARAMETER;
     }
 
-    DPRINT1("ALPC completion lists are not supported\n");
-    return STATUS_NOT_SUPPORTED;
+    return AlpcpInitializeCompletionList(Port,
+                                         (PVOID)Buffer,
+                                         Size,
+                                         Concurrency,
+                                         AttributeFlags,
+                                         Length == sizeof(*Packed),
+                                         PreviousMode);
+}
+
+/**
+ * @brief Class 8: set the number of threads the list wants woken. A raise posts the extra packets.
+ */
+static
+NTSTATUS
+NTAPI
+AlpcpAdjustCompletionListConcurrency(
+    _Inout_ PALPC_PORT Port,
+    _In_ ULONG ConcurrencyCount)
+{
+    PALPC_COMPLETION_LIST List;
+    ULONG Old;
+    NTSTATUS Status = STATUS_SUCCESS;
+
+    AlpcpAcquireLock();
+
+    List = Port->CompletionList;
+    if (!List)
+    {
+        Status = STATUS_INVALID_PARAMETER;
+    }
+    else
+    {
+        Old = List->ConcurrencyCount;
+        List->ConcurrencyCount = ConcurrencyCount;
+
+        /* Completion list packets carry an APC context of -1 */
+        if (Port->CompletionPort)
+        {
+            for (; Old < ConcurrencyCount; Old += 1)
+            {
+                IoSetIoCompletion(Port->CompletionPort,
+                                  Port->CompletionKey,
+                                  (PVOID)(LONG_PTR)-1,
+                                  STATUS_SUCCESS,
+                                  0,
+                                  FALSE);
+            }
+        }
+    }
+
+    AlpcpReleaseLock();
+    return Status;
 }
 
 NTSTATUS
@@ -853,6 +1483,7 @@ NtAlpcSetInformation(
     KPROCESSOR_MODE PreviousMode = ExGetPreviousMode();
     PALPC_PORT_CALLBACK_INFORMATION Callback;
     PALPC_PORT_ATTRIBUTES Attributes;
+    PALPC_COMPLETION_LIST List;
     ULONGLONG Captured[ALPCP_SET_INFO_MAX / sizeof(ULONGLONG)];
     PVOID Information = PortInformation;
     PALPC_PORT Port;
@@ -934,17 +1565,27 @@ NtAlpcSetInformation(
             break;
 
         case AlpcRegisterCompletionListInformation:
-            Status = AlpcpRegisterCompletionList(Port, Information, Length);
+            Status = AlpcpRegisterCompletionList(Port, Information, Length, PreviousMode);
             break;
 
         case AlpcUnregisterCompletionListInformation:
             if (Length)
+            {
                 Status = STATUS_INVALID_PARAMETER;
+                break;
+            }
+
+            AlpcpAcquireLock();
+            List = AlpcpDetachCompletionList(Port);
+            AlpcpReleaseLock();
+            AlpcpFreeCompletionList(List);
             break;
 
         case AlpcAdjustCompletionListConcurrencyCountInformation:
-            /* Without a completion list there is nothing to adjust */
-            Status = STATUS_INVALID_PARAMETER;
+            if ((Length != sizeof(ULONG)) || !*(PULONG)Information)
+                Status = STATUS_INVALID_PARAMETER;
+            else
+                Status = AlpcpAdjustCompletionListConcurrency(Port, *(PULONG)Information);
             break;
 
         case AlpcRegisterCallbackInformation:
@@ -970,8 +1611,19 @@ NtAlpcSetInformation(
             break;
 
         case AlpcCompletionListRundownInformation:
-            /* Length must be 0, and no port ever has a list to run down */
-            Status = STATUS_INVALID_PARAMETER;
+            if (Length)
+            {
+                Status = STATUS_INVALID_PARAMETER;
+                break;
+            }
+
+            /* New messages stop going to the list */
+            AlpcpAcquireLock();
+            if (Port->CompletionList)
+                Port->u1.s1.EnableCompletionList = FALSE;
+            else
+                Status = STATUS_INVALID_PARAMETER;
+            AlpcpReleaseLock();
             break;
 
         default:

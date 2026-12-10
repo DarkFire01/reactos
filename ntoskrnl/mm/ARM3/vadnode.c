@@ -940,6 +940,9 @@ MiFreeSecuredRanges(
  * @param[in] ReadOnly
  * The driver only asked for the pages to stay readable.
  *
+ * @param[in] NoWrite
+ * The range was made read only and must stay that way.
+ *
  * @param[in] ProtectionMask
  * Protection the caller asks for, zero when the range is going away.
  *
@@ -953,6 +956,7 @@ MiCheckSecuredRange(
     _In_ ULONG_PTR SecureStart,
     _In_ ULONG_PTR SecureEnd,
     _In_ ULONG ReadOnly,
+    _In_ BOOLEAN NoWrite,
     _In_ ULONG ProtectionMask)
 {
     /* Only a change that touches what the driver holds is of interest */
@@ -973,7 +977,41 @@ MiCheckSecuredRange(
         return STATUS_INVALID_PAGE_PROTECTION;
     }
 
+    /* A range held against writes cannot be made writable again */
+    if (NoWrite && (MmReadWrite[ProtectionMask] >= MM_READ_WRITE_ALLOWED))
+        return STATUS_INVALID_PAGE_PROTECTION;
+
     return STATUS_SUCCESS;
+}
+
+/**
+ * @brief Tells whether a driver holds part of a VAD read only or mapped.
+ *
+ * @param[in] Vad
+ * The VAD to look at. The address space of its process must be locked.
+ *
+ * @return TRUE when such a range exists; the VAD cannot be unmapped then.
+ */
+BOOLEAN
+NTAPI
+MiVadIsHeldMapped(
+    _In_ PMMVAD Vad)
+{
+    PMMSECURE_ENTRY Secure;
+    PLIST_ENTRY ListHead, NextEntry;
+
+    if (!Vad->u2.VadFlags2.MultipleSecured)
+        return FALSE;
+
+    ListHead = &((PMMVAD_LONG)Vad)->u3.List;
+    for (NextEntry = ListHead->Flink; NextEntry != ListHead; NextEntry = NextEntry->Flink)
+    {
+        Secure = CONTAINING_RECORD(NextEntry, MMSECURE_ENTRY, List);
+        if (Secure->NoWrite || Secure->KeepMapped)
+            return TRUE;
+    }
+
+    return FALSE;
 }
 
 NTSTATUS
@@ -1016,6 +1054,7 @@ MiCheckSecuredVad(IN PMMVAD Vad,
                                    ((PMMVAD_LONG)Vad)->u3.Secured.StartVpn,
                                    ((PMMVAD_LONG)Vad)->u3.Secured.EndVpn,
                                    Vad->u2.VadFlags2.ReadOnly,
+                                   FALSE,
                                    ProtectionMask);
     }
 
@@ -1035,6 +1074,7 @@ MiCheckSecuredVad(IN PMMVAD Vad,
                                          Secure->StartVpn,
                                          Secure->EndVpn,
                                          Secure->u2.VadFlags2.ReadOnly,
+                                         Secure->NoWrite,
                                          ProtectionMask);
             if (!NT_SUCCESS(Status))
                 return Status;

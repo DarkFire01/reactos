@@ -141,6 +141,10 @@ AlpcpCaptureHandleEntry(
     if (!(Flags & ALPCP_HANDLE_SAME_ACCESS) && (DesiredAccess & ALPCP_ACCESS_RESERVED))
         return STATUS_ACCESS_DENIED;
 
+    /* Kernel callers name handles of the system process, even as 32 bit values */
+    if (PreviousMode == KernelMode)
+        Handle = ObMarkHandleAsKernelHandle(Handle);
+
     Status = ObReferenceObjectByHandle(Handle, 0, NULL, PreviousMode, &Object, &Info);
     if (!NT_SUCCESS(Status))
         return Status;
@@ -593,15 +597,10 @@ AlpcpExposeViewAttribute(
     ALPC_DATA_VIEW_ATTR Local;
     PKALPC_VIEW View;
 
+    UNREFERENCED_PARAMETER(Port);
+
     if (!Message->MessageAttributes.View)
         return;
-
-    /* The receiving port gets its own mapping of the region on first use */
-    if (!Message->u1.s1.ReceiverView &&
-        !NT_SUCCESS(AlpcpDeliverView(Port, Message)))
-    {
-        return;
-    }
 
     RtlZeroMemory(&Local, sizeof(Local));
 
@@ -906,6 +905,51 @@ AlpcpResolveMessageToken(
     return Status;
 }
 
+/**
+ * @brief Read the ids of the token a message speaks for.
+ *
+ * @param[in] LockHeld
+ * The caller already holds AlpcpLock.
+ */
+static
+BOOLEAN
+NTAPI
+AlpcpQueryTokenAttribute(
+    _In_ PALPC_PORT Port,
+    _In_ PKALPC_MESSAGE Message,
+    _In_ BOOLEAN LockHeld,
+    _Out_ PALPC_TOKEN_ATTR Attribute)
+{
+    SECURITY_QUALITY_OF_SERVICE Qos;
+    PTOKEN_STATISTICS Statistics;
+    PACCESS_TOKEN Token;
+    PETHREAD Waiter;
+    NTSTATUS Status;
+
+    if (!LockHeld)
+        AlpcpAcquireLock();
+    Status = AlpcpReferenceMessageToken(Port, Message, &Token, &Waiter, &Qos);
+    if (!LockHeld)
+        AlpcpReleaseLock();
+
+    if (NT_SUCCESS(Status))
+        Status = AlpcpResolveMessageToken(&Token, Waiter, &Qos);
+
+    if (!NT_SUCCESS(Status))
+        return FALSE;
+
+    Status = SeQueryInformationToken(Token, TokenStatistics, (PVOID*)&Statistics);
+    ObDereferenceObject(Token);
+    if (!NT_SUCCESS(Status))
+        return FALSE;
+
+    Attribute->TokenId = AlpcpLuidToQuad(&Statistics->TokenId);
+    Attribute->AuthenticationId = AlpcpLuidToQuad(&Statistics->AuthenticationId);
+    Attribute->ModifiedId = AlpcpLuidToQuad(&Statistics->ModifiedId);
+    ExFreePool(Statistics);
+    return TRUE;
+}
+
 static
 VOID
 NTAPI
@@ -915,38 +959,56 @@ AlpcpExposeTokenAttribute(
     _Out_ PALPC_TOKEN_ATTR Attribute,
     _Inout_ PULONG Valid)
 {
-    SECURITY_QUALITY_OF_SERVICE Qos;
-    PTOKEN_STATISTICS Statistics;
-    PACCESS_TOKEN Token;
-    PETHREAD Waiter;
     ALPC_TOKEN_ATTR Local;
-    NTSTATUS Status;
 
-    AlpcpAcquireLock();
-    Status = AlpcpReferenceMessageToken(Port, Message, &Token, &Waiter, &Qos);
-    AlpcpReleaseLock();
-
-    if (NT_SUCCESS(Status))
-        Status = AlpcpResolveMessageToken(&Token, Waiter, &Qos);
-
-    if (!NT_SUCCESS(Status))
+    if (!AlpcpQueryTokenAttribute(Port, Message, FALSE, &Local))
         return;
-
-    Status = SeQueryInformationToken(Token, TokenStatistics, (PVOID*)&Statistics);
-    ObDereferenceObject(Token);
-    if (!NT_SUCCESS(Status))
-        return;
-
-    Local.TokenId = AlpcpLuidToQuad(&Statistics->TokenId);
-    Local.AuthenticationId = AlpcpLuidToQuad(&Statistics->AuthenticationId);
-    Local.ModifiedId = AlpcpLuidToQuad(&Statistics->ModifiedId);
-    ExFreePool(Statistics);
 
     *Attribute = Local;
     *Valid |= ALPC_MESSAGE_TOKEN_ATTRIBUTE;
 }
 
 /* Capture, install, expose and release */
+
+/* Work on behalf attribute */
+
+/**
+ * @brief Ticket of the thread a send works for.
+ *
+ * kb has no work on behalf threads and no energy estimation, which leaves every
+ * sender with the 0 ticket Windows gives a thread outside both.
+ */
+static
+ULONGLONG
+AlpcpCaptureWorkOnBehalfTicket(VOID)
+{
+    return 0;
+}
+
+/**
+ * @brief Report the ticket of a connection request that is still live.
+ */
+static
+VOID
+NTAPI
+AlpcpExposeWorkOnBehalfAttribute(
+    _In_ PALPC_PORT Port,
+    _In_ PKALPC_MESSAGE Message,
+    _Out_ PALPC_WORK_ON_BEHALF_ATTR Attribute,
+    _Inout_ PULONG Valid)
+{
+    PALPC_PORT Requester = Message->OwnerPort;
+
+    if (Message->u1.s1.Canceled || (Port->u1.s1.Type != ALPCP_CONNECTION_PORT))
+        return;
+
+    if (!Requester || (Requester->u1.s1.Type != ALPCP_CLIENT_PORT))
+        return;
+
+    Attribute->Ticket = Message->MessageAttributes.WorkOnBehalfTicket;
+    if (Attribute->Ticket)
+        *Valid |= ALPC_MESSAGE_WORK_ON_BEHALF_ATTRIBUTE;
+}
 
 NTSTATUS
 NTAPI
@@ -1024,7 +1086,9 @@ AlpcpCaptureAttributes(
                                              Captured);
     }
 
-    /* Work on behalf tickets are not tracked, so the ticket stays 0 */
+    /* No user data is read for a ticket */
+    if (NT_SUCCESS(Status) && (Valid & ALPC_MESSAGE_WORK_ON_BEHALF_ATTRIBUTE))
+        Captured->Attributes.WorkOnBehalfTicket = AlpcpCaptureWorkOnBehalfTicket();
 
     if (!NT_SUCCESS(Status))
         AlpcpReleaseSendAttributes(Captured);
@@ -1041,13 +1105,8 @@ NTAPI
 AlpcpViewEndsWithMessage(
     _In_ PKALPC_MESSAGE Message)
 {
-    PKALPC_VIEW View = Message->MessageAttributes.View;
-
-    /* A receiver view nobody asked for, or a sender view that was meant to be released */
-    if (Message->u1.s1.ReceiverView)
-        return !Message->u1.s1.ViewAttributeRetrieved;
-
-    return View->u1.s1.AutoRelease;
+    /* Only a receiver view made for this message that nobody asked for */
+    return Message->u1.s1.ReceiverView && !Message->u1.s1.ViewAttributeRetrieved;
 }
 
 /**
@@ -1096,7 +1155,7 @@ AlpcpInstallAttributes(
     }
 
     Message->u1.s1.ViewAttributeRetrieved = FALSE;
-    Message->u1.s1.ReceiverView = FALSE;
+    Message->u1.s1.ReceiverView = (Source->View != NULL) && Captured->ReceiverView;
 
     Source->SecurityData = NULL;
     Source->View = NULL;
@@ -1221,7 +1280,132 @@ AlpcpExposeAttributes(
                                   &Valid);
     }
 
-    /* Direct events are never reported, and work on behalf tickets are always 0 */
+    if (Allocated & ALPC_MESSAGE_WORK_ON_BEHALF_ATTRIBUTE)
+    {
+        AlpcpExposeWorkOnBehalfAttribute(Port,
+                                         Message,
+                                         AlpcpAttributeAt(Buffer, Allocated, ALPC_MESSAGE_WORK_ON_BEHALF_ATTRIBUTE),
+                                         &Valid);
+    }
+
+    /* Direct events are never reported */
+    Buffer->ValidAttributes = Valid;
+}
+
+/** @brief 32 bit security attribute in a WOW64 completion list. */
+typedef struct _ALPCP_SECURITY_ATTR32
+{
+    ULONG Flags;
+    ULONG QoS;
+    ULONG ContextHandle;
+} ALPCP_SECURITY_ATTR32, *PALPCP_SECURITY_ATTR32;
+
+/** @brief 32 bit context attribute in a WOW64 completion list. */
+typedef struct _ALPCP_CONTEXT_ATTR32
+{
+    ULONG PortContext;
+    ULONG MessageContext;
+    ULONG Sequence;
+    ULONG MessageId;
+    ULONG CallbackId;
+} ALPCP_CONTEXT_ATTR32, *PALPCP_CONTEXT_ATTR32;
+
+/**
+ * @brief Find an attribute in a buffer laid out for a 32 bit receiver.
+ */
+static
+PVOID
+NTAPI
+AlpcpAttributeAt32(
+    _In_ PALPC_MESSAGE_ATTRIBUTES Buffer,
+    _In_ ULONG Allocated,
+    _In_ ULONG Attribute)
+{
+    ULONG Higher = Allocated & ~((Attribute << 1) - 1);
+
+    return (PUCHAR)Buffer + AlpcpAttributeSize32(Higher);
+}
+
+/**
+ * @brief Fill the attributes of a message copied into a completion list. Caller holds the lock.
+ *
+ * The buffer lives in the locked system mapping of the list; AllocatedAttributes is already set.
+ */
+VOID
+NTAPI
+AlpcpExposeListAttributes(
+    _In_ PALPC_PORT Port,
+    _In_ PKALPC_MESSAGE Message,
+    _In_ BOOLEAN Wow64,
+    _Inout_ PALPC_MESSAGE_ATTRIBUTES Buffer)
+{
+    PKALPC_SECURITY_DATA Security = Message->MessageAttributes.SecurityData;
+    ULONG Allocated = Buffer->AllocatedAttributes;
+    PALPCP_SECURITY_ATTR32 Security32;
+    PALPCP_CONTEXT_ATTR32 Context32;
+    PALPC_SECURITY_ATTR SecurityAttribute;
+    ALPC_CONTEXT_ATTR Context;
+    ALPC_TOKEN_ATTR Token;
+    BOOLEAN ContextValid;
+    ULONG Valid = 0;
+
+    if ((Allocated & ALPC_MESSAGE_SECURITY_ATTRIBUTE) && Security)
+    {
+        if (Wow64)
+        {
+            Security32 = AlpcpAttributeAt32(Buffer, Allocated, ALPC_MESSAGE_SECURITY_ATTRIBUTE);
+            Security32->Flags = 0;
+            Security32->ContextHandle = PtrToUlong(Security->Resource.Handle);
+        }
+        else
+        {
+            SecurityAttribute = AlpcpAttributeAt(Buffer, Allocated, ALPC_MESSAGE_SECURITY_ATTRIBUTE);
+            SecurityAttribute->Flags = 0;
+            SecurityAttribute->ContextHandle = Security->Resource.Handle;
+        }
+        Valid |= ALPC_MESSAGE_SECURITY_ATTRIBUTE;
+    }
+
+    if (Allocated & ALPC_MESSAGE_CONTEXT_ATTRIBUTE)
+    {
+        AlpcpFillContextAttribute(Port, Message, &Context, &ContextValid);
+        if (Wow64)
+        {
+            Context32 = AlpcpAttributeAt32(Buffer, Allocated, ALPC_MESSAGE_CONTEXT_ATTRIBUTE);
+            Context32->PortContext = PtrToUlong(Context.PortContext);
+            Context32->MessageContext = PtrToUlong(Context.MessageContext);
+            Context32->Sequence = Context.Sequence;
+            Context32->MessageId = Context.MessageId;
+            Context32->CallbackId = Context.CallbackId;
+        }
+        else
+        {
+            *(PALPC_CONTEXT_ATTR)AlpcpAttributeAt(Buffer, Allocated, ALPC_MESSAGE_CONTEXT_ATTRIBUTE) = Context;
+        }
+        if (ContextValid)
+            Valid |= ALPC_MESSAGE_CONTEXT_ATTRIBUTE;
+    }
+
+    /* Token and ticket layouts are the same for both widths */
+    if ((Allocated & ALPC_MESSAGE_TOKEN_ATTRIBUTE) &&
+        AlpcpQueryTokenAttribute(Port, Message, TRUE, &Token))
+    {
+        if (Wow64)
+            *(PALPC_TOKEN_ATTR)AlpcpAttributeAt32(Buffer, Allocated, ALPC_MESSAGE_TOKEN_ATTRIBUTE) = Token;
+        else
+            *(PALPC_TOKEN_ATTR)AlpcpAttributeAt(Buffer, Allocated, ALPC_MESSAGE_TOKEN_ATTRIBUTE) = Token;
+        Valid |= ALPC_MESSAGE_TOKEN_ATTRIBUTE;
+    }
+
+    if (Allocated & ALPC_MESSAGE_WORK_ON_BEHALF_ATTRIBUTE)
+    {
+        AlpcpExposeWorkOnBehalfAttribute(Port,
+                                         Message,
+                                         Wow64 ? AlpcpAttributeAt32(Buffer, Allocated, ALPC_MESSAGE_WORK_ON_BEHALF_ATTRIBUTE) :
+                                                 AlpcpAttributeAt(Buffer, Allocated, ALPC_MESSAGE_WORK_ON_BEHALF_ATTRIBUTE),
+                                         &Valid);
+    }
+
     Buffer->ValidAttributes = Valid;
 }
 
@@ -1266,7 +1450,8 @@ AlpcpImpersonateConnectedPort(
     _In_opt_ PETHREAD Waiter,
     _In_ BOOLEAN LevelSpecified,
     _In_ SECURITY_IMPERSONATION_LEVEL Level,
-    _In_ BOOLEAN AllowDynamic)
+    _In_ BOOLEAN AllowDynamic,
+    _In_ BOOLEAN ExtendedCapture)
 {
     SECURITY_CLIENT_CONTEXT Temporary;
     PALPC_PORT Connected;
@@ -1294,10 +1479,22 @@ AlpcpImpersonateConnectedPort(
     }
     else
     {
-        Status = SeCreateClientSecurity(Waiter,
-                                        &Connected->PortAttributes.SecurityQos,
-                                        FALSE,
-                                        &Temporary);
+        /* The extended capture takes an anonymous token over a failure */
+        if (ExtendedCapture)
+        {
+            Status = SeCreateClientSecurityEx(Waiter,
+                                              &Connected->PortAttributes.SecurityQos,
+                                              FALSE,
+                                              &Temporary);
+        }
+        else
+        {
+            Status = SeCreateClientSecurity(Waiter,
+                                            &Connected->PortAttributes.SecurityQos,
+                                            FALSE,
+                                            &Temporary);
+        }
+
         if (NT_SUCCESS(Status))
         {
             Status = AlpcpImpersonateContext(&Temporary, LevelSpecified, Level);
@@ -1316,6 +1513,7 @@ AlpcpImpersonateMessage(
     _In_ PALPC_PORT Port,
     _In_ ULONG MessageId,
     _In_ ULONG CallbackId,
+    _In_ BOOLEAN ExtendedCapture,
     _In_ BOOLEAN LevelSpecified,
     _In_ SECURITY_IMPERSONATION_LEVEL Level)
 {
@@ -1378,7 +1576,7 @@ AlpcpImpersonateMessage(
     }
     else
     {
-        Status = AlpcpImpersonateConnectedPort(Port, Waiter, LevelSpecified, Level, TRUE);
+        Status = AlpcpImpersonateConnectedPort(Port, Waiter, LevelSpecified, Level, TRUE, ExtendedCapture);
     }
 
     if (Waiter)
@@ -1397,7 +1595,7 @@ NtAlpcImpersonateClientOfPort(
     KPROCESSOR_MODE PreviousMode = ExGetPreviousMode();
     ULONG_PTR Options = (ULONG_PTR)Flags;
     SECURITY_IMPERSONATION_LEVEL Level;
-    BOOLEAN LevelSpecified;
+    BOOLEAN LevelSpecified, ExtendedCapture;
     ULONG MessageId = 0, CallbackId = 0;
     PALPC_PORT Port;
     NTSTATUS Status;
@@ -1429,6 +1627,7 @@ NtAlpcImpersonateClientOfPort(
 
     Level = (SECURITY_IMPERSONATION_LEVEL)(Options >> 2);
     LevelSpecified = ((Options & 2) != 0) || (Level != SecurityAnonymous);
+    ExtendedCapture = (Options & 1) != 0;
 
     Status = ObReferenceObjectByHandle(PortHandle,
                                        PORT_CONNECT,
@@ -1440,9 +1639,9 @@ NtAlpcImpersonateClientOfPort(
         return Status;
 
     if (!Message)
-        Status = AlpcpImpersonateConnectedPort(Port, NULL, LevelSpecified, Level, FALSE);
+        Status = AlpcpImpersonateConnectedPort(Port, NULL, LevelSpecified, Level, FALSE, FALSE);
     else
-        Status = AlpcpImpersonateMessage(Port, MessageId, CallbackId, LevelSpecified, Level);
+        Status = AlpcpImpersonateMessage(Port, MessageId, CallbackId, ExtendedCapture, LevelSpecified, Level);
 
     ObDereferenceObject(Port);
     return Status;

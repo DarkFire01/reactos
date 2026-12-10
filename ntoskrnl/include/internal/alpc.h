@@ -33,6 +33,7 @@
 /* Internal dispatch flags, passed on to a port callback */
 #define ALPCP_DISPATCH_DEFERRED_SIGNAL  0x00000004
 #define ALPCP_DISPATCH_CLOSE            0x00010000
+#define ALPCP_DISPATCH_SYNC             ALPC_MSGFLG_SYNC_REQUEST
 
 /* NtAlpcCancelMessage flags */
 #define ALPCP_CANCEL_TRY                0x00000001
@@ -47,6 +48,27 @@
 
 /* Every PORT_MESSAGE header is this large on a native build */
 #define ALPCP_HEADER_LENGTH             ((USHORT)sizeof(PORT_MESSAGE))
+
+/** @brief PORT_MESSAGE as a 32 bit process sees it. */
+typedef struct _ALPCP_PORT_MESSAGE32
+{
+    USHORT DataLength;
+    USHORT TotalLength;
+    USHORT Type;
+    USHORT DataInfoOffset;
+    ULONG UniqueProcess;
+    ULONG UniqueThread;
+    ULONG MessageId;
+    ULONG CallbackId;
+} ALPCP_PORT_MESSAGE32, *PALPCP_PORT_MESSAGE32;
+
+#define ALPCP_HEADER32_LENGTH           ((USHORT)sizeof(ALPCP_PORT_MESSAGE32))
+
+/* PORT_MESSAGE type bit that marks the 32 bit header layout */
+#define ALPCP_MSGTYPE_HEADER32          0x1000
+
+/* Type bits an LPC mode port lets a receiver see */
+#define ALPCP_TYPE_LPC_MASK             0xC00F
 
 /* Disconnect flags */
 #define ALPCP_DISCONNECT_NO_FLUSH       0x00000001
@@ -112,6 +134,8 @@
 #define TAG_ALPC_SECURITY               'eSlA'
 #define TAG_ALPC_HANDLE_DATA            'DHlA'
 #define TAG_ALPC_RESERVE                'sRlA'
+#define TAG_ALPC_NAME                   'CPLA'
+#define TAG_ALPC_COMPLETION_LIST        'nIlA'
 
 struct _ALPC_PORT;
 struct _KALPC_MESSAGE;
@@ -190,6 +214,9 @@ typedef struct _KALPC_VIEW
     PEPROCESS OwnerProcess;
     PVOID Address;
     SIZE_T Size;
+    PVOID SecureViewHandle;
+    PVOID WriteAccessHandle;
+    LIST_ENTRY ProcessListEntry;
     union
     {
         struct
@@ -268,11 +295,37 @@ typedef struct _ALPCP_SEND_ATTRIBUTES
     BOOLEAN ClientSlot;
     BOOLEAN UnmapExisting;
     BOOLEAN DeleteView;
+    BOOLEAN ReceiverView;
     PVOID MessageContext;
     PALPC_CONTEXT_ATTR ContextBuffer;
     KPROCESSOR_MODE PreviousMode;
     KALPC_MESSAGE_ATTRIBUTES Attributes;
 } ALPCP_SEND_ATTRIBUTES, *PALPCP_SEND_ATTRIBUTES;
+
+/** @brief Kernel side of a completion list registered on a connection port. */
+typedef struct _ALPC_COMPLETION_LIST
+{
+    LIST_ENTRY Entry;
+    PEPROCESS OwnerProcess;
+    PMDL Mdl;
+    PVOID UserVa;
+    PVOID UserLimit;
+    PVOID DataUserVa;
+    PVOID SystemVa;
+    SIZE_T TotalSize;
+    PALPC_COMPLETION_LIST_HEADER Header;
+    PVOID List;
+    SIZE_T ListSize;
+    PVOID Bitmap;
+    SIZE_T BitmapSize;
+    PVOID Data;
+    SIZE_T DataSize;
+    ULONG BitmapLimit;
+    ULONG BitmapNextHint;
+    ULONG ConcurrencyCount;
+    ULONG AttributeFlags;
+    ULONG AttributeSize;
+} ALPC_COMPLETION_LIST, *PALPC_COMPLETION_LIST;
 
 /** @brief Per wait record a blocked thread keeps on its own stack. */
 typedef struct _ALPCP_WAIT_BLOCK
@@ -295,6 +348,13 @@ typedef struct _ALPC_COMMUNICATION_INFO
     LONG ReferenceCount;
 } ALPC_COMMUNICATION_INFO, *PALPC_COMMUNICATION_INFO;
 
+/** @brief A thread in AlpcWaitForPortReferences, waiting for ReferenceNo to reach Target. */
+typedef struct _ALPCP_REFERENCE_WAIT
+{
+    KEVENT Event;
+    LONG Target;
+} ALPCP_REFERENCE_WAIT, *PALPCP_REFERENCE_WAIT;
+
 typedef struct _ALPC_PORT
 {
     LIST_ENTRY PortListEntry;
@@ -312,6 +372,7 @@ typedef struct _ALPC_PORT
     LIST_ENTRY ResourceListHead;
     PVOID CompletionPort;
     PVOID CompletionKey;
+    PALPC_COMPLETION_LIST CompletionList;
     PVOID CallbackObject;
     PVOID CallbackContext;
     LIST_ENTRY CanceledQueue;
@@ -346,6 +407,8 @@ typedef struct _ALPC_PORT
     ULONG PendingQueueLength;
     ULONG DirectQueueLength;
     ULONG CanceledQueueLength;
+    volatile LONG ReferenceNo;
+    PALPCP_REFERENCE_WAIT ReferenceNoWait;
 } ALPC_PORT, *PALPC_PORT;
 
 typedef struct _KALPC_MESSAGE
@@ -373,6 +436,7 @@ typedef struct _KALPC_MESSAGE
             ULONG OnCanceledQueue:1;
             ULONG CancelDispatch:1;
             ULONG ReserveMessage:1;
+            ULONG DispatchWaiter:1;
         } s1;
         ULONG State;
     } u1;
@@ -388,6 +452,8 @@ typedef struct _KALPC_MESSAGE
     KALPC_MESSAGE_ATTRIBUTES MessageAttributes;
     PVOID ExtensionBuffer;
     SIZE_T ExtensionBufferSize;
+    PEPROCESS QuotaProcess;
+    SIZE_T QuotaExtension;
     PALPCP_WAIT_BLOCK WaitBlock;
     PORT_MESSAGE PortMessage;
 } KALPC_MESSAGE, *PKALPC_MESSAGE;
@@ -403,6 +469,7 @@ typedef struct _ALPCP_CAPTURED_MESSAGE
 /* port.c */
 extern POBJECT_TYPE AlpcPortObjectType;
 extern KGUARDED_MUTEX AlpcpLock;
+extern KEVENT AlpcpDispatchEvent;
 extern PHANDLE_TABLE AlpcpMessageTable;
 
 CODE_SEG("INIT")
@@ -470,11 +537,56 @@ NTAPI
 AlpcpReleaseCapturedMessage(
     _In_ PALPCP_CAPTURED_MESSAGE Captured);
 
+/* info.c */
+BOOLEAN
+NTAPI
+AlpcpPostToCompletionList(
+    _Inout_ PALPC_PORT Port,
+    _Inout_ PKALPC_MESSAGE Message,
+    _Inout_ PLIST_ENTRY FreeList,
+    _Out_ PBOOLEAN Signal);
+
+ULONG
+NTAPI
+AlpcpAttributeSize32(
+    _In_ ULONG Flags);
+
+PALPC_COMPLETION_LIST
+NTAPI
+AlpcpDetachCompletionList(
+    _Inout_ PALPC_PORT Port);
+
+VOID
+NTAPI
+AlpcpFreeCompletionList(
+    _In_opt_ PALPC_COMPLETION_LIST List);
+
 /* message.c */
 NTSTATUS
 NTAPI
 AlpcpAllocateMessage(
     _Out_ PKALPC_MESSAGE *Message);
+
+NTSTATUS
+NTAPI
+AlpcpChargeMessageQuota(
+    _Inout_ PKALPC_MESSAGE Message);
+
+NTSTATUS
+NTAPI
+AlpcpChargeMessageData(
+    _Inout_ PKALPC_MESSAGE Message,
+    _In_ ULONG DataLength);
+
+VOID
+NTAPI
+AlpcpReturnMessageQuota(
+    _Inout_ PKALPC_MESSAGE Message);
+
+VOID
+NTAPI
+AlpcpDiscardNewMessage(
+    _Inout_ PKALPC_MESSAGE Message);
 
 VOID
 NTAPI
@@ -511,15 +623,35 @@ NTAPI
 AlpcpUnlinkMessage(
     _Inout_ PKALPC_MESSAGE Message);
 
-PALPC_PORT
+VOID
 NTAPI
-AlpcpQueueMessage(
-    _Inout_ PALPC_PORT Port,
+AlpcpEndDispatch(
     _Inout_ PKALPC_MESSAGE Message);
 
 VOID
 NTAPI
-AlpcpNotifyCallback(
+AlpcpInsertMessage(
+    _Inout_ PALPC_PORT Port,
+    _Inout_ PKALPC_MESSAGE Message,
+    _In_ ULONG QueueType,
+    _In_ BOOLEAN AtHead);
+
+PALPC_PORT
+NTAPI
+AlpcpQueueMessage(
+    _Inout_ PALPC_PORT Port,
+    _Inout_ PKALPC_MESSAGE Message,
+    _In_ ULONG DispatchFlags,
+    _Inout_ PLIST_ENTRY FreeList);
+
+VOID
+NTAPI
+AlpcpTrackPortReference(
+    _Inout_ PALPC_PORT Port);
+
+VOID
+NTAPI
+AlpcpSignalPort(
     _In_opt_ PALPC_PORT Port,
     _In_ ULONG Flags);
 
@@ -537,6 +669,7 @@ AlpcpDeliverReply(
     _Inout_ PALPCP_CAPTURED_MESSAGE Captured,
     _In_ BOOLEAN Release,
     _In_opt_ PALPCP_WAIT_BLOCK WaitBlock,
+    _In_ ULONG DispatchFlags,
     _Inout_ PLIST_ENTRY FreeList,
     _Out_ PALPC_PORT *OldOwner,
     _Out_ PALPC_PORT *CallbackPort);
@@ -634,11 +767,16 @@ AlpcpPrepareViewForDelivery(
     _In_ BOOLEAN Secure,
     _In_ BOOLEAN AutoRelease);
 
-NTSTATUS
+VOID
 NTAPI
-AlpcpDeliverView(
+AlpcpDeliverSendView(
     _In_ PALPC_PORT Port,
-    _Inout_ PKALPC_MESSAGE Message);
+    _Inout_ PALPCP_SEND_ATTRIBUTES Captured);
+
+VOID
+NTAPI
+AlpcCleanupProcessViews(
+    _In_ PEPROCESS Process);
 
 VOID
 NTAPI
@@ -707,6 +845,14 @@ AlpcpExposeAttributes(
     _Inout_ PKALPC_MESSAGE Message,
     _In_ ULONG Allocated,
     _Out_ PALPC_MESSAGE_ATTRIBUTES Buffer);
+
+VOID
+NTAPI
+AlpcpExposeListAttributes(
+    _In_ PALPC_PORT Port,
+    _In_ PKALPC_MESSAGE Message,
+    _In_ BOOLEAN Wow64,
+    _Inout_ PALPC_MESSAGE_ATTRIBUTES Buffer);
 
 NTSTATUS
 NTAPI

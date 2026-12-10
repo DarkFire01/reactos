@@ -494,6 +494,50 @@ typedef struct _ALPC_PORT_COMPLETION_LIST_INFORMATION
     ULONG AttributeFlags;
 } ALPC_PORT_COMPLETION_LIST_INFORMATION, *PALPC_PORT_COMPLETION_LIST_INFORMATION;
 
+//
+// ALPC Completion List State and Header
+//
+typedef struct _ALPC_COMPLETION_LIST_STATE
+{
+    union
+    {
+        struct
+        {
+            ULONGLONG Head:24;
+            ULONGLONG Tail:24;
+            ULONGLONG ActiveThreadCount:16;
+        } s1;
+        ULONGLONG Value;
+    } u1;
+} ALPC_COMPLETION_LIST_STATE, *PALPC_COMPLETION_LIST_STATE;
+
+typedef struct _ALPC_COMPLETION_LIST_HEADER
+{
+    ULONGLONG StartMagic;
+    ULONG TotalSize;
+    ULONG ListOffset;
+    ULONG ListSize;
+    ULONG BitmapOffset;
+    ULONG BitmapSize;
+    ULONG DataOffset;
+    ULONG DataSize;
+    ULONG AttributeFlags;
+    ULONG AttributeSize;
+    UCHAR Padding0[0x14];
+    ALPC_COMPLETION_LIST_STATE State;
+    ULONG LastMessageId;
+    ULONG LastCallbackId;
+    UCHAR Padding1[0x30];
+    ULONG PostCount;
+    UCHAR Padding2[0x3C];
+    ULONG ReturnCount;
+    UCHAR Padding3[0x3C];
+    ULONG LogSequenceNumber;
+    UCHAR Padding4[0x3C];
+    RTL_SRWLOCK UserLock;
+    ULONGLONG EndMagic;
+} ALPC_COMPLETION_LIST_HEADER, *PALPC_COMPLETION_LIST_HEADER;
+
 typedef struct _ALPC_PORT_CALLBACK_INFORMATION
 {
     PVOID Callback;

@@ -38,6 +38,10 @@
  * @param[in] ImpersonationLevel
  * Security impersonation level filled in the QoS context.
  *
+ * @param[in] ReturnAnonymous
+ * Hand out an anonymous token instead of failing when the client
+ * impersonates at a level that is too low.
+ *
  * @param[out] ClientContext
  * The returned security client context.
  *
@@ -57,10 +61,13 @@ SepCreateClientSecurity(
     _In_ TOKEN_TYPE TokenType,
     _In_ BOOLEAN ThreadEffectiveOnly,
     _In_ SECURITY_IMPERSONATION_LEVEL ImpersonationLevel,
+    _In_ BOOLEAN ReturnAnonymous,
     _Out_ PSECURITY_CLIENT_CONTEXT ClientContext)
 {
     NTSTATUS Status;
     PACCESS_TOKEN NewToken;
+    OBJECT_ATTRIBUTES ObjectAttributes;
+    PTOKEN Anonymous;
     PAGED_CODE();
 
     /* Check for bogus impersonation level */
@@ -79,19 +86,36 @@ SepCreateClientSecurity(
     else
     {
         /* This is an impersonation token, is the level ok? */
-        if (ClientSecurityQos->ImpersonationLevel > ImpersonationLevel)
-        {
-            /* Nope, fail */
-            return STATUS_BAD_IMPERSONATION_LEVEL;
-        }
-
-        /* Is the level too low, or are we doing something other than delegation remotely */
-        if ((ImpersonationLevel == SecurityAnonymous) ||
+        if ((ClientSecurityQos->ImpersonationLevel > ImpersonationLevel) ||
+            (ImpersonationLevel == SecurityAnonymous) ||
             (ImpersonationLevel == SecurityIdentification) ||
             ((ServerIsRemote) && (ImpersonationLevel != SecurityDelegation)))
         {
-            /* Fail the call */
-            return STATUS_BAD_IMPERSONATION_LEVEL;
+            if (!ReturnAnonymous)
+                return STATUS_BAD_IMPERSONATION_LEVEL;
+
+            /* The caller gets a fresh anonymous token instead */
+            InitializeObjectAttributes(&ObjectAttributes, NULL, 0, NULL, NULL);
+            Status = SepDuplicateToken(SeAnonymousLogonTokenNoEveryone,
+                                       &ObjectAttributes,
+                                       TRUE,
+                                       TokenImpersonation,
+                                       SecurityImpersonation,
+                                       KernelMode,
+                                       &Anonymous);
+            if (!NT_SUCCESS(Status))
+                return Status;
+
+            ClientContext->DirectAccessEffectiveOnly =
+                ((ThreadEffectiveOnly) || (ClientSecurityQos->EffectiveOnly)) ? TRUE : FALSE;
+            ClientContext->DirectlyAccessClientToken = FALSE;
+            ClientContext->SecurityQos.Length = sizeof(SECURITY_QUALITY_OF_SERVICE);
+            ClientContext->SecurityQos.ImpersonationLevel = SecurityAnonymous;
+            ClientContext->SecurityQos.ContextTrackingMode = SECURITY_STATIC_TRACKING;
+            ClientContext->SecurityQos.EffectiveOnly = ClientSecurityQos->EffectiveOnly;
+            ClientContext->ServerIsRemote = ServerIsRemote;
+            ClientContext->ClientToken = Anonymous;
+            return STATUS_SUCCESS;
         }
 
         /* Pick either the thread setting or the QOS setting */
@@ -185,6 +209,7 @@ SeCreateClientSecurity(
                                      TokenType,
                                      ThreadEffectiveOnly,
                                      ImpersonationLevel,
+                                     FALSE,
                                      ClientContext);
 
     /* Check if we failed or static tracking was used */
@@ -195,6 +220,65 @@ SeCreateClientSecurity(
     }
 
     /* Return status */
+    return Status;
+}
+
+/**
+ * @brief
+ * Creates a client security context like SeCreateClientSecurity, but hands
+ * out an anonymous token when the client impersonates at too low a level.
+ *
+ * @param[in] Thread
+ * Thread object of the client where impersonation has to begin.
+ *
+ * @param[in] Qos
+ * Quality of service to specify what kind of impersonation to be done.
+ *
+ * @param[in] RemoteClient
+ * If set to TRUE, the client that we're going to impersonate is remote.
+ *
+ * @param[out] ClientContext
+ * The returned security client context.
+ *
+ * @return
+ * See SepCreateClientSecurity.
+ */
+NTSTATUS
+NTAPI
+SeCreateClientSecurityEx(
+    _In_ PETHREAD Thread,
+    _In_ PSECURITY_QUALITY_OF_SERVICE Qos,
+    _In_ BOOLEAN RemoteClient,
+    _Out_ PSECURITY_CLIENT_CONTEXT ClientContext)
+{
+    TOKEN_TYPE TokenType;
+    BOOLEAN ThreadEffectiveOnly;
+    SECURITY_IMPERSONATION_LEVEL ImpersonationLevel;
+    PACCESS_TOKEN Token;
+    NTSTATUS Status;
+    PAGED_CODE();
+
+    Token = PsReferenceEffectiveToken(Thread,
+                                      &TokenType,
+                                      &ThreadEffectiveOnly,
+                                      &ImpersonationLevel);
+
+    Status = SepCreateClientSecurity(Token,
+                                     Qos,
+                                     RemoteClient,
+                                     TokenType,
+                                     ThreadEffectiveOnly,
+                                     ImpersonationLevel,
+                                     TRUE,
+                                     ClientContext);
+
+    /* An anonymous or copied token leaves the thread token unused */
+    if (!(NT_SUCCESS(Status)) ||
+        (ClientContext->SecurityQos.ContextTrackingMode == SECURITY_STATIC_TRACKING))
+    {
+        ObDereferenceObject(Token);
+    }
+
     return Status;
 }
 
@@ -243,6 +327,7 @@ SeCreateClientSecurityFromSubjectContext(
                                      TokenImpersonation : TokenPrimary,
                                      FALSE,
                                      SubjectContext->ImpersonationLevel,
+                                     FALSE,
                                      ClientContext);
 
     /* Check if we failed or static tracking was used */

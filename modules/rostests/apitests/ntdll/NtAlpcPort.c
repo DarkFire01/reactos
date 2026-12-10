@@ -2,7 +2,7 @@
  * PROJECT:     ReactOS API Tests
  * LICENSE:     MIT (https://spdx.org/licenses/MIT)
  * PURPOSE:     Tests for ALPC ports: connect, accept, messages, attributes, sections, security,
- *              cancel, reserves and message queries
+ *              cancel, reserves, message queries, secure views and completion lists
  */
 
 #include "precomp.h"
@@ -195,6 +195,58 @@ static FN_NtAlpcOpenSender pfnOpenSenderThread;
 static FN_NtAlpcQueryInformationMessage pfnQueryInformationMessage;
 static FN_NtAlpcSetInformation pfnSetInformation;
 
+typedef
+NTSTATUS
+(NTAPI *FN_AlpcRegisterCompletionList)(
+    _In_ HANDLE PortHandle,
+    _Out_ PVOID Buffer,
+    _In_ ULONG Size,
+    _In_ ULONG ConcurrencyCount,
+    _In_ ULONG AttributeFlags);
+
+typedef
+NTSTATUS
+(NTAPI *FN_AlpcUnregisterCompletionList)(
+    _In_ HANDLE PortHandle);
+
+typedef
+PPORT_MESSAGE
+(NTAPI *FN_AlpcGetMessageFromCompletionList)(
+    _In_ PVOID CompletionList,
+    _Out_opt_ PALPC_MESSAGE_ATTRIBUTES *MessageAttributes);
+
+typedef
+VOID
+(NTAPI *FN_AlpcFreeCompletionListMessage)(
+    _Inout_ PVOID CompletionList,
+    _In_ PPORT_MESSAGE PortMessage);
+
+typedef
+ULONG
+(NTAPI *FN_AlpcGetOutstandingCompletionListMessageCount)(
+    _In_ PVOID CompletionList);
+
+typedef
+VOID
+(NTAPI *FN_AlpcGetCompletionListLastMessageInformation)(
+    _In_ PVOID CompletionList,
+    _Out_ PULONG LastMessageId,
+    _Out_ PULONG LastCallbackId);
+
+typedef
+BOOLEAN
+(NTAPI *FN_AlpcCompletionListWorker)(
+    _Inout_ PVOID CompletionList);
+
+static FN_AlpcRegisterCompletionList pfnRegisterCompletionList;
+static FN_AlpcUnregisterCompletionList pfnUnregisterCompletionList;
+static FN_AlpcGetMessageFromCompletionList pfnGetMessageFromCompletionList;
+static FN_AlpcFreeCompletionListMessage pfnFreeCompletionListMessage;
+static FN_AlpcGetOutstandingCompletionListMessageCount pfnGetOutstandingCount;
+static FN_AlpcGetCompletionListLastMessageInformation pfnGetLastMessageInformation;
+static FN_AlpcCompletionListWorker pfnRegisterWorkerThread;
+static FN_AlpcCompletionListWorker pfnUnregisterWorkerThread;
+
 #define TEST_DATA_MAX 0x100
 
 typedef struct _TEST_MESSAGE
@@ -225,6 +277,9 @@ typedef struct _ATTRIBUTE_BUFFER
 #define TEST_CANCEL_CHECK_CONTEXT   0x00000008
 #define TEST_RECEIVE_DIRECT         0x01000000
 #define TEST_RESERVE_ID             0x80000000
+#define TEST_SECTION_SECURE         0x00040000
+#define TEST_VIEW_SECURE            0x00040000
+#define TEST_IMPERSONATE_EXTENDED   0x00000001
 
 /* What the server thread does with each connection request */
 typedef enum _SERVER_MODE
@@ -2449,6 +2504,755 @@ TestAttributes(
     TestConnectAttributes(ServerPort);
 }
 
+/**
+ * @brief A sender view marked for release is gone as soon as the send returns.
+ */
+static
+VOID
+TestDispatchViews(
+    _In_ HANDLE Client,
+    _In_ HANDLE ServerPort)
+{
+    ATTRIBUTE_BUFFER SendBuffer, ReceiveBuffer;
+    PALPC_MESSAGE_ATTRIBUTES Attributes, Received;
+    PALPC_DATA_VIEW_ATTR View;
+    ALPC_DATA_VIEW_ATTR Local;
+    ALPC_HANDLE Section;
+    TEST_MESSAGE Message;
+    SIZE_T Actual;
+    NTSTATUS Status;
+
+    Status = pfnCreatePortSection(Client, 0, NULL, 0x1000, &Section, &Actual);
+    ok_ntstatus(Status, STATUS_SUCCESS);
+    if (!NT_SUCCESS(Status))
+        return;
+
+    RtlZeroMemory(&Local, sizeof(Local));
+    Local.SectionHandle = Section;
+    Local.ViewSize = 0x1000;
+    Status = pfnCreateSectionView(Client, 0, &Local);
+    ok_ntstatus(Status, STATUS_SUCCESS);
+    if (!NT_SUCCESS(Status))
+    {
+        pfnDeletePortSection(Client, 0, Section);
+        return;
+    }
+    StringCbCopyA(Local.ViewBase, Local.ViewSize, "dispatch");
+
+    Attributes = PrepareAttributes(&SendBuffer, ALPC_MESSAGE_VIEW_ATTRIBUTE);
+    Attributes->ValidAttributes = ALPC_MESSAGE_VIEW_ATTRIBUTE;
+    View = GetAttribute(Attributes, ALPC_MESSAGE_VIEW_ATTRIBUTE);
+    *View = Local;
+    View->Flags = TEST_VIEW_AUTO_RELEASE;
+    Status = SendText(Client, ALPC_MSGFLG_RELEASE_MESSAGE, "early", Attributes);
+    ok_ntstatus(Status, STATUS_SUCCESS);
+
+    /* The receiver view was made during the send, so the sender view is already released */
+    Status = pfnDeleteSectionView(Client, 0, Local.ViewBase);
+    ok_ntstatus(Status, STATUS_INVALID_ADDRESS);
+
+    Received = PrepareAttributes(&ReceiveBuffer, ALPC_MESSAGE_VIEW_ATTRIBUTE);
+    Status = ReceiveWithAttributes(ServerPort, &Message, Received, 2000);
+    ok_ntstatus(Status, STATUS_SUCCESS);
+    ok_eq_hex(Received->ValidAttributes, ALPC_MESSAGE_VIEW_ATTRIBUTE);
+    View = GetAttribute(Received, ALPC_MESSAGE_VIEW_ATTRIBUTE);
+    ok(View->ViewBase != NULL, "No receiver view\n");
+    if (View->ViewBase)
+    {
+        ok_eq_str((PCSTR)View->ViewBase, "dispatch");
+        Status = pfnDeleteSectionView(ServerPort, 0, View->ViewBase);
+        ok_ntstatus(Status, STATUS_SUCCESS);
+    }
+
+    Status = pfnDeletePortSection(Client, 0, Section);
+    ok_ntstatus(Status, STATUS_SUCCESS);
+}
+
+static
+ULONG
+QueryProtection(
+    _In_ PVOID Address)
+{
+    MEMORY_BASIC_INFORMATION Info;
+    NTSTATUS Status;
+
+    RtlZeroMemory(&Info, sizeof(Info));
+    Status = NtQueryVirtualMemory(NtCurrentProcess(), Address, MemoryBasicInformation, &Info, sizeof(Info), NULL);
+    ok_ntstatus(Status, STATUS_SUCCESS);
+    return Info.Protect;
+}
+
+/**
+ * @brief Sending a secure view makes the sender mapping read only until the receiver view goes.
+ */
+static
+VOID
+TestSecureView(
+    _In_ HANDLE Client,
+    _In_ HANDLE ServerPort)
+{
+    ATTRIBUTE_BUFFER SendBuffer, ReceiveBuffer;
+    PALPC_MESSAGE_ATTRIBUTES Attributes, Received;
+    PALPC_DATA_VIEW_ATTR View;
+    ALPC_DATA_VIEW_ATTR Local;
+    ALPC_HANDLE Section;
+    TEST_MESSAGE Message;
+    SIZE_T Actual, Size;
+    PVOID Base, ServerView = NULL;
+    ULONG Old;
+    NTSTATUS Status;
+
+    Status = pfnCreatePortSection(Client, TEST_SECTION_SECURE, NULL, 0x1000, &Section, &Actual);
+    ok_ntstatus(Status, STATUS_SUCCESS);
+    if (!NT_SUCCESS(Status))
+        return;
+
+    RtlZeroMemory(&Local, sizeof(Local));
+    Local.SectionHandle = Section;
+    Local.ViewSize = 0x1000;
+    Status = pfnCreateSectionView(Client, 0, &Local);
+    ok_ntstatus(Status, STATUS_SUCCESS);
+    if (!NT_SUCCESS(Status))
+    {
+        pfnDeletePortSection(Client, 0, Section);
+        return;
+    }
+    StringCbCopyA(Local.ViewBase, Local.ViewSize, "locked");
+    ok_eq_hex(QueryProtection(Local.ViewBase), PAGE_READWRITE);
+
+    Attributes = PrepareAttributes(&SendBuffer, ALPC_MESSAGE_VIEW_ATTRIBUTE);
+    Attributes->ValidAttributes = ALPC_MESSAGE_VIEW_ATTRIBUTE;
+    View = GetAttribute(Attributes, ALPC_MESSAGE_VIEW_ATTRIBUTE);
+    *View = Local;
+    View->Flags = TEST_VIEW_SECURE;
+    Status = SendText(Client, ALPC_MSGFLG_RELEASE_MESSAGE, "secure", Attributes);
+    ok_ntstatus(Status, STATUS_SUCCESS);
+
+    /* Only the receiver may write now */
+    ok_eq_hex(QueryProtection(Local.ViewBase), PAGE_READONLY);
+    Base = Local.ViewBase;
+    Size = 0x1000;
+    Status = NtProtectVirtualMemory(NtCurrentProcess(), &Base, &Size, PAGE_READWRITE, &Old);
+    ok(!NT_SUCCESS(Status), "Protection change succeeded\n");
+    ok_eq_hex(QueryProtection(Local.ViewBase), PAGE_READONLY);
+
+    Received = PrepareAttributes(&ReceiveBuffer, ALPC_MESSAGE_VIEW_ATTRIBUTE);
+    Status = ReceiveWithAttributes(ServerPort, &Message, Received, 2000);
+    ok_ntstatus(Status, STATUS_SUCCESS);
+    ok_eq_hex(Received->ValidAttributes, ALPC_MESSAGE_VIEW_ATTRIBUTE);
+    View = GetAttribute(Received, ALPC_MESSAGE_VIEW_ATTRIBUTE);
+    ok_eq_hex(View->Flags, TEST_VIEW_SECURE);
+    ServerView = View->ViewBase;
+    if (ServerView)
+    {
+        ok_eq_str((PCSTR)ServerView, "locked");
+        StringCbCopyA(ServerView, 0x1000, "written");
+        ok_eq_str((PCSTR)Local.ViewBase, "written");
+
+        /* Losing the writable view hands writing back to the sender */
+        Status = pfnDeleteSectionView(ServerPort, 0, ServerView);
+        ok_ntstatus(Status, STATUS_SUCCESS);
+        ok_eq_hex(QueryProtection(Local.ViewBase), PAGE_READWRITE);
+    }
+
+    Status = pfnDeleteSectionView(Client, 0, Local.ViewBase);
+    ok_ntstatus(Status, STATUS_SUCCESS);
+    Status = pfnDeletePortSection(Client, 0, Section);
+    ok_ntstatus(Status, STATUS_SUCCESS);
+}
+
+typedef struct _IDENTIFY_SENDER
+{
+    HANDLE Port;
+    NTSTATUS ImpersonateStatus;
+    NTSTATUS Status;
+    TEST_MESSAGE Reply;
+} IDENTIFY_SENDER, *PIDENTIFY_SENDER;
+
+/**
+ * @brief Send a synchronous request while impersonating at identification level.
+ */
+static
+DWORD
+WINAPI
+IdentifySenderThread(
+    _In_ PVOID Parameter)
+{
+    PIDENTIFY_SENDER Sender = Parameter;
+    LARGE_INTEGER Timeout;
+    TEST_MESSAGE Message;
+    SIZE_T Length = sizeof(Sender->Reply);
+
+    Sender->ImpersonateStatus = RtlImpersonateSelf(SecurityIdentification);
+    Timeout.QuadPart = -50000000LL;
+    InitTestMessage(&Message, "identify", 9);
+    Sender->Status = pfnSendWaitReceivePort(Sender->Port,
+                                            ALPC_MSGFLG_SYNC_REQUEST,
+                                            &Message.Header,
+                                            NULL,
+                                            &Sender->Reply.Header,
+                                            &Length,
+                                            NULL,
+                                            &Timeout);
+    return 0;
+}
+
+/**
+ * @brief Flag bit 0 hands out an anonymous token where a plain capture fails.
+ */
+static
+VOID
+TestImpersonateExtended(
+    _In_ HANDLE Client,
+    _In_ HANDLE ServerPort,
+    _In_ HANDLE ServerComm)
+{
+    IDENTIFY_SENDER Sender;
+    TEST_MESSAGE Request;
+    HANDLE Thread, NoToken;
+    NTSTATUS Status;
+
+    RtlZeroMemory(&Sender, sizeof(Sender));
+    Sender.Port = Client;
+    Thread = CreateThread(NULL, 0, IdentifySenderThread, &Sender, 0, NULL);
+    ok(Thread != NULL, "CreateThread failed\n");
+    if (!Thread)
+        return;
+
+    Status = ReceiveMessage(ServerPort, &Request, 2000);
+    ok_ntstatus(Status, STATUS_SUCCESS);
+
+    if (NT_SUCCESS(Status))
+    {
+        Status = pfnImpersonateClientOfPort(ServerPort, &Request.Header, NULL);
+        ok_ntstatus(Status, STATUS_BAD_IMPERSONATION_LEVEL);
+
+        Status = pfnImpersonateClientOfPort(ServerPort, &Request.Header, (PVOID)(ULONG_PTR)TEST_IMPERSONATE_EXTENDED);
+        ok_ntstatus(Status, STATUS_SUCCESS);
+        NoToken = NULL;
+        NtSetInformationThread(NtCurrentThread(), ThreadImpersonationToken, &NoToken, sizeof(NoToken));
+
+        Status = SendOnMessage(ServerComm, ALPC_MSGFLG_RELEASE_MESSAGE, &Request, "done", NULL);
+        ok_ntstatus(Status, STATUS_SUCCESS);
+    }
+
+    WaitForSingleObject(Thread, 10000);
+    CloseHandle(Thread);
+    ok_ntstatus(Sender.ImpersonateStatus, STATUS_SUCCESS);
+    ok_ntstatus(Sender.Status, STATUS_SUCCESS);
+}
+
+/**
+ * @brief Completion list registration, concurrency, rundown and removal on a connection port.
+ */
+static
+VOID
+TestCompletionList(VOID)
+{
+    ALPC_PORT_COMPLETION_LIST_INFORMATION List;
+    ALPC_PORT_ASSOCIATE_COMPLETION_PORT Associate;
+    ALPC_PORT_ATTRIBUTES Attributes;
+    HANDLE Port, Completion;
+    PUCHAR Buffer, Other;
+    ULONG Count;
+    NTSTATUS Status;
+
+    RtlZeroMemory(&Attributes, sizeof(Attributes));
+    Attributes.MaxMessageLength = sizeof(TEST_MESSAGE);
+    Status = pfnCreatePort(&Port, NULL, &Attributes);
+    ok_ntstatus(Status, STATUS_SUCCESS);
+    if (!NT_SUCCESS(Status))
+        return;
+
+    Buffer = VirtualAlloc(NULL, 0x4000, MEM_COMMIT | MEM_RESERVE, PAGE_READWRITE);
+    Other = VirtualAlloc(NULL, 0x4000, MEM_COMMIT | MEM_RESERVE, PAGE_READWRITE);
+    ok(Buffer != NULL && Other != NULL, "VirtualAlloc failed\n");
+    if (!Buffer || !Other)
+    {
+        NtClose(Port);
+        return;
+    }
+
+    RtlZeroMemory(&List, sizeof(List));
+    List.Buffer = Buffer;
+    List.Size = 0x4000;
+    List.ConcurrencyCount = 0;
+    Status = pfnSetInformation(Port, AlpcRegisterCompletionListInformation, &List, sizeof(List));
+    ok_ntstatus(Status, STATUS_INVALID_PARAMETER);
+    List.ConcurrencyCount = 1;
+    List.AttributeFlags = ALPC_MESSAGE_VIEW_ATTRIBUTE;
+    Status = pfnSetInformation(Port, AlpcRegisterCompletionListInformation, &List, sizeof(List));
+    ok_ntstatus(Status, STATUS_INVALID_PARAMETER);
+    List.AttributeFlags = 0;
+    List.Size = 0x3000;
+    Status = pfnSetInformation(Port, AlpcRegisterCompletionListInformation, &List, sizeof(List));
+    ok_ntstatus(Status, STATUS_INVALID_PARAMETER);
+    List.Size = 0x4000;
+
+    List.AttributeFlags = ALPC_MESSAGE_CONTEXT_ATTRIBUTE;
+    Status = pfnSetInformation(Port, AlpcRegisterCompletionListInformation, &List, sizeof(List));
+    ok_ntstatus(Status, STATUS_SUCCESS);
+    if (!NT_SUCCESS(Status))
+        goto Done;
+
+    /* Header page, ring entries, bitmap, then data */
+    ok_eq_ulonglong(*(PULONGLONG)Buffer, 0xDEADBEEFBAADF00DULL);
+    ok_eq_ulonglong(*(PULONGLONG)(Buffer + 0x148), 0xBAADF00DDEADBEEFULL);
+    ok_eq_ulong(*(PULONG)(Buffer + 0x08), 0x4000);
+    ok_eq_ulong(*(PULONG)(Buffer + 0x0C), 0x1000);
+    ok_eq_ulong(*(PULONG)(Buffer + 0x10), 0x1000);
+    ok_eq_ulong(*(PULONG)(Buffer + 0x14), 0x2000);
+    ok_eq_ulong(*(PULONG)(Buffer + 0x18), 0x1000);
+    ok_eq_ulong(*(PULONG)(Buffer + 0x1C), 0x3000);
+    ok_eq_ulong(*(PULONG)(Buffer + 0x20), 0x1000);
+    ok_eq_hex(*(PULONG)(Buffer + 0x24), ALPC_MESSAGE_CONTEXT_ATTRIBUTE);
+    ok_eq_ulonglong(*(PULONGLONG)(Buffer + 0x40) & 0xFFFFFFFFFFFFULL, 0xFFFFFFFFFFFFULL);
+    ok_eq_ulong(*(PULONG)(Buffer + 0x1000), 0xFFFFFFFF);
+
+    /* The same range cannot hold a second list, another range finds the port taken */
+    Status = pfnSetInformation(Port, AlpcRegisterCompletionListInformation, &List, sizeof(List));
+    ok_ntstatus(Status, STATUS_CONFLICTING_ADDRESSES);
+    List.Buffer = Other;
+    Status = pfnSetInformation(Port, AlpcRegisterCompletionListInformation, &List, sizeof(List));
+    ok_ntstatus(Status, STATUS_PORT_ALREADY_HAS_COMPLETION_LIST);
+
+    /* A list rules out a completion port that comes later */
+    Completion = CreateIoCompletionPort(INVALID_HANDLE_VALUE, NULL, 0, 1);
+    ok(Completion != NULL, "CreateIoCompletionPort failed\n");
+    RtlZeroMemory(&Associate, sizeof(Associate));
+    Associate.CompletionPort = Completion;
+    Status = pfnSetInformation(Port, AlpcAssociateCompletionPortInformation, &Associate, sizeof(Associate));
+    ok_ntstatus(Status, STATUS_NOT_SUPPORTED);
+    if (Completion)
+        CloseHandle(Completion);
+
+    Count = 0;
+    Status = pfnSetInformation(Port, AlpcAdjustCompletionListConcurrencyCountInformation, &Count, sizeof(Count));
+    ok_ntstatus(Status, STATUS_INVALID_PARAMETER);
+    Count = 4;
+    Status = pfnSetInformation(Port, AlpcAdjustCompletionListConcurrencyCountInformation, &Count, sizeof(Count) + 4);
+    ok_ntstatus(Status, STATUS_INVALID_PARAMETER);
+    Status = pfnSetInformation(Port, AlpcAdjustCompletionListConcurrencyCountInformation, &Count, sizeof(Count));
+    ok_ntstatus(Status, STATUS_SUCCESS);
+
+    Status = pfnSetInformation(Port, AlpcCompletionListRundownInformation, &Count, sizeof(Count));
+    ok_ntstatus(Status, STATUS_INVALID_PARAMETER);
+    Status = pfnSetInformation(Port, AlpcCompletionListRundownInformation, NULL, 0);
+    ok_ntstatus(Status, STATUS_SUCCESS);
+
+    Status = pfnSetInformation(Port, AlpcUnregisterCompletionListInformation, NULL, 0);
+    ok_ntstatus(Status, STATUS_SUCCESS);
+    Status = pfnSetInformation(Port, AlpcAdjustCompletionListConcurrencyCountInformation, &Count, sizeof(Count));
+    ok_ntstatus(Status, STATUS_INVALID_PARAMETER);
+    Status = pfnSetInformation(Port, AlpcCompletionListRundownInformation, NULL, 0);
+    ok_ntstatus(Status, STATUS_INVALID_PARAMETER);
+
+    /* The range is free again once the list is gone */
+    List.Buffer = Buffer;
+    Status = pfnSetInformation(Port, AlpcRegisterCompletionListInformation, &List, sizeof(List));
+    ok_ntstatus(Status, STATUS_SUCCESS);
+
+Done:
+    NtClose(Port);
+    VirtualFree(Buffer, 0, MEM_RELEASE);
+    VirtualFree(Other, 0, MEM_RELEASE);
+}
+
+static
+VOID
+TestStage4(
+    _In_ HANDLE ServerPort)
+{
+    TEST_MESSAGE Message;
+    HANDLE Client, ServerComm;
+
+    if (!pfnCreatePortSection || !pfnDeletePortSection || !pfnCreateSectionView ||
+        !pfnDeleteSectionView || !pfnImpersonateClientOfPort || !pfnSetInformation ||
+        !pfnInitializeMessageAttribute || !pfnGetMessageAttribute)
+    {
+        skip("ALPC calls are not available\n");
+        return;
+    }
+
+    if (!OpenConnection(ServerPort, &Client, &ServerComm))
+    {
+        skip("Connection failed\n");
+        return;
+    }
+
+    TestDispatchViews(Client, ServerPort);
+    TestSecureView(Client, ServerPort);
+    TestImpersonateExtended(Client, ServerPort, ServerComm);
+
+    NtClose(Client);
+    NtClose(ServerComm);
+    ReceiveMessage(ServerPort, &Message, 200);
+
+    TestCompletionList();
+}
+
+/**
+ * @brief Messages sent to a connection port with a list go into the list instead of its queue.
+ */
+static
+VOID
+TestCompletionListDispatch(
+    _In_ HANDLE ServerPort)
+{
+    PALPC_MESSAGE_ATTRIBUTES Attributes;
+    PPORT_MESSAGE Posted;
+    TEST_MESSAGE Message;
+    HANDLE Client, ServerComm;
+    ULONG MessageId, CallbackId;
+    PUCHAR Buffer;
+    NTSTATUS Status;
+
+    if (!pfnRegisterCompletionList || !pfnUnregisterCompletionList || !pfnGetMessageFromCompletionList ||
+        !pfnFreeCompletionListMessage || !pfnGetOutstandingCount || !pfnGetLastMessageInformation ||
+        !pfnRegisterWorkerThread || !pfnUnregisterWorkerThread)
+    {
+        skip("Completion list helpers are not available\n");
+        return;
+    }
+
+    if (!OpenConnection(ServerPort, &Client, &ServerComm))
+    {
+        skip("Connection failed\n");
+        return;
+    }
+
+    Buffer = VirtualAlloc(NULL, 0x10000, MEM_COMMIT | MEM_RESERVE, PAGE_READWRITE);
+    ok(Buffer != NULL, "VirtualAlloc failed\n");
+    if (!Buffer)
+        goto Close;
+
+    Status = pfnRegisterCompletionList(ServerPort, Buffer, 0x10000, 1, ALPC_MESSAGE_CONTEXT_ATTRIBUTE);
+    ok_ntstatus(Status, STATUS_SUCCESS);
+    if (!NT_SUCCESS(Status))
+        goto Free;
+
+    ok(pfnGetMessageFromCompletionList(Buffer, NULL) == NULL, "Empty list returned a message\n");
+
+    /* A datagram lands in the list and the receiver is told to look there */
+    Status = SendText(Client, ALPC_MSGFLG_RELEASE_MESSAGE, "one", NULL);
+    ok_ntstatus(Status, STATUS_SUCCESS);
+    Status = ReceiveMessage(ServerPort, &Message, 100);
+    ok_ntstatus(Status, STATUS_ALPC_CHECK_COMPLETION_LIST);
+    ok_eq_ulong(pfnGetOutstandingCount(Buffer), 1);
+
+    Attributes = NULL;
+    Posted = pfnGetMessageFromCompletionList(Buffer, &Attributes);
+    ok(Posted != NULL, "No message in the list\n");
+    if (Posted)
+    {
+        ok_eq_uint(Posted->u1.s1.DataLength, 4);
+        ok_eq_uint(Posted->u1.s1.TotalLength, sizeof(PORT_MESSAGE) + 4);
+        ok(((ULONG_PTR)Posted & 63) == 0, "Message %p is not block aligned\n", Posted);
+        ok(!strcmp((PCSTR)(Posted + 1), "one"), "Wrong data\n");
+        ok(Attributes != NULL, "No attributes\n");
+        if (Attributes)
+            ok_eq_hex(Attributes->AllocatedAttributes, ALPC_MESSAGE_CONTEXT_ATTRIBUTE);
+
+        pfnGetLastMessageInformation(Buffer, &MessageId, &CallbackId);
+        ok_eq_ulong(MessageId, Posted->MessageId);
+        ok_eq_ulong(CallbackId, Posted->CallbackId);
+
+        pfnFreeCompletionListMessage(Buffer, Posted);
+    }
+    ok_eq_ulong(pfnGetOutstandingCount(Buffer), 0);
+    ok(pfnGetMessageFromCompletionList(Buffer, NULL) == NULL, "Ring is not empty\n");
+
+    /* A request waits in the pending queue for its answer */
+    Status = SendText(Client, 0, "two", NULL);
+    ok_ntstatus(Status, STATUS_SUCCESS);
+    Posted = pfnGetMessageFromCompletionList(Buffer, NULL);
+    ok(Posted != NULL, "No request in the list\n");
+    if (Posted)
+    {
+        ok(Posted->u2.s2.Type & LPC_CONTINUATION_REQUIRED, "Type %x has no continuation bit\n", Posted->u2.s2.Type);
+        RtlZeroMemory(&Message, sizeof(Message));
+        Message.Header.MessageId = Posted->MessageId;
+        Message.Header.CallbackId = Posted->CallbackId;
+        Status = SendOnMessage(ServerComm, ALPC_MSGFLG_RELEASE_MESSAGE, &Message, "ok", NULL);
+        ok_ntstatus(Status, STATUS_SUCCESS);
+        pfnFreeCompletionListMessage(Buffer, Posted);
+    }
+    Status = ReceiveMessage(Client, &Message, 2000);
+    ok_ntstatus(Status, STATUS_SUCCESS);
+
+    /* Worker threads only leave once the ring is empty */
+    ok(pfnRegisterWorkerThread(Buffer), "Register worker failed\n");
+    ok(pfnUnregisterWorkerThread(Buffer), "Unregister worker failed\n");
+    ok(!pfnUnregisterWorkerThread(Buffer), "Unregister without workers succeeded\n");
+
+    Status = pfnUnregisterCompletionList(ServerPort);
+    ok_ntstatus(Status, STATUS_SUCCESS);
+
+    /* Without the list the queue takes messages again */
+    Status = SendText(Client, ALPC_MSGFLG_RELEASE_MESSAGE, "three", NULL);
+    ok_ntstatus(Status, STATUS_SUCCESS);
+    Status = ReceiveMessage(ServerPort, &Message, 2000);
+    ok_ntstatus(Status, STATUS_SUCCESS);
+
+Free:
+    /* Harmless when the list is already gone */
+    pfnUnregisterCompletionList(ServerPort);
+    VirtualFree(Buffer, 0, MEM_RELEASE);
+Close:
+    NtClose(Client);
+    NtClose(ServerComm);
+    ReceiveMessage(ServerPort, &Message, 200);
+}
+
+typedef struct _WAIT_REFERENCES
+{
+    HANDLE Port;
+    ULONG Target;
+    NTSTATUS Status;
+} WAIT_REFERENCES, *PWAIT_REFERENCES;
+
+static
+DWORD
+WINAPI
+WaitReferencesThread(
+    _In_ PVOID Parameter)
+{
+    PWAIT_REFERENCES Wait = Parameter;
+
+    Wait->Status = pfnQueryInformation(Wait->Port, AlpcWaitForPortReferences, &Wait->Target, sizeof(Wait->Target), NULL);
+    return 0;
+}
+
+/**
+ * @brief Sends with ALPC_MSGFLG_TRACK_PORT_REFERENCES count up, and a waiter wakes at its count.
+ */
+static
+VOID
+TestPortReferences(
+    _In_ HANDLE ServerPort)
+{
+    WAIT_REFERENCES Wait;
+    TEST_MESSAGE Message;
+    HANDLE Client, ServerComm, Thread;
+    ULONG Target = 0, Returned = 0xFFFF;
+    NTSTATUS Status;
+
+    if (!OpenConnection(ServerPort, &Client, &ServerComm))
+    {
+        skip("Connection failed\n");
+        return;
+    }
+
+    Status = pfnQueryInformation(NULL, AlpcWaitForPortReferences, &Target, sizeof(Target), NULL);
+    ok_ntstatus(Status, STATUS_INVALID_PARAMETER);
+    Status = pfnQueryInformation(Client, AlpcWaitForPortReferences, &Target, sizeof(Target) + 4, NULL);
+    ok_ntstatus(Status, STATUS_INVALID_PARAMETER);
+    Status = pfnQueryInformation(Client, AlpcWaitForPortReferences, &Target, sizeof(Target), &Returned);
+    ok_ntstatus(Status, STATUS_SUCCESS);
+    ok_eq_ulong(Returned, 0);
+
+    Status = SendText(Client, ALPC_MSGFLG_RELEASE_MESSAGE | ALPC_MSGFLG_TRACK_PORT_REFERENCES, "ref", NULL);
+    ok_ntstatus(Status, STATUS_SUCCESS);
+    ReceiveMessage(ServerPort, &Message, 2000);
+    Target = 1;
+    Status = pfnQueryInformation(Client, AlpcWaitForPortReferences, &Target, sizeof(Target), NULL);
+    ok_ntstatus(Status, STATUS_SUCCESS);
+
+    RtlZeroMemory(&Wait, sizeof(Wait));
+    Wait.Port = Client;
+    Wait.Target = 2;
+    Wait.Status = STATUS_PENDING;
+    Thread = CreateThread(NULL, 0, WaitReferencesThread, &Wait, 0, NULL);
+    ok(Thread != NULL, "CreateThread failed\n");
+    if (Thread)
+    {
+        ok(WaitForSingleObject(Thread, 200) == WAIT_TIMEOUT, "Waiter returned early\n");
+        Status = SendText(Client, ALPC_MSGFLG_RELEASE_MESSAGE | ALPC_MSGFLG_TRACK_PORT_REFERENCES, "ref", NULL);
+        ok_ntstatus(Status, STATUS_SUCCESS);
+        ReceiveMessage(ServerPort, &Message, 2000);
+        ok(WaitForSingleObject(Thread, 5000) == WAIT_OBJECT_0, "Waiter did not wake\n");
+        ok_ntstatus(Wait.Status, STATUS_SUCCESS);
+        CloseHandle(Thread);
+    }
+
+    NtClose(Client);
+    NtClose(ServerComm);
+    ReceiveMessage(ServerPort, &Message, 200);
+}
+
+typedef struct _SYNC_SENDER
+{
+    HANDLE Port;
+    NTSTATUS Status;
+    TEST_MESSAGE Reply;
+} SYNC_SENDER, *PSYNC_SENDER;
+
+static
+DWORD
+WINAPI
+SyncSenderThread(
+    _In_ PVOID Parameter)
+{
+    PSYNC_SENDER Sender = Parameter;
+    LARGE_INTEGER Timeout;
+    TEST_MESSAGE Message;
+    SIZE_T Length = sizeof(Sender->Reply);
+
+    Timeout.QuadPart = -50000000LL;
+    InitTestMessage(&Message, "blocked", 8);
+    Sender->Status = pfnSendWaitReceivePort(Sender->Port,
+                                            ALPC_MSGFLG_SYNC_REQUEST,
+                                            &Message.Header,
+                                            NULL,
+                                            &Sender->Reply.Header,
+                                            &Length,
+                                            NULL,
+                                            &Timeout);
+    return 0;
+}
+
+/**
+ * @brief AlpcServerInformation names the server a thread waits on in a synchronous request.
+ */
+static
+VOID
+TestServerInformation(
+    _In_ HANDLE ServerPort)
+{
+    union
+    {
+        ALPC_SERVER_INFORMATION Info;
+        UCHAR Raw[sizeof(ALPC_SERVER_INFORMATION) + 256];
+    } Buffer;
+    SYNC_SENDER Sender;
+    TEST_MESSAGE Request;
+    HANDLE Client, ServerComm, Thread;
+    ULONG Returned;
+    NTSTATUS Status;
+
+    RtlZeroMemory(&Buffer, sizeof(Buffer));
+    Buffer.Info.In.ThreadHandle = NtCurrentThread();
+    Status = pfnQueryInformation(ServerPort, AlpcServerInformation, &Buffer, sizeof(Buffer), NULL);
+    ok_ntstatus(Status, STATUS_INVALID_PARAMETER);
+    Status = pfnQueryInformation(NULL, AlpcServerInformation, &Buffer, 4, NULL);
+    ok_ntstatus(Status, STATUS_INVALID_PARAMETER);
+
+    /* A thread that waits on nobody */
+    Returned = 0;
+    Status = pfnQueryInformation(NULL, AlpcServerInformation, &Buffer, sizeof(Buffer), &Returned);
+    ok_ntstatus(Status, STATUS_SUCCESS);
+    ok_eq_ulong(Returned, sizeof(ALPC_SERVER_INFORMATION));
+    ok(!Buffer.Info.Out.ThreadBlocked, "Current thread reported as blocked\n");
+    ok(Buffer.Info.Out.ConnectionPortName.Buffer == NULL, "Name buffer set\n");
+
+    if (!OpenConnection(ServerPort, &Client, &ServerComm))
+    {
+        skip("Connection failed\n");
+        return;
+    }
+
+    RtlZeroMemory(&Sender, sizeof(Sender));
+    Sender.Port = Client;
+    Thread = CreateThread(NULL, 0, SyncSenderThread, &Sender, 0, NULL);
+    ok(Thread != NULL, "CreateThread failed\n");
+    if (!Thread)
+        goto Close;
+
+    Status = ReceiveMessage(ServerPort, &Request, 2000);
+    ok_ntstatus(Status, STATUS_SUCCESS);
+    if (NT_SUCCESS(Status))
+    {
+        /* Too small for the name */
+        RtlZeroMemory(&Buffer, sizeof(Buffer));
+        Buffer.Info.In.ThreadHandle = Thread;
+        Returned = 0;
+        Status = pfnQueryInformation(NULL, AlpcServerInformation, &Buffer, sizeof(ALPC_SERVER_INFORMATION), &Returned);
+        ok_ntstatus(Status, STATUS_INFO_LENGTH_MISMATCH);
+        ok(Returned > sizeof(ALPC_SERVER_INFORMATION), "Returned %lu\n", Returned);
+
+        RtlZeroMemory(&Buffer, sizeof(Buffer));
+        Buffer.Info.In.ThreadHandle = Thread;
+        Status = pfnQueryInformation(NULL, AlpcServerInformation, &Buffer, sizeof(Buffer), &Returned);
+        ok_ntstatus(Status, STATUS_SUCCESS);
+        ok(Buffer.Info.Out.ThreadBlocked, "Thread not reported as blocked\n");
+        ok(Buffer.Info.Out.ConnectedProcessId == UlongToHandle(GetCurrentProcessId()), "Wrong process id\n");
+        ok(Buffer.Info.Out.ConnectionPortName.Buffer == (PWSTR)(&Buffer.Info + 1), "Name is not behind the output\n");
+        ok(RtlEqualUnicodeString(&Buffer.Info.Out.ConnectionPortName, &PortName, TRUE), "Wrong port name %wZ\n",
+           &Buffer.Info.Out.ConnectionPortName);
+        ok_eq_ulong(Returned, sizeof(ALPC_SERVER_INFORMATION) + Buffer.Info.Out.ConnectionPortName.MaximumLength);
+
+        Status = SendOnMessage(ServerComm, ALPC_MSGFLG_RELEASE_MESSAGE, &Request, "done", NULL);
+        ok_ntstatus(Status, STATUS_SUCCESS);
+    }
+
+    WaitForSingleObject(Thread, 10000);
+    CloseHandle(Thread);
+    ok_ntstatus(Sender.Status, STATUS_SUCCESS);
+
+Close:
+    NtClose(Client);
+    NtClose(ServerComm);
+    ReceiveMessage(ServerPort, &Request, 200);
+}
+
+/**
+ * @brief A work on behalf attribute reports no ticket for a thread outside work on behalf.
+ */
+static
+VOID
+TestWorkOnBehalf(
+    _In_ HANDLE ServerPort)
+{
+    ATTRIBUTE_BUFFER Send, Receive;
+    PALPC_MESSAGE_ATTRIBUTES SendAttributes, ReceiveAttributes;
+    PALPC_WORK_ON_BEHALF_ATTR Ticket;
+    TEST_MESSAGE Message;
+    HANDLE Client, ServerComm;
+    NTSTATUS Status;
+
+    if (!pfnInitializeMessageAttribute || !pfnGetMessageAttribute)
+    {
+        skip("Attribute helpers are not available\n");
+        return;
+    }
+
+    if (!OpenConnection(ServerPort, &Client, &ServerComm))
+    {
+        skip("Connection failed\n");
+        return;
+    }
+
+    SendAttributes = PrepareAttributes(&Send, ALPC_MESSAGE_WORK_ON_BEHALF_ATTRIBUTE);
+    SendAttributes->ValidAttributes = ALPC_MESSAGE_WORK_ON_BEHALF_ATTRIBUTE;
+    Status = SendText(Client, ALPC_MSGFLG_RELEASE_MESSAGE, "wob", SendAttributes);
+    ok_ntstatus(Status, STATUS_SUCCESS);
+
+    ReceiveAttributes = PrepareAttributes(&Receive, ALPC_MESSAGE_WORK_ON_BEHALF_ATTRIBUTE);
+    Ticket = GetAttribute(ReceiveAttributes, ALPC_MESSAGE_WORK_ON_BEHALF_ATTRIBUTE);
+    Ticket->Ticket = 0x1234;
+    Status = ReceiveWithAttributes(ServerPort, &Message, ReceiveAttributes, 2000);
+    ok_ntstatus(Status, STATUS_SUCCESS);
+    ok_eq_hex(ReceiveAttributes->ValidAttributes & ALPC_MESSAGE_WORK_ON_BEHALF_ATTRIBUTE, 0);
+
+    /* Only connection requests report the ticket; a datagram leaves the buffer alone */
+    ok_eq_ulonglong(Ticket->Ticket, 0x1234ULL);
+
+    NtClose(Client);
+    NtClose(ServerComm);
+    ReceiveMessage(ServerPort, &Message, 200);
+}
+
+static
+VOID
+TestStage5(
+    _In_ HANDLE ServerPort)
+{
+    TestCompletionListDispatch(ServerPort);
+    TestPortReferences(ServerPort);
+    TestServerInformation(ServerPort);
+    TestWorkOnBehalf(ServerPort);
+}
+
 START_TEST(NtAlpcPort)
 {
     HMODULE Ntdll = GetModuleHandleW(L"ntdll.dll");
@@ -2478,6 +3282,14 @@ START_TEST(NtAlpcPort)
     pfnOpenSenderThread = (FN_NtAlpcOpenSender)GetProcAddress(Ntdll, "NtAlpcOpenSenderThread");
     pfnQueryInformationMessage = (FN_NtAlpcQueryInformationMessage)GetProcAddress(Ntdll, "NtAlpcQueryInformationMessage");
     pfnSetInformation = (FN_NtAlpcSetInformation)GetProcAddress(Ntdll, "NtAlpcSetInformation");
+    pfnRegisterCompletionList = (FN_AlpcRegisterCompletionList)GetProcAddress(Ntdll, "AlpcRegisterCompletionList");
+    pfnUnregisterCompletionList = (FN_AlpcUnregisterCompletionList)GetProcAddress(Ntdll, "AlpcUnregisterCompletionList");
+    pfnGetMessageFromCompletionList = (FN_AlpcGetMessageFromCompletionList)GetProcAddress(Ntdll, "AlpcGetMessageFromCompletionList");
+    pfnFreeCompletionListMessage = (FN_AlpcFreeCompletionListMessage)GetProcAddress(Ntdll, "AlpcFreeCompletionListMessage");
+    pfnGetOutstandingCount = (FN_AlpcGetOutstandingCompletionListMessageCount)GetProcAddress(Ntdll, "AlpcGetOutstandingCompletionListMessageCount");
+    pfnGetLastMessageInformation = (FN_AlpcGetCompletionListLastMessageInformation)GetProcAddress(Ntdll, "AlpcGetCompletionListLastMessageInformation");
+    pfnRegisterWorkerThread = (FN_AlpcCompletionListWorker)GetProcAddress(Ntdll, "AlpcRegisterCompletionListWorkerThread");
+    pfnUnregisterWorkerThread = (FN_AlpcCompletionListWorker)GetProcAddress(Ntdll, "AlpcUnregisterCompletionListWorkerThread");
 
     if (!pfnCreatePort || !pfnConnectPort || !pfnAcceptConnectPort ||
         !pfnSendWaitReceivePort || !pfnDisconnectPort || !pfnQueryInformation)
@@ -2507,6 +3319,8 @@ START_TEST(NtAlpcPort)
     TestMessages(ServerPort);
     TestAttributes(ServerPort);
     TestStage3(ServerPort);
+    TestStage4(ServerPort);
+    TestStage5(ServerPort);
 
     NtClose(ServerPort);
 }

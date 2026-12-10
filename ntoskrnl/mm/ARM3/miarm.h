@@ -307,6 +307,8 @@ typedef struct _MMSECURE_ENTRY
     LIST_ENTRY List;
     ULONG_PTR StartVpn;
     ULONG_PTR EndVpn;
+    BOOLEAN NoWrite;
+    BOOLEAN KeepMapped;
 } MMSECURE_ENTRY, *PMMSECURE_ENTRY;
 
 //
@@ -2189,6 +2191,11 @@ VOID
 NTAPI
 MiFreeSecuredRanges(
     _Inout_ PMMVAD Vad);
+
+BOOLEAN
+NTAPI
+MiVadIsHeldMapped(
+    _In_ PMMVAD Vad);
 
 BOOLEAN
 NTAPI

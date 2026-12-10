@@ -10,6 +10,7 @@
 
 POBJECT_TYPE AlpcPortObjectType;
 KGUARDED_MUTEX AlpcpLock;
+KEVENT AlpcpDispatchEvent;
 PHANDLE_TABLE AlpcpMessageTable;
 
 static LIST_ENTRY AlpcpPortList;
@@ -48,6 +49,7 @@ AlpcInitSystem(VOID)
     NTSTATUS Status;
 
     KeInitializeGuardedMutex(&AlpcpLock);
+    KeInitializeEvent(&AlpcpDispatchEvent, NotificationEvent, FALSE);
     InitializeListHead(&AlpcpPortList);
 
     RtlZeroMemory(&TypeInit, sizeof(TypeInit));
@@ -410,11 +412,11 @@ AlpcpSendCloseMessage(
     Message->CommunicationInfo = Info;
     InterlockedIncrement(&Info->ReferenceCount);
     Message->ConnectionPort = Info->ConnectionPort;
-    CallbackPort = AlpcpQueueMessage(QueuePort, Message);
+    CallbackPort = AlpcpQueueMessage(QueuePort, Message, ALPCP_DISPATCH_CLOSE, &FreeList);
 
 Done:
     AlpcpReleaseLock();
-    AlpcpNotifyCallback(CallbackPort, ALPCP_DISPATCH_CLOSE);
+    AlpcpSignalPort(CallbackPort, ALPCP_DISPATCH_CLOSE);
     AlpcpFreeMessageList(&FreeList);
 }
 
@@ -492,6 +494,7 @@ AlpcpDoPortCleanup(
 {
     PALPC_COMMUNICATION_INFO Info = Port->CommunicationInfo;
     PALPC_PORT ConnectionPort, ClientPort;
+    PALPC_COMPLETION_LIST List;
     LIST_ENTRY FreeList;
 
     InitializeListHead(&FreeList);
@@ -499,6 +502,7 @@ AlpcpDoPortCleanup(
 
     AlpcpDisconnectPortLocked(Port, 0, &FreeList);
     Port->u1.s1.Closed = TRUE;
+    List = AlpcpDetachCompletionList(Port);
     AlpcpFlushPortQueues(Port, &FreeList);
 
     /* A server port also takes its client's requests out of the connection port */
@@ -522,6 +526,7 @@ AlpcpDoPortCleanup(
     AlpcpWakeReceivers(Port);
     AlpcpReleaseLock();
 
+    AlpcpFreeCompletionList(List);
     AlpcpFreeMessageList(&FreeList);
 
     /* Sections, views and contexts go with the owner's last handle */
@@ -566,6 +571,7 @@ AlpcpDeletePort(
 {
     PALPC_PORT Port = Object;
     PALPC_COMMUNICATION_INFO Info = Port->CommunicationInfo;
+    PALPC_COMPLETION_LIST List;
     PALPC_PORT Other;
     LIST_ENTRY FreeList;
 
@@ -576,6 +582,7 @@ AlpcpDeletePort(
         RemoveEntryList(&Port->PortListEntry);
 
     Port->u1.s1.Closed = TRUE;
+    List = AlpcpDetachCompletionList(Port);
     AlpcpFlushPortQueues(Port, &FreeList);
     AlpcpWakeReceivers(Port);
 
@@ -610,6 +617,7 @@ AlpcpDeletePort(
     }
 
     AlpcpReleaseLock();
+    AlpcpFreeCompletionList(List);
     AlpcpFreeMessageList(&FreeList);
 
     if (Info)
@@ -823,6 +831,313 @@ AlpcpQueryConnectedSid(
     return Status;
 }
 
+/**
+ * @brief Count a send that tracks port references and wake the thread waiting for that count.
+ */
+VOID
+NTAPI
+AlpcpTrackPortReference(
+    _Inout_ PALPC_PORT Port)
+{
+    LONG Count = InterlockedIncrement(&Port->ReferenceNo);
+
+    if (!Port->ReferenceNoWait)
+        return;
+
+    AlpcpAcquireLock();
+    if (Port->ReferenceNoWait && (Port->ReferenceNoWait->Target == Count))
+        KeSetEvent(&Port->ReferenceNoWait->Event, IO_NO_INCREMENT, FALSE);
+    AlpcpReleaseLock();
+}
+
+/**
+ * @brief Wait until ReferenceNo equals the count the caller passes. One waiter per port.
+ */
+static
+NTSTATUS
+NTAPI
+AlpcpWaitForPortReferences(
+    _In_opt_ PALPC_PORT Port,
+    _In_reads_bytes_(Length) PVOID PortInformation,
+    _In_ ULONG Length,
+    _In_ KPROCESSOR_MODE PreviousMode,
+    _Out_opt_ PULONG ReturnLength)
+{
+    ALPCP_REFERENCE_WAIT Wait;
+    NTSTATUS Status;
+
+    if (!Port || (Length != sizeof(ULONG)))
+        return STATUS_INVALID_PARAMETER;
+
+    _SEH2_TRY
+    {
+        if (PreviousMode != KernelMode)
+            Wait.Target = *(volatile LONG *)min((ULONG_PTR)PortInformation, (ULONG_PTR)MmUserProbeAddress);
+        else
+            Wait.Target = *(PLONG)PortInformation;
+
+        if (ReturnLength)
+            *ReturnLength = 0;
+    }
+    _SEH2_EXCEPT(EXCEPTION_EXECUTE_HANDLER)
+    {
+        _SEH2_YIELD(return _SEH2_GetExceptionCode());
+    }
+    _SEH2_END;
+
+    if (Port->ReferenceNo == Wait.Target)
+        return STATUS_SUCCESS;
+
+    KeInitializeEvent(&Wait.Event, SynchronizationEvent, FALSE);
+
+    AlpcpAcquireLock();
+
+    if (Port->ReferenceNoWait)
+    {
+        AlpcpReleaseLock();
+        return STATUS_INVALID_PARAMETER;
+    }
+
+    if (Port->ReferenceNo == Wait.Target)
+    {
+        AlpcpReleaseLock();
+        return STATUS_SUCCESS;
+    }
+
+    Port->ReferenceNoWait = &Wait;
+    AlpcpReleaseLock();
+
+    for (;;)
+    {
+        Status = KeWaitForSingleObject(&Wait.Event, WrUserRequest, KernelMode, TRUE, NULL);
+        if (Status == STATUS_SUCCESS)
+            break;
+
+        if (PsIsThreadTerminating(PsGetCurrentThread()))
+        {
+            Status = STATUS_THREAD_IS_TERMINATING;
+            break;
+        }
+    }
+
+    AlpcpAcquireLock();
+    Port->ReferenceNoWait = NULL;
+    AlpcpReleaseLock();
+
+    return Status;
+}
+
+/**
+ * @brief Find the message a thread is blocked on in a synchronous request and reference its ports.
+ *
+ * @param[out] ConnectionPort
+ * Connection port of the request, for the name.
+ *
+ * @param[out] Peer
+ * Port whose owner process the thread waits on.
+ */
+static
+VOID
+NTAPI
+AlpcpFindBlockedRequest(
+    _In_ PETHREAD Thread,
+    _Out_ PALPC_PORT *ConnectionPort,
+    _Out_ PALPC_PORT *Peer)
+{
+    PLIST_ENTRY Queues[4], Head, Entry, PortEntry;
+    PALPC_COMMUNICATION_INFO Info;
+    PKALPC_MESSAGE Message = NULL;
+    PALPC_PORT Port, Requester, Other;
+    ULONG Index;
+
+    *ConnectionPort = NULL;
+    *Peer = NULL;
+
+    AlpcpAcquireLock();
+
+    for (PortEntry = AlpcpPortList.Flink; PortEntry != &AlpcpPortList && !Message; PortEntry = PortEntry->Flink)
+    {
+        Port = CONTAINING_RECORD(PortEntry, ALPC_PORT, PortListEntry);
+        if (!Port->u1.s1.Initialized || Port->u1.s1.Closed)
+            continue;
+
+        Queues[0] = &Port->MainQueue;
+        Queues[1] = &Port->PendingQueue;
+        Queues[2] = &Port->LargeMessageQueue;
+        Queues[3] = &Port->DirectQueue;
+
+        for (Index = 0; (Index < RTL_NUMBER_OF(Queues)) && !Message; Index += 1)
+        {
+            Head = Queues[Index];
+            for (Entry = Head->Flink; Entry != Head; Entry = Entry->Flink)
+            {
+                if (CONTAINING_RECORD(Entry, KALPC_MESSAGE, Entry)->WaitingThread == Thread)
+                {
+                    Message = CONTAINING_RECORD(Entry, KALPC_MESSAGE, Entry);
+                    break;
+                }
+            }
+        }
+    }
+
+    Requester = Message ? Message->OwnerPort : NULL;
+    Info = Requester ? Requester->CommunicationInfo : NULL;
+    if (Info && Info->ConnectionPort && ObReferenceObjectSafe(Info->ConnectionPort))
+    {
+        *ConnectionPort = Info->ConnectionPort;
+
+        /* A server port waits on its client; everything else on the server */
+        if (Requester->u1.s1.Type == ALPCP_SERVER_PORT)
+            Other = Info->ClientCommunicationPort;
+        else
+            Other = Info->ConnectionPort;
+
+        if (Other && ((Other == *ConnectionPort) || ObReferenceObjectSafe(Other)))
+        {
+            *Peer = Other;
+        }
+        else
+        {
+            ObDereferenceObject(*ConnectionPort);
+            *ConnectionPort = NULL;
+        }
+    }
+
+    AlpcpReleaseLock();
+}
+
+/**
+ * @brief Tell which server a thread is blocked on and the name of its connection port.
+ */
+static
+NTSTATUS
+NTAPI
+AlpcpQueryServerInformation(
+    _In_opt_ PALPC_PORT Port,
+    _Inout_updates_bytes_(Length) PVOID PortInformation,
+    _In_ ULONG Length,
+    _In_ KPROCESSOR_MODE PreviousMode,
+    _Out_opt_ PULONG ReturnLength)
+{
+    PALPC_SERVER_INFORMATION Info = PortInformation;
+    POBJECT_NAME_INFORMATION Name = NULL;
+    PALPC_PORT ConnectionPort, Peer;
+    HANDLE ThreadHandle, ProcessId = NULL;
+    BOOLEAN Blocked = FALSE;
+    ULONG Room = 0, NameSize = 0, Required;
+    PETHREAD Thread;
+    NTSTATUS Status;
+
+    if (Port || (Length < sizeof(HANDLE)))
+        return STATUS_INVALID_PARAMETER;
+
+    _SEH2_TRY
+    {
+        if ((PreviousMode != KernelMode) && ((ULONG_PTR)PortInformation & (sizeof(ULONG) - 1)))
+            ExRaiseDatatypeMisalignment();
+
+        ThreadHandle = Info->In.ThreadHandle;
+    }
+    _SEH2_EXCEPT(EXCEPTION_EXECUTE_HANDLER)
+    {
+        _SEH2_YIELD(return _SEH2_GetExceptionCode());
+    }
+    _SEH2_END;
+
+    Status = ObReferenceObjectByHandle(ThreadHandle,
+                                       THREAD_QUERY_INFORMATION,
+                                       PsThreadType,
+                                       PreviousMode,
+                                       (PVOID*)&Thread,
+                                       NULL);
+    if (!NT_SUCCESS(Status))
+        return Status;
+
+    AlpcpFindBlockedRequest(Thread, &ConnectionPort, &Peer);
+    ObDereferenceObject(Thread);
+
+    if (ConnectionPort)
+    {
+        if (Peer->OwnerProcess)
+        {
+            ProcessId = PsGetProcessId(Peer->OwnerProcess);
+
+            /* The name goes behind the fixed part of the output */
+            if (Length > (ULONG)FIELD_OFFSET(ALPC_SERVER_INFORMATION, Out.ConnectionPortName))
+                Room = Length - FIELD_OFFSET(ALPC_SERVER_INFORMATION, Out.ConnectionPortName);
+
+            Status = ObQueryNameString(ConnectionPort, NULL, 0, &NameSize);
+            if (Status == STATUS_INFO_LENGTH_MISMATCH && (NameSize <= Room))
+            {
+                Name = ExAllocatePoolZero(PagedPool, NameSize, TAG_ALPC_NAME);
+                if (!Name)
+                {
+                    Status = STATUS_NO_MEMORY;
+                }
+                else
+                {
+                    Status = ObQueryNameString(ConnectionPort, Name, NameSize, &NameSize);
+                    if (!NT_SUCCESS(Status))
+                    {
+                        ExFreePoolWithTag(Name, TAG_ALPC_NAME);
+                        Name = NULL;
+                    }
+                }
+            }
+
+            Blocked = NT_SUCCESS(Status);
+        }
+
+        if (Peer != ConnectionPort)
+            ObDereferenceObject(Peer);
+        ObDereferenceObject(ConnectionPort);
+    }
+
+    Required = sizeof(*Info);
+    if (Name)
+        Required += Name->Name.MaximumLength;
+    else if (Status == STATUS_INFO_LENGTH_MISMATCH)
+        Required = FIELD_OFFSET(ALPC_SERVER_INFORMATION, Out.ConnectionPortName) + NameSize;
+
+    if (Length < Required)
+        Status = STATUS_INFO_LENGTH_MISMATCH;
+
+    _SEH2_TRY
+    {
+        if (NT_SUCCESS(Status))
+        {
+            Info->Out.ThreadBlocked = Blocked;
+            Info->Out.ConnectedProcessId = ProcessId;
+            if (Name)
+            {
+                Info->Out.ConnectionPortName.Length = Name->Name.Length;
+                Info->Out.ConnectionPortName.MaximumLength = Name->Name.MaximumLength;
+                Info->Out.ConnectionPortName.Buffer = (PWSTR)(Info + 1);
+                RtlCopyMemory(Info + 1, Name->Name.Buffer, Name->Name.MaximumLength);
+            }
+            else
+            {
+                Info->Out.ConnectionPortName.Length = 0;
+                Info->Out.ConnectionPortName.MaximumLength = 0;
+                Info->Out.ConnectionPortName.Buffer = NULL;
+            }
+        }
+
+        if (ReturnLength && (NT_SUCCESS(Status) || (Status == STATUS_INFO_LENGTH_MISMATCH)))
+            *ReturnLength = Required;
+    }
+    _SEH2_EXCEPT(EXCEPTION_EXECUTE_HANDLER)
+    {
+        Status = _SEH2_GetExceptionCode();
+    }
+    _SEH2_END;
+
+    if (Name)
+        ExFreePoolWithTag(Name, TAG_ALPC_NAME);
+
+    return Status;
+}
+
 NTSTATUS
 NTAPI
 NtAlpcQueryInformation(
@@ -958,9 +1273,11 @@ NtAlpcQueryInformation(
             break;
 
         case AlpcServerInformation:
+            Status = AlpcpQueryServerInformation(Port, PortInformation, Length, PreviousMode, ReturnLength);
+            break;
+
         case AlpcWaitForPortReferences:
-            /* Stage 5 */
-            Status = STATUS_NOT_IMPLEMENTED;
+            Status = AlpcpWaitForPortReferences(Port, PortInformation, Length, PreviousMode, ReturnLength);
             break;
 
         default:

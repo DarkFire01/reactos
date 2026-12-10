@@ -85,7 +85,6 @@ AlpcpUnlinkMessage(
     Message->PortQueue = NULL;
 }
 
-static
 VOID
 NTAPI
 AlpcpInsertMessage(
@@ -159,6 +158,99 @@ AlpcpRetireMessage(
     InsertTailList(FreeList, &Message->Entry);
 }
 
+/* Paged pool a message costs its sender, and the data it holds without an extra buffer */
+#define ALPCP_MESSAGE_QUOTA             0x318
+#define ALPCP_MESSAGE_INLINE_DATA       0x200
+
+/**
+ * @brief Charge the base cost of a new message to the sending process.
+ */
+NTSTATUS
+NTAPI
+AlpcpChargeMessageQuota(
+    _Inout_ PKALPC_MESSAGE Message)
+{
+    PEPROCESS Process = PsGetCurrentProcess();
+    NTSTATUS Status;
+
+    Status = PsChargeProcessPagedPoolQuota(Process, ALPCP_MESSAGE_QUOTA);
+    if (!NT_SUCCESS(Status))
+        return Status;
+
+    ObReferenceObject(Process);
+    Message->QuotaProcess = Process;
+    return STATUS_SUCCESS;
+}
+
+/**
+ * @brief Charge the data a message is about to hold beyond its inline room.
+ *
+ * The charge goes to the process that paid for the message, also for a reply.
+ */
+NTSTATUS
+NTAPI
+AlpcpChargeMessageData(
+    _Inout_ PKALPC_MESSAGE Message,
+    _In_ ULONG DataLength)
+{
+    SIZE_T Inline = ALPCP_MESSAGE_INLINE_DATA;
+    SIZE_T Needed = 0;
+    NTSTATUS Status;
+
+    if (!Message->QuotaProcess)
+        return STATUS_SUCCESS;
+
+    if (Message->Reserve)
+        Inline = Message->Reserve->Size - ALPCP_HEADER_LENGTH;
+    if (DataLength > Inline)
+        Needed = DataLength - Inline;
+
+    if (Needed > Message->QuotaExtension)
+    {
+        Status = PsChargeProcessPagedPoolQuota(Message->QuotaProcess, Needed - Message->QuotaExtension);
+        if (!NT_SUCCESS(Status))
+            return Status;
+    }
+    else if (Needed < Message->QuotaExtension)
+    {
+        PsReturnProcessPagedPoolQuota(Message->QuotaProcess, Message->QuotaExtension - Needed);
+    }
+
+    Message->QuotaExtension = Needed;
+    return STATUS_SUCCESS;
+}
+
+VOID
+NTAPI
+AlpcpReturnMessageQuota(
+    _Inout_ PKALPC_MESSAGE Message)
+{
+    if (!Message->QuotaProcess)
+        return;
+
+    PsReturnProcessPagedPoolQuota(Message->QuotaProcess, ALPCP_MESSAGE_QUOTA + Message->QuotaExtension);
+    ObDereferenceObject(Message->QuotaProcess);
+    Message->QuotaProcess = NULL;
+    Message->QuotaExtension = 0;
+}
+
+/**
+ * @brief Free a message that never left the sender. Called without the lock.
+ */
+VOID
+NTAPI
+AlpcpDiscardNewMessage(
+    _Inout_ PKALPC_MESSAGE Message)
+{
+    LIST_ENTRY FreeList;
+
+    InitializeListHead(&FreeList);
+    AlpcpAcquireLock();
+    AlpcpRetireMessage(Message, &FreeList);
+    AlpcpReleaseLock();
+    AlpcpFreeMessageList(&FreeList);
+}
+
 VOID
 NTAPI
 AlpcpFreeMessageList(
@@ -193,6 +285,7 @@ AlpcpFreeMessageList(
                             NULL);
         }
 
+        AlpcpReturnMessageQuota(Message);
         ExFreePoolWithTag(Message, TAG_ALPC_MESSAGE);
     }
 }
@@ -218,6 +311,44 @@ AlpcpSetMessageData(
     Message->ExtensionBufferSize = Captured->Header.u1.s1.DataLength;
     Captured->Data = NULL;
     Captured->DataAllocated = FALSE;
+}
+
+/**
+ * @brief Wait until a receiver finished copying a message. Drops and retakes the lock.
+ */
+static
+VOID
+NTAPI
+AlpcpWaitForDispatch(
+    _Inout_ PKALPC_MESSAGE Message)
+{
+    LARGE_INTEGER Timeout;
+
+    Message->u1.s1.DispatchWaiter = TRUE;
+    KeClearEvent(&AlpcpDispatchEvent);
+    AlpcpReleaseLock();
+
+    /* The message may be gone when this returns; the caller looks it up again */
+    Timeout.QuadPart = -10 * 10000LL;
+    KeWaitForSingleObject(&AlpcpDispatchEvent, Executive, KernelMode, FALSE, &Timeout);
+
+    AlpcpAcquireLock();
+}
+
+/**
+ * @brief Mark the copy of a message done and wake lookups that wait for it. Caller holds the lock.
+ */
+VOID
+NTAPI
+AlpcpEndDispatch(
+    _Inout_ PKALPC_MESSAGE Message)
+{
+    Message->u1.s1.InDispatch = FALSE;
+    if (Message->u1.s1.DispatchWaiter)
+    {
+        Message->u1.s1.DispatchWaiter = FALSE;
+        KeSetEvent(&AlpcpDispatchEvent, IO_NO_INCREMENT, FALSE);
+    }
 }
 
 NTSTATUS
@@ -246,20 +377,29 @@ AlpcpLookupMessage(
         return STATUS_SUCCESS;
     }
 
-    Entry = ExMapHandleToPointer(AlpcpMessageTable, UlongToHandle(MessageId));
-    if (!Entry)
-        return STATUS_INVALID_MESSAGE;
-
-    Found = Entry->Object;
-    ExUnlockHandleTableEntry(AlpcpMessageTable, Entry);
-
-    if ((Found->PortMessage.MessageId != MessageId) ||
-        (CallbackId && (Found->PortMessage.CallbackId != CallbackId)) ||
-        Found->u1.s1.InDispatch ||
-        (!Found->OwnerPort && !Found->PortQueue))
+    for (;;)
     {
-        return STATUS_INVALID_MESSAGE;
+        Entry = ExMapHandleToPointer(AlpcpMessageTable, UlongToHandle(MessageId));
+        if (!Entry)
+            return STATUS_INVALID_MESSAGE;
+
+        Found = Entry->Object;
+        ExUnlockHandleTableEntry(AlpcpMessageTable, Entry);
+
+        if ((Found->PortMessage.MessageId != MessageId) ||
+            (CallbackId && (Found->PortMessage.CallbackId != CallbackId)))
+        {
+            return STATUS_INVALID_MESSAGE;
+        }
+
+        if (!Found->u1.s1.InDispatch)
+            break;
+
+        AlpcpWaitForDispatch(Found);
     }
+
+    if (!Found->OwnerPort && !Found->PortQueue)
+        return STATUS_INVALID_MESSAGE;
 
     if ((Found->CommunicationInfo != Port->CommunicationInfo) &&
         (Found->ConnectionPort != Port))
@@ -285,16 +425,19 @@ AlpcpPostCompletion(
 
 /**
  * @brief Queue a new message on a port and wake whoever receives there.
- * @return The port, referenced, when its callback must run once the lock is dropped.
+ * @return The port, referenced, when its completion packet or callback is due once the lock is dropped.
  */
 PALPC_PORT
 NTAPI
 AlpcpQueueMessage(
     _Inout_ PALPC_PORT Port,
-    _Inout_ PKALPC_MESSAGE Message)
+    _Inout_ PKALPC_MESSAGE Message,
+    _In_ ULONG DispatchFlags,
+    _Inout_ PLIST_ENTRY FreeList)
 {
     PALPCP_WAIT_BLOCK WaitBlock;
     PLIST_ENTRY Entry;
+    BOOLEAN Signal;
 
     if (!IsListEmpty(&Port->WaitQueue))
     {
@@ -308,6 +451,35 @@ AlpcpQueueMessage(
         return NULL;
     }
 
+    if (AlpcpPostToCompletionList(Port, Message, FreeList, &Signal))
+    {
+        if (Port->u1.s1.Waitable && !Port->CompletionPort)
+        {
+            KeReleaseSemaphore(&Port->Semaphore, IO_NO_INCREMENT, 1, FALSE);
+            return NULL;
+        }
+
+        if (Port->CompletionPort)
+        {
+            /* List packets carry no message; the information field marks them */
+            if (Signal)
+            {
+                IoSetIoCompletion(Port->CompletionPort,
+                                  Port->CompletionKey,
+                                  (PVOID)(LONG_PTR)-1,
+                                  STATUS_SUCCESS,
+                                  0,
+                                  FALSE);
+            }
+            return NULL;
+        }
+
+        if (!Port->CallbackObject || !ObReferenceObjectSafe(Port))
+            return NULL;
+
+        return Port;
+    }
+
     AlpcpInsertMessage(Port, Message, ALPCP_QUEUE_MAIN, FALSE);
 
     if (Port->u1.s1.Waitable && !Port->CompletionPort)
@@ -318,30 +490,47 @@ AlpcpQueueMessage(
 
     if (Port->CompletionPort)
     {
-        AlpcpPostCompletion(Port);
+        /* A send through the system call posts the packet once it is done with the port */
+        if (!(DispatchFlags & (ALPCP_DISPATCH_DEFERRED_SIGNAL | ALPCP_DISPATCH_SYNC)))
+        {
+            AlpcpPostCompletion(Port);
+            return NULL;
+        }
+    }
+    else if (!Port->CallbackObject)
+    {
         return NULL;
     }
 
-    if (!Port->CallbackObject || !ObReferenceObjectSafe(Port))
+    if (!ObReferenceObjectSafe(Port))
         return NULL;
 
     return Port;
 }
 
 /**
- * @brief Run the callback of a port the queue code handed back. Called without the lock.
+ * @brief Finish the signal the queue code handed back: a completion packet or the port callback.
+ * Called without the lock.
  */
 VOID
 NTAPI
-AlpcpNotifyCallback(
+AlpcpSignalPort(
     _In_opt_ PALPC_PORT Port,
     _In_ ULONG Flags)
 {
     if (!Port)
         return;
 
-    /* Only the receiving side learns that something arrived; it fetches the message itself */
-    ExNotifyCallback(Port->CallbackObject, Port->CallbackContext, UlongToPtr(Flags));
+    if (Port->CompletionPort)
+    {
+        AlpcpPostCompletion(Port);
+    }
+    else
+    {
+        /* Only the receiving side learns that something arrived; it fetches the message itself */
+        ExNotifyCallback(Port->CallbackObject, Port->CallbackContext, UlongToPtr(Flags));
+    }
+
     ObDereferenceObject(Port);
 }
 
@@ -722,6 +911,38 @@ AlpcpStampMessage(
 }
 
 /**
+ * @brief Ports a new message from Port is queued on and numbered by. Caller holds the lock.
+ */
+static
+VOID
+NTAPI
+AlpcpGetNewMessageTarget(
+    _In_ PALPC_PORT Port,
+    _Out_ PALPC_PORT *QueuePort,
+    _Out_ PALPC_PORT *SequencePort)
+{
+    PALPC_COMMUNICATION_INFO Info = Port->CommunicationInfo;
+
+    switch (Port->u1.s1.Type)
+    {
+        case ALPCP_CLIENT_PORT:
+            *QueuePort = Info->ConnectionPort;
+            *SequencePort = Info->ServerCommunicationPort;
+            break;
+
+        case ALPCP_CONNECTION_PORT:
+            *QueuePort = Info->ConnectionPort;
+            *SequencePort = *QueuePort;
+            break;
+
+        default:
+            *QueuePort = Info->ClientCommunicationPort;
+            *SequencePort = *QueuePort;
+            break;
+    }
+}
+
+/**
  * @brief Route a new message from Port to the other side of its connection.
  */
 static
@@ -733,6 +954,8 @@ AlpcpDispatchNewMessage(
     _In_ PPORT_MESSAGE Header,
     _In_ ULONG Flags,
     _In_opt_ PALPCP_WAIT_BLOCK WaitBlock,
+    _In_ ULONG DispatchFlags,
+    _Inout_ PLIST_ENTRY FreeList,
     _Out_ PALPC_PORT *CallbackPort)
 {
     PALPC_COMMUNICATION_INFO Info = Port->CommunicationInfo;
@@ -740,23 +963,7 @@ AlpcpDispatchNewMessage(
 
     *CallbackPort = NULL;
 
-    switch (Port->u1.s1.Type)
-    {
-        case ALPCP_CLIENT_PORT:
-            QueuePort = Info->ConnectionPort;
-            SequencePort = Info->ServerCommunicationPort;
-            break;
-
-        case ALPCP_CONNECTION_PORT:
-            QueuePort = Info->ConnectionPort;
-            SequencePort = QueuePort;
-            break;
-
-        default:
-            QueuePort = Info->ClientCommunicationPort;
-            SequencePort = QueuePort;
-            break;
-    }
+    AlpcpGetNewMessageTarget(Port, &QueuePort, &SequencePort);
 
     if (!QueuePort || !SequencePort ||
         QueuePort->u1.s1.Disconnected || SequencePort->u1.s1.Disconnected)
@@ -789,7 +996,7 @@ AlpcpDispatchNewMessage(
         Message->WaitBlock = WaitBlock;
     }
 
-    *CallbackPort = AlpcpQueueMessage(QueuePort, Message);
+    *CallbackPort = AlpcpQueueMessage(QueuePort, Message, DispatchFlags, FreeList);
     return STATUS_SUCCESS;
 }
 
@@ -804,6 +1011,7 @@ AlpcpDeliverReply(
     _Inout_ PALPCP_CAPTURED_MESSAGE Captured,
     _In_ BOOLEAN Release,
     _In_opt_ PALPCP_WAIT_BLOCK WaitBlock,
+    _In_ ULONG DispatchFlags,
     _Inout_ PLIST_ENTRY FreeList,
     _Out_ PALPC_PORT *OldOwner,
     _Out_ PALPC_PORT *CallbackPort)
@@ -812,6 +1020,7 @@ AlpcpDeliverReply(
     PALPCP_WAIT_BLOCK Waiter;
     PALPC_PORT Target, SequencePort;
     PKEVENT DirectEvent;
+    NTSTATUS Status;
 
     *OldOwner = NULL;
     *CallbackPort = NULL;
@@ -825,6 +1034,10 @@ AlpcpDeliverReply(
 
     if (Captured->Header.u1.s1.TotalLength > Requester->PortAttributes.MaxMessageLength)
         return STATUS_BUFFER_TOO_SMALL;
+
+    Status = AlpcpChargeMessageData(Message, Captured->Header.u1.s1.DataLength);
+    if (!NT_SUCCESS(Status))
+        return Status;
 
     AlpcpUnlinkMessage(Message);
     AlpcpSetMessageData(Message, Captured);
@@ -888,7 +1101,7 @@ AlpcpDeliverReply(
     }
     else
     {
-        *CallbackPort = AlpcpQueueMessage(Target, Message);
+        *CallbackPort = AlpcpQueueMessage(Target, Message, DispatchFlags, FreeList);
     }
 
     return STATUS_SUCCESS;
@@ -1018,13 +1231,14 @@ AlpcpReturnReply(
 
     if (ReceivePort->u1.s1.Closed)
     {
+        AlpcpEndDispatch(Message);
         AlpcpRetireMessage(Message, &FreeList);
         Status = STATUS_PORT_CLOSED;
     }
     else
     {
         AlpcpFillContextAttribute(ReceivePort, Message, &Context, &ContextValid);
-        Message->u1.s1.InDispatch = FALSE;
+        AlpcpEndDispatch(Message);
         AlpcpInsertMessage(ReceivePort, Message, ALPCP_QUEUE_LARGE, FALSE);
     }
 
@@ -1205,6 +1419,14 @@ AlpcpTakeNextMessage(
             break;
         }
 
+        /* Messages the owner has not taken from its completion list yet */
+        if (Port->CompletionList &&
+            (Port->CompletionList->Header->State.u1.s1.Head != 0xFFFFFF))
+        {
+            AlpcpReleaseLock();
+            return STATUS_ALPC_CHECK_COMPLETION_LIST;
+        }
+
         if (Port->CompletionPort)
         {
             /* Completion port users wait on the completion port */
@@ -1341,7 +1563,7 @@ AlpcpReceive(
         }
         else
         {
-            Message->u1.s1.InDispatch = FALSE;
+            AlpcpEndDispatch(Message);
             AlpcpInsertMessage(Port, Message, ALPCP_QUEUE_LARGE, FALSE);
         }
         AlpcpReleaseLock();
@@ -1384,7 +1606,7 @@ AlpcpReceive(
     Status = AlpcpCopyMessageOut(Port, Message, ReceiveMessage, BufferLength, Attributes, PreviousMode);
 
     AlpcpAcquireLock();
-    Message->u1.s1.InDispatch = FALSE;
+    AlpcpEndDispatch(Message);
     if (Message->u1.s1.ReleaseMessage ||
         (Message->u1.s1.QueueType == ALPCP_QUEUE_NONE))
     {
@@ -1478,6 +1700,50 @@ AlpcpFindSendTarget(
     return STATUS_SUCCESS;
 }
 
+/**
+ * @brief Map the view of a send for the port it goes to, before it is queued.
+ */
+static
+VOID
+NTAPI
+AlpcpDeliverViewForSend(
+    _In_ PALPC_PORT Port,
+    _In_ PPORT_MESSAGE Header,
+    _Inout_ PALPCP_SEND_ATTRIBUTES Attributes)
+{
+    PALPC_PORT Target = NULL, SequencePort;
+    PKALPC_MESSAGE Message;
+
+    if (!Attributes->Attributes.View)
+        return;
+
+    AlpcpAcquireLock();
+
+    if (!Header->MessageId || ((LONG)Header->MessageId < 0))
+    {
+        if (Port->CommunicationInfo)
+            AlpcpGetNewMessageTarget(Port, &Target, &SequencePort);
+    }
+    else if (NT_SUCCESS(AlpcpFindSendTarget(Port, Header, &Message)) &&
+             !Message->u1.s1.Canceled)
+    {
+        /* A reply goes back to the port that asked */
+        Target = Message->OwnerPort;
+    }
+
+    if (Target)
+        ObReferenceObject(Target);
+
+    AlpcpReleaseLock();
+
+    /* Without a target the send fails later and the view stays with the sender */
+    if (Target)
+    {
+        AlpcpDeliverSendView(Target, Attributes);
+        ObDereferenceObject(Target);
+    }
+}
+
 static
 NTSTATUS
 NTAPI
@@ -1551,6 +1817,8 @@ AlpcpSend(
         return Status;
     }
 
+    AlpcpDeliverViewForSend(Port, &Captured.Header, &Attributes);
+
     InitializeListHead(&FreeList);
     RtlZeroMemory(&OldAttributes, sizeof(OldAttributes));
     CallbackFlags = Flags;
@@ -1567,6 +1835,17 @@ AlpcpSend(
             return Status;
         }
 
+        Status = AlpcpChargeMessageQuota(Message);
+        if (NT_SUCCESS(Status))
+            Status = AlpcpChargeMessageData(Message, Captured.Header.u1.s1.DataLength);
+        if (!NT_SUCCESS(Status))
+        {
+            AlpcpDiscardNewMessage(Message);
+            AlpcpReleaseSendAttributes(&Attributes);
+            AlpcpReleaseCapturedMessage(&Captured);
+            return Status;
+        }
+
         AlpcpSetMessageData(Message, &Captured);
         AlpcpWriteContextAttribute(&Attributes,
                                    Port,
@@ -1575,14 +1854,21 @@ AlpcpSend(
 
         AlpcpAcquireLock();
         AlpcpInstallAttributes(Message, &Attributes, &OldAttributes);
-        Status = AlpcpDispatchNewMessage(Port, Message, &Captured.Header, Flags, WaitBlock, &CallbackPort);
+        Status = AlpcpDispatchNewMessage(Port,
+                                         Message,
+                                         &Captured.Header,
+                                         Flags,
+                                         WaitBlock,
+                                         CallbackFlags,
+                                         &FreeList,
+                                         &CallbackPort);
         if (!NT_SUCCESS(Status))
             AlpcpRetireMessage(Message, &FreeList);
         else if (SentMessage)
             *SentMessage = Message;
         AlpcpReleaseLock();
 
-        AlpcpNotifyCallback(CallbackPort, CallbackFlags);
+        AlpcpSignalPort(CallbackPort, CallbackFlags);
         AlpcpReleaseSendAttributes(&OldAttributes);
         AlpcpFreeMessageList(&FreeList);
         return Status;
@@ -1597,20 +1883,31 @@ AlpcpSend(
     }
     else if ((LONG)MessageId < 0)
     {
-        /* The reserve message goes out under its own id with a fresh CallbackId */
-        Message->Reserve->Active = 1;
-        Message->PortMessage.MessageId &= ~ALPCP_RESERVE_ID_FLAG;
-        Message->PortMessage.CallbackId = AlpcpNewCallbackId();
-        MessageId = Message->PortMessage.MessageId;
-        CallbackId = Message->PortMessage.CallbackId;
+        Status = AlpcpChargeMessageData(Message, Captured.Header.u1.s1.DataLength);
+        if (NT_SUCCESS(Status))
+        {
+            /* The reserve message goes out under its own id with a fresh CallbackId */
+            Message->Reserve->Active = 1;
+            Message->PortMessage.MessageId &= ~ALPCP_RESERVE_ID_FLAG;
+            Message->PortMessage.CallbackId = AlpcpNewCallbackId();
+            MessageId = Message->PortMessage.MessageId;
+            CallbackId = Message->PortMessage.CallbackId;
 
-        AlpcpSetMessageData(Message, &Captured);
-        AlpcpInstallAttributes(Message, &Attributes, &OldAttributes);
-        Status = AlpcpDispatchNewMessage(Port, Message, &Captured.Header, Flags, WaitBlock, &CallbackPort);
-        if (!NT_SUCCESS(Status))
-            AlpcpRetireMessage(Message, &FreeList);
-        else if (SentMessage)
-            *SentMessage = Message;
+            AlpcpSetMessageData(Message, &Captured);
+            AlpcpInstallAttributes(Message, &Attributes, &OldAttributes);
+            Status = AlpcpDispatchNewMessage(Port,
+                                             Message,
+                                             &Captured.Header,
+                                             Flags,
+                                             WaitBlock,
+                                             CallbackFlags,
+                                             &FreeList,
+                                             &CallbackPort);
+            if (!NT_SUCCESS(Status))
+                AlpcpRetireMessage(Message, &FreeList);
+            else if (SentMessage)
+                *SentMessage = Message;
+        }
     }
     else if (Message->u1.s1.Canceled)
     {
@@ -1633,6 +1930,7 @@ AlpcpSend(
                                    &Captured,
                                    Release,
                                    Release ? NULL : WaitBlock,
+                                   CallbackFlags,
                                    &FreeList,
                                    &OldOwner,
                                    &CallbackPort);
@@ -1642,7 +1940,7 @@ AlpcpSend(
 
     AlpcpReleaseLock();
 
-    AlpcpNotifyCallback(CallbackPort, CallbackFlags);
+    AlpcpSignalPort(CallbackPort, CallbackFlags);
     if (NT_SUCCESS(Status))
         AlpcpWriteContextAttribute(&Attributes, Port, MessageId, CallbackId);
 
@@ -1722,7 +2020,7 @@ AlpcpSendSynchronous(
 
     InitializeListHead(&FreeList);
     AlpcpAcquireLock();
-    Reply->u1.s1.InDispatch = FALSE;
+    AlpcpEndDispatch(Reply);
     if (Reply->u1.s1.ReleaseMessage || Reply->u1.s1.Canceled)
     {
         AlpcpRetireMessage(Reply, &FreeList);
@@ -1779,6 +2077,9 @@ NtAlpcSendWaitReceivePort(
                                        NULL);
     if (!NT_SUCCESS(Status))
         return Status;
+
+    if (Flags & ALPC_MSGFLG_TRACK_PORT_REFERENCES)
+        AlpcpTrackPortReference(Port);
 
     _SEH2_TRY
     {

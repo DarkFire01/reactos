@@ -937,7 +937,12 @@ PspExitThread(IN NTSTATUS ExitStatus)
     }
 
     /* Clean address space if this was the last thread */
-    if (Last) MmCleanProcessAddressSpace(CurrentProcess);
+    if (Last)
+    {
+        /* ALPC waits for the views it mapped in the process first */
+        AlpcCleanupProcessViews(CurrentProcess);
+        MmCleanProcessAddressSpace(CurrentProcess);
+    }
 
     /* Call the Lego routine */
     if (Thread->Tcb.LegoData) PspRunLegoRoutine(&Thread->Tcb);

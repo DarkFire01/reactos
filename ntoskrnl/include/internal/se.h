@@ -403,6 +403,14 @@ SepCreateSystemAnonymousLogonTokenNoEveryone(VOID);
 
 NTSTATUS
 NTAPI
+SeCreateClientSecurityEx(
+    _In_ PETHREAD Thread,
+    _In_ PSECURITY_QUALITY_OF_SERVICE Qos,
+    _In_ BOOLEAN RemoteClient,
+    _Out_ PSECURITY_CLIENT_CONTEXT ClientContext);
+
+NTSTATUS
+NTAPI
 SepDuplicateToken(
     _In_ PTOKEN Token,
     _In_opt_ POBJECT_ATTRIBUTES ObjectAttributes,

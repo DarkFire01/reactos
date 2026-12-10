@@ -490,6 +490,20 @@ VOID
 NTAPI
 MmCleanProcessAddressSpace(IN PEPROCESS Process);
 
+PVOID
+NTAPI
+MmSecureVirtualMemoryAgainstWrites(
+    _In_ PEPROCESS Process,
+    _In_ PVOID Address,
+    _In_ SIZE_T Size);
+
+PVOID
+NTAPI
+MmSecureVirtualMemoryAgainstUnmap(
+    _In_ PEPROCESS Process,
+    _In_ PVOID Address,
+    _In_ SIZE_T Size);
+
 VOID
 NTAPI
 MmDeleteProcessAddressSpace(IN PEPROCESS Process);

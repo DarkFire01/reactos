@@ -131,6 +131,121 @@ AlpcpReferenceResourceSafe(
     return FALSE;
 }
 
+/*
+ * View layout changes (secure state, read only and writable views, mapping a
+ * view into a region) take the view lock first and the ALPC lock for each
+ * field update. Mm calls run with only the view lock held.
+ */
+static EX_PUSH_LOCK AlpcpViewLock;
+
+/* Paged pool a security context costs its process */
+#define ALPCP_SECURITY_QUOTA            0xA0
+
+/* Every view mapped in a user process, so process exit can wait for them */
+static LIST_ENTRY AlpcpProcessViews = { &AlpcpProcessViews, &AlpcpProcessViews };
+
+/* Process exit reports a view that stays this long, in 100ns units */
+#define ALPCP_VIEW_STUCK_TIME           600000000LL
+#define ALPCP_VIEW_STUCK_PASSES         100
+
+static
+VOID
+AlpcpLockViews(VOID)
+{
+    KeEnterCriticalRegion();
+    ExAcquirePushLockExclusive(&AlpcpViewLock);
+}
+
+static
+VOID
+AlpcpUnlockViews(VOID)
+{
+    ExReleasePushLockExclusive(&AlpcpViewLock);
+    KeLeaveCriticalRegion();
+}
+
+/**
+ * @brief Make the owner mapping of a view read only. Caller holds the view lock only.
+ *
+ * @return TRUE when the view no longer allows writes. A system space view always succeeds.
+ */
+static
+BOOLEAN
+NTAPI
+AlpcpProtectView(
+    _Inout_ PKALPC_VIEW View)
+{
+    PVOID Handle;
+
+    if (View->u1.s1.SystemSpace)
+        return TRUE;
+
+    /* An exiting process already gave its views back */
+    if (View->OwnerProcess->Flags & PSF_PROCESS_DELETE_BIT)
+        return FALSE;
+
+    Handle = MmSecureVirtualMemoryAgainstWrites(View->OwnerProcess, View->Address, View->Size);
+    if (!Handle)
+        return FALSE;
+
+    View->WriteAccessHandle = Handle;
+    return TRUE;
+}
+
+/**
+ * @brief Give the owner mapping of a view its write access back. Caller holds the view lock only.
+ */
+static
+VOID
+NTAPI
+AlpcpUnprotectView(
+    _Inout_ PKALPC_VIEW View)
+{
+    KAPC_STATE ApcState;
+    BOOLEAN Attach;
+
+    if (!View->WriteAccessHandle)
+        return;
+
+    Attach = (View->OwnerProcess != PsGetCurrentProcess());
+    if (Attach)
+        KeStackAttachProcess(&View->OwnerProcess->Pcb, &ApcState);
+
+    MmUnsecureVirtualMemory(View->WriteAccessHandle);
+
+    if (Attach)
+        KeUnstackDetachProcess(&ApcState);
+
+    View->WriteAccessHandle = NULL;
+}
+
+/**
+ * @brief Let the owner of a secure section view unmap it again. Caller holds the view lock only.
+ */
+static
+VOID
+NTAPI
+AlpcpReleaseSecureView(
+    _Inout_ PKALPC_VIEW View)
+{
+    KAPC_STATE ApcState;
+    BOOLEAN Attach;
+
+    if (!View->SecureViewHandle)
+        return;
+
+    Attach = (View->OwnerProcess != PsGetCurrentProcess());
+    if (Attach)
+        KeStackAttachProcess(&View->OwnerProcess->Pcb, &ApcState);
+
+    MmUnsecureVirtualMemory(View->SecureViewHandle);
+
+    if (Attach)
+        KeUnstackDetachProcess(&ApcState);
+
+    View->SecureViewHandle = NULL;
+}
+
 /**
  * @brief Drop a region reference. Returns the section the caller dereferences once the lock is gone.
  */
@@ -154,37 +269,43 @@ AlpcpReleaseRegionLocked(
 }
 
 /**
- * @brief Take a view off its region. Caller holds the lock.
+ * @brief Take a view off its region. Caller holds both locks.
+ *
+ * @param[out] Restore
+ * Read only view that becomes the writable one. The caller gives it write
+ * access back and then drops the reference the region held on it.
  */
 static
 PKALPC_SECTION
 NTAPI
 AlpcpUnlinkView(
-    _Inout_ PKALPC_VIEW View)
+    _Inout_ PKALPC_VIEW View,
+    _Out_ PKALPC_VIEW *Restore)
 {
     PKALPC_REGION Region = View->Region;
 
+    *Restore = NULL;
     if (!Region)
         return NULL;
 
     RemoveEntryList(&View->ViewListEntry);
     Region->NumberOfViews -= 1;
 
-    if (Region->ReadOnlyView == View)
-        Region->ReadOnlyView = NULL;
-
-    if (Region->ReadWriteView == View)
+    /* Losing any view of a secure region hands writing back to the read only one */
+    if (!View->u1.s1.ForceUnlink && Region->u1.s1.Secure)
     {
         Region->ReadWriteView = NULL;
         if (Region->ReadOnlyView)
         {
-            Region->ReadOnlyView->u1.s1.WriteAccess = TRUE;
+            *Restore = Region->ReadOnlyView;
             Region->ReadOnlyView = NULL;
+            Region->ReadWriteView = *Restore;
+        }
+        else if (!Region->NumberOfViews)
+        {
+            Region->u1.s1.Secure = FALSE;
         }
     }
-
-    if (!Region->NumberOfViews)
-        Region->u1.s1.Secure = FALSE;
 
     View->Region = NULL;
     return AlpcpReleaseRegionLocked(Region);
@@ -212,8 +333,11 @@ AlpcpDestroyResource(
     PKALPC_SECURITY_DATA Security;
     PKALPC_MESSAGE Parked = NULL;
     PKALPC_RESERVE Reserve;
-    PKALPC_VIEW View;
+    PKALPC_VIEW View, Restore = NULL;
     BOOLEAN Unmap = FALSE;
+
+    if (Resource->Type == ALPCP_RESOURCE_VIEW)
+        AlpcpLockViews();
 
     AlpcpAcquireLock();
 
@@ -224,7 +348,7 @@ AlpcpDestroyResource(
     if (Resource->Type == ALPCP_RESOURCE_VIEW)
     {
         View = (PKALPC_VIEW)Resource;
-        Section = AlpcpUnlinkView(View);
+        Section = AlpcpUnlinkView(View, &Restore);
         if (View->Address && !View->u1.s1.Unmapped)
         {
             View->u1.s1.Unmapped = TRUE;
@@ -246,11 +370,28 @@ AlpcpDestroyResource(
 
     AlpcpReleaseLock();
 
+    if (Resource->Type == ALPCP_RESOURCE_VIEW)
+    {
+        View = (PKALPC_VIEW)Resource;
+        AlpcpUnprotectView(View);
+        AlpcpReleaseSecureView(View);
+        if (Restore)
+        {
+            AlpcpUnprotectView(Restore);
+            AlpcpAcquireLock();
+            Restore->u1.s1.WriteAccess = TRUE;
+            AlpcpReleaseLock();
+        }
+
+        AlpcpUnlockViews();
+    }
+
     if (Parked)
     {
         ExDestroyHandle(AlpcpMessageTable,
                         UlongToHandle(Parked->PortMessage.MessageId & ~ALPCP_RESERVE_ID_FLAG),
                         NULL);
+        AlpcpReturnMessageQuota(Parked);
         ExFreePoolWithTag(Parked, TAG_ALPC_MESSAGE);
     }
 
@@ -268,6 +409,13 @@ AlpcpDestroyResource(
             View = (PKALPC_VIEW)Resource;
             if (Unmap)
                 AlpcpUnmapView(View);
+
+            /* An exiting owner waits until the view is unmapped */
+            AlpcpLockViews();
+            RemoveEntryList(&View->ProcessListEntry);
+            InitializeListHead(&View->ProcessListEntry);
+            AlpcpUnlockViews();
+
             if (View->OwnerProcess)
                 ObDereferenceObject(View->OwnerProcess);
             break;
@@ -279,12 +427,18 @@ AlpcpDestroyResource(
                 SeDeleteClientSecurity(&Security->DynamicSecurity);
             }
             if (Security->OwningProcess)
+            {
+                PsReturnProcessPagedPoolQuota(Security->OwningProcess, ALPCP_SECURITY_QUOTA);
                 ObDereferenceObject(Security->OwningProcess);
+            }
             break;
     }
 
     if (Resource->OwnerPort)
         ObDereferenceObject(Resource->OwnerPort);
+
+    if (Restore)
+        AlpcpDereferenceResource(&Restore->Resource);
 
     if (Section)
         AlpcpDereferenceResource(&Section->Resource);
@@ -585,6 +739,15 @@ NtAlpcCreateResourceReserve(
     Status = AlpcpAllocateMessage(&Message);
     if (!NT_SUCCESS(Status))
     {
+        ExFreePoolWithTag(Reserve, TAG_ALPC_RESERVE);
+        goto Done;
+    }
+
+    /* A reserve pays for its message once, up front */
+    Status = AlpcpChargeMessageQuota(Message);
+    if (!NT_SUCCESS(Status))
+    {
+        AlpcpDiscardNewMessage(Message);
         ExFreePoolWithTag(Reserve, TAG_ALPC_RESERVE);
         goto Done;
     }
@@ -951,6 +1114,8 @@ AlpcpCreateRegion(
 
 /**
  * @brief Map a region for a port. The new view carries an existence reference and one for the caller.
+ *
+ * @remarks Caller holds the view lock. A secure region takes the new view as its writable one.
  */
 static
 NTSTATUS
@@ -958,7 +1123,6 @@ NTAPI
 AlpcpCreateView(
     _Inout_ PKALPC_REGION Region,
     _Inout_ PALPC_PORT Port,
-    _In_ BOOLEAN ForDelivery,
     _Out_ PKALPC_VIEW *View)
 {
     PKALPC_SECTION Section = Region->Section;
@@ -979,7 +1143,7 @@ AlpcpCreateView(
     {
         Status = STATUS_QUOTA_EXCEEDED;
     }
-    else if (!ForDelivery && Region->u1.s1.Secure &&
+    else if (Region->u1.s1.Secure &&
              ((Region->NumberOfViews >= 2) || Region->ReadWriteView))
     {
         Status = STATUS_ACCESS_DENIED;
@@ -996,6 +1160,7 @@ AlpcpCreateView(
 
     AlpcpInitializeResource(&NewView->Resource, ALPCP_RESOURCE_VIEW, 2);
     InitializeListHead(&NewView->ViewListEntry);
+    InitializeListHead(&NewView->ProcessListEntry);
 
     Offset.QuadPart = Region->Offset;
     ViewSize = Region->ViewSize;
@@ -1027,8 +1192,21 @@ AlpcpCreateView(
 
     NewView->Address = Base;
     NewView->Size = ViewSize;
-    NewView->u1.s1.WriteAccess = TRUE;
     NewView->OwnerProcess = Port->OwnerProcess;
+
+    /* The owner of a secure section view cannot unmap it while ALPC uses it */
+    if (Section->u1.s1.Secure && !NewView->u1.s1.SystemSpace)
+    {
+        NewView->SecureViewHandle = MmSecureVirtualMemoryAgainstUnmap(NewView->OwnerProcess, Base, ViewSize);
+        if (!NewView->SecureViewHandle)
+        {
+            AlpcpUnmapView(NewView);
+            ExFreePoolWithTag(NewView, TAG_ALPC_VIEW);
+            return STATUS_INSUFFICIENT_RESOURCES;
+        }
+    }
+
+    NewView->u1.s1.WriteAccess = TRUE;
     ObReferenceObject(NewView->OwnerProcess);
 
     AlpcpAcquireLock();
@@ -1044,7 +1222,7 @@ AlpcpCreateView(
         InsertTailList(&Region->ViewListHead, &NewView->ViewListEntry);
         Region->NumberOfViews += 1;
 
-        if (!ForDelivery && Region->u1.s1.Secure)
+        if (Region->u1.s1.Secure)
             Region->ReadWriteView = NewView;
 
         ObReferenceObject(Port);
@@ -1056,11 +1234,15 @@ AlpcpCreateView(
 
     if (!NT_SUCCESS(Status))
     {
+        AlpcpReleaseSecureView(NewView);
         AlpcpUnmapView(NewView);
         ObDereferenceObject(NewView->OwnerProcess);
         ExFreePoolWithTag(NewView, TAG_ALPC_VIEW);
         return Status;
     }
+
+    if (!NewView->u1.s1.SystemSpace)
+        InsertTailList(&AlpcpProcessViews, &NewView->ProcessListEntry);
 
     *View = NewView;
     return STATUS_SUCCESS;
@@ -1137,7 +1319,9 @@ NtAlpcCreateSectionView(
     Status = AlpcpCreateRegion((PKALPC_SECTION)Section, Local.ViewSize, &Region);
     if (NT_SUCCESS(Status))
     {
-        Status = AlpcpCreateView(Region, Port, FALSE, &View);
+        AlpcpLockViews();
+        Status = AlpcpCreateView(Region, Port, &View);
+        AlpcpUnlockViews();
         AlpcpReleaseRegion(Region);
     }
 
@@ -1253,9 +1437,13 @@ AlpcpPrepareViewForDelivery(
     _In_ BOOLEAN Secure,
     _In_ BOOLEAN AutoRelease)
 {
+    PKALPC_VIEW Other, Released = NULL;
     PKALPC_REGION Region;
+    PLIST_ENTRY Entry;
+    BOOLEAN Protected;
     NTSTATUS Status = STATUS_SUCCESS;
 
+    AlpcpLockViews();
     AlpcpAcquireLock();
 
     Region = View->Region;
@@ -1265,15 +1453,34 @@ AlpcpPrepareViewForDelivery(
     }
     else if (!Region->u1.s1.Secure)
     {
-        /*
-         * A lone view becomes the writable one. With two views the sender's
-         * mapping would have to be write protected first, which mm cannot do
-         * yet, so delivery goes on without secure mode.
-         */
-        if (Secure && !View->NumberOfOwnerMessages && (Region->NumberOfViews == 1))
+        if (Secure && !View->NumberOfOwnerMessages && (Region->NumberOfViews <= 2))
         {
-            Region->ReadWriteView = View;
-            Region->u1.s1.Secure = TRUE;
+            if (Region->NumberOfViews == 1)
+            {
+                Region->ReadWriteView = View;
+                Region->u1.s1.Secure = TRUE;
+            }
+            else
+            {
+                /* The sender keeps a read only mapping, the other view writes */
+                Entry = Region->ViewListHead.Flink;
+                if (Entry == &View->ViewListEntry)
+                    Entry = Entry->Flink;
+                Other = CONTAINING_RECORD(Entry, KALPC_VIEW, ViewListEntry);
+
+                AlpcpReleaseLock();
+                Protected = AlpcpProtectView(View);
+                AlpcpAcquireLock();
+
+                if (Protected)
+                {
+                    View->u1.s1.WriteAccess = FALSE;
+                    InterlockedIncrement(&View->Resource.ReferenceCount);
+                    Region->u1.s1.Secure = TRUE;
+                    Region->ReadOnlyView = View;
+                    Region->ReadWriteView = Other;
+                }
+            }
         }
 
         View->NumberOfOwnerMessages += 1;
@@ -1284,15 +1491,20 @@ AlpcpPrepareViewForDelivery(
     }
     else if (!Secure)
     {
-        if (Region->ReadOnlyView)
-        {
-            Region->ReadOnlyView->u1.s1.WriteAccess = TRUE;
-            Region->ReadOnlyView = NULL;
-        }
-
+        /* A plain send through the writable view ends secure mode */
+        Released = Region->ReadOnlyView;
+        Region->ReadOnlyView = NULL;
         Region->ReadWriteView = NULL;
         Region->u1.s1.Secure = FALSE;
         View->NumberOfOwnerMessages += 1;
+
+        if (Released)
+        {
+            AlpcpReleaseLock();
+            AlpcpUnprotectView(Released);
+            AlpcpAcquireLock();
+            Released->u1.s1.WriteAccess = TRUE;
+        }
     }
     else if (View->NumberOfOwnerMessages)
     {
@@ -1306,6 +1518,11 @@ AlpcpPrepareViewForDelivery(
     View->u1.s1.AutoRelease = AutoRelease;
 
     AlpcpReleaseLock();
+    AlpcpUnlockViews();
+
+    if (Released)
+        AlpcpDereferenceResource(&Released->Resource);
+
     return Status;
 }
 
@@ -1327,91 +1544,256 @@ AlpcpReleaseMessageView(
 }
 
 /**
- * @brief Swap the sender's view on a message for one the receiving port owns.
+ * @brief Find the view a port has of a region and reference it. Caller holds the ALPC lock.
  */
-NTSTATUS
+static
+PKALPC_VIEW
 NTAPI
-AlpcpDeliverView(
-    _In_ PALPC_PORT Port,
-    _Inout_ PKALPC_MESSAGE Message)
+AlpcpFindRegionView(
+    _In_ PKALPC_REGION Region,
+    _In_ PALPC_PORT Port)
 {
-    PKALPC_VIEW Sender = Message->MessageAttributes.View;
-    PKALPC_VIEW Receiver = NULL, Current;
-    PKALPC_REGION Region;
+    PKALPC_VIEW Current;
     PLIST_ENTRY Entry;
-    BOOLEAN AutoRelease;
-    NTSTATUS Status;
 
-    AlpcpAcquireLock();
-
-    Region = Sender->Region;
-    if (Region)
+    for (Entry = Region->ViewListHead.Flink; Entry != &Region->ViewListHead; Entry = Entry->Flink)
     {
-        for (Entry = Region->ViewListHead.Flink; Entry != &Region->ViewListHead; Entry = Entry->Flink)
+        Current = CONTAINING_RECORD(Entry, KALPC_VIEW, ViewListEntry);
+        if ((Current->Resource.OwnerPort == Port) &&
+            !Current->Resource.Deleted &&
+            AlpcpReferenceResourceSafe(&Current->Resource))
         {
-            Current = CONTAINING_RECORD(Entry, KALPC_VIEW, ViewListEntry);
-            if ((Current->Resource.OwnerPort == Port) &&
-                !Current->Resource.Deleted &&
-                AlpcpReferenceResourceSafe(&Current->Resource))
-            {
-                Receiver = Current;
-                break;
-            }
+            return Current;
         }
-
-        if (!Receiver)
-            Region->ReferenceCount += 1;
     }
 
+    return NULL;
+}
+
+/**
+ * @brief Swap the sender's view of a send for one the receiving port owns.
+ *
+ * Runs in the sender's context before the message is queued. When no
+ * receiver view can be had the send goes on without a view.
+ *
+ * @param[in] Port
+ * Port the message is dispatched to.
+ *
+ * @param[in,out] Captured
+ * Captured send attributes. On return the view is the receiver's or NULL,
+ * and ReceiverView tells whether the message owns the receiver view.
+ */
+VOID
+NTAPI
+AlpcpDeliverSendView(
+    _In_ PALPC_PORT Port,
+    _Inout_ PALPCP_SEND_ATTRIBUTES Captured)
+{
+    PKALPC_VIEW Sender = Captured->Attributes.View;
+    PKALPC_VIEW Receiver = NULL, Released = NULL;
+    PKALPC_REGION Region;
+    BOOLEAN Owned = FALSE, Protected, AutoRelease;
+
+    Captured->ReceiverView = FALSE;
+    if (!Sender)
+        return;
+
+    AlpcpLockViews();
+    AlpcpAcquireLock();
+    Region = Sender->Region;
+    if (Region)
+        Receiver = AlpcpFindRegionView(Region, Port);
     AlpcpReleaseLock();
 
     if (!Region)
     {
-        Status = STATUS_INVALID_ADDRESS;
+        NOTHING;
     }
-    else if (!Receiver)
+    else if (!Region->u1.s1.Secure)
     {
-        Status = AlpcpCreateView(Region, Port, TRUE, &Receiver);
-        AlpcpReleaseRegion(Region);
+        if (Receiver || NT_SUCCESS(AlpcpCreateView(Region, Port, &Receiver)))
+            Owned = TRUE;
+    }
+    else if (Receiver && (Receiver == Region->ReadWriteView))
+    {
+        /* Writing already moved to the receiver */
+        NOTHING;
+    }
+    else if (Receiver && (Receiver == Region->ReadOnlyView))
+    {
+        /* The two sides trade places */
+        Protected = AlpcpProtectView(Sender);
+        AlpcpUnprotectView(Receiver);
+
+        AlpcpAcquireLock();
+        Receiver->u1.s1.WriteAccess = TRUE;
+        if (Protected)
+        {
+            Sender->u1.s1.WriteAccess = FALSE;
+            InterlockedIncrement(&Sender->Resource.ReferenceCount);
+            Region->ReadOnlyView = Sender;
+            Region->ReadWriteView = Receiver;
+        }
+        else
+        {
+            Region->u1.s1.Secure = FALSE;
+            Region->ReadOnlyView = NULL;
+            Region->ReadWriteView = NULL;
+        }
+        AlpcpReleaseLock();
+
+        Released = Receiver;
+    }
+    else if (!AlpcpProtectView(Sender))
+    {
+        AlpcpAcquireLock();
+        Region->u1.s1.Secure = FALSE;
+        Region->ReadOnlyView = NULL;
+        Region->ReadWriteView = NULL;
+        AlpcpReleaseLock();
+
+        if (Receiver || NT_SUCCESS(AlpcpCreateView(Region, Port, &Receiver)))
+            Owned = TRUE;
     }
     else
     {
-        Status = STATUS_SUCCESS;
-    }
+        AlpcpAcquireLock();
+        Sender->u1.s1.WriteAccess = FALSE;
+        InterlockedIncrement(&Sender->Resource.ReferenceCount);
+        Region->ReadOnlyView = Sender;
+        Region->ReadWriteView = Receiver;
+        AlpcpReleaseLock();
 
-    if (!NT_SUCCESS(Status))
-    {
-        Message->MessageAttributes.View = NULL;
-        AlpcpReleaseMessageView(Sender, Sender->u1.s1.AutoRelease);
-        return Status;
+        if (!Receiver)
+        {
+            if (NT_SUCCESS(AlpcpCreateView(Region, Port, &Receiver)))
+            {
+                Owned = TRUE;
+            }
+            else
+            {
+                /* No receiver to write, so the sender writes again */
+                AlpcpUnprotectView(Sender);
+                AlpcpAcquireLock();
+                Sender->u1.s1.WriteAccess = TRUE;
+                Region->ReadOnlyView = NULL;
+                Region->ReadWriteView = Sender;
+                AlpcpReleaseLock();
+                Released = Sender;
+            }
+        }
     }
 
     AlpcpAcquireLock();
-
-    Receiver->NumberOfOwnerMessages += 1;
-
-    /* Secure mode hands write access over to the receiver */
-    if (Region->u1.s1.Secure && (Region->ReadWriteView == Sender) && (Receiver != Sender))
-    {
-        Sender->u1.s1.WriteAccess = FALSE;
-        Region->ReadOnlyView = Sender;
-        Region->ReadWriteView = Receiver;
-    }
-
+    if (Receiver)
+        Receiver->NumberOfOwnerMessages += 1;
     if (Sender->NumberOfOwnerMessages)
         Sender->NumberOfOwnerMessages -= 1;
-
-    AutoRelease = Sender->u1.s1.AutoRelease && (Receiver != Sender);
-    Message->MessageAttributes.View = Receiver;
-    Message->u1.s1.ReceiverView = TRUE;
-
+    AutoRelease = Sender->u1.s1.AutoRelease;
+    Sender->u1.s1.AutoRelease = FALSE;
     AlpcpReleaseLock();
+
+    AlpcpUnlockViews();
+
+    Captured->Attributes.View = Receiver;
+    Captured->ReceiverView = Owned;
+    Captured->DeleteView = Owned;
 
     if (AutoRelease)
         AlpcpDeleteView(Sender);
 
+    if (Released)
+        AlpcpDereferenceResource(&Released->Resource);
+
     AlpcpDereferenceResource(&Sender->Resource);
-    return STATUS_SUCCESS;
+}
+
+/**
+ * @brief Wait for the views of an exiting process to go away.
+ *
+ * Called for the last thread of a process, after its handles are closed and
+ * before its address space goes away. Read only and secure views get their
+ * hold on the address space released here; the rest go with their ports.
+ */
+VOID
+NTAPI
+AlpcCleanupProcessViews(
+    _In_ PEPROCESS Process)
+{
+    PKALPC_VIEW View, Seen = NULL;
+    PKALPC_REGION Region;
+    PLIST_ENTRY Entry;
+    LARGE_INTEGER Delay, Now, Since = { { 0 } };
+    ULONG Passes = 0;
+    BOOLEAN Released;
+
+    /* Short sleeps let the threads that still hold a view drop it */
+    Delay.QuadPart = -10 * 1000 * 10;
+
+    for (;;)
+    {
+        View = NULL;
+        Released = FALSE;
+
+        AlpcpLockViews();
+
+        for (Entry = AlpcpProcessViews.Flink; Entry != &AlpcpProcessViews; Entry = Entry->Flink)
+        {
+            View = CONTAINING_RECORD(Entry, KALPC_VIEW, ProcessListEntry);
+            if (View->OwnerProcess == Process)
+                break;
+            View = NULL;
+        }
+
+        if (!View)
+        {
+            AlpcpUnlockViews();
+            break;
+        }
+
+        AlpcpUnprotectView(View);
+        AlpcpReleaseSecureView(View);
+
+        AlpcpAcquireLock();
+        View->u1.s1.WriteAccess = TRUE;
+        Region = View->Region;
+        if (Region && (Region->ReadOnlyView == View))
+        {
+            Region->ReadOnlyView = NULL;
+            View->u1.s1.ForceUnlink = TRUE;
+            Released = TRUE;
+        }
+        AlpcpReleaseLock();
+
+        AlpcpUnlockViews();
+
+        if (Released)
+        {
+            AlpcpDereferenceResource(&View->Resource);
+            continue;
+        }
+
+        /* Still in use somewhere: give its holder time, and say so when it takes very long */
+        KeQuerySystemTime(&Now);
+        if (View != Seen)
+        {
+            Seen = View;
+            Passes = 0;
+            Since = Now;
+        }
+        else
+        {
+            Passes += 1;
+            if ((Passes > ALPCP_VIEW_STUCK_PASSES) && ((Now.QuadPart - Since.QuadPart) > ALPCP_VIEW_STUCK_TIME))
+            {
+                DPRINT1("ALPC: View @ %p is stuck.\n", View);
+                Passes = 0;
+                Since = Now;
+            }
+        }
+
+        KeDelayExecutionThread(KernelMode, FALSE, &Delay);
+    }
 }
 
 /* Security contexts */
@@ -1435,9 +1817,18 @@ AlpcpCreateSecurityContext(
     AlpcpInitializeResource(&NewContext->Resource, ALPCP_RESOURCE_SECURITY, 1);
     NewContext->Resource.Handle = ALPCP_SECURITY_NO_HANDLE;
 
+    /* The process the context belongs to pays for it until it is destroyed */
+    Status = PsChargeProcessPagedPoolQuota(PsGetThreadProcess(Thread), ALPCP_SECURITY_QUOTA);
+    if (!NT_SUCCESS(Status))
+    {
+        ExFreePoolWithTag(NewContext, TAG_ALPC_SECURITY);
+        return Status;
+    }
+
     Status = SeCreateClientSecurity(Thread, Qos, FALSE, &NewContext->DynamicSecurity);
     if (!NT_SUCCESS(Status))
     {
+        PsReturnProcessPagedPoolQuota(PsGetThreadProcess(Thread), ALPCP_SECURITY_QUOTA);
         ExFreePoolWithTag(NewContext, TAG_ALPC_SECURITY);
         return Status;
     }
