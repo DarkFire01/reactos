@@ -3014,6 +3014,34 @@ IoCreateSystemThread(
   _In_opt_ PVOID StartContext);
 #endif /* (NTDDI_VERSION >= NTDDI_WIN8) || defined(__REACTOS__) */
 
+#if (NTDDI_VERSION >= NTDDI_WIN7)
+_IRQL_requires_max_(DISPATCH_LEVEL)
+NTKERNELAPI
+NTSTATUS
+NTAPI
+IoGetActivityIdIrp(
+  _In_ PIRP Irp,
+  _Out_ LPGUID Guid);
+#endif /* (NTDDI_VERSION >= NTDDI_WIN7) */
+
+#if (NTDDI_VERSION >= NTDDI_WIN8)
+_IRQL_requires_max_(DISPATCH_LEVEL)
+NTKERNELAPI
+NTSTATUS
+NTAPI
+IoIncrementKeepAliveCount(
+  _Inout_ PFILE_OBJECT FileObject,
+  _Inout_ PEPROCESS Process);
+
+_IRQL_requires_max_(DISPATCH_LEVEL)
+NTKERNELAPI
+NTSTATUS
+NTAPI
+IoDecrementKeepAliveCount(
+  _Inout_ PFILE_OBJECT FileObject,
+  _Inout_ PEPROCESS Process);
+#endif /* (NTDDI_VERSION >= NTDDI_WIN8) */
+
 #if (NTDDI_VERSION >= NTDDI_WIN10_VB)
 _IRQL_requires_max_(PASSIVE_LEVEL)
 _Must_inspect_result_

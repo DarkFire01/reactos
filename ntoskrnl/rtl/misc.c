@@ -358,4 +358,215 @@ RtlFillMemoryNonTemporal(
     memset(Destination, Fill, Length);
 }
 
+#define TAG_RTL_STATE_LOCATION 'pess'
+
+/* Redirection maps, indexed by STATE_LOCATION_TYPE */
+static UNICODE_STRING RtlpStateRedirectionMaps[LocationTypeMaximum] =
+{
+    RTL_CONSTANT_STRING(L"\\Registry\\Machine\\System\\CurrentControlSet\\Control\\StateSeparation\\RedirectionMap\\Keys"),
+    RTL_CONSTANT_STRING(L"\\Registry\\Machine\\System\\CurrentControlSet\\Control\\StateSeparation\\RedirectionMap\\Files")
+};
+
+/* Set once a map turns out to be missing, so later calls skip the registry */
+static BOOLEAN RtlpStateRedirectionMissing;
+
+static
+NTSTATUS
+RtlpOpenStateKey(
+    _In_opt_ HANDLE Root,
+    _In_ PUNICODE_STRING Name,
+    _Out_ PHANDLE KeyHandle)
+{
+    OBJECT_ATTRIBUTES ObjectAttributes;
+
+    InitializeObjectAttributes(&ObjectAttributes,
+                               Name,
+                               OBJ_CASE_INSENSITIVE | OBJ_KERNEL_HANDLE,
+                               Root,
+                               NULL);
+    return ZwOpenKey(KeyHandle, KEY_READ, &ObjectAttributes);
+}
+
+/* Copies a byte count into the caller's buffer, or reports the size it needs */
+static
+NTSTATUS
+RtlpReturnStateLocation(
+    _In_reads_bytes_(Length) PCWSTR Source,
+    _In_ ULONG Length,
+    _Out_writes_bytes_opt_(BufferLengthIn) PWCHAR TargetPath,
+    _In_ ULONG BufferLengthIn,
+    _Out_opt_ PULONG BufferLengthOut)
+{
+    if (BufferLengthOut)
+        *BufferLengthOut = Length;
+
+    if (Length > BufferLengthIn)
+        return STATUS_BUFFER_OVERFLOW;
+
+    RtlCopyMemory(TargetPath, Source, Length);
+    return STATUS_SUCCESS;
+}
+
+/**
+ * @brief
+ * Resolves where a component keeps its persisted state, following the state
+ * separation redirection map.
+ *
+ * @param[in] SourceID
+ * Name of the entry under the redirection map.
+ *
+ * @param[in] CustomValue
+ * Value to read from the entry. Defaults to "TargetNtPath".
+ *
+ * @param[in] DefaultPath
+ * Path returned when the map has no entry for SourceID.
+ *
+ * @param[in] StateLocationType
+ * Selects the registry or the file system map.
+ *
+ * @param[out] TargetPath
+ * Receives the NUL terminated path.
+ *
+ * @param[in] BufferLengthIn
+ * Size of TargetPath in bytes.
+ *
+ * @param[out] BufferLengthOut
+ * Receives the size of the path in bytes, including the NUL.
+ *
+ * @return
+ * STATUS_SUCCESS, STATUS_BUFFER_OVERFLOW when TargetPath is too small,
+ * STATUS_OBJECT_NAME_NOT_FOUND when there is no entry and no DefaultPath.
+ */
+_IRQL_requires_max_(PASSIVE_LEVEL)
+NTSTATUS
+NTAPI
+RtlGetPersistedStateLocation(
+    _In_ PCWSTR SourceID,
+    _In_opt_ PCWSTR CustomValue,
+    _In_opt_ PCWSTR DefaultPath,
+    _In_ STATE_LOCATION_TYPE StateLocationType,
+    _Out_writes_bytes_to_opt_(BufferLengthIn, *BufferLengthOut) PWCHAR TargetPath,
+    _In_ ULONG BufferLengthIn,
+    _Out_opt_ PULONG BufferLengthOut)
+{
+    PKEY_VALUE_PARTIAL_INFORMATION Info = NULL;
+    HANDLE MapKey = NULL;
+    HANDLE SourceKey = NULL;
+    UNICODE_STRING Name;
+    SIZE_T DefaultChars;
+    ULONG InfoLength;
+    ULONG ResultLength;
+    ULONG Length;
+    PWCHAR Data;
+    NTSTATUS Status;
+
+    PAGED_CODE();
+
+    if ((ULONG)StateLocationType >= LocationTypeMaximum)
+        return STATUS_INVALID_PARAMETER_3;
+
+    if (RtlpStateRedirectionMissing)
+    {
+        Status = STATUS_OBJECT_NAME_NOT_FOUND;
+    }
+    else
+    {
+        Status = RtlpOpenStateKey(NULL, &RtlpStateRedirectionMaps[StateLocationType], &MapKey);
+        if (Status == STATUS_OBJECT_NAME_NOT_FOUND)
+        {
+            RtlpStateRedirectionMissing = TRUE;
+        }
+        else if (NT_SUCCESS(Status))
+        {
+            RtlInitUnicodeString(&Name, SourceID);
+            Status = RtlpOpenStateKey(MapKey, &Name, &SourceKey);
+        }
+    }
+
+    if (Status == STATUS_OBJECT_NAME_NOT_FOUND)
+    {
+        /* No redirection for this source, fall back to the caller's path */
+        if (!DefaultPath)
+            goto Exit;
+
+        DefaultChars = wcslen(DefaultPath) + 1;
+        if (DefaultChars > MAXULONG / sizeof(WCHAR))
+        {
+            Status = STATUS_INTEGER_OVERFLOW;
+            goto Exit;
+        }
+
+        Status = RtlpReturnStateLocation(DefaultPath,
+                                         (ULONG)(DefaultChars * sizeof(WCHAR)),
+                                         TargetPath,
+                                         BufferLengthIn,
+                                         BufferLengthOut);
+        goto Exit;
+    }
+
+    if (!NT_SUCCESS(Status))
+        goto Exit;
+
+    RtlInitUnicodeString(&Name, CustomValue ? CustomValue : L"TargetNtPath");
+
+    InfoLength = BufferLengthIn + sizeof(*Info);
+    if (InfoLength < BufferLengthIn)
+    {
+        Status = STATUS_INTEGER_OVERFLOW;
+        goto Exit;
+    }
+
+    Info = ExAllocatePoolZero(PagedPool, InfoLength, TAG_RTL_STATE_LOCATION);
+    if (!Info)
+    {
+        Status = STATUS_NO_MEMORY;
+        goto Exit;
+    }
+
+    Status = ZwQueryValueKey(SourceKey,
+                             &Name,
+                             KeyValuePartialInformation,
+                             Info,
+                             InfoLength,
+                             &ResultLength);
+    if (Status == STATUS_BUFFER_OVERFLOW)
+    {
+        /* The header is filled in, so the caller still learns the size */
+        if (BufferLengthOut)
+            *BufferLengthOut = Info->DataLength;
+        goto Exit;
+    }
+
+    if (!NT_SUCCESS(Status))
+        goto Exit;
+
+    if (Info->Type != REG_SZ)
+    {
+        Status = STATUS_OBJECT_TYPE_MISMATCH;
+        goto Exit;
+    }
+
+    Data = (PWCHAR)Info->Data;
+    Length = Info->DataLength;
+
+    /* Terminate strings stored without their NUL */
+    if (Length >= sizeof(WCHAR) && Data[Length / sizeof(WCHAR) - 1] != UNICODE_NULL)
+    {
+        Length += sizeof(WCHAR);
+        if (Length <= BufferLengthIn)
+            Data[Length / sizeof(WCHAR) - 1] = UNICODE_NULL;
+    }
+
+    Status = RtlpReturnStateLocation(Data, Length, TargetPath, BufferLengthIn, BufferLengthOut);
+
+Exit:
+    if (MapKey)
+        ZwClose(MapKey);
+    if (SourceKey)
+        ZwClose(SourceKey);
+    if (Info)
+        ExFreePoolWithTag(Info, TAG_RTL_STATE_LOCATION);
+    return Status;
+}
+
 /* EOF */

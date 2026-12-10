@@ -2014,6 +2014,39 @@ IoGetPagingIoPriority(IN PIRP Irp)
     return Priority;
 }
 
+/**
+ * @brief
+ * Returns the activity ID attached to an IRP.
+ *
+ * @param[in] Irp
+ * The IRP to look at.
+ *
+ * @param[out] Guid
+ * Receives the activity ID.
+ *
+ * @return
+ * STATUS_SUCCESS, or STATUS_NOT_FOUND when the IRP carries no activity ID.
+ */
+_IRQL_requires_max_(DISPATCH_LEVEL)
+NTSTATUS
+NTAPI
+IoGetActivityIdIrp(
+    _In_ PIRP Irp,
+    _Out_ LPGUID Guid)
+{
+    PIOP_IRP_EXTENSION Extension;
+
+    if (Irp->AllocationFlags & IOP_IRP_INLINE_GENERIC_EXTENSION)
+        return STATUS_NOT_FOUND;
+
+    Extension = Irp->Tail.Overlay.IrpExtension;
+    if (!Extension || !(Extension->TypesAllocated & IOP_IRP_EXT_HAS_ACTIVITY_ID))
+        return STATUS_NOT_FOUND;
+
+    *Guid = Extension->ActivityId;
+    return STATUS_SUCCESS;
+}
+
 /*
  * @implemented
  */

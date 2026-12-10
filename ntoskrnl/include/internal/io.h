@@ -109,6 +109,36 @@ typedef struct _FILE_OBJECT_EXTENSION
 
 } FILE_OBJECT_EXTENSION, *PFILE_OBJECT_EXTENSION;
 
+//
+// IRP extension that Irp->Tail.Overlay.IrpExtension points to
+//
+typedef struct _IOP_IRP_EXTENSION
+{
+    union
+    {
+        USHORT ExtensionFlags;
+        struct
+        {
+            USHORT Allocated:1;
+            USHORT PropagateId:1;
+            USHORT TimeStamped:1;
+            USHORT SpareBits:13;
+        };
+    };
+    USHORT TypesAllocated;
+    UCHAR GenericExtension[4];
+    PVOID VerifierContext;
+    ULONGLONG DiskIoAttributionHandle;
+    GUID ActivityId;
+    LARGE_INTEGER Timestamp;
+} IOP_IRP_EXTENSION, *PIOP_IRP_EXTENSION;
+
+/* IOP_IRP_EXTENSION.TypesAllocated bit for ActivityId */
+#define IOP_IRP_EXT_HAS_ACTIVITY_ID         0x0001
+
+/* IRP.AllocationFlags: IrpExtension holds inline generic data, not a pointer */
+#define IOP_IRP_INLINE_GENERIC_EXTENSION    0x80
+
 
 
 //
@@ -1483,6 +1513,16 @@ IopDeleteFile(
     IN PVOID ObjectBody
 );
 
+CODE_SEG("INIT")
+VOID
+NTAPI
+IopInitializeKeepAlive(VOID);
+
+VOID
+NTAPI
+IopReleaseFileKeepAlive(
+    _In_ PFILE_OBJECT FileObject);
+
 NTSTATUS
 NTAPI
 IopGetSetSecurityObject(
@@ -1808,6 +1848,7 @@ extern BOOLEAN PiWalkDeviceNodeFreed;
 extern BOOLEAN PiWalkDeviceNodeUnlinked;
 extern ULONG IopTraceLevel;
 extern ULONG IopCaseInsensitive;
+extern ULONG IopKeepAliveDelayMs;
 extern GENERAL_LOOKASIDE IopMdlLookasideList;
 extern GENERIC_MAPPING IopCompletionMapping;
 extern GENERIC_MAPPING IopFileMapping;

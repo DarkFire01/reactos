@@ -292,6 +292,12 @@ typedef struct _RTL_SRWLOCK {
   PVOID Ptr;
 } RTL_SRWLOCK, *PRTL_SRWLOCK;
 
+typedef enum _STATE_LOCATION_TYPE {
+  LocationTypeRegistry,
+  LocationTypeFileSystem,
+  LocationTypeMaximum
+} STATE_LOCATION_TYPE;
+
 #ifdef UNICODE
 typedef OSVERSIONINFOEXW OSVERSIONINFOEX;
 typedef POSVERSIONINFOEXW POSVERSIONINFOEX;

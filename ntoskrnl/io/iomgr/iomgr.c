@@ -331,6 +331,93 @@ IopCreateObjectTypes(VOID)
     return TRUE;
 }
 
+/* WudfSvc service SID, S-1-5-80 followed by the SHA-1 of "WUDFSVC" */
+static const ULONG IopWudfSvcSidRids[] =
+{
+    SECURITY_SERVICE_ID_BASE_RID,
+    2652678385UL,
+    582572993UL,
+    1835434367UL,
+    1344795993UL,
+    749280709UL
+};
+
+/**
+ * @brief
+ * Creates the permanent \UMDFCommunicationPorts directory that the UMDF
+ * driver manager and reflector use for their ALPC ports.
+ *
+ * @remarks
+ * The DACL grants GENERIC_ALL to LocalSystem and to the WudfSvc service SID.
+ */
+CODE_SEG("INIT")
+static
+NTSTATUS
+IopCreateUmdfDirectory(VOID)
+{
+    SID_IDENTIFIER_AUTHORITY NtAuthority = {SECURITY_NT_AUTHORITY};
+    UNICODE_STRING DirName = RTL_CONSTANT_STRING(L"\\UMDFCommunicationPorts");
+    const UCHAR RidCount = (UCHAR)RTL_NUMBER_OF(IopWudfSvcSidRids);
+    OBJECT_ATTRIBUTES ObjectAttributes;
+    SECURITY_DESCRIPTOR Descriptor;
+    PSID WudfSvcSid;
+    PACL Dacl = NULL;
+    ULONG DaclLength;
+    HANDLE Handle;
+    NTSTATUS Status;
+    UCHAR i;
+
+    WudfSvcSid = ExAllocatePoolWithTag(PagedPool, RtlLengthRequiredSid(RidCount), TAG_IO);
+    if (!WudfSvcSid)
+        return STATUS_INSUFFICIENT_RESOURCES;
+
+    Status = RtlInitializeSid(WudfSvcSid, &NtAuthority, RidCount);
+    if (!NT_SUCCESS(Status))
+        goto Cleanup;
+
+    for (i = 0; i < RidCount; i++)
+        *RtlSubAuthoritySid(WudfSvcSid, i) = IopWudfSvcSidRids[i];
+
+    DaclLength = sizeof(ACL) +
+                 2 * FIELD_OFFSET(ACCESS_ALLOWED_ACE, SidStart) +
+                 RtlLengthSid(SeLocalSystemSid) +
+                 RtlLengthSid(WudfSvcSid);
+
+    Dacl = ExAllocatePoolWithTag(PagedPool, DaclLength, TAG_IO);
+    if (!Dacl)
+    {
+        Status = STATUS_INSUFFICIENT_RESOURCES;
+        goto Cleanup;
+    }
+
+    Status = RtlCreateAcl(Dacl, DaclLength, ACL_REVISION);
+    if (NT_SUCCESS(Status))
+        Status = RtlAddAccessAllowedAce(Dacl, ACL_REVISION, GENERIC_ALL, SeLocalSystemSid);
+    if (NT_SUCCESS(Status))
+        Status = RtlAddAccessAllowedAce(Dacl, ACL_REVISION, GENERIC_ALL, WudfSvcSid);
+    if (NT_SUCCESS(Status))
+        Status = RtlCreateSecurityDescriptor(&Descriptor, SECURITY_DESCRIPTOR_REVISION);
+    if (NT_SUCCESS(Status))
+        Status = RtlSetDaclSecurityDescriptor(&Descriptor, TRUE, Dacl, FALSE);
+    if (!NT_SUCCESS(Status))
+        goto Cleanup;
+
+    InitializeObjectAttributes(&ObjectAttributes,
+                               &DirName,
+                               OBJ_PERMANENT | OBJ_KERNEL_HANDLE,
+                               NULL,
+                               &Descriptor);
+    Status = NtCreateDirectoryObject(&Handle, DIRECTORY_ALL_ACCESS, &ObjectAttributes);
+    if (NT_SUCCESS(Status))
+        ObCloseHandle(Handle, KernelMode);
+
+Cleanup:
+    if (Dacl)
+        ExFreePoolWithTag(Dacl, TAG_IO);
+    ExFreePoolWithTag(WudfSvcSid, TAG_IO);
+    return Status;
+}
+
 CODE_SEG("INIT")
 BOOLEAN
 NTAPI
@@ -391,6 +478,13 @@ IopCreateRootDirectories(VOID)
         return FALSE;
     }
     NtClose(Handle);
+
+    Status = IopCreateUmdfDirectory();
+    if (!NT_SUCCESS(Status))
+    {
+        DPRINT1("Failed to create \\UMDFCommunicationPorts directory: 0x%lx\n", Status);
+        return FALSE;
+    }
 
     /* Return success */
     return TRUE;
@@ -612,6 +706,7 @@ IoInitSystem(IN PLOADER_PARAMETER_BLOCK LoaderBlock)
     KeInitializeSpinLock(&DriverBootReinitListLock);
     KeInitializeSpinLock(&ShutdownListLock);
     KeInitializeSpinLock(&IopLogListLock);
+    IopInitializeKeepAlive();
 
     /* Initialize PnP notifications */
     PiInitializeNotifications();

@@ -1690,6 +1690,8 @@ typedef struct _EPROCESS
     ULONGLONG CycleTime;
     // Per-process DirectX graphics kernel state, see PsGetProcessDxgProcess
     PVOID DxgProcess;
+    // Charges taken by IoIncrementKeepAliveCount
+    ULONG KeepAliveCounter;
 #endif // ]
 } EPROCESS;
 

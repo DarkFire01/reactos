@@ -84,6 +84,7 @@
 #define TAG_ERROR_LOG           'rEoI'
 #define TAG_EA                  'aEoI'
 #define TAG_IO_NAME             'mNoI'
+#define TAG_IO_KEEPALIVE        'aKoI'
 #define TAG_REINIT              'iRoI'
 #define TAG_IOWI                'IWOI'
 #define TAG_IRP                 ' prI'

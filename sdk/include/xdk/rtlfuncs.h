@@ -3500,6 +3500,21 @@ RtlGenerateClass5Guid(
   _Out_ GUID *Guid);
 #endif /* (NTDDI_VERSION >= NTDDI_WIN8) */
 
+#if (NTDDI_VERSION >= NTDDI_WIN10_RS3)
+_IRQL_requires_max_(PASSIVE_LEVEL)
+NTSYSAPI
+NTSTATUS
+NTAPI
+RtlGetPersistedStateLocation(
+  _In_ PCWSTR SourceID,
+  _In_opt_ PCWSTR CustomValue,
+  _In_opt_ PCWSTR DefaultPath,
+  _In_ STATE_LOCATION_TYPE StateLocationType,
+  _Out_writes_bytes_to_opt_(BufferLengthIn, *BufferLengthOut) PWCHAR TargetPath,
+  _In_ ULONG BufferLengthIn,
+  _Out_opt_ PULONG BufferLengthOut);
+#endif /* (NTDDI_VERSION >= NTDDI_WIN10_RS3) */
+
 $endif (_WDMDDK_)
 
 $if (_NTDDK_)

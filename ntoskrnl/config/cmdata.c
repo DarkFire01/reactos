@@ -585,6 +585,13 @@ DATA_SEG("INITDATA") CM_SYSTEM_CONTROL_VECTOR CmControlVector[] =
         NULL
     },
     {
+        L"Session Manager\\I/O System",
+        L"IoKeepAliveTimeMs",
+        &IopKeepAliveDelayMs,
+        NULL,
+        NULL
+    },
+    {
         L"Session Manager",
         L"ResourceTimeoutCount",
         &ExpResourceTimeoutCount,

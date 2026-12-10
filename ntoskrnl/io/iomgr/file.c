@@ -1481,6 +1481,8 @@ IopDeleteFile(IN PVOID ObjectBody)
             IopDereferenceDeviceObject(FileObject->DeviceObject, FALSE);
         }
     }
+
+    IopReleaseFileKeepAlive(FileObject);
 }
 
 PDEVICE_OBJECT
@@ -2514,6 +2516,366 @@ IoGetInitiatorProcess(
     UNREFERENCED_PARAMETER(FileObject);
 
     return NULL;
+}
+
+/* KEEP-ALIVE COUNTS *********************************************************/
+
+/*
+ * One entry per file object and process pair. The process charge is taken when
+ * the count goes from 0 to 1 and dropped after a delay when it returns to 0.
+ * Charges that cannot be applied at the caller's IRQL go through the worker.
+ */
+typedef struct _IOP_KEEPALIVE_ENTRY
+{
+    LIST_ENTRY FileLink;
+    LIST_ENTRY QueueLink;
+    PFILE_OBJECT FileObject;
+    PEPROCESS Process;
+    LONG Count;
+    LONG PendingCharges;
+    LARGE_INTEGER ReleaseTime;
+    BOOLEAN Queued;
+    BOOLEAN Orphaned;
+} IOP_KEEPALIVE_ENTRY, *PIOP_KEEPALIVE_ENTRY;
+
+/* Session Manager\I/O System\IoKeepAliveTimeMs */
+ULONG IopKeepAliveDelayMs = 5000;
+
+static KSPIN_LOCK IopKeepAliveLock;
+static LIST_ENTRY IopKeepAliveEntries;
+static LIST_ENTRY IopKeepAliveQueue;
+static WORK_QUEUE_ITEM IopKeepAliveWorkItem;
+static BOOLEAN IopKeepAliveWorkerQueued;
+static PKTHREAD IopKeepAliveWorkerThread;
+
+static
+VOID
+IopChargeKeepAliveProcess(
+    _In_ PEPROCESS Process,
+    _In_ LONG Delta)
+{
+    if (Delta > 0)
+        ObReferenceObject(Process);
+
+    InterlockedExchangeAdd((PLONG)&Process->KeepAliveCounter, Delta);
+
+    if (Delta < 0)
+        ObDereferenceObject(Process);
+}
+
+static
+PIOP_KEEPALIVE_ENTRY
+IopFindKeepAliveEntry(
+    _In_ PFILE_OBJECT FileObject,
+    _In_opt_ PEPROCESS Process)
+{
+    PLIST_ENTRY Link;
+    PIOP_KEEPALIVE_ENTRY Entry;
+
+    for (Link = IopKeepAliveEntries.Flink; Link != &IopKeepAliveEntries; Link = Link->Flink)
+    {
+        Entry = CONTAINING_RECORD(Link, IOP_KEEPALIVE_ENTRY, FileLink);
+        if (Entry->FileObject == FileObject && (!Process || Entry->Process == Process))
+            return Entry;
+    }
+
+    return NULL;
+}
+
+/**
+ * @brief
+ * Applies charges that were deferred, and drops the last charge on a process
+ * only once its release time has passed.
+ */
+static
+VOID
+NTAPI
+IopKeepAliveWorker(
+    _In_ PVOID Context)
+{
+    PIOP_KEEPALIVE_ENTRY Entry;
+    LARGE_INTEGER WaitUntil;
+    LARGE_INTEGER Now;
+    LONG Pending;
+    KIRQL OldIrql;
+
+    UNREFERENCED_PARAMETER(Context);
+
+    KeAcquireSpinLock(&IopKeepAliveLock, &OldIrql);
+    IopKeepAliveWorkerThread = KeGetCurrentThread();
+
+    while (!IsListEmpty(&IopKeepAliveQueue))
+    {
+        Entry = CONTAINING_RECORD(IopKeepAliveQueue.Flink, IOP_KEEPALIVE_ENTRY, QueueLink);
+        Pending = Entry->PendingCharges;
+        Entry->PendingCharges = 0;
+
+        if (!Pending)
+        {
+            RemoveEntryList(&Entry->QueueLink);
+            Entry->Queued = FALSE;
+            if (Entry->Orphaned)
+                ExFreePoolWithTag(Entry, TAG_IO_KEEPALIVE);
+            continue;
+        }
+
+        KeReleaseSpinLock(&IopKeepAliveLock, OldIrql);
+
+        while (Pending > 0)
+        {
+            IopChargeKeepAliveProcess(Entry->Process, 1);
+            Pending -= 1;
+        }
+
+        if (Pending < 0)
+        {
+            /* Only the release that would leave the process uncharged waits */
+            while (Pending < -1)
+            {
+                IopChargeKeepAliveProcess(Entry->Process, -1);
+                Pending += 1;
+            }
+
+            if (Entry->Process->KeepAliveCounter == 1)
+            {
+                KeAcquireSpinLock(&IopKeepAliveLock, &OldIrql);
+                KeQuerySystemTime(&Now);
+                if (Now.QuadPart < Entry->ReleaseTime.QuadPart)
+                {
+                    Entry->PendingCharges -= 1;
+                    WaitUntil = Entry->ReleaseTime;
+                    KeReleaseSpinLock(&IopKeepAliveLock, OldIrql);
+
+                    /* A new decrement alerts the wait so the time is checked again */
+                    KeDelayExecutionThread(KernelMode, TRUE, &WaitUntil);
+
+                    KeAcquireSpinLock(&IopKeepAliveLock, &OldIrql);
+                    continue;
+                }
+                KeReleaseSpinLock(&IopKeepAliveLock, OldIrql);
+            }
+
+            IopChargeKeepAliveProcess(Entry->Process, -1);
+        }
+
+        KeAcquireSpinLock(&IopKeepAliveLock, &OldIrql);
+    }
+
+    IopKeepAliveWorkerThread = NULL;
+    IopKeepAliveWorkerQueued = FALSE;
+    KeReleaseSpinLock(&IopKeepAliveLock, OldIrql);
+
+    /* Don't leave an alert behind on a shared worker thread */
+    KeTestAlertThread(KernelMode);
+}
+
+/* Called with IopKeepAliveLock held */
+static
+VOID
+IopQueueKeepAliveEntry(
+    _In_ PIOP_KEEPALIVE_ENTRY Entry,
+    _In_ BOOLEAN Urgent)
+{
+    if (Urgent)
+        InsertHeadList(&IopKeepAliveQueue, &Entry->QueueLink);
+    else
+        InsertTailList(&IopKeepAliveQueue, &Entry->QueueLink);
+    Entry->Queued = TRUE;
+
+    if (!IopKeepAliveWorkerQueued)
+    {
+        IopKeepAliveWorkerQueued = TRUE;
+        ExQueueWorkItem(&IopKeepAliveWorkItem, DelayedWorkQueue);
+    }
+}
+
+CODE_SEG("INIT")
+VOID
+NTAPI
+IopInitializeKeepAlive(VOID)
+{
+    if (IopKeepAliveDelayMs < 1000 || IopKeepAliveDelayMs > 10000)
+        IopKeepAliveDelayMs = 5000;
+
+    KeInitializeSpinLock(&IopKeepAliveLock);
+    InitializeListHead(&IopKeepAliveEntries);
+    InitializeListHead(&IopKeepAliveQueue);
+    ExInitializeWorkItem(&IopKeepAliveWorkItem, IopKeepAliveWorker, NULL);
+}
+
+/**
+ * @brief
+ * Drops the keep-alive entries of a file object that is being deleted.
+ * Processes that still hold a count on it lose one charge each.
+ */
+VOID
+NTAPI
+IopReleaseFileKeepAlive(
+    _In_ PFILE_OBJECT FileObject)
+{
+    PIOP_KEEPALIVE_ENTRY Entry;
+    PEPROCESS Process;
+    BOOLEAN FreeEntry;
+    LONG Count;
+    KIRQL OldIrql;
+
+    /* Nobody can add an entry for an object that is being deleted */
+    if (IsListEmpty(&IopKeepAliveEntries))
+        return;
+
+    for (;;)
+    {
+        KeAcquireSpinLock(&IopKeepAliveLock, &OldIrql);
+        Entry = IopFindKeepAliveEntry(FileObject, NULL);
+        if (!Entry)
+        {
+            KeReleaseSpinLock(&IopKeepAliveLock, OldIrql);
+            break;
+        }
+
+        RemoveEntryList(&Entry->FileLink);
+        Count = Entry->Count;
+        Process = Entry->Process;
+
+        /* The worker still owns a queued entry and frees it when done */
+        FreeEntry = !Entry->Queued;
+        if (!FreeEntry)
+            Entry->Orphaned = TRUE;
+        KeReleaseSpinLock(&IopKeepAliveLock, OldIrql);
+
+        if (FreeEntry)
+            ExFreePoolWithTag(Entry, TAG_IO_KEEPALIVE);
+
+        if (Count)
+            IopChargeKeepAliveProcess(Process, -1);
+    }
+}
+
+/**
+ * @brief
+ * Adds a keep-alive reference that a file object holds on a process.
+ *
+ * @param[in,out] FileObject
+ * The file object the reference is tracked on.
+ *
+ * @param[in,out] Process
+ * The process kept alive.
+ *
+ * @return
+ * STATUS_SUCCESS, or STATUS_INSUFFICIENT_RESOURCES.
+ */
+_IRQL_requires_max_(DISPATCH_LEVEL)
+NTSTATUS
+NTAPI
+IoIncrementKeepAliveCount(
+    _Inout_ PFILE_OBJECT FileObject,
+    _Inout_ PEPROCESS Process)
+{
+    PIOP_KEEPALIVE_ENTRY NewEntry;
+    PIOP_KEEPALIVE_ENTRY Entry;
+    BOOLEAN ChargeNow = FALSE;
+    KIRQL OldIrql;
+
+    /* Allocated up front because the lookup runs under a spin lock */
+    NewEntry = ExAllocatePoolZero(NonPagedPool, sizeof(*NewEntry), TAG_IO_KEEPALIVE);
+
+    KeAcquireSpinLock(&IopKeepAliveLock, &OldIrql);
+
+    Entry = IopFindKeepAliveEntry(FileObject, Process);
+    if (!Entry)
+    {
+        if (!NewEntry)
+        {
+            KeReleaseSpinLock(&IopKeepAliveLock, OldIrql);
+            return STATUS_INSUFFICIENT_RESOURCES;
+        }
+
+        Entry = NewEntry;
+        NewEntry = NULL;
+        Entry->FileObject = FileObject;
+        Entry->Process = Process;
+        InsertHeadList(&IopKeepAliveEntries, &Entry->FileLink);
+    }
+
+    Entry->Count += 1;
+    if (Entry->Count == 1)
+    {
+        /* Object references can't be taken at DISPATCH_LEVEL */
+        if (OldIrql == DISPATCH_LEVEL)
+        {
+            Entry->PendingCharges += 1;
+            if (!Entry->Queued)
+                IopQueueKeepAliveEntry(Entry, TRUE);
+        }
+        else
+        {
+            ChargeNow = TRUE;
+        }
+    }
+
+    KeReleaseSpinLock(&IopKeepAliveLock, OldIrql);
+
+    if (NewEntry)
+        ExFreePoolWithTag(NewEntry, TAG_IO_KEEPALIVE);
+
+    if (ChargeNow)
+        IopChargeKeepAliveProcess(Process, 1);
+
+    return STATUS_SUCCESS;
+}
+
+/**
+ * @brief
+ * Drops a keep-alive reference taken by IoIncrementKeepAliveCount.
+ *
+ * @param[in,out] FileObject
+ * The file object the reference is tracked on.
+ *
+ * @param[in,out] Process
+ * The process kept alive.
+ *
+ * @return
+ * STATUS_SUCCESS, or STATUS_INVALID_PARAMETER when the pair was never counted.
+ *
+ * @remarks
+ * When the count reaches zero the process charge is released by a worker after
+ * IoKeepAliveTimeMs, so a quick new reference doesn't let the process go.
+ */
+_IRQL_requires_max_(DISPATCH_LEVEL)
+NTSTATUS
+NTAPI
+IoDecrementKeepAliveCount(
+    _Inout_ PFILE_OBJECT FileObject,
+    _Inout_ PEPROCESS Process)
+{
+    PIOP_KEEPALIVE_ENTRY Entry;
+    LARGE_INTEGER Now;
+    KIRQL OldIrql;
+
+    KeAcquireSpinLock(&IopKeepAliveLock, &OldIrql);
+
+    Entry = IopFindKeepAliveEntry(FileObject, Process);
+    if (!Entry)
+    {
+        KeReleaseSpinLock(&IopKeepAliveLock, OldIrql);
+        return STATUS_INVALID_PARAMETER;
+    }
+
+    Entry->Count -= 1;
+    if (!Entry->Count)
+    {
+        KeQuerySystemTime(&Now);
+        Entry->ReleaseTime.QuadPart = Now.QuadPart + (LONGLONG)IopKeepAliveDelayMs * 10000;
+        Entry->PendingCharges -= 1;
+
+        if (!Entry->Queued)
+            IopQueueKeepAliveEntry(Entry, FALSE);
+        else if (IopKeepAliveWorkerThread)
+            KeAlertThread(IopKeepAliveWorkerThread, KernelMode);
+    }
+
+    KeReleaseSpinLock(&IopKeepAliveLock, OldIrql);
+    return STATUS_SUCCESS;
 }
 
 PVOID
