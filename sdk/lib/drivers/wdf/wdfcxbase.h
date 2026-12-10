@@ -692,6 +692,8 @@ WdfCxDeviceInitAllocate(
         WdfDriverGlobals, DeviceInit);
 }
 
+/* UMDF has no table slots for these two */
+#if !defined(FX_CORE_USER_MODE) || (FX_CORE_MODE != FX_CORE_USER_MODE)
 _Must_inspect_result_
 _IRQL_requires_max_(DISPATCH_LEVEL)
 FORCEINLINE
@@ -719,6 +721,7 @@ WdfCxDeviceInitSetIoInCallerContextCallback(
     ((PFN_WDFCXDEVICEINITSETIOINCALLERCONTEXTCALLBACK)WdfFunctions[WdfCxDeviceInitSetIoInCallerContextCallbackTableIndex])(
         WdfDriverGlobals, CxDeviceInit, EvtIoInCallerContext);
 }
+#endif
 
 _IRQL_requires_max_(DISPATCH_LEVEL)
 FORCEINLINE

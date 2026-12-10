@@ -2,13 +2,13 @@
 //    Copyright (C) Microsoft.  All rights reserved.
 //
 #include <ntverp.h>
-#include <strsafe.h>
 #include <driverspecs.h>
 
 extern "C" {
 #include "mx.h"
 }
 #include "fxmin.hpp"
+#include <strsafe.h>
 #include <fxldrum.h>
 
 #include <wdfcxbase.h>
@@ -33,7 +33,7 @@ typedef enum _WDFFUNCENUM_NUMENTRIES {
 //
 // This will cause inclusion of VfWdfFunctions table implementation from header
 //
-//#define  VF_FX_DYNAMICS_GENERATE_TABLE   1
+#define  VF_FX_DYNAMICS_GENERATE_TABLE   1
 
 
 
@@ -44,6 +44,7 @@ typedef enum _WDFFUNCENUM_NUMENTRIES {
 #include "fxlibrarycommon.h"
 
 #include "fxtelemetry.hpp"
+#include "wdftriage.h"
 
 extern "C" {
 //
@@ -234,12 +235,14 @@ ReportDdiFunctionCountMismatch(
     //
     // Report a telemetry event that can be used to proactively fix drivers
     //
+#ifndef __REACTOS__
     TraceLoggingWrite(g_TelemetryProvider,
                     "UmdfClientFunctionCountMismatch",
                     WDF_TELEMETRY_EVT_KEYWORDS,
                     TraceLoggingUnicodeString(ServiceName, "ServiceName"),
                     TraceLoggingUInt32(ActualFunctionCount, "FunctionCount"),
                     TraceLoggingUInt32(ExpectedFunctionCount, "ExpectedCount"));
+#endif
 
     if (IssueBreak == TRUE) {
         //

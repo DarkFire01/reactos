@@ -210,6 +210,7 @@ typedef enum _TRACE_INFORMATION_CLASS {
 #include "wudfx_namespace_on.h"
 #include "wudfx.h"
 #include "wudfx_namespace_off.h"
+#include "wudfhost.h"
 #include "driverframeworks-usermode-umevents.h"
 #endif
 
@@ -220,6 +221,9 @@ typedef enum _TRACE_INFORMATION_CLASS {
 #include "fxtrace.h"
 #else
 #include "dbgtrace.h"
+#if (FX_CORE_MODE == FX_CORE_USER_MODE)
+#include "fxtrace.h"
+#endif
 #endif  // EVENT_TRACING
 
 #include "fxtypes.h"
@@ -243,6 +247,7 @@ typedef enum _TRACE_INFORMATION_CLASS {
 #else
 #include "fxverifierum.h"
 #include "device_common.h"
+#include "ufxverifier.h"
 #endif
 #if (FX_CORE_MODE==FX_CORE_KERNEL_MODE)
 #include "fxmdl.h"

@@ -23,19 +23,7 @@ Revision History:
 
 #pragma once
 
-typedef struct _STACK_DEVICE_CAPABILITIES {
-    //
-    // The capabilities as garnered from IRP_MN_QUERY_CAPABILITIES.
-    //
-    DEVICE_CAPABILITIES DeviceCaps;
-
-    //
-    // The lowest-power D-state that a device can be in and still generate
-    // a wake signal, indexed by system state.  (PowerSystemUnspecified is
-    // an unused slot in this array.)
-    //
-    DEVICE_WAKE_DEPTH DeepestWakeableDstate[PowerSystemHibernate+1];
-} STACK_DEVICE_CAPABILITIES, *PSTACK_DEVICE_CAPABILITIES;
+/* STACK_DEVICE_CAPABILITIES is in wudfmessage.h, shared with the host and the reflector */
 
 #define ERROR_STRING_HW_ACCESS_NOT_ALLOWED                          \
         "Hardware access not allowed. Set the INF directive "       \

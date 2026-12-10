@@ -8,6 +8,7 @@
 #include <ntddk.h>
 #include <windef.h>
 #include "wdf.h"
+#include <wdfminiport.h>
 #include <fxldr.h>
 
 
@@ -43,6 +44,7 @@ WDF_BIND_INFO BindInfo =
 };
 PDRIVER_UNLOAD pOriginalUnload = NULL;
 UNICODE_STRING gRegistryPath;
+static BOOLEAN FxClientUnbound = FALSE;
 
 /*
  * A KMDF class extension such as ucx01000 is reached through a function table
@@ -204,9 +206,33 @@ static
 VOID
 FxDriverUnloadCommon(VOID)
 {
+    /* A miniport may already have unbound through WdfDriverMiniportUnload */
+    if (FxClientUnbound)
+        return;
+
+    FxClientUnbound = TRUE;
     FxUnbindClasses();
     WdfVersionUnbind(&gRegistryPath, &BindInfo, (PWDF_COMPONENT_GLOBALS)WdfDriverGlobals);
 }
+
+/* Miniports reach this through WdfDriverMiniportUnload from their own unload routine */
+static
+VOID
+NTAPI
+FxDriverMiniportUnload(
+    _In_ PWDF_DRIVER_GLOBALS DriverGlobals,
+    _In_ WDFDRIVER Driver)
+{
+    BOOLEAN Displaced = DriverGlobals->DisplaceDriverUnload;
+
+    ((PFN_WDFDRIVERMINIPORTUNLOAD)WdfFunctions[WdfDriverMiniportUnloadTableIndex])(DriverGlobals, Driver);
+
+    /* A displaced unload routine unbinds by itself once the miniport returns */
+    if (!Displaced)
+        FxDriverUnloadCommon();
+}
+
+WDFFUNC WdfDriverMiniportUnloadOverride = (WDFFUNC)FxDriverMiniportUnload;
 
 VOID
 NTAPI

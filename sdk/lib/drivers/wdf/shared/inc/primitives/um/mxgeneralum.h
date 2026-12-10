@@ -34,6 +34,73 @@ Revision History:
 
 #define REMOVE_LOCK_RELEASE_TIMEOUT_IN_SECONDS 45
 
+#ifdef __REACTOS__
+/* ReactOS intsafe.h is shared with ntintsafe.h and only one flavor can be included */
+#include <ntintsafe.h>
+
+FORCEINLINE
+HRESULT
+ULongLongAdd(
+    _In_ ULONGLONG Augend,
+    _In_ ULONGLONG Addend,
+    _Out_ ULONGLONG *Result)
+{
+    return NT_SUCCESS(RtlULongLongAdd(Augend, Addend, Result)) ?
+           S_OK : HRESULT_FROM_WIN32(ERROR_ARITHMETIC_OVERFLOW);
+}
+
+FORCEINLINE
+HRESULT
+ULongPtrAdd(
+    _In_ ULONG_PTR Augend,
+    _In_ ULONG_PTR Addend,
+    _Out_ ULONG_PTR *Result)
+{
+    return NT_SUCCESS(RtlULongPtrAdd(Augend, Addend, Result)) ?
+           S_OK : HRESULT_FROM_WIN32(ERROR_ARITHMETIC_OVERFLOW);
+}
+
+FORCEINLINE
+HRESULT
+SizeTMult(
+    _In_ SIZE_T Multiplicand,
+    _In_ SIZE_T Multiplier,
+    _Out_ SIZE_T *Result)
+{
+    return NT_SUCCESS(RtlSizeTMult(Multiplicand, Multiplier, Result)) ?
+           S_OK : HRESULT_FROM_WIN32(ERROR_ARITHMETIC_OVERFLOW);
+}
+
+/* winbase.h inlines that the ReactOS SDK does not have */
+FORCEINLINE
+VOID
+InitializeThreadpoolEnvironment(
+    _Out_ PTP_CALLBACK_ENVIRON CallbackEnviron)
+{
+    ZeroMemory(CallbackEnviron, sizeof(*CallbackEnviron));
+    CallbackEnviron->Version = 3;
+    CallbackEnviron->CallbackPriority = TP_CALLBACK_PRIORITY_NORMAL;
+    CallbackEnviron->Size = sizeof(*CallbackEnviron);
+}
+
+FORCEINLINE
+VOID
+SetThreadpoolCallbackPool(
+    _Inout_ PTP_CALLBACK_ENVIRON CallbackEnviron,
+    _In_ PTP_POOL Pool)
+{
+    CallbackEnviron->Pool = Pool;
+}
+
+FORCEINLINE
+VOID
+DestroyThreadpoolEnvironment(
+    _Inout_ PTP_CALLBACK_ENVIRON CallbackEnviron)
+{
+    UNREFERENCED_PARAMETER(CallbackEnviron);
+}
+#endif
+
 typedef VOID THREADPOOL_WAIT_CALLBACK (
     __inout     PTP_CALLBACK_INSTANCE Instance,
     __inout_opt PVOID                 Context,
@@ -114,7 +181,7 @@ Mx::MxGetCurrentThread(
     // trace functions complain of data type mismatch
     //
 
-    return (PVOID) ::GetCurrentThreadId();
+    return (PVOID)(ULONG_PTR) ::GetCurrentThreadId();
 }
 
 __inline

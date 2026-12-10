@@ -465,6 +465,7 @@ struct FxPowerCaps {
 };
 
 enum FxWmiInstanceAction : UINT32 {
+    InstanceActionInvalid = 0,
     AddInstance,
     RemoveInstance
 };

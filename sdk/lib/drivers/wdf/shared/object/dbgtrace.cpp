@@ -206,9 +206,9 @@ Return Value:
 #if FX_CORE_MODE==FX_CORE_KERNEL_MODE
             DbgPrint ("WDFTrace: RtlStringCbVPrintfA failed 0x%x\n", status);
 #else
-            OutputDebugString("WDFTrace: Unable to expand: ");
+            OutputDebugStringA("WDFTrace: Unable to expand: ");
 #ifdef __REACTOS__
-            OutputDebugString(formatBuffer);
+            OutputDebugStringA(formatBuffer);
 #else
             OutputDebugString(DebugMessage);
 #endif
@@ -224,9 +224,9 @@ Return Value:
 #if FX_CORE_MODE==FX_CORE_KERNEL_MODE
             DbgPrint("WDFTrace: %s\n", debugMessageBuffer);
 #else
-            OutputDebugString("WDFTrace: ");
+            OutputDebugStringA("WDFTrace: ");
 #ifdef __REACTOS__
-            OutputDebugString(debugMessageBuffer);
+            OutputDebugStringA(debugMessageBuffer);
 #else
             OutputDebugString(DebugMessage);
 #endif

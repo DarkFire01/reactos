@@ -4,6 +4,7 @@
 #pragma once
 
 #include <WinUsb.h>
+#include <winusbio.h>
 
 #define UMURB_FUNCTION_SELECT_CONFIGURATION            0x0000
 #define UMURB_FUNCTION_SELECT_INTERFACE                0x0001

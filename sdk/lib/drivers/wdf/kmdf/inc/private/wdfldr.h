@@ -8,7 +8,14 @@
 #ifndef __WDFLDR_H__
 #define __WDFLDR_H__
 
+/* Some KMDF clients define FX_CORE_MODE empty, so only compare it once user mode is known */
+#if defined(FX_CORE_USER_MODE)
+#if (FX_CORE_MODE != FX_CORE_USER_MODE)
 #include <ntddk.h>
+#endif
+#else
+#include <ntddk.h>
+#endif
 
 #ifdef __cplusplus
 extern "C" {

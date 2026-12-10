@@ -21,9 +21,11 @@ extern "C" {
 #define INITGUID
 #include <initguid.h>
 
+#ifndef __REACTOS__ // usbbusif.h defines it with initguid.h through fxmin.hpp
 // {B1A96A13-3DE0-4574-9B01-C08FEAB318D6}
 DEFINE_GUID(USB_BUS_INTERFACE_USBDI_GUID,
 0xb1a96a13, 0x3de0, 0x4574, 0x9b, 0x1, 0xc0, 0x8f, 0xea, 0xb3, 0x18, 0xd6);
+#endif
 
 }
 

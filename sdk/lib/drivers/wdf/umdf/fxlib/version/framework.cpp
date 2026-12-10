@@ -18,10 +18,10 @@ Revision History:
 --*/
 
 #include <ntverp.h>
-#include <strsafe.h>
 #include <driverspecs.h>
 
 #include "fxmin.hpp"
+#include <strsafe.h>
 #include "fxframeworkstubum.h"
 
 extern "C" {

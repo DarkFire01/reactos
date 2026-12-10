@@ -45,6 +45,7 @@ extern const WDFFUNC *WdfFunctions;
 
 extern "C" {
 
+#include "wdftriage.h"
 #include "fxdynamics.h"
 
 #include "..\librarycommon\fxlibrarycommon.h"
