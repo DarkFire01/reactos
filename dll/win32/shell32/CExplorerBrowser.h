@@ -51,12 +51,28 @@ IViewFrameHost : public IOleWindow
     STDMETHOD(RefreshViewFrame)() PURE;
 };
 
+/* How the frame's navigation pane browses and finds the shown folder, through SID_STopLevelBrowser */
+struct DECLSPEC_UUID("9536CA39-1ACB-4AE6-AD27-2403D04CA28F") DECLSPEC_NOVTABLE
+IShellItemBrowser : public IUnknown
+{
+    STDMETHOD(BrowseItem)(
+        _In_ IShellItem *psi,
+        _In_ UINT uFlags) PURE;
+    STDMETHOD(GetCurrentItem)(
+        _In_ REFIID riid,
+        _COM_Outptr_ void **ppv) PURE;
+    STDMETHOD(GetPendingItem)(
+        _In_ REFIID riid,
+        _COM_Outptr_ void **ppv) PURE;
+};
+
 #ifdef SHELL32_DUIFRAME
 EXTERN_C const GUID SID_PerBrowserPropertyBag;
 #endif
 
 static const IID IID_IViewFramePrivate = __uuidof(IViewFrame);
 static const IID IID_IViewFrameHostPrivate = __uuidof(IViewFrameHost);
+static const IID IID_IShellItemBrowserPrivate = __uuidof(IShellItemBrowser);
 
 class CExplorerBrowser :
     public CComCoClass<CExplorerBrowser, &CLSID_ExplorerBrowser>,
@@ -68,7 +84,8 @@ class CExplorerBrowser :
     public IObjectWithSite,
     public IInputObject,
     public IFolderFilterSite,
-    public IViewFrameHost
+    public IViewFrameHost,
+    public IShellItemBrowser
 {
 public:
     CExplorerBrowser();
@@ -220,6 +237,17 @@ public:
         _COM_Outptr_ IViewFrame **ppvf) override;
     STDMETHOD(RefreshViewFrame)() override;
 
+    // IShellItemBrowser
+    STDMETHOD(BrowseItem)(
+        _In_ IShellItem *psi,
+        _In_ UINT uFlags) override;
+    STDMETHOD(GetCurrentItem)(
+        _In_ REFIID riid,
+        _COM_Outptr_ void **ppv) override;
+    STDMETHOD(GetPendingItem)(
+        _In_ REFIID riid,
+        _COM_Outptr_ void **ppv) override;
+
     DECLARE_REGISTRY_RESOURCEID(IDR_EXPLORERBROWSER)
     DECLARE_NOT_AGGREGATABLE(CExplorerBrowser)
     DECLARE_PROTECT_FINAL_CONSTRUCT()
@@ -236,6 +264,7 @@ public:
         COM_INTERFACE_ENTRY_IID(IID_IInputObject, IInputObject)
         COM_INTERFACE_ENTRY_IID(IID_IFolderFilterSite, IFolderFilterSite)
         COM_INTERFACE_ENTRY_IID(IID_IViewFrameHostPrivate, IViewFrameHost)
+        COM_INTERFACE_ENTRY_IID(IID_IShellItemBrowserPrivate, IShellItemBrowser)
     END_COM_MAP()
 
 private:
@@ -265,7 +294,7 @@ private:
     HRESULT _GetSiteBrowser(
         _In_ REFIID riid,
         _COM_Outptr_ void **ppv);
-    void _RunQueuedNavigation();
+    HRESULT _RunQueuedNavigation();
     BOOL _WantsFrame();
     HRESULT _AttachToFrame(
         _In_ PCIDLIST_ABSOLUTE pidl,
@@ -307,8 +336,9 @@ private:
     PIDLIST_ABSOLUTE *m_rgTravel;
     UINT m_cTravel;
     UINT m_iTravel;
-    BOOL m_fNavigating;
+    BOOL m_fBrowsePending;
     BOOL m_fNavigatedOnce;
-    PIDLIST_ABSOLUTE m_pidlQueued;
-    INT m_iQueuedTravel;
+    PIDLIST_RELATIVE m_pidlQueued;
+    UINT m_uQueuedFlags;
+    PCIDLIST_ABSOLUTE m_pidlPending;
 };

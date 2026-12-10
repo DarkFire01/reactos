@@ -44,10 +44,11 @@ CExplorerBrowser::CExplorerBrowser() :
     m_rgTravel(NULL),
     m_cTravel(0),
     m_iTravel(0),
-    m_fNavigating(FALSE),
+    m_fBrowsePending(FALSE),
     m_fNavigatedOnce(FALSE),
     m_pidlQueued(NULL),
-    m_iQueuedTravel(TRAVEL_NONE)
+    m_uQueuedFlags(0),
+    m_pidlPending(NULL)
 {
     ::SetRectEmpty(&m_rc);
     m_fs.ViewMode = FVM_AUTO;
@@ -98,7 +99,12 @@ CExplorerBrowser::s_HostWndProc(
 
         case WM_EB_NAVIGATE:
             if (pThis)
+            {
+                /* A sink can let the browser go while it is told about the navigation */
+                static_cast<IExplorerBrowser *>(pThis)->AddRef();
                 pThis->_RunQueuedNavigation();
+                static_cast<IExplorerBrowser *>(pThis)->Release();
+            }
             return 0;
     }
     return DefWindowProcW(hwnd, uMsg, wParam, lParam);
@@ -127,7 +133,7 @@ CExplorerBrowser::Initialize(
     wc.lpszClassName = EXPLORERBROWSER_HOST_CLASS;
     RegisterClassW(&wc);
 
-    /* Navigation requests made while one is running are replayed through this window */
+    /* Navigation requests made once a folder is shown are carried out through this window */
     m_hwndMessage = CreateWindowExW(0, EXPLORERBROWSER_HOST_CLASS, NULL, 0, 0, 0, 0, 0, HWND_MESSAGE, NULL,
                                     shell32_hInstance, this);
     if (!m_hwndMessage)
@@ -201,6 +207,7 @@ CExplorerBrowser::Destroy()
     m_pidlCurrent = NULL;
     ILFree(m_pidlQueued);
     m_pidlQueued = NULL;
+    m_fBrowsePending = FALSE;
 
     if (m_hwndHost)
     {
@@ -440,59 +447,34 @@ CExplorerBrowser::BrowseToIDList(
     _In_opt_ PCUIDLIST_RELATIVE pidl,
     _In_ UINT uFlags)
 {
+    return BrowseObject(pidl, uFlags);
+}
+
+/* Carries out the request BrowseObject took, the target is worked out against the folder shown now */
+HRESULT
+CExplorerBrowser::_RunQueuedNavigation()
+{
+    PIDLIST_RELATIVE pidl = m_pidlQueued;
     PIDLIST_ABSOLUTE pidlTarget;
     INT iTravel;
     HRESULT hr;
 
-    if (!m_hwndParent)
-        return E_FAIL;
+    if (!m_fBrowsePending)
+        return S_FALSE;
 
-    if (uFlags & SBSP_NEWBROWSER)
-    {
-        SHELLEXECUTEINFOW sei = { sizeof(sei) };
-
-        if (!pidl)
-            return E_INVALIDARG;
-        sei.fMask = SEE_MASK_IDLIST | SEE_MASK_FLAG_NO_UI;
-        sei.hwnd = m_hwndParent;
-        sei.lpIDList = (PVOID)pidl;
-        sei.nShow = SW_SHOWNORMAL;
-        return ShellExecuteExW(&sei) ? S_OK : E_FAIL;
-    }
-
-    if ((m_Options & EBO_NAVIGATEONCE) && m_fNavigatedOnce)
-        return E_FAIL;
-
-    hr = _ResolveTarget(pidl, uFlags, &pidlTarget, &iTravel);
+    m_pidlQueued = NULL;
+    hr = _ResolveTarget(pidl, m_uQueuedFlags, &pidlTarget, &iTravel);
+    ILFree(pidl);
     if (FAILED(hr))
-        return hr;
-
-    /* A request from inside a navigation callback is carried out when the current one ends */
-    if (m_fNavigating)
     {
-        ILFree(m_pidlQueued);
-        m_pidlQueued = pidlTarget;
-        m_iQueuedTravel = iTravel;
-        PostMessageW(m_hwndMessage, WM_EB_NAVIGATE, 0, 0);
-        return S_OK;
+        m_fBrowsePending = FALSE;
+        return hr;
     }
 
+    /* The navigation ends the request itself, before its sinks may start another */
     hr = _Navigate(pidlTarget, iTravel);
     ILFree(pidlTarget);
     return hr;
-}
-
-void
-CExplorerBrowser::_RunQueuedNavigation()
-{
-    PIDLIST_ABSOLUTE pidl = m_pidlQueued;
-
-    if (!pidl || m_fNavigating)
-        return;
-
-    m_pidlQueued = NULL;
-    _Navigate(pidl, m_iQueuedTravel);
-    ILFree(pidl);
 }
 
 HRESULT
@@ -664,23 +646,21 @@ CExplorerBrowser::_Navigate(
 
     /* Going to the folder already shown does nothing unless asked to */
     if (m_pidlCurrent && m_psv && !(m_Options & EBO_ALWAYSNAVIGATE) && ILIsEqual(m_pidlCurrent, pidl))
-        return S_OK;
-
-    m_fNavigating = TRUE;
-
-    _FireNavigationPending(pidl, &hr);
-    if (FAILED(hr))
     {
-        m_fNavigating = FALSE;
-        _FireNavigationFailed(pidl);
-        return hr;
+        m_fBrowsePending = FALSE;
+        return S_OK;
     }
 
-    hr = _CreateView(pidl, &psvNew, &hwndNew);
+    m_pidlPending = pidl;
+
+    _FireNavigationPending(pidl, &hr);
+    if (SUCCEEDED(hr))
+        hr = _CreateView(pidl, &psvNew, &hwndNew);
     if (FAILED(hr))
     {
-        m_fNavigating = FALSE;
+        m_pidlPending = NULL;
         _FireNavigationFailed(pidl);
+        m_fBrowsePending = FALSE;
         return hr;
     }
 
@@ -726,13 +706,12 @@ CExplorerBrowser::_Navigate(
     ILFree(m_pidlCurrent);
     m_pidlCurrent = ILClone(pidl);
     _RecordTravel(pidl, iTravel);
+    m_pidlPending = NULL;
 
-    m_fNavigating = FALSE;
+    /* Sinks told of the new folder may already ask for the next one */
+    m_fBrowsePending = FALSE;
     m_fNavigatedOnce = TRUE;
     _FireNavigationComplete(pidl);
-
-    if (m_pidlQueued)
-        PostMessageW(m_hwndMessage, WM_EB_NAVIGATE, 0, 0);
     return S_OK;
 }
 
@@ -863,7 +842,106 @@ CExplorerBrowser::BrowseObject(
     _In_opt_ PCUIDLIST_RELATIVE pidl,
     _In_ UINT wFlags)
 {
-    return BrowseToIDList(pidl, wFlags);
+    if (!m_hwndParent)
+        return E_FAIL;
+
+    if (wFlags & SBSP_EXPLOREMODE)
+        return E_INVALIDARG;
+
+    if (wFlags & SBSP_NEWBROWSER)
+    {
+        SHELLEXECUTEINFOW sei = { sizeof(sei) };
+
+        if (!pidl)
+            return E_INVALIDARG;
+        sei.fMask = SEE_MASK_IDLIST | SEE_MASK_FLAG_NO_UI;
+        sei.hwnd = m_hwndParent;
+        sei.lpIDList = (PVOID)pidl;
+        sei.nShow = SW_SHOWNORMAL;
+        return ShellExecuteExW(&sei) ? S_OK : E_FAIL;
+    }
+
+    if ((m_Options & EBO_NAVIGATEONCE) && m_fNavigatedOnce)
+        return E_FAIL;
+
+    /* One request at a time, until the running one reports where it went */
+    if (m_fBrowsePending)
+        return HRESULT_FROM_WIN32(ERROR_BUSY);
+
+    if (pidl)
+    {
+        m_pidlQueued = ILClone(pidl);
+        if (!m_pidlQueued)
+            return E_OUTOFMEMORY;
+    }
+    m_uQueuedFlags = wFlags;
+    m_fBrowsePending = TRUE;
+
+    /* The first folder is shown at once, later ones once the caller, often the view itself, has returned */
+    if (!m_fNavigatedOnce)
+        return _RunQueuedNavigation();
+
+    if (!PostMessageW(m_hwndMessage, WM_EB_NAVIGATE, 0, 0))
+    {
+        ILFree(m_pidlQueued);
+        m_pidlQueued = NULL;
+        m_fBrowsePending = FALSE;
+        return E_FAIL;
+    }
+    return S_OK;
+}
+
+/* IShellItemBrowser */
+
+HRESULT
+STDMETHODCALLTYPE
+CExplorerBrowser::BrowseItem(
+    _In_ IShellItem *psi,
+    _In_ UINT uFlags)
+{
+    PIDLIST_ABSOLUTE pidl;
+    HRESULT hr;
+
+    if (!psi)
+        return E_INVALIDARG;
+
+    hr = SHGetIDListFromObject(psi, &pidl);
+    if (FAILED(hr))
+        return hr;
+
+    hr = BrowseObject(pidl, uFlags);
+    ILFree(pidl);
+    return hr;
+}
+
+HRESULT
+STDMETHODCALLTYPE
+CExplorerBrowser::GetCurrentItem(
+    _In_ REFIID riid,
+    _COM_Outptr_ void **ppv)
+{
+    if (!ppv)
+        return E_POINTER;
+    *ppv = NULL;
+
+    if (!m_pidlCurrent)
+        return E_FAIL;
+    return SHCreateItemFromIDList(m_pidlCurrent, riid, ppv);
+}
+
+HRESULT
+STDMETHODCALLTYPE
+CExplorerBrowser::GetPendingItem(
+    _In_ REFIID riid,
+    _COM_Outptr_ void **ppv)
+{
+    if (!ppv)
+        return E_POINTER;
+    *ppv = NULL;
+
+    if (!m_pidlPending)
+        return E_FAIL;
+    return SHCreateItemFromIDList(m_pidlPending, riid, ppv);
 }
 
 HRESULT
