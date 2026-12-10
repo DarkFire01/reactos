@@ -17,7 +17,7 @@
 @ stdcall AllocConsole()
 @ stdcall AllocateUserPhysicalPages(long ptr ptr)
 @ stdcall -version=0x600+ AllocateUserPhysicalPagesNuma(ptr ptr ptr long)
-@ stdcall AreFileApisANSI()
+@ stdcall AreFileApisANSI() kernelbase.AreFileApisANSI
 @ stdcall AssignProcessToJobObject(ptr ptr)
 @ stdcall AttachConsole(long)
 @ stdcall BackupRead(ptr ptr long ptr long long ptr)
@@ -1345,8 +1345,8 @@
 @ stdcall SetErrorMode(long)
 @ stdcall SetEvent(long)
 @ stub -version=0x600+ SetEventWhenCallbackReturns
-@ stdcall SetFileApisToANSI()
-@ stdcall SetFileApisToOEM()
+@ stdcall SetFileApisToANSI() kernelbase.SetFileApisToANSI
+@ stdcall SetFileApisToOEM() kernelbase.SetFileApisToOEM
 @ stdcall SetFileAttributesA(str long)
 @ stub -version=0x600+ SetFileAttributesTransactedA
 @ stub -version=0x600+ SetFileAttributesTransactedW
