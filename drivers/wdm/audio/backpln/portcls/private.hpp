@@ -305,6 +305,11 @@ NTAPI
 PcUnregisterSubdevices(
     _In_ PDEVICE_OBJECT DeviceObject);
 
+VOID
+NTAPI
+PcRemoveAdapterDevice(
+    _In_ PDEVICE_OBJECT DeviceObject);
+
 PDEVICE_OBJECT
 GetDeviceObject(
     IPortWaveCyclic* iface);
@@ -344,6 +349,35 @@ NTAPI
 PcHandleDisableEventWithTable(
     IN PIRP Irp,
     IN PSUBDEVICE_DESCRIPTOR Descriptor);
+
+VOID
+PcEventListInit(
+    _Out_ PPC_EVENT_LIST EventList);
+
+VOID
+PcEventListAdd(
+    _Inout_ PPC_EVENT_LIST EventList,
+    _In_opt_ PKSEVENT_ENTRY EventEntry);
+
+VOID
+PcEventListGenerate(
+    _Inout_ PPC_EVENT_LIST EventList,
+    _In_opt_ const GUID *Set,
+    _In_ ULONG EventId,
+    _In_ BOOL PinEvent,
+    _In_ ULONG PinId,
+    _In_ BOOL NodeEvent,
+    _In_ ULONG NodeId);
+
+VOID
+PcFreeFileEvents(
+    _In_ PSUBDEVICE_DESCRIPTOR Descriptor,
+    _In_ PFILE_OBJECT FileObject);
+
+NTSTATUS
+PcHandleEventIoctl(
+    _In_ PIRP Irp,
+    _In_ PSUBDEVICE_DESCRIPTOR Descriptor);
 
 IIrpTarget *
 NTAPI

@@ -126,6 +126,18 @@ CPortFilterWaveCyclic::DeviceIoControl(
 
     IoStack = IoGetCurrentIrpStackLocation(Irp);
 
+    if (IoStack->Parameters.DeviceIoControl.IoControlCode == IOCTL_KS_ENABLE_EVENT ||
+        IoStack->Parameters.DeviceIoControl.IoControlCode == IOCTL_KS_DISABLE_EVENT)
+    {
+        Status = PcHandleEventIoctl(Irp, m_Descriptor);
+        if (Status != STATUS_PENDING)
+        {
+            Irp->IoStatus.Status = Status;
+            IoCompleteRequest(Irp, IO_NO_INCREMENT);
+        }
+        return Status;
+    }
+
     if (IoStack->Parameters.DeviceIoControl.IoControlCode != IOCTL_KS_PROPERTY)
     {
         DPRINT("Unhandled function %lx Length %x\n", IoStack->Parameters.DeviceIoControl.IoControlCode, IoStack->Parameters.DeviceIoControl.InputBufferLength);
@@ -198,6 +210,10 @@ CPortFilterWaveCyclic::Close(
         Status = m_SubDevice->ReleaseChildren(m_SubDevice);
     }
 #endif
+
+    /* Events the client left enabled go with its handle */
+    if (m_Descriptor)
+        PcFreeFileEvents(m_Descriptor, IoGetCurrentIrpStackLocation(Irp)->FileObject);
 
     Irp->IoStatus.Status = Status;
     Irp->IoStatus.Information = 0;

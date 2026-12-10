@@ -995,6 +995,10 @@ CPortPinWaveCyclic::Close(
 
     PC_ASSERT_IRQL(PASSIVE_LEVEL);
 
+    /* Events enabled on the pin end with it */
+    if (m_Descriptor)
+        PcFreeFileEvents(m_Descriptor, IoGetCurrentIrpStackLocation(Irp)->FileObject);
+
     if (m_Format)
     {
         // free format
@@ -1279,6 +1283,8 @@ CPortPinWaveCyclic::Init(
     m_Descriptor->PortPin = (PVOID)this;
     m_Descriptor->EventList = &m_EventList;
     m_Descriptor->EventListLock = &m_EventListLock;
+    m_Descriptor->PortEvents = SubDeviceDescriptor->PortEvents;
+    m_Descriptor->PinId = ConnectDetails->PinId;
 
     // initialize reset state
     m_ResetState = KSRESET_END;

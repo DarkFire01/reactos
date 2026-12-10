@@ -20,7 +20,10 @@ public:
     IMP_ISubdevice;
     IMP_IPortEvents;
     IMP_IServiceSink;
-    CPortWavePci(IUnknown *OuterUnknown){}
+    CPortWavePci(IUnknown *OuterUnknown)
+    {
+        PcEventListInit(&m_Events);
+    }
     virtual ~CPortWavePci() {}
 
 protected:
@@ -32,10 +35,8 @@ protected:
     PPOWERNOTIFY m_pPowerNotify;
     PPCFILTER_DESCRIPTOR m_pDescriptor;
     PSUBDEVICE_DESCRIPTOR m_SubDeviceDescriptor;
+    PC_EVENT_LIST m_Events;
     IPortFilterWavePci * m_Filter;
-
-    LIST_ENTRY m_EventList;
-    KSPIN_LOCK m_EventListLock;
 
     friend PDEVICE_OBJECT GetDeviceObjectFromPortWavePci(IPortWavePci* iface);
     friend PMINIPORTWAVEPCI GetWavePciMiniport(PPORTWAVEPCI iface);
@@ -88,13 +89,7 @@ NTAPI
 CPortWavePci::AddEventToEventList(
     IN PKSEVENT_ENTRY EventEntry)
 {
-    KIRQL OldIrql;
-
-    PC_ASSERT_IRQL_EQUAL(PASSIVE_LEVEL);
-
-    KeAcquireSpinLock(&m_EventListLock, &OldIrql);
-    InsertTailList(&m_EventList, &EventEntry->ListEntry);
-    KeReleaseSpinLock(&m_EventListLock, OldIrql);
+    PcEventListAdd(&m_Events, EventEntry);
 }
 
 void
@@ -107,7 +102,7 @@ CPortWavePci::GenerateEventList(
     IN  BOOL NodeEvent,
     IN  ULONG NodeId)
 {
-    UNIMPLEMENTED;
+    PcEventListGenerate(&m_Events, Set, EventId, PinEvent, PinId, NodeEvent, NodeId);
 }
 //---------------------------------------------------------------
 // IServiceSink
@@ -225,9 +220,6 @@ CPortWavePci::Init(
     m_Miniport = Miniport;
     m_pDeviceObject = DeviceObject;
 
-    InitializeListHead(&m_EventList);
-    KeInitializeSpinLock(&m_EventListLock);
-
     // increment reference on miniport adapter
     Miniport->AddRef();
 
@@ -288,6 +280,9 @@ CPortWavePci::Init(
 
     // store for node property requests
     m_SubDeviceDescriptor->UnknownMiniport = UnknownMiniport;
+    m_SubDeviceDescriptor->PortEvents = &m_Events;
+    m_SubDeviceDescriptor->EventList = &m_Events.List;
+    m_SubDeviceDescriptor->EventListLock = &m_Events.Lock;
 
     // check if it supports IPinCount interface
     Status = UnknownMiniport->QueryInterface(IID_IPinCount, (PVOID*)&PinCount);

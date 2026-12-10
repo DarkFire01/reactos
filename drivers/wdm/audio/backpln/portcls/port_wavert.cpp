@@ -19,7 +19,10 @@ public:
     IMP_IPortWaveRT;
     IMP_ISubdevice;
     IMP_IPortEvents;
-    CPortWaveRT(IUnknown *OuterUnknown) {}
+    CPortWaveRT(IUnknown *OuterUnknown)
+    {
+        PcEventListInit(&m_Events);
+    }
     virtual ~CPortWaveRT() {}
 
 protected:
@@ -32,6 +35,7 @@ protected:
     PPOWERNOTIFY m_pPowerNotify;
     PPCFILTER_DESCRIPTOR m_pDescriptor;
     PSUBDEVICE_DESCRIPTOR m_SubDeviceDescriptor;
+    PC_EVENT_LIST m_Events;
     IPortFilterWaveRT * m_Filter;
 
     friend PMINIPORTWAVERT GetWaveRTMiniport(IN IPortWaveRT* iface);
@@ -87,7 +91,7 @@ NTAPI
 CPortWaveRT::AddEventToEventList(
     IN PKSEVENT_ENTRY EventEntry)
 {
-    UNIMPLEMENTED;
+    PcEventListAdd(&m_Events, EventEntry);
 }
 
 void
@@ -100,7 +104,7 @@ CPortWaveRT::GenerateEventList(
     IN  BOOL NodeEvent,
     IN  ULONG NodeId)
 {
-    UNIMPLEMENTED;
+    PcEventListGenerate(&m_Events, Set, EventId, PinEvent, PinId, NodeEvent, NodeId);
 }
 
 //---------------------------------------------------------------
@@ -270,6 +274,12 @@ CPortWaveRT::Init(
         m_bInitialized = FALSE;
         return Status;
     }
+
+    // miniport property and event requests target the miniport
+    m_SubDeviceDescriptor->UnknownMiniport = UnknownMiniport;
+    m_SubDeviceDescriptor->PortEvents = &m_Events;
+    m_SubDeviceDescriptor->EventList = &m_Events.List;
+    m_SubDeviceDescriptor->EventListLock = &m_Events.Lock;
 
     // check if it supports IPinCount interface
     Status = UnknownMiniport->QueryInterface(IID_IPinCount, (PVOID*)&PinCount);

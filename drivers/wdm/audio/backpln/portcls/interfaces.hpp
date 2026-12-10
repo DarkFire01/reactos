@@ -180,6 +180,7 @@ typedef struct
 {
     LIST_ENTRY Entry;
     ULONG FromPin;
+    PVOID Peer;     ///< subdevice on the other end, NULL for an external one
     KSPIN_PHYSICALCONNECTION Connection;
 }PHYSICAL_CONNECTION_ENTRY, *PPHYSICAL_CONNECTION_ENTRY;
 
@@ -201,6 +202,46 @@ typedef struct
     PIN_INSTANCE_INFO * Instances;
 }KSPIN_FACTORY;
 
+#define PC_DEFERRED_EVENTS 6
+
+/** One GenerateEventList call made above DISPATCH_LEVEL, finished in a DPC */
+typedef struct
+{
+    KDPC Dpc;
+    const GUID *Set;
+    ULONG EventId;
+    BOOL PinEvent;
+    ULONG PinId;
+    BOOL NodeEvent;
+    ULONG NodeId;
+    LONG Busy;
+}PC_DEFERRED_EVENT, *PPC_DEFERRED_EVENT;
+
+/** The events a port's miniport added, which GenerateEventList signals */
+typedef struct
+{
+    LIST_ENTRY List;
+    KSPIN_LOCK Lock;
+    PC_DEFERRED_EVENT Deferred[PC_DEFERRED_EVENTS];
+}PC_EVENT_LIST, *PPC_EVENT_LIST;
+
+/** Event sets built from automation tables */
+typedef struct
+{
+    ULONG SetCount;
+    PKSEVENT_SET Sets;
+}PC_EVENT_TABLE, *PPC_EVENT_TABLE;
+
+/** What portcls keeps after each KSEVENT_ENTRY of an automation table event */
+typedef struct
+{
+    const PCEVENT_ITEM *EventItem;
+    PUNKNOWN MajorTarget;
+    PUNKNOWN MinorTarget;
+    ULONG PinId;
+    ULONG NodeId;
+}PC_EVENT_ENTRY_DATA, *PPC_EVENT_ENTRY_DATA;
+
 typedef struct
 {
     ULONG InterfaceCount;
@@ -213,6 +254,12 @@ typedef struct
     PKSEVENT_SET EventSet;
     PLIST_ENTRY EventList;
     PKSPIN_LOCK EventListLock;
+
+    PC_EVENT_TABLE PinEvents;
+    ULONG NodeEventCount;
+    PPC_EVENT_TABLE NodeEvents;
+    PPC_EVENT_LIST PortEvents;
+    ULONG PinId;
 
     PPCFILTER_DESCRIPTOR DeviceDescriptor;
     KSTOPOLOGY*  Topology;
@@ -356,6 +403,8 @@ DECLARE_INTERFACE_(IIrpQueue, IUnknown)
         IN PVOID * FirstTag,
         IN PVOID * LastTag) PURE;
 
+    /* Write IRPs marked end of stream that completed since the last call */
+    STDMETHOD_(ULONG, TakeCompletedEndOfStream)(THIS) PURE;
 };
 
 
@@ -396,7 +445,8 @@ DECLARE_INTERFACE_(IIrpQueue, IUnknown)
     STDMETHODIMP_(ULONG) GetCurrentIrpOffset(THIS);    \
     STDMETHODIMP_(BOOLEAN) GetAcquiredTagRange(THIS_      \
         IN PVOID * FirstTag,                           \
-        IN PVOID * LastTag);
+        IN PVOID * LastTag);                           \
+    STDMETHODIMP_(ULONG) TakeCompletedEndOfStream(THIS);
 
 
 

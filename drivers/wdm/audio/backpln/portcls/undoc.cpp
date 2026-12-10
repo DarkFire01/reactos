@@ -46,17 +46,464 @@ KsoGetIrpTargetFromIrp(
     return (IIrpTarget*)IoStack->FileObject->FsContext;
 }
 
+/* Copies the KSEVENT a request starts with, and the node or pin id that may follow it */
+static
+NTSTATUS
+PcReadEventRequest(
+    _In_ PIRP Irp,
+    _Out_ PKSE_NODE Input,
+    _Out_ PULONG InputLength)
+{
+    PIO_STACK_LOCATION IoStack = IoGetCurrentIrpStackLocation(Irp);
+    ULONG Length = IoStack->Parameters.DeviceIoControl.InputBufferLength;
+    NTSTATUS Status = STATUS_SUCCESS;
+
+    RtlZeroMemory(Input, sizeof(*Input));
+    *InputLength = Length;
+    if (Length < sizeof(KSEVENT))
+        return STATUS_INVALID_BUFFER_SIZE;
+
+    _SEH2_TRY
+    {
+        if (Irp->RequestorMode == UserMode)
+            ProbeForRead(IoStack->Parameters.DeviceIoControl.Type3InputBuffer, Length, 1);
+        RtlCopyMemory(Input, IoStack->Parameters.DeviceIoControl.Type3InputBuffer, min(Length, sizeof(*Input)));
+    }
+    _SEH2_EXCEPT(EXCEPTION_EXECUTE_HANDLER)
+    {
+        Status = _SEH2_GetExceptionCode();
+    }
+    _SEH2_END;
+    return Status;
+}
+
+/* The automation table an event request goes to: a node, the pin or the filter */
+static
+const PCAUTOMATION_TABLE *
+PcEventAutomationTable(
+    _In_ PSUBDEVICE_DESCRIPTOR Descriptor,
+    _In_ BOOL Topology,
+    _In_ ULONG NodeId)
+{
+    PPCFILTER_DESCRIPTOR Filter = Descriptor->DeviceDescriptor;
+
+    if (!Filter)
+        return NULL;
+
+    if (Topology)
+    {
+        if (NodeId >= Filter->NodeCount || !Filter->Nodes)
+            return NULL;
+        return ((const PCNODE_DESCRIPTOR *)((ULONG_PTR)Filter->Nodes + NodeId * Filter->NodeSize))->AutomationTable;
+    }
+
+    if (Descriptor->UnknownStream)
+    {
+        if (Descriptor->PinId >= Filter->PinCount || !Filter->Pins)
+            return NULL;
+        return ((const PCPIN_DESCRIPTOR *)((ULONG_PTR)Filter->Pins + Descriptor->PinId * Filter->PinSize))->AutomationTable;
+    }
+    return Filter->AutomationTable;
+}
+
+static
+const PCEVENT_ITEM *
+PcFindEventItem(
+    _In_opt_ const PCAUTOMATION_TABLE *Table,
+    _In_ const GUID *Set,
+    _In_ ULONG EventId)
+{
+    const PCEVENT_ITEM *Item;
+    ULONG Index;
+
+    if (!Table || !Table->Events)
+        return NULL;
+
+    Item = Table->Events;
+    for (Index = 0; Index < Table->EventCount; Index++)
+    {
+        if (Item->Set && IsEqualGUIDAligned(*Item->Set, *Set) && Item->Id == EventId)
+            return Item;
+        Item = (const PCEVENT_ITEM *)((ULONG_PTR)Item + Table->EventItemSize);
+    }
+    return NULL;
+}
+
+/* KS calls this when a client enables an automation table event; the miniport adds the entry to its list */
+static
+NTSTATUS
+NTAPI
+PcEventItemAdd(
+    _In_ PIRP Irp,
+    _In_ PKSEVENTDATA EventData,
+    _Inout_ PKSEVENT_ENTRY EventEntry)
+{
+    PSUBDEVICE_DESCRIPTOR Descriptor = (PSUBDEVICE_DESCRIPTOR)KSEVENT_ITEM_IRP_STORAGE(Irp);
+    PPC_EVENT_ENTRY_DATA Data = (PPC_EVENT_ENTRY_DATA)(EventEntry + 1);
+    const PCEVENT_ITEM *Item;
+    PPCEVENT_REQUEST Request;
+    KSE_NODE Input;
+    ULONG Length, Target;
+    BOOL Topology;
+    NTSTATUS Status;
+
+    UNREFERENCED_PARAMETER(EventData);
+
+    Status = PcReadEventRequest(Irp, &Input, &Length);
+    if (!NT_SUCCESS(Status))
+        return Status;
+
+    /* Only a KSE_NODE or KSE_PIN sized request names a node or pin */
+    Target = (Length == sizeof(KSE_NODE)) ? Input.NodeId : 0;
+    Topology = (Input.Event.Flags & KSEVENT_TYPE_TOPOLOGY) != 0;
+
+    Item = PcFindEventItem(PcEventAutomationTable(Descriptor, Topology, Target),
+                           EventEntry->EventSet->Set, EventEntry->EventItem->EventId);
+    if (!Item || !Item->Handler)
+        return STATUS_NOT_FOUND;
+
+    Request = (PPCEVENT_REQUEST)AllocateItem(NonPagedPool, sizeof(*Request), TAG_PORTCLASS);
+    if (!Request)
+        return STATUS_INSUFFICIENT_RESOURCES;
+
+    Data->EventItem = Item;
+    Data->MajorTarget = Descriptor->UnknownMiniport;
+    Data->MinorTarget = Descriptor->UnknownStream;
+    Data->PinId = Topology ? Descriptor->PinId : Target;
+    Data->NodeId = Topology ? Target : MAXULONG;
+
+    Request->MajorTarget = Data->MajorTarget;
+    Request->MinorTarget = Data->MinorTarget;
+    Request->Node = Target;
+    Request->EventItem = Item;
+    Request->EventEntry = EventEntry;
+    Request->Verb = PCEVENT_VERB_ADD;
+    Request->Irp = Irp;
+
+    Status = Item->Handler(Request);
+    if (Status != STATUS_PENDING)
+        FreeItem(Request, TAG_PORTCLASS);
+    if (!NT_SUCCESS(Status))
+        DPRINT1("Miniport refused event %lu node %lu, status %lx\n", Item->Id, Target, Status);
+    return Status;
+}
+
+/* KS calls this with the list lock held when the event is disabled or its file closes */
+static
+VOID
+NTAPI
+PcEventItemRemove(
+    _In_ PFILE_OBJECT FileObject,
+    _Inout_ PKSEVENT_ENTRY EventEntry)
+{
+    PPC_EVENT_ENTRY_DATA Data = (PPC_EVENT_ENTRY_DATA)(EventEntry + 1);
+    PCEVENT_REQUEST Request;
+
+    UNREFERENCED_PARAMETER(FileObject);
+
+    if (Data->EventItem && Data->EventItem->Handler)
+    {
+        RtlZeroMemory(&Request, sizeof(Request));
+        Request.MajorTarget = Data->MajorTarget;
+        Request.MinorTarget = Data->MinorTarget;
+        Request.Node = Data->NodeId;
+        Request.EventItem = Data->EventItem;
+        Request.EventEntry = EventEntry;
+        Request.Verb = PCEVENT_VERB_REMOVE;
+        Data->EventItem->Handler(&Request);
+    }
+    RemoveEntryList(&EventEntry->ListEntry);
+}
+
+static
+NTSTATUS
+NTAPI
+PcEventItemSupport(
+    _In_ PIRP Irp,
+    _In_ PKSIDENTIFIER Request,
+    _Inout_opt_ PVOID Data)
+{
+    PSUBDEVICE_DESCRIPTOR Descriptor = (PSUBDEVICE_DESCRIPTOR)KSEVENT_ITEM_IRP_STORAGE(Irp);
+    const PCEVENT_ITEM *Item;
+    PPCEVENT_REQUEST EventRequest;
+    KSE_NODE Input;
+    ULONG Length, Target;
+    BOOL Topology;
+    NTSTATUS Status;
+
+    UNREFERENCED_PARAMETER(Data);
+
+    Status = PcReadEventRequest(Irp, &Input, &Length);
+    if (!NT_SUCCESS(Status))
+        return Status;
+
+    Target = (Length == sizeof(KSE_NODE)) ? Input.NodeId : 0;
+    Topology = (Request->Flags & KSEVENT_TYPE_TOPOLOGY) != 0;
+    Item = PcFindEventItem(PcEventAutomationTable(Descriptor, Topology, Target), &Request->Set, Request->Id);
+    if (!Item || !Item->Handler)
+        return STATUS_NOT_FOUND;
+
+    EventRequest = (PPCEVENT_REQUEST)AllocateItem(NonPagedPool, sizeof(*EventRequest), TAG_PORTCLASS);
+    if (!EventRequest)
+        return STATUS_INSUFFICIENT_RESOURCES;
+
+    EventRequest->MajorTarget = Descriptor->UnknownMiniport;
+    EventRequest->MinorTarget = Descriptor->UnknownStream;
+    EventRequest->Node = Target;
+    EventRequest->EventItem = Item;
+    EventRequest->Verb = PCEVENT_VERB_SUPPORT;
+    EventRequest->Irp = Irp;
+
+    Status = Item->Handler(EventRequest);
+    if (Status != STATUS_PENDING)
+        FreeItem(EventRequest, TAG_PORTCLASS);
+    return Status;
+}
+
+/* Adds one KS event item to a table, merging items of the same set */
+static
+NTSTATUS
+PcEventTableAdd(
+    _Inout_ PPC_EVENT_TABLE Table,
+    _In_ const GUID *Set,
+    _In_ const KSEVENT_ITEM *Item)
+{
+    PKSEVENT_SET Sets;
+    PKSEVENT_ITEM Items;
+    ULONG Index, SubIndex;
+
+    for (Index = 0; Index < Table->SetCount; Index++)
+    {
+        if (IsEqualGUIDAligned(*Table->Sets[Index].Set, *Set))
+            break;
+    }
+
+    if (Index == Table->SetCount)
+    {
+        Sets = (PKSEVENT_SET)AllocateItem(NonPagedPool, (Table->SetCount + 1) * sizeof(*Sets), TAG_PORTCLASS);
+        if (!Sets)
+            return STATUS_INSUFFICIENT_RESOURCES;
+        if (Table->Sets)
+        {
+            RtlCopyMemory(Sets, Table->Sets, Table->SetCount * sizeof(*Sets));
+            FreeItem(Table->Sets, TAG_PORTCLASS);
+        }
+        Sets[Index].Set = Set;
+        Table->Sets = Sets;
+        Table->SetCount++;
+    }
+
+    for (SubIndex = 0; SubIndex < Table->Sets[Index].EventsCount; SubIndex++)
+    {
+        if (Table->Sets[Index].EventItem[SubIndex].EventId == Item->EventId)
+            return STATUS_SUCCESS;
+    }
+
+    Items = (PKSEVENT_ITEM)AllocateItem(NonPagedPool, (SubIndex + 1) * sizeof(*Items), TAG_PORTCLASS);
+    if (!Items)
+        return STATUS_INSUFFICIENT_RESOURCES;
+    if (Table->Sets[Index].EventItem)
+    {
+        RtlCopyMemory(Items, Table->Sets[Index].EventItem, SubIndex * sizeof(*Items));
+        FreeItem((PVOID)Table->Sets[Index].EventItem, TAG_PORTCLASS);
+    }
+    Items[SubIndex] = *Item;
+    Table->Sets[Index].EventItem = Items;
+    Table->Sets[Index].EventsCount++;
+    return STATUS_SUCCESS;
+}
+
+static
+NTSTATUS
+PcEventTableAddSets(
+    _Inout_ PPC_EVENT_TABLE Table,
+    _In_ ULONG SetCount,
+    _In_reads_opt_(SetCount) const KSEVENT_SET *Sets)
+{
+    ULONG Index, SubIndex;
+    NTSTATUS Status;
+
+    for (Index = 0; Sets && Index < SetCount; Index++)
+    {
+        for (SubIndex = 0; SubIndex < Sets[Index].EventsCount; SubIndex++)
+        {
+            Status = PcEventTableAdd(Table, Sets[Index].Set, &Sets[Index].EventItem[SubIndex]);
+            if (!NT_SUCCESS(Status))
+                return Status;
+        }
+    }
+    return STATUS_SUCCESS;
+}
+
+/* Every automation table event becomes a KS item whose handlers call the miniport */
+static
+NTSTATUS
+PcEventTableAddAutomation(
+    _Inout_ PPC_EVENT_TABLE Table,
+    _In_opt_ const PCAUTOMATION_TABLE *Automation)
+{
+    const PCEVENT_ITEM *Item;
+    KSEVENT_ITEM KsItem;
+    ULONG Index;
+    NTSTATUS Status;
+
+    if (!Automation || !Automation->Events)
+        return STATUS_SUCCESS;
+
+    Item = Automation->Events;
+    for (Index = 0; Index < Automation->EventCount; Index++)
+    {
+        if (Item->Set)
+        {
+            KsItem.EventId = Item->Id;
+            KsItem.DataInput = sizeof(KSEVENTDATA);
+            KsItem.ExtraEntryData = sizeof(PC_EVENT_ENTRY_DATA);
+            KsItem.AddHandler = PcEventItemAdd;
+            KsItem.RemoveHandler = PcEventItemRemove;
+            KsItem.SupportHandler = PcEventItemSupport;
+            Status = PcEventTableAdd(Table, Item->Set, &KsItem);
+            if (!NT_SUCCESS(Status))
+                return Status;
+        }
+        Item = (const PCEVENT_ITEM *)((ULONG_PTR)Item + Automation->EventItemSize);
+    }
+    return STATUS_SUCCESS;
+}
+
+static
+VOID
+PcEventTableFree(
+    _Inout_ PPC_EVENT_TABLE Table)
+{
+    ULONG Index;
+
+    for (Index = 0; Index < Table->SetCount; Index++)
+    {
+        if (Table->Sets[Index].EventItem)
+            FreeItem((PVOID)Table->Sets[Index].EventItem, TAG_PORTCLASS);
+    }
+    if (Table->Sets)
+        FreeItem(Table->Sets, TAG_PORTCLASS);
+    Table->Sets = NULL;
+    Table->SetCount = 0;
+}
+
+/**
+ * @brief
+ * Builds the event sets of a subdevice: the filter's, the pins', and one table per node.
+ * Sets the port passes in are part of the filter and pin tables.
+ */
+static
+NTSTATUS
+PcBuildEventTables(
+    _Inout_ PSUBDEVICE_DESCRIPTOR Descriptor,
+    _In_ ULONG EventSetCount,
+    _In_reads_opt_(EventSetCount) const KSEVENT_SET *EventSet,
+    _In_ PPCFILTER_DESCRIPTOR Filter)
+{
+    PC_EVENT_TABLE FilterEvents;
+    ULONG Index;
+    NTSTATUS Status;
+
+    RtlZeroMemory(&FilterEvents, sizeof(FilterEvents));
+    Status = PcEventTableAddSets(&FilterEvents, EventSetCount, EventSet);
+    if (NT_SUCCESS(Status))
+        Status = PcEventTableAddAutomation(&FilterEvents, Filter->AutomationTable);
+    Descriptor->EventSetCount = FilterEvents.SetCount;
+    Descriptor->EventSet = FilterEvents.Sets;
+    if (!NT_SUCCESS(Status))
+        return Status;
+
+    Status = PcEventTableAddSets(&Descriptor->PinEvents, EventSetCount, EventSet);
+    for (Index = 0; NT_SUCCESS(Status) && Index < Filter->PinCount && Filter->Pins; Index++)
+    {
+        Status = PcEventTableAddAutomation(&Descriptor->PinEvents,
+            ((const PCPIN_DESCRIPTOR *)((ULONG_PTR)Filter->Pins + Index * Filter->PinSize))->AutomationTable);
+    }
+    if (!NT_SUCCESS(Status) || !Filter->NodeCount || !Filter->Nodes)
+        return Status;
+
+    Descriptor->NodeEvents = (PPC_EVENT_TABLE)AllocateItem(NonPagedPool, Filter->NodeCount * sizeof(PC_EVENT_TABLE), TAG_PORTCLASS);
+    if (!Descriptor->NodeEvents)
+        return STATUS_INSUFFICIENT_RESOURCES;
+    Descriptor->NodeEventCount = Filter->NodeCount;
+
+    for (Index = 0; NT_SUCCESS(Status) && Index < Filter->NodeCount; Index++)
+    {
+        Status = PcEventTableAddAutomation(&Descriptor->NodeEvents[Index],
+            ((const PCNODE_DESCRIPTOR *)((ULONG_PTR)Filter->Nodes + Index * Filter->NodeSize))->AutomationTable);
+    }
+    return Status;
+}
+
+static
+VOID
+PcFreeEventTables(
+    _Inout_ PSUBDEVICE_DESCRIPTOR Descriptor)
+{
+    PC_EVENT_TABLE FilterEvents;
+    ULONG Index;
+
+    FilterEvents.SetCount = Descriptor->EventSetCount;
+    FilterEvents.Sets = Descriptor->EventSet;
+    PcEventTableFree(&FilterEvents);
+    Descriptor->EventSetCount = 0;
+    Descriptor->EventSet = NULL;
+
+    PcEventTableFree(&Descriptor->PinEvents);
+    for (Index = 0; Index < Descriptor->NodeEventCount; Index++)
+        PcEventTableFree(&Descriptor->NodeEvents[Index]);
+    if (Descriptor->NodeEvents)
+        FreeItem(Descriptor->NodeEvents, TAG_PORTCLASS);
+    Descriptor->NodeEvents = NULL;
+    Descriptor->NodeEventCount = 0;
+}
+
+/**
+ * @brief
+ * IOCTL_KS_ENABLE_EVENT on a filter or pin. Node requests use the node's table; KS then calls the
+ * add handler, which hands the entry to the miniport.
+ */
 NTSTATUS
 NTAPI
 PcHandleEnableEventWithTable(
     IN PIRP Irp,
     IN PSUBDEVICE_DESCRIPTOR Descriptor)
 {
-    // store descriptor
+    PPC_EVENT_TABLE Table;
+    KSE_NODE Input;
+    ULONG Length;
+    NTSTATUS Status;
+
+    Status = PcReadEventRequest(Irp, &Input, &Length);
+    if (!NT_SUCCESS(Status))
+        return Status;
+
     KSEVENT_ITEM_IRP_STORAGE(Irp) = (PKSEVENT_ITEM)Descriptor;
 
-    // FIXME seh probing
+    if (Input.Event.Flags & KSEVENT_TYPE_TOPOLOGY)
+    {
+        if (Length < sizeof(KSE_NODE))
+            return STATUS_INVALID_BUFFER_SIZE;
+        if (Input.NodeId >= Descriptor->NodeEventCount)
+            return STATUS_INVALID_DEVICE_REQUEST;
+
+        Table = &Descriptor->NodeEvents[Input.NodeId];
+        return KsEnableEvent(Irp, Table->SetCount, Table->Sets, NULL, KSEVENTS_NONE, NULL);
+    }
+
+    if (Descriptor->PortPin)
+        return KsEnableEvent(Irp, Descriptor->PinEvents.SetCount, Descriptor->PinEvents.Sets, NULL, KSEVENTS_NONE, NULL);
     return KsEnableEvent(Irp, Descriptor->EventSetCount, Descriptor->EventSet, NULL, KSEVENTS_NONE, NULL);
+}
+
+/* An object with its own list keeps its own events there; the miniport's go on the port list */
+static
+BOOL
+PcHasOwnEventList(
+    _In_ PSUBDEVICE_DESCRIPTOR Descriptor)
+{
+    return Descriptor->EventList && (!Descriptor->PortEvents || Descriptor->EventList != &Descriptor->PortEvents->List);
 }
 
 NTSTATUS
@@ -65,12 +512,178 @@ PcHandleDisableEventWithTable(
     IN PIRP Irp,
     IN PSUBDEVICE_DESCRIPTOR Descriptor)
 {
-    // store descriptor
+    PIO_STACK_LOCATION IoStack = IoGetCurrentIrpStackLocation(Irp);
+    NTSTATUS Status = STATUS_UNSUCCESSFUL;
+
     KSEVENT_ITEM_IRP_STORAGE(Irp) = (PKSEVENT_ITEM)Descriptor;
 
-    // FIXME seh probing
+    /* No KSEVENTDATA means every event of the file */
+    if (!IoStack->Parameters.DeviceIoControl.InputBufferLength)
+    {
+        PcFreeFileEvents(Descriptor, IoStack->FileObject);
+        return STATUS_SUCCESS;
+    }
 
-    return KsDisableEvent(Irp, Descriptor->EventList, KSEVENTS_SPINLOCK, (PVOID)Descriptor->EventListLock);
+    if (PcHasOwnEventList(Descriptor))
+    {
+        Status = KsDisableEvent(Irp, Descriptor->EventList, KSEVENTS_SPINLOCK, (PVOID)Descriptor->EventListLock);
+        if (Status != STATUS_UNSUCCESSFUL)
+            return Status;
+    }
+    if (Descriptor->PortEvents)
+        Status = KsDisableEvent(Irp, &Descriptor->PortEvents->List, KSEVENTS_SPINLOCK, &Descriptor->PortEvents->Lock);
+    return Status;
+}
+
+VOID
+PcFreeFileEvents(
+    _In_ PSUBDEVICE_DESCRIPTOR Descriptor,
+    _In_ PFILE_OBJECT FileObject)
+{
+    if (PcHasOwnEventList(Descriptor))
+        KsFreeEventList(FileObject, Descriptor->EventList, KSEVENTS_SPINLOCK, (PVOID)Descriptor->EventListLock);
+    if (Descriptor->PortEvents)
+        KsFreeEventList(FileObject, &Descriptor->PortEvents->List, KSEVENTS_SPINLOCK, &Descriptor->PortEvents->Lock);
+}
+
+/**
+ * @brief
+ * Event requests of a filter or pin; the caller completes the IRP unless this pends it.
+ */
+NTSTATUS
+PcHandleEventIoctl(
+    _In_ PIRP Irp,
+    _In_ PSUBDEVICE_DESCRIPTOR Descriptor)
+{
+    PIO_STACK_LOCATION IoStack = IoGetCurrentIrpStackLocation(Irp);
+
+    if (IoStack->Parameters.DeviceIoControl.IoControlCode == IOCTL_KS_ENABLE_EVENT)
+        return PcHandleEnableEventWithTable(Irp, Descriptor);
+    return PcHandleDisableEventWithTable(Irp, Descriptor);
+}
+
+static
+VOID
+PcSignalEventList(
+    _Inout_ PPC_EVENT_LIST EventList,
+    _In_opt_ const GUID *Set,
+    _In_ ULONG EventId,
+    _In_ BOOL PinEvent,
+    _In_ ULONG PinId,
+    _In_ BOOL NodeEvent,
+    _In_ ULONG NodeId)
+{
+    PPC_EVENT_ENTRY_DATA Data;
+    PKSEVENT_ENTRY Entry;
+    PLIST_ENTRY Link;
+    KIRQL OldIrql;
+
+    KeAcquireSpinLock(&EventList->Lock, &OldIrql);
+    for (Link = EventList->List.Flink; Link != &EventList->List; Link = Link->Flink)
+    {
+        Entry = CONTAINING_RECORD(Link, KSEVENT_ENTRY, ListEntry);
+        Data = (PPC_EVENT_ENTRY_DATA)(Entry + 1);
+
+        if (Set && !IsEqualGUIDAligned(*Set, *Entry->EventSet->Set))
+            continue;
+        if (Entry->EventItem->EventId != EventId)
+            continue;
+        if ((PinEvent && Data->PinId != PinId) || (NodeEvent && Data->NodeId != NodeId))
+            continue;
+        KsGenerateEvent(Entry);
+    }
+    KeReleaseSpinLock(&EventList->Lock, OldIrql);
+}
+
+static
+VOID
+NTAPI
+PcDeferredEventRoutine(
+    _In_ PKDPC Dpc,
+    _In_opt_ PVOID DeferredContext,
+    _In_opt_ PVOID SystemArgument1,
+    _In_opt_ PVOID SystemArgument2)
+{
+    PPC_DEFERRED_EVENT Deferred = (PPC_DEFERRED_EVENT)DeferredContext;
+
+    UNREFERENCED_PARAMETER(Dpc);
+    UNREFERENCED_PARAMETER(SystemArgument2);
+
+    if (!Deferred || !SystemArgument1)
+        return;
+
+    PcSignalEventList((PPC_EVENT_LIST)SystemArgument1, Deferred->Set, Deferred->EventId,
+                      Deferred->PinEvent, Deferred->PinId, Deferred->NodeEvent, Deferred->NodeId);
+    InterlockedExchange(&Deferred->Busy, 0);
+}
+
+VOID
+PcEventListInit(
+    _Out_ PPC_EVENT_LIST EventList)
+{
+    ULONG Index;
+
+    RtlZeroMemory(EventList, sizeof(*EventList));
+    InitializeListHead(&EventList->List);
+    KeInitializeSpinLock(&EventList->Lock);
+    for (Index = 0; Index < PC_DEFERRED_EVENTS; Index++)
+        KeInitializeDpc(&EventList->Deferred[Index].Dpc, PcDeferredEventRoutine, &EventList->Deferred[Index]);
+}
+
+VOID
+PcEventListAdd(
+    _Inout_ PPC_EVENT_LIST EventList,
+    _In_opt_ PKSEVENT_ENTRY EventEntry)
+{
+    KIRQL OldIrql;
+
+    if (!EventEntry)
+        return;
+
+    KeAcquireSpinLock(&EventList->Lock, &OldIrql);
+    InsertTailList(&EventList->List, &EventEntry->ListEntry);
+    KeReleaseSpinLock(&EventList->Lock, OldIrql);
+}
+
+/**
+ * @brief
+ * Signals the added events that match. Above DISPATCH_LEVEL the work goes to one of a few DPCs,
+ * and is dropped when all of them are queued.
+ */
+VOID
+PcEventListGenerate(
+    _Inout_ PPC_EVENT_LIST EventList,
+    _In_opt_ const GUID *Set,
+    _In_ ULONG EventId,
+    _In_ BOOL PinEvent,
+    _In_ ULONG PinId,
+    _In_ BOOL NodeEvent,
+    _In_ ULONG NodeId)
+{
+    PPC_DEFERRED_EVENT Deferred;
+    ULONG Index;
+
+    if (KeGetCurrentIrql() <= DISPATCH_LEVEL)
+    {
+        PcSignalEventList(EventList, Set, EventId, PinEvent, PinId, NodeEvent, NodeId);
+        return;
+    }
+
+    for (Index = 0; Index < PC_DEFERRED_EVENTS; Index++)
+    {
+        Deferred = &EventList->Deferred[Index];
+        if (InterlockedCompareExchange(&Deferred->Busy, 1, 0) != 0)
+            continue;
+
+        Deferred->Set = Set;
+        Deferred->EventId = EventId;
+        Deferred->PinEvent = PinEvent;
+        Deferred->PinId = PinId;
+        Deferred->NodeEvent = NodeEvent;
+        Deferred->NodeId = NodeId;
+        KeInsertQueueDpc(&Deferred->Dpc, EventList, NULL);
+        return;
+    }
 }
 
 NTSTATUS
@@ -108,21 +721,6 @@ PcAcquireFormatResources(
     LONG Unknown4)
 {
     UNIMPLEMENTED;
-}
-
-NTSTATUS
-PcAddToEventTable(
-    PVOID Ptr,
-    LONG Unknown2,
-    ULONG Length,
-    LONG Unknown3,
-    LONG Unknown4,
-    LONG Unknown5,
-    LONG Unknown6,
-    LONG Unknown7)
-{
-    UNIMPLEMENTED;
-    return STATUS_NOT_IMPLEMENTED;
 }
 
 NTSTATUS
@@ -988,6 +1586,12 @@ PcCreateSubdeviceDescriptor(
         Descriptor->Topology->TopologyNodesCount = FilterDescription->NodeCount;
     }
 
+    // event sets of the port and of the miniport's automation tables
+    Status = PcBuildEventTables(Descriptor, EventSetCount, EventSet, FilterDescription);
+    if (!NT_SUCCESS(Status))
+        goto cleanup;
+    Descriptor->PinId = MAXULONG;
+
     // store descriptor
     Descriptor->DeviceDescriptor = FilterDescription;
 
@@ -997,8 +1601,14 @@ PcCreateSubdeviceDescriptor(
     return STATUS_SUCCESS;
 
 cleanup:
+    /* A failed allocation can follow a table add that succeeded */
+    if (NT_SUCCESS(Status))
+        Status = STATUS_INSUFFICIENT_RESOURCES;
+
     if (Descriptor)
     {
+        PcFreeEventTables(Descriptor);
+
         if (Descriptor->Interfaces)
             FreeItem(Descriptor->Interfaces, TAG_PORTCLASS);
 

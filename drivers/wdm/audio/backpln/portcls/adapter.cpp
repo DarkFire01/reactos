@@ -171,6 +171,13 @@ PcAddAdapterDevice(
     // did we succeed
     if (PrevDeviceObject)
     {
+        /* A remove that kept the old FDO would leave it under this one */
+        if (PrevDeviceObject->DriverObject == DriverObject)
+        {
+            DPRINT1("PDO %p still carries FDO %p of %wZ, new FDO %p stacks on it\n",
+                    PhysicalDeviceObject, PrevDeviceObject, &DriverObject->DriverName, fdo);
+        }
+
         // store the device object in the device header
         KsSetDevicePnpAndBaseObject(portcls_ext->KsDeviceHeader, fdo, PrevDeviceObject);
         portcls_ext->PrevDeviceObject = PrevDeviceObject;
@@ -357,5 +364,58 @@ PcUnregisterSubdevices(
 
         KsFreeObjectCreateItemsByContext(DeviceExt->KsDeviceHeader, SubDevice);
         SubDevice->Release();
+    }
+}
+
+/**
+ * @brief Frees what PcAddAdapterDevice and the ports hung on the FDO, before it leaves the stack.
+ */
+VOID
+NTAPI
+PcRemoveAdapterDevice(
+    _In_ PDEVICE_OBJECT DeviceObject)
+{
+    PPCLASS_DEVICE_EXTENSION DeviceExt = (PPCLASS_DEVICE_EXTENSION)DeviceObject->DeviceExtension;
+    PLIST_ENTRY Entry;
+    KIRQL OldIrql;
+
+    PC_ASSERT_IRQL_EQUAL(PASSIVE_LEVEL);
+
+    IoStopTimer(DeviceObject);
+
+    KeAcquireSpinLock(&DeviceExt->TimerListLock, &OldIrql);
+    while (!IsListEmpty(&DeviceExt->TimerList))
+    {
+        Entry = RemoveHeadList(&DeviceExt->TimerList);
+        FreeItem(CONTAINING_RECORD(Entry, TIMER_CONTEXT, Entry), TAG_PORTCLASS);
+    }
+    KeReleaseSpinLock(&DeviceExt->TimerListLock, OldIrql);
+
+    /* The entries borrow the ports' references, only the entries are ours */
+    KeAcquireSpinLock(&DeviceExt->PowerNotifyListLock, &OldIrql);
+    while (!IsListEmpty(&DeviceExt->PowerNotifyList))
+    {
+        Entry = RemoveHeadList(&DeviceExt->PowerNotifyList);
+        FreeItem(CONTAINING_RECORD(Entry, ENTRY_POWER_NOTIFY, Entry), TAG_PORTCLASS);
+    }
+    KeReleaseSpinLock(&DeviceExt->PowerNotifyListLock, OldIrql);
+
+    if (DeviceExt->AdapterPowerManagement)
+    {
+        DeviceExt->AdapterPowerManagement->Release();
+        DeviceExt->AdapterPowerManagement = NULL;
+    }
+
+    if (DeviceExt->KsDeviceHeader)
+    {
+        KsFreeDeviceHeader(DeviceExt->KsDeviceHeader);
+        DeviceExt->KsDeviceHeader = NULL;
+    }
+
+    if (DeviceExt->CreateItems)
+    {
+        FreeItem(DeviceExt->CreateItems, TAG_PORTCLASS);
+        DeviceExt->CreateItems = NULL;
+        DeviceExt->MaxSubDevices = 0;
     }
 }

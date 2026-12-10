@@ -26,7 +26,18 @@ PortClsCreate(
     IN  PDEVICE_OBJECT DeviceObject,
     IN  PIRP Irp)
 {
+    PPCLASS_DEVICE_EXTENSION DeviceExt = (PPCLASS_DEVICE_EXTENSION)DeviceObject->DeviceExtension;
+
     DPRINT("PortClsCreate called\n");
+
+    /* A removed FDO has given its KS header back */
+    if (!DeviceExt->KsDeviceHeader)
+    {
+        Irp->IoStatus.Status = STATUS_DELETE_PENDING;
+        Irp->IoStatus.Information = 0;
+        IoCompleteRequest(Irp, IO_NO_INCREMENT);
+        return STATUS_DELETE_PENDING;
+    }
 
     return KsDispatchIrp(DeviceObject, Irp);
 }
@@ -42,6 +53,7 @@ PortClsPnp(
     PIO_STACK_LOCATION IoStack;
     POWER_STATE PowerState;
     IResourceList* resource_list = NULL;
+    PDEVICE_OBJECT LowerDevice;
     //ULONG Index;
     //PCM_PARTIAL_RESOURCE_DESCRIPTOR PartialDescriptor, UnPartialDescriptor;
 
@@ -126,7 +138,6 @@ PortClsPnp(
 
             PcUnregisterSubdevices(DeviceObject);
 
-            // FIXME more cleanup */
             if (DeviceExt->resources)
             {
                 // free resource list */
@@ -136,10 +147,20 @@ PortClsPnp(
                 DeviceExt->resources = NULL;
             }
 
-            // Forward request
-            Status = PcForwardIrpSynchronous(DeviceObject, Irp);
+            PcRemoveAdapterDevice(DeviceObject);
 
-            return PcCompleteIrp(DeviceObject, Irp, Status);
+            /* The next start gets a fresh FDO from AddDevice, so this one leaves the stack */
+            LowerDevice = DeviceExt->PrevDeviceObject;
+            DPRINT1("Removing FDO %p of %wZ from PDO %p\n",
+                    DeviceObject, &DeviceObject->DriverObject->DriverName, DeviceExt->PhysicalDeviceObject);
+
+            Irp->IoStatus.Status = STATUS_SUCCESS;
+            IoSkipCurrentIrpStackLocation(Irp);
+            Status = IoCallDriver(LowerDevice, Irp);
+
+            IoDetachDevice(LowerDevice);
+            IoDeleteDevice(DeviceObject);
+            return Status;
 
         case IRP_MN_QUERY_INTERFACE:
             DPRINT("IRP_MN_QUERY_INTERFACE\n");

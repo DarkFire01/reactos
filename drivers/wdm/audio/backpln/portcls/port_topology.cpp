@@ -19,7 +19,10 @@ public:
     IMP_IPortTopology;
     IMP_ISubdevice;
     IMP_IPortEvents;
-    CPortTopology(IUnknown *OuterUnknown){}
+    CPortTopology(IUnknown *OuterUnknown)
+    {
+        PcEventListInit(&m_Events);
+    }
     virtual ~CPortTopology(){}
 
 protected:
@@ -32,6 +35,7 @@ protected:
 
     PPCFILTER_DESCRIPTOR m_pDescriptor;
     PSUBDEVICE_DESCRIPTOR m_SubDeviceDescriptor;
+    PC_EVENT_LIST m_Events;
     IPortFilterTopology * m_Filter;
 
     friend PMINIPORTTOPOLOGY GetTopologyMiniport(PPORTTOPOLOGY Port);
@@ -80,7 +84,7 @@ NTAPI
 CPortTopology::AddEventToEventList(
     IN PKSEVENT_ENTRY EventEntry)
 {
-    UNIMPLEMENTED;
+    PcEventListAdd(&m_Events, EventEntry);
 }
 
 void
@@ -93,7 +97,7 @@ CPortTopology::GenerateEventList(
     IN  BOOL NodeEvent,
     IN  ULONG NodeId)
 {
-    UNIMPLEMENTED;
+    PcEventListGenerate(&m_Events, Set, EventId, PinEvent, PinId, NodeEvent, NodeId);
 }
 
 //---------------------------------------------------------------
@@ -261,6 +265,9 @@ CPortTopology::Init(
     {
         // store for node property requests
         m_SubDeviceDescriptor->UnknownMiniport = UnknownMiniport;
+        m_SubDeviceDescriptor->PortEvents = &m_Events;
+        m_SubDeviceDescriptor->EventList = &m_Events.List;
+        m_SubDeviceDescriptor->EventListLock = &m_Events.Lock;
     }
 
     // Does the Miniport adapter support IPowerNotify interface?

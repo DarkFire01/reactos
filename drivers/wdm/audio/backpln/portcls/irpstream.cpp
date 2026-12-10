@@ -64,6 +64,8 @@ protected:
 
     ULONG m_CurrentOffset;
     PIRP m_Irp;
+
+    volatile LONG m_EndOfStreamCount;
 };
 
 typedef struct
@@ -711,6 +713,7 @@ CIrpQueue::ReleaseMappingWithTag(
     PLIST_ENTRY CurEntry;
     PKSSTREAM_DATA StreamData;
     PIO_STACK_LOCATION IoStack;
+    PKSSTREAM_HEADER Header;
     ULONG Index;
     KIRQL OldLevel;
 
@@ -810,6 +813,14 @@ CIrpQueue::ReleaseMappingWithTag(
         // store operation length
         Irp->IoStatus.Information = IoStack->Parameters.DeviceIoControl.OutputBufferLength;
 
+        /* The first header of a write says whether the stream ends with it */
+        Header = (PKSSTREAM_HEADER)Irp->AssociatedIrp.SystemBuffer;
+        if (IoStack->Parameters.DeviceIoControl.IoControlCode == IOCTL_KS_WRITE_STREAM && Header &&
+            (Header->OptionsFlags & KSSTREAM_HEADER_OPTIONSF_ENDOFSTREAM))
+        {
+            InterlockedIncrement(&m_EndOfStreamCount);
+        }
+
         // complete the request
         IoCompleteRequest(Irp, IO_SOUND_INCREMENT);
     }
@@ -857,6 +868,13 @@ CIrpQueue::GetAcquiredTagRange(
     KeReleaseSpinLock(&m_IrpListLock, OldLevel);
     // done
     return Ret;
+}
+
+ULONG
+NTAPI
+CIrpQueue::TakeCompletedEndOfStream()
+{
+    return (ULONG)InterlockedExchange(&m_EndOfStreamCount, 0);
 }
 
 NTSTATUS

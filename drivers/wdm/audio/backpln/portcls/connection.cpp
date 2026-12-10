@@ -59,19 +59,110 @@ CUnregisterPhysicalConnection::QueryInterface(
     return STATUS_UNSUCCESSFUL;
 }
 
+/**
+ * @brief Drops the first entry of a subdevice that describes the given connection.
+ * @return TRUE when an entry was dropped.
+ */
+static
+BOOLEAN
+DropConnectionEntry(
+    _In_ PSUBDEVICE_DESCRIPTOR Descriptor,
+    _In_ ULONG LocalPin,
+    _In_opt_ ISubdevice *Peer,
+    _In_opt_ PUNICODE_STRING PeerName,
+    _In_ ULONG PeerPin)
+{
+    PPHYSICAL_CONNECTION_ENTRY ConEntry;
+    UNICODE_STRING Name;
+    PLIST_ENTRY Entry;
+
+    for (Entry = Descriptor->PhysicalConnectionList.Flink;
+         Entry != &Descriptor->PhysicalConnectionList;
+         Entry = Entry->Flink)
+    {
+        ConEntry = CONTAINING_RECORD(Entry, PHYSICAL_CONNECTION_ENTRY, Entry);
+
+        if (ConEntry->FromPin != LocalPin || ConEntry->Connection.Pin != PeerPin)
+            continue;
+
+        if (Peer)
+        {
+            if (ConEntry->Peer != (PVOID)Peer)
+                continue;
+        }
+        else
+        {
+            RtlInitUnicodeString(&Name, ConEntry->Connection.SymbolicLinkName);
+            if (ConEntry->Peer || !PeerName || !RtlEqualUnicodeString(&Name, PeerName, TRUE))
+                continue;
+        }
+
+        RemoveEntryList(&ConEntry->Entry);
+        FreeItem(ConEntry, TAG_PORTCLASS);
+        return TRUE;
+    }
+
+    return FALSE;
+}
+
 static
 NTSTATUS
 UnRegisterConnection(
-    IN OUT PDEVICE_OBJECT DeviceObject,
-    IN PUNKNOWN FromUnknown,
-    IN PUNICODE_STRING FromString,
-    IN ULONG FromPin,
-    IN PUNKNOWN ToUnknown,
-    IN PUNICODE_STRING ToString,
-    IN ULONG ToPin)
+    _In_ PDEVICE_OBJECT DeviceObject,
+    _In_opt_ PUNKNOWN FromUnknown,
+    _In_opt_ PUNICODE_STRING FromString,
+    _In_ ULONG FromPin,
+    _In_opt_ PUNKNOWN ToUnknown,
+    _In_opt_ PUNICODE_STRING ToString,
+    _In_ ULONG ToPin)
 {
-    UNIMPLEMENTED;
-    return STATUS_NOT_IMPLEMENTED;
+    PSUBDEVICE_DESCRIPTOR FromDescriptor = NULL, ToDescriptor = NULL;
+    ISubdevice *FromSubDevice = NULL, *ToSubDevice = NULL;
+    BOOLEAN Dropped = FALSE;
+    NTSTATUS Status;
+
+    UNREFERENCED_PARAMETER(DeviceObject);
+    PC_ASSERT_IRQL_EQUAL(PASSIVE_LEVEL);
+
+    if (FromUnknown)
+    {
+        Status = FromUnknown->QueryInterface(IID_ISubdevice, (PVOID*)&FromSubDevice);
+        if (!NT_SUCCESS(Status))
+            goto Cleanup;
+
+        Status = FromSubDevice->GetDescriptor(&FromDescriptor);
+        if (!NT_SUCCESS(Status))
+            goto Cleanup;
+    }
+
+    if (ToUnknown)
+    {
+        Status = ToUnknown->QueryInterface(IID_ISubdevice, (PVOID*)&ToSubDevice);
+        if (!NT_SUCCESS(Status))
+            goto Cleanup;
+
+        Status = ToSubDevice->GetDescriptor(&ToDescriptor);
+        if (!NT_SUCCESS(Status))
+            goto Cleanup;
+    }
+
+    /* Each side keeps its own entry, as RegisterConnection made them */
+    if (FromDescriptor && DropConnectionEntry(FromDescriptor, FromPin, ToSubDevice, ToString, ToPin))
+        Dropped = TRUE;
+
+    if (ToDescriptor && DropConnectionEntry(ToDescriptor, ToPin, FromSubDevice, FromString, FromPin))
+        Dropped = TRUE;
+
+    Status = Dropped ? STATUS_SUCCESS : STATUS_NOT_FOUND;
+
+Cleanup:
+    if (FromSubDevice)
+        FromSubDevice->Release();
+
+    if (ToSubDevice)
+        ToSubDevice->Release();
+
+    return Status;
 }
 
 NTSTATUS
@@ -216,6 +307,7 @@ RegisterConnection(
     {
         ASSERT(ToString->MaximumLength);
         FromEntry->FromPin = FromPin;
+        FromEntry->Peer = ToSubDevice;
         FromEntry->Connection.Pin = ToPin;
         FromEntry->Connection.Size = sizeof(KSPIN_PHYSICALCONNECTION) + ToString->MaximumLength + sizeof(WCHAR);
         RtlMoveMemory(&FromEntry->Connection.SymbolicLinkName, ToString->Buffer, ToString->MaximumLength);
@@ -226,6 +318,7 @@ RegisterConnection(
     if (ToSubDeviceDescriptor)
     {
         ToEntry->FromPin = ToPin;
+        ToEntry->Peer = FromSubDevice;
         ToEntry->Connection.Pin = FromPin;
         ToEntry->Connection.Size = sizeof(KSPIN_PHYSICALCONNECTION) + FromString->MaximumLength + sizeof(WCHAR);
         RtlMoveMemory(&ToEntry->Connection.SymbolicLinkName, FromString->Buffer, FromString->MaximumLength);
