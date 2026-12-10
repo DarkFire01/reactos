@@ -1827,10 +1827,15 @@ ScmWaitForServiceConnect(PSERVICE Service)
 }
 
 
-static DWORD
-ScmStartUserModeService(PSERVICE Service,
-                        DWORD argc,
-                        const PCWSTR* argv)
+/**
+ * @brief
+ * Launches the image of a user mode service, if it is not running yet, and
+ * waits for its dispatcher to connect. The start control is sent separately.
+ */
+static
+DWORD
+ScmStartUserModeService(
+    _Inout_ PSERVICE Service)
 {
     PROCESS_INFORMATION ProcessInformation;
     STARTUPINFOW StartupInfo;
@@ -1840,9 +1845,9 @@ ScmStartUserModeService(PSERVICE Service,
 
     DPRINT("ScmStartUserModeService(%p)\n", Service);
 
-    /* If the image is already running, just send a start command */
+    /* A running image only needs the start command */
     if (Service->lpImage->dwImageRunCount > 1)
-        goto Quit;
+        return ERROR_SUCCESS;
 
     /* Otherwise start its process */
     ZeroMemory(&StartupInfo, sizeof(StartupInfo));
@@ -1968,15 +1973,99 @@ ScmStartUserModeService(PSERVICE Service,
         return dwError;
     }
 
-Quit:
-    /* Send the start command and return */
-    return ScmControlServiceEx(Service->lpImage->hControlPipe,
-                               Service->lpServiceName,
-                               (Service->Status.dwServiceType & SERVICE_WIN32_OWN_PROCESS)
-                                  ? SERVICE_CONTROL_START_OWN : SERVICE_CONTROL_START_SHARE,
-                               (SERVICE_STATUS_HANDLE)Service,
-                               Service->dwServiceTag,
-                               argc, argv);
+    return ERROR_SUCCESS;
+}
+
+
+/**
+ * @brief
+ * Moves a connected service to START_PENDING and sends it the start control.
+ * The state changes first because ServiceMain may report its status before
+ * the reply to the start control comes back.
+ *
+ * @return
+ * The start control result. On failure the service is stopped again and
+ * its image released, unless a stop already did that.
+ */
+static
+DWORD
+ScmSendStartControl(
+    _Inout_ PSERVICE Service,
+    _In_ DWORD argc,
+    _In_reads_opt_(argc) const PCWSTR* argv)
+{
+    HANDLE Self = GetCurrentProcess();
+    HANDLE ControlPipe = NULL;
+    PSERVICE_IMAGE Image;
+    DWORD Error = ERROR_SUCCESS;
+
+    ScmLockDatabaseExclusive();
+
+    Service->Status.dwCurrentState = SERVICE_START_PENDING;
+    Service->Status.dwControlsAccepted = 0;
+    Service->Status.dwWin32ExitCode = ERROR_SUCCESS;
+    Service->Status.dwServiceSpecificExitCode = 0;
+    Service->Status.dwCheckPoint = 0;
+    Service->Status.dwWaitHint = PipeTimeout;
+
+    /* The running reference, dropped by the stop sequence */
+    ScmReferenceService(Service);
+
+    /* A process that dies during the start takes its image with it, so send on a copy */
+    if (!DuplicateHandle(Self, Service->lpImage->hControlPipe,
+                         Self, &ControlPipe,
+                         0, FALSE, DUPLICATE_SAME_ACCESS))
+    {
+        Error = GetLastError();
+        ControlPipe = NULL;
+    }
+
+    ScmUnlockDatabase();
+
+    if (ControlPipe != NULL)
+    {
+        Error = ScmControlServiceEx(ControlPipe,
+                                    Service->lpServiceName,
+                                    (Service->Status.dwServiceType & SERVICE_WIN32_OWN_PROCESS)
+                                        ? SERVICE_CONTROL_START_OWN : SERVICE_CONTROL_START_SHARE,
+                                    (SERVICE_STATUS_HANDLE)Service,
+                                    Service->dwServiceTag,
+                                    argc,
+                                    argv);
+        CloseHandle(ControlPipe);
+    }
+
+    if (Error == ERROR_SUCCESS)
+        return ERROR_SUCCESS;
+
+    DPRINT1("Start control for %S failed (Error %lu)\n", Service->lpServiceName, Error);
+
+    ScmLockDatabaseExclusive();
+
+    /* A reported stop or a process exit already runs the stop sequence */
+    if (Service->Status.dwCurrentState != SERVICE_STOPPED)
+    {
+        Service->Status.dwCurrentState = SERVICE_STOPPED;
+        Service->Status.dwControlsAccepted = 0;
+        Service->Status.dwWin32ExitCode = Error;
+        Service->Status.dwCheckPoint = 0;
+        Service->Status.dwWaitHint = 0;
+
+        Image = Service->lpImage;
+        Service->lpImage = NULL;
+        if (Image != NULL)
+        {
+            Image->dwImageRunCount -= 1;
+            if (Image->dwImageRunCount == 0)
+                ScmRemoveServiceImage(Image);
+        }
+
+        ScmDereferenceService(Service);
+    }
+
+    ScmUnlockDatabase();
+
+    return Error;
 }
 
 
@@ -2012,12 +2101,11 @@ ScmLoadService(PSERVICE Service,
         dwError = ScmCreateOrReferenceServiceImage(Service);
         if (dwError == ERROR_SUCCESS)
         {
-            dwError = ScmStartUserModeService(Service, argc, argv);
+            dwError = ScmStartUserModeService(Service);
             if (dwError == ERROR_SUCCESS)
             {
-                Service->Status.dwCurrentState = SERVICE_START_PENDING;
-                Service->Status.dwControlsAccepted = 0;
-                ScmReferenceService(Service);
+                /* This cleans up after itself when the start control fails */
+                dwError = ScmSendStartControl(Service, argc, argv);
             }
             else
             {
