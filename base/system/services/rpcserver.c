@@ -1613,38 +1613,59 @@ WINAPI
 ScmStopThread(PVOID pParam)
 {
     PSERVICE lpService = (PSERVICE)pParam;
+    PSERVICE_IMAGE lpImage;
+    HANDLE hControlPipe = NULL;
+    HANDLE hSelf = GetCurrentProcess();
     WCHAR szLogBuffer[80];
     LPCWSTR lpLogStrings[2];
 
     /* Check if we are about to stop this service, a dead process has no dispatcher left to stop */
-    if (lpService->lpImage->dwImageRunCount == 1 &&
-        !ScmIsServiceImageGone(lpService->lpImage))
+    ScmLockDatabaseShared();
+    lpImage = lpService->lpImage;
+    if (lpImage != NULL &&
+        lpImage->dwImageRunCount == 1 &&
+        !ScmIsServiceImageGone(lpImage))
+    {
+        /* Our own pipe handle stays usable even if the image goes away while unlocked */
+        if (!DuplicateHandle(hSelf, lpImage->hControlPipe,
+                             hSelf, &hControlPipe,
+                             0, FALSE, DUPLICATE_SAME_ACCESS))
+            hControlPipe = NULL;
+    }
+    ScmUnlockDatabase();
+
+    if (hControlPipe != NULL)
     {
         /* Stop the dispatcher thread.
          * We must not send a control message while holding the database lock, otherwise it can cause timeouts
          * We are sure that the service won't be deleted in the meantime because we still have a reference to it. */
         DPRINT("Stopping the dispatcher thread for service %S\n", lpService->lpServiceName);
-        ScmControlService(lpService->lpImage->hControlPipe,
+        ScmControlService(hControlPipe,
                           L"",
                           SERVICE_CONTROL_STOP,
                           (SERVICE_STATUS_HANDLE)lpService);
+        CloseHandle(hControlPipe);
     }
 
     /* Lock the service database exclusively */
     ScmLockDatabaseExclusive();
 
-    DPRINT("Service %S image count:%d\n", lpService->lpServiceName, lpService->lpImage->dwImageRunCount);
-
-    /* Decrement the image run counter */
-    lpService->lpImage->dwImageRunCount--;
-
-    /* If we just stopped the last running service... */
-    if (lpService->lpImage->dwImageRunCount == 0)
+    /* A stopped service no longer belongs to its image, so a second stop finds nothing to release */
+    lpImage = lpService->lpImage;
+    if (lpImage != NULL)
     {
-        /* Remove the service image */
-        DPRINT("Removing service image for %S\n", lpService->lpServiceName);
-        ScmRemoveServiceImage(lpService->lpImage);
+        DPRINT("Service %S image count:%d\n", lpService->lpServiceName, lpImage->dwImageRunCount);
+
         lpService->lpImage = NULL;
+        lpImage->dwImageRunCount -= 1;
+
+        /* If we just stopped the last running service... */
+        if (lpImage->dwImageRunCount == 0)
+        {
+            /* Remove the service image */
+            DPRINT("Removing service image for %S\n", lpService->lpServiceName);
+            ScmRemoveServiceImage(lpImage);
+        }
     }
 
     /* Report the results of the status change here */
@@ -1754,6 +1775,17 @@ RSetServiceStatus(
     /* Save the current service state */
     dwPreviousState = lpService->Status.dwCurrentState;
 
+    /* A service that already stopped, or lost its image, cannot report itself back to life */
+    if (lpService->lpImage == NULL ||
+        (dwPreviousState == SERVICE_STOPPED &&
+         lpServiceStatus->dwCurrentState != SERVICE_STOPPED))
+    {
+        DPRINT1("Ignoring state %lu from stopped service %S\n",
+                lpServiceStatus->dwCurrentState, lpService->lpServiceName);
+        ScmUnlockDatabase();
+        return ERROR_SUCCESS;
+    }
+
     /* Save the current service type */
     dwPreviousType = lpService->Status.dwServiceType;
 
@@ -1767,13 +1799,7 @@ RSetServiceStatus(
 
     DPRINT("Service %S changed state %d to %d\n", lpService->lpServiceName, dwPreviousState, lpServiceStatus->dwCurrentState);
 
-    if (lpServiceStatus->dwCurrentState != SERVICE_STOPPED &&
-        dwPreviousState == SERVICE_STOPPED)
-    {
-        /* Keep a reference on all non stopped services */
-        ScmReferenceService(lpService);
-        DPRINT("Service %S has %d references after starting\n", lpService->lpServiceName, lpService->RefCount);
-    }
+    /* The running reference is taken when the SCM moves the service to START_PENDING */
 
     /* Check if the service just stopped */
     if (lpServiceStatus->dwCurrentState == SERVICE_STOPPED &&

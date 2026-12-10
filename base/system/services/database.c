@@ -829,10 +829,9 @@ ScmDeleteServiceRecord(PSERVICE lpService)
         lpService->lpImage->dwImageRunCount--;
 
         if (lpService->lpImage->dwImageRunCount == 0)
-        {
             ScmRemoveServiceImage(lpService->lpImage);
-            lpService->lpImage = NULL;
-        }
+
+        lpService->lpImage = NULL;
     }
 
     /* Decrement the group reference counter */
@@ -2024,10 +2023,9 @@ ScmLoadService(PSERVICE Service,
             {
                 Service->lpImage->dwImageRunCount--;
                 if (Service->lpImage->dwImageRunCount == 0)
-                {
                     ScmRemoveServiceImage(Service->lpImage);
-                    Service->lpImage = NULL;
-                }
+
+                Service->lpImage = NULL;
             }
         }
     }
