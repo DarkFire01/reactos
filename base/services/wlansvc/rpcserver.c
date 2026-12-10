@@ -24,21 +24,23 @@ DWORD WINAPI RpcThreadRoutine(LPVOID lpParameter)
     Status = RpcServerUseProtseqEpW(L"ncalrpc", 20, L"wlansvc", NULL);
     if (Status != RPC_S_OK)
     {
-        DPRINT("RpcServerUseProtseqEpW() failed (Status %lx)\n", Status);
+        DPRINT1("RpcServerUseProtseqEpW() failed (Status %lx)\n", Status);
         return 0;
     }
 
     Status = RpcServerRegisterIf(wlansvc_interface_v1_0_s_ifspec, NULL, NULL);
     if (Status != RPC_S_OK)
     {
-        DPRINT("RpcServerRegisterIf() failed (Status %lx)\n", Status);
+        DPRINT1("RpcServerRegisterIf() failed (Status %lx)\n", Status);
         return 0;
     }
+
+    DPRINT1("WLAN service listening for clients\n");
 
     Status = RpcServerListen(1, RPC_C_LISTEN_MAX_CALLS_DEFAULT, 0);
     if (Status != RPC_S_OK)
     {
-        DPRINT("RpcServerListen() failed (Status %lx)\n", Status);
+        DPRINT1("RpcServerListen() failed (Status %lx)\n", Status);
     }
 
     DPRINT("RpcServerListen finished\n");

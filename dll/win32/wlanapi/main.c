@@ -195,6 +195,9 @@ WlanOpenHandle(IN DWORD dwClientVersion,
     }
     RpcEndExcept;
 
+    if (dwResult != ERROR_SUCCESS)
+        ERR("Opening the WLAN service failed (error %lu)\n", dwResult);
+
     return dwResult;
 }
 
