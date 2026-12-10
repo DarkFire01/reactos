@@ -14,6 +14,8 @@
 
 #include <wincon.h>
 
+#include "wudfdm.h"
+
 #define NDEBUG
 #include <debug.h>
 
@@ -361,6 +363,11 @@ wWinMain(HINSTANCE hInstance,
      */
     SetProcessShutdownParameters(480, SHUTDOWN_NORETRY);
 
+    /* Start the UMDF driver manager; kb keeps going without it */
+    dwError = InitWudfDriverManager();
+    if (dwError != ERROR_SUCCESS && dwError != ERROR_NOT_SUPPORTED)
+        DPRINT1("SERVICES: UMDF driver manager failed to start (Error %lu)\n", dwError);
+
     /* Start auto-start services */
     ScmAutoStartServices();
 
@@ -381,6 +388,8 @@ wWinMain(HINSTANCE hInstance,
     WaitForSingleObject(hScmShutdownEvent, INFINITE);
 
 done:
+    TearDownWudfDriverManager();
+
     ScmShutdownSecurity();
 
     /* Delete our communication named pipe's critical section */
