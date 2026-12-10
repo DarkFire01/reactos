@@ -1898,6 +1898,15 @@ IopSendRemoveDevice(IN PDEVICE_OBJECT DeviceObject)
     /* Drivers should never fail a IRP_MN_REMOVE_DEVICE request */
     PiIrpSendRemoveCheckVpb(DeviceObject, IRP_MN_REMOVE_DEVICE);
 
+    /* Every driver above the PDO leaves on remove, a restart stacks new devices on any that stay */
+    if (DeviceObject->AttachedDevice)
+    {
+        DPRINT1("%wZ: %wZ kept device %p attached after IRP_MN_REMOVE_DEVICE\n",
+                &DeviceNode->InstancePath,
+                &DeviceObject->AttachedDevice->DriverObject->DriverName,
+                DeviceObject->AttachedDevice);
+    }
+
     /* Give the resources of the device back to the arbiters */
     StillPresent = PiIsDeviceStillPresent(DeviceNode);
     IopFreeDeviceResources(DeviceNode, StillPresent);
