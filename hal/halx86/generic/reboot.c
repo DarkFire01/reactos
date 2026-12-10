@@ -28,7 +28,10 @@ VOID
 HalpTakeCmosLockForReboot(VOID)
 {
     ULONG Waited;
+    KIRQL OldIrql;
 
+    /* Callers may come in at PASSIVE_LEVEL, and the machine is going down anyway */
+    KeRaiseIrql(HIGH_LEVEL, &OldIrql);
     _disable();
 
     for (Waited = 0; Waited < HALP_REBOOT_LOCK_WAIT_US; Waited++)
