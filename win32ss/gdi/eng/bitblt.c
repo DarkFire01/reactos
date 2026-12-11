@@ -1174,6 +1174,24 @@ IntEngMaskBlt(
         rcDest = *prclDest;
     }
 
+    /* Keep the rectangle on the target surface, since a device surface is also read back */
+    if (rcDest.left < 0)
+    {
+        ptMask.x -= rcDest.left;
+        rcDest.left = 0;
+    }
+    if (rcDest.top < 0)
+    {
+        ptMask.y -= rcDest.top;
+        rcDest.top = 0;
+    }
+    if (rcDest.right > psoDest->sizlBitmap.cx)
+        rcDest.right = psoDest->sizlBitmap.cx;
+    if (rcDest.bottom > psoDest->sizlBitmap.cy)
+        rcDest.bottom = psoDest->sizlBitmap.cy;
+    if (RECTL_bIsEmptyRect(&rcDest))
+        return TRUE;
+
     /* Check if the target surface is device managed */
     if (psoDest->iType != STYPE_BITMAP)
     {

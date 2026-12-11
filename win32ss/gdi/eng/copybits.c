@@ -82,6 +82,18 @@ EngCopyBits(
         rclDest.top = 0;
     }
 
+    /* A source point off the source surface moves the destination the other way */
+    if (ptlSrc.x < 0)
+    {
+        rclDest.left -= ptlSrc.x;
+        ptlSrc.x = 0;
+    }
+    if (ptlSrc.y < 0)
+    {
+        rclDest.top -= ptlSrc.y;
+        ptlSrc.y = 0;
+    }
+
     /* Clip dest rect against source surface size / source point */
     if (psoSource->sizlBitmap.cx - ptlSrc.x < rclDest.right - rclDest.left)
         rclDest.right = rclDest.left + psoSource->sizlBitmap.cx - ptlSrc.x;
