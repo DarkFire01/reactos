@@ -66,6 +66,7 @@ list(APPEND SOURCE
      sys/serialbus.c
      sys/gpioregion.c
      sys/sleep.c
+     sys/usb4.c
      uacpi-host/uacpi_host.c
      uacpi-host/uacpi_isr.c)
 

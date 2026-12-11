@@ -9,6 +9,7 @@
 #include <initguid.h>
 #include <wdmguid.h>
 #include <devpkey.h>
+#include <drivers/acpi/usb4osc.h>
 
 /* Device interface classes wdmguid.h does not carry */
 DEFINE_GUID(GUID_DEVICE_SYS_BUTTON,
