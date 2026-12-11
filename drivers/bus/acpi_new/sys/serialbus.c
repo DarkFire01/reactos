@@ -6,16 +6,14 @@
  */
 
 #include <uacpint.h>
-#if (NTDDI_VERSION >= NTDDI_WIN8)
 #define RESHUB_USE_HELPER_ROUTINES
 #include <reshub.h>
 #include <spb.h>
-#endif
 #include <uacpi/opregion.h>
 #define NDEBUG
 #include <debug.h>
 
-#if (NTDDI_VERSION >= NTDDI_WIN8)
+#if (NTDDI_VERSION >= NTDDI_WIN8) || defined(__REACTOS__)
 
 /* The field buffer starts with a status byte and a length byte, the data follows */
 #define UACPINT_SERIAL_STATUS       0

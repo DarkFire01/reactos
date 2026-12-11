@@ -6,11 +6,9 @@
  */
 
 #include <uacpint.h>
-#if (NTDDI_VERSION >= NTDDI_WIN8)
 #define RESHUB_USE_HELPER_ROUTINES
 #include <reshub.h>
 #include <gpio.h>
-#endif
 #include <uacpi/acpi.h>
 #include <uacpi/opregion.h>
 #include <uacpi/internal/types.h>
@@ -18,7 +16,7 @@
 #define NDEBUG
 #include <debug.h>
 
-#if (NTDDI_VERSION >= NTDDI_WIN8)
+#if (NTDDI_VERSION >= NTDDI_WIN8) || defined(__REACTOS__)
 
 /* GpioIo descriptor layout, ACPI 5.0 section 6.4.3.8.1 */
 #define UACPINT_GPIO_DESCRIPTOR_TAG     0x8C
