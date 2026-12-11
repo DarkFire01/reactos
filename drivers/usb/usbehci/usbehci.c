@@ -1057,7 +1057,7 @@ EHCI_InitializeSchedule(IN PEHCI_EXTENSION EhciExtension,
     PEHCI_STATIC_QH AsyncHead;
     ULONG AsyncHeadPA;
     PEHCI_STATIC_QH PeriodicHead;
-    PEHCI_HCD_QH PeriodicDummyQH;
+    PEHCI_STATIC_QH StaticQH;
     ULONG PeriodicHeadPA;
     EHCI_LINK_POINTER NextLink;
     EHCI_LINK_POINTER StaticHeadPA;
@@ -1119,30 +1119,15 @@ EHCI_InitializeSchedule(IN PEHCI_EXTENSION EhciExtension,
 
     EHCI_InitializeInterruptSchedule(EhciExtension);
 
-    PeriodicDummyQH = &HcResourcesVA->IsoDummyQH[0];
-    PeriodicHeadPA = HcResourcesPA + FIELD_OFFSET(EHCI_HC_RESOURCES, IsoDummyQH[0]);
-
+    /* Every frame enters the interrupt tree, or no periodic QH ever runs */
     for (Frame = 0; Frame < EHCI_FRAME_LIST_MAX_ENTRIES; Frame++)
     {
-        EHCI_AlignHwStructure(EhciExtension,
-                              &PeriodicHeadPA,
-                              (PULONG_PTR)&PeriodicDummyQH,
-                              sizeof(EHCI_HCD_QH));
+        StaticQH = EHCI_GetQhForFrame(EhciExtension, Frame);
 
-        StaticHeadPA.Address = (PeriodicHeadPA >> 5);
+        StaticHeadPA.AsULONG = StaticQH->PhysicalAddress;
         StaticHeadPA.Type = EHCI_LINK_TYPE_QH;
-        StaticHeadPA.Terminate = 1;
 
-        //DPRINT_EHCI("EHCI_InitializeSchedule: StaticHeadPA[%x] - %X\n",
-        //            Frame,
-        //            StaticHeadPA);
-
-        PeriodicDummyQH += 1;
-        PeriodicHeadPA += sizeof(EHCI_HCD_QH);
-
-        KeMemoryBarrier();
         HcResourcesVA->PeriodicFrameList[Frame] = StaticHeadPA.AsULONG;
-        KeMemoryBarrier();
     }
 
     EhciExtension->IsoDummyQHListVA = &HcResourcesVA->IsoDummyQH[0];
@@ -1153,7 +1138,10 @@ EHCI_InitializeSchedule(IN PEHCI_EXTENSION EhciExtension,
 
     RtlInitializeBitMap(&EhciExtension->IsoBitmap, EhciExtension->IsoBitmapBuffer, EHCI_FRAME_LIST_MAX_ENTRIES);
 
-    //EHCI_AddDummyQHs(EhciExtension);
+    /* An inactive QH heads each frame, iTDs go in front of it and it links on to the tree */
+    EHCI_AddDummyQHs(EhciExtension);
+
+    KeMemoryBarrier();
 
     WRITE_REGISTER_ULONG(&OperationalRegs->PeriodicListBase,
                          EhciExtension->HcResourcesPA + FIELD_OFFSET(EHCI_HC_RESOURCES, PeriodicFrameList));
