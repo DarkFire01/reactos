@@ -763,8 +763,14 @@ User32CallHookProcFromKernel(PVOID Arguments, ULONG ArgumentLength)
       HeapFree( GetProcessHeap(), 0, pcMsg );
       break;
     case WH_KEYBOARD:
-    case WH_SHELL:
       Result = Proc(Common->Code, Common->wParam, Common->lParam);
+      break;
+    case WH_SHELL:
+      /* win32k copied the minimize rectangle next to the arguments */
+      if (Common->Code == HSHELL_GETMINRECT)
+          Result = Proc(Common->Code, Common->wParam, (LPARAM)((PCHAR)Common + Common->lParam));
+      else
+          Result = Proc(Common->Code, Common->wParam, Common->lParam);
       break;
     case WH_FOREGROUNDIDLE: /* <-- SEH support */
       _SEH2_TRY

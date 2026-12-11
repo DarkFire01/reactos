@@ -161,6 +161,10 @@ typedef struct _THREADINFO
     ULONG cExclusiveLocks;
     ULONG DpiAwarenessOverride; /* a USER_DPI_ value, USER_DPI_INVALID to follow the process */
     ULONG DpiMetricsScope;      /* a USER_DPI_SCOPE_ value: whose resolution metrics are read at */
+    ULONG InputSourceDevice;    /* the IMDT_ value of the input message being processed */
+    ULONG InputSourceOrigin;    /* and its IMO_ value */
+    struct _DESKTOP *IamDesktop; /* compared only: the desktop whose shell let this thread manage windows */
+    ULONG IamGeneration;        /* that desktop's IamGeneration at the time */
 #if DBG
     USHORT acExclusiveLockCount[GDIObjTypeTotal + 1];
     UINT cRefObjectCo;
@@ -301,6 +305,9 @@ typedef struct _PROCESSINFO
     BOOLEAN DpiVirtualizationDecided;   /* with its first top level window */
     BOOLEAN DpiVirtualized;     /* unaware windows of it live at USER_VIRTUAL_DPI */
     ULONG DcompClockBoost;      /* compositor clock boosts not yet undone */
+    UCHAR ImmersiveType;        /* an IMMERSIVE_PROCESS_ value, decided when the process connects */
+    BOOLEAN UIAccess;           /* its token carries UI access */
+    BOOLEAN PerMonitorMenus;    /* EnablePerMonitorMenuScaling was called */
     struct _GDI_POOL* pPoolDcAttr;
     struct _GDI_POOL* pPoolBrushAttr;
     struct _GDI_POOL* pPoolRgnAttr;
@@ -312,6 +319,11 @@ typedef struct _PROCESSINFO
 #endif // __cplusplus
 #endif // DBG
 } PROCESSINFO;
+
+/* PROCESSINFO.ImmersiveType: what a process may do with window bands */
+#define IMMERSIVE_PROCESS_NONE      0   /* a desktop application */
+#define IMMERSIVE_PROCESS_APP       1   /* an app container with an .imrsiv section */
+#define IMMERSIVE_PROCESS_BROKER    2   /* a shell component with an .imrsiv section */
 
 /* Desktop duplication is allowed for the process */
 #define PCAP_SCREEN_CAPTURE 0x00000001

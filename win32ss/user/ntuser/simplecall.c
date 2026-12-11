@@ -81,6 +81,10 @@ NtUserCallNoParam(DWORD Routine)
             Result = (DWORD_PTR)UserCreateMenu(GetW32ThreadInfo()->rpdesk, FALSE);
             break;
 
+        case NOPARAM_ROUTINE_ENABLEPERMONITORMENUSCALING:
+            Result = (DWORD_PTR)IntEnablePerMonitorMenuScaling();
+            break;
+
         case NOPARAM_ROUTINE_CREATEMENUPOPUP:
             Result = (DWORD_PTR)UserCreateMenu(GetW32ThreadInfo()->rpdesk, TRUE);
             break;
@@ -491,6 +495,10 @@ NtUserCallTwoParam(
 
     switch (Routine)
     {
+        case TWOPARAM_ROUTINE_ENABLESHELLWINDOWMANAGEMENTBEHAVIOR:
+            Ret = (DWORD_PTR)IntEnableShellWindowManagementBehavior((DWORD)Param1, (DWORD)Param2);
+            break;
+
         case TWOPARAM_ROUTINE_REDRAWTITLE:
         {
             Window = UserGetWindowObject((HWND)Param1);
@@ -656,6 +664,10 @@ NtUserCallHwndLock(
     /* FIXME: Routine can be 0x53 - 0x5E */
     switch (Routine)
     {
+        case HWNDLOCK_ROUTINE_GETWINDOWTRACKINFOASYNC:
+            Ret = IntGetWindowTrackInfoAsync(Window);
+            break;
+
         case HWNDLOCK_ROUTINE_ARRANGEICONICWINDOWS:
             co_WinPosArrangeIconicWindows(Window);
             break;
@@ -766,6 +778,19 @@ NtUserCallHwnd(
 {
     switch (Routine)
     {
+        case HWND_ROUTINE_GETMODERNAPPWINDOW:
+        {
+            PWND Window;
+            HWND hwndApp = NULL;
+
+            UserEnterShared();
+            Window = UserGetWindowObject(hWnd);
+            if (Window)
+                hwndApp = IntGetModernAppWindow(Window);
+            UserLeave();
+            return (DWORD_PTR)hwndApp;
+        }
+
         case HWND_ROUTINE_GETWNDCONTEXTHLPID:
         {
             PWND Window;
@@ -835,6 +860,19 @@ NtUserCallHwndParam(
 
     switch (Routine)
     {
+        case HWNDPARAM_ROUTINE_REGISTERWINDOWARRANGEMENTCALLOUT:
+        {
+            PWND Window;
+            BOOL Ret = FALSE;
+
+            UserEnterExclusive();
+            Window = UserGetWindowObject(hWnd);
+            if (Window)
+                Ret = IntRegisterWindowArrangementCallout(Window, (BOOL)Param);
+            UserLeave();
+            return Ret;
+        }
+
         case HWNDPARAM_ROUTINE_KILLSYSTEMTIMER:
         {
             DWORD ret;

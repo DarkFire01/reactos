@@ -163,6 +163,7 @@ static MSGMEMORY g_MsgMemory[] =
     { WM_NEXTMENU, sizeof(MDINEXTMENU), MMS_FLAG_READWRITE },
     { WM_DEVICECHANGE, MMS_SIZE_SPECIAL, MMS_FLAG_READ },
     { WM_DPICHANGED, sizeof(RECT), MMS_FLAG_READ },
+    { WM_KLUDGEMINRECT, sizeof(RECT), MMS_FLAG_READWRITE },
 };
 
 static PMSGMEMORY FASTCALL
@@ -1024,6 +1025,7 @@ co_IntPeekMessage( PMSG Msg,
     BOOL RemoveMessages;
     UINT ProcessMask;
     BOOL Hit = FALSE;
+    BOOL FromHardware = FALSE;
 
     pti = PsGetCurrentThreadWin32Thread();
 
@@ -1115,6 +1117,7 @@ co_IntPeekMessage( PMSG Msg,
                                        ProcessMask,
                                        Msg))
         {
+            FromHardware = TRUE;
             goto GotMessage;
         }
 
@@ -1175,7 +1178,10 @@ GotMessage:
     /* Update the last message-queue access time */
     pti->pcti->timeLastRead = EngGetTickCount32();
     if (RemoveMessages)
+    {
         UserUpdatePrevRawInput(pti, Msg);
+        IntSetInputMessageSource(pti, FromHardware ? Msg : NULL);
+    }
     return TRUE;
 }
 

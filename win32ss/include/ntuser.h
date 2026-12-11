@@ -714,6 +714,61 @@ typedef struct _SBINFOEX
 #define WS_EX2_TOUCHFINE                0X00002000
 #define WS_EX2_TOUCHWANTPALM            0X00004000
 
+/* Window bands, ZBID_ values */
+#define ZBID_DEFAULT                    0
+#define ZBID_DESKTOP                    1
+#define ZBID_UIACCESS                   2
+#define ZBID_IMMERSIVE_IHM              3
+#define ZBID_IMMERSIVE_NOTIFICATION     4
+#define ZBID_IMMERSIVE_APPCHROME        5
+#define ZBID_IMMERSIVE_MOGO             6
+#define ZBID_IMMERSIVE_EDGY             7
+#define ZBID_IMMERSIVE_INACTIVEMOBODY   8
+#define ZBID_IMMERSIVE_INACTIVEDOCK     9
+#define ZBID_IMMERSIVE_ACTIVEMOBODY     10
+#define ZBID_IMMERSIVE_ACTIVEDOCK       11
+#define ZBID_IMMERSIVE_BACKGROUND       12
+#define ZBID_IMMERSIVE_SEARCH           13
+#define ZBID_GENUINE_WINDOWS            14
+#define ZBID_IMMERSIVE_RESTRICTED       15
+#define ZBID_SYSTEM_TOOLS               16
+#define ZBID_LOCK                       17
+#define ZBID_ABOVELOCK_UX               18
+#define ZBID_LAST                       ZBID_ABOVELOCK_UX
+
+/* WND.ShellFlags */
+#define WNDSF_SHELLMANAGED      0x00000001  /* placed by the shell's window management */
+#define WNDSF_SHELLFRAME        0x00000002  /* a frame the shell hosts an immersive app in */
+#define WNDSF_EVERUNCLOAKED     0x00000004  /* the shell has not kept it cloaked at some point */
+#define WNDSF_CHILDDPIMESSAGE   0x00000008  /* its children get WM_DPICHANGED too */
+
+/* WNDCOMPOSITION.Flags, one per boolean composition attribute */
+#define WNDCF_NCRENDERINGEXILED     0x00000001
+#define WNDCF_ALLOWNCPAINT          0x00000002
+#define WNDCF_NONCLIENTRTLLAYOUT    0x00000004
+#define WNDCF_FORCEICONIC           0x00000008
+#define WNDCF_EXCLUDEDFROMPEEK      0x00000010
+#define WNDCF_HASICONICBITMAP       0x00000020
+#define WNDCF_NOTRANSITIONS         0x00000040
+#define WNDCF_FORCEACTIVE           0x00000100
+#define WNDCF_DISALLOWPEEK          0x00000200
+#define WNDCF_CLOAKEDBYAPP          0x00000400
+#define WNDCF_CLOAKEDBYSHELL        0x00000800
+#define WNDCF_FROZEN                0x00001000
+#define WNDCF_ALL                   0x00001FFF
+
+/* The window's composition state, as GetWindowCompositionInfo returns it */
+typedef struct _WNDCOMPOSITION
+{
+    ULONG Flags;
+    ULONG NcRenderingPolicy;
+    ULONG AccentPolicy[4];
+    ULONG64 VisualOwner;
+    SHORT ExtendedFrameMargin[4]; /* left, right, top, bottom */
+} WNDCOMPOSITION, *PWNDCOMPOSITION;
+
+C_ASSERT(sizeof(WNDCOMPOSITION) == 40);
+
 #define WPF_MININIT 0x0008
 #define WPF_MAXINIT 0x0010
 
@@ -798,6 +853,10 @@ typedef struct _WND
 
     ULONG DpiAwareness; /* the creating thread's, a USER_DPI_ value */
     BOOLEAN DpiVirtualized; /* lives at USER_VIRTUAL_DPI for the DWM to stretch */
+
+    ULONG ZBand;        /* the ZBID_ band the window sorts in among top level windows */
+    ULONG ShellFlags;   /* WNDSF_ values */
+    WNDCOMPOSITION Composition; /* what SetWindowCompositionAttribute stored */
 } WND, *PWND;
 
 #define PWND_BOTTOM ((PWND)1)
@@ -1720,7 +1779,14 @@ enum SimpleCallRoutines
     TWOPARAM_ROUTINE_SETPHYSCURSORPOS,
 #endif
     TWOPARAM_ROUTINE_UNHOOKWINDOWSHOOK,
-    TWOPARAM_ROUTINE_WOWCLEANUP
+    TWOPARAM_ROUTINE_WOWCLEANUP,
+
+    /* Windows 10 shell routines */
+    NOPARAM_ROUTINE_ENABLEPERMONITORMENUSCALING,
+    HWND_ROUTINE_GETMODERNAPPWINDOW,
+    HWNDLOCK_ROUTINE_GETWINDOWTRACKINFOASYNC,
+    HWNDPARAM_ROUTINE_REGISTERWINDOWARRANGEMENTCALLOUT,
+    TWOPARAM_ROUTINE_ENABLESHELLWINDOWMANAGEMENTBEHAVIOR
 };
 
 DWORD_PTR
@@ -1936,7 +2002,9 @@ NtUserCreateWindowEx(
     HINSTANCE hInstance,
     LPVOID lpParam,
     DWORD dwFlags,
-    PVOID acbiBuffer);
+    PVOID acbiBuffer,
+    DWORD dwBand,
+    DWORD dwTypeFlags);
 
 HWINSTA
 NTAPI
@@ -2544,6 +2612,7 @@ enum ThreadStateRoutines
     THREADSTATE_GETTHREADINFO,
     THREADSTATE_PROGMANWINDOW, /* FIXME: Delete this HACK */
     THREADSTATE_TASKMANWINDOW, /* FIXME: Delete this HACK */
+    THREADSTATE_DESKTOPCOMPOSITED,
 };
 
 DWORD_PTR
@@ -3159,6 +3228,162 @@ BOOL
 NTAPI
 NtUserCloseTouchInputHandle(
     _In_ HTOUCHINPUT hTouchInput);
+
+/* What Get/SetWindowCompositionAttribute take */
+typedef struct _WINDOWCOMPOSITIONATTRIBDATA
+{
+    DWORD Attrib;
+    PVOID pvData;
+    SIZE_T cbData;
+} WINDOWCOMPOSITIONATTRIBDATA, *PWINDOWCOMPOSITIONATTRIBDATA;
+
+/* Composition attributes, WCA_ values */
+#define WCA_NCRENDERING_ENABLED             1
+#define WCA_NCRENDERING_POLICY              2
+#define WCA_TRANSITIONS_FORCEDISABLED       3
+#define WCA_ALLOW_NCPAINT                   4
+#define WCA_CAPTION_BUTTON_BOUNDS           5
+#define WCA_NONCLIENT_RTL_LAYOUT            6
+#define WCA_FORCE_ICONIC_REPRESENTATION     7
+#define WCA_EXTENDED_FRAME_BOUNDS           8
+#define WCA_HAS_ICONIC_BITMAP               9
+#define WCA_THEME_ATTRIBUTES                10
+#define WCA_NCRENDERING_EXILED              11
+#define WCA_NCADORNMENTINFO                 12
+#define WCA_EXCLUDED_FROM_LIVEPREVIEW       13
+#define WCA_VIDEO_OVERLAY_ACTIVE            14
+#define WCA_FORCE_ACTIVEWINDOW_APPEARANCE   15
+#define WCA_DISALLOW_PEEK                   16
+#define WCA_CLOAK                           17
+#define WCA_CLOAKED                         18
+#define WCA_ACCENT_POLICY                   19
+#define WCA_FREEZE_REPRESENTATION           20
+#define WCA_EVER_UNCLOAKED                  21
+#define WCA_VISUAL_OWNER                    22
+#define WCA_LAST                            WCA_VISUAL_OWNER
+
+struct tagINPUT_MESSAGE_SOURCE;
+
+BOOL
+NTAPI
+NtUserGetWindowBand(
+    _In_ HWND hWnd,
+    _Out_ PDWORD pdwBand);
+
+BOOL
+NTAPI
+NtUserSetWindowBand(
+    _In_ HWND hWnd,
+    _In_opt_ HWND hwndInsertAfter,
+    _In_ DWORD dwBand);
+
+BOOL
+NTAPI
+NtUserIsTopLevelWindow(
+    _In_ HWND hWnd);
+
+BOOL
+NTAPI
+NtUserGetWindowCompositionAttribute(
+    _In_ HWND hWnd,
+    _Inout_ PWINDOWCOMPOSITIONATTRIBDATA pData);
+
+BOOL
+NTAPI
+NtUserSetWindowCompositionAttribute(
+    _In_ HWND hWnd,
+    _In_ PWINDOWCOMPOSITIONATTRIBDATA pData);
+
+BOOL
+NTAPI
+NtUserGetWindowCompositionInfo(
+    _In_ HWND hWnd,
+    _Out_ PWNDCOMPOSITION pInfo);
+
+BOOL
+NTAPI
+NtUserCalculatePopupWindowPosition(
+    _In_ const POINT *pAnchor,
+    _In_ const SIZE *pWindowSize,
+    _In_ UINT uFlags,
+    _In_opt_ RECT *pExcludeRect,
+    _Out_ RECT *pPopupWindowPosition);
+
+BOOL
+NTAPI
+NtUserGetWindowMinimizeRect(
+    _In_ HWND hWnd,
+    _Out_ LPRECT lpRect);
+
+HWND
+NTAPI
+NtUserGhostWindowFromHungWindow(
+    _In_ HWND hwndHung);
+
+HWND
+NTAPI
+NtUserHungWindowFromGhostWindow(
+    _In_ HWND hwndGhost);
+
+BOOL
+NTAPI
+NtUserGetCurrentInputMessageSource(
+    _Out_ struct tagINPUT_MESSAGE_SOURCE *pSource);
+
+BOOL
+NTAPI
+NtUserAcquireIAMKey(
+    _Out_ PULONG64 pKey);
+
+BOOL
+NTAPI
+NtUserEnableIAMAccess(
+    _In_ ULONG64 Key,
+    _In_ BOOL bEnable);
+
+BOOL
+NTAPI
+NtUserClearForeground(VOID);
+
+BOOL
+NTAPI
+NtUserSetWindowArrangement(
+    _In_ HWND hWnd,
+    _In_ const RECT *pWindowRect,
+    _In_opt_ const RECT *pRestoreRect,
+    _In_ DWORD dwFlags);
+
+BOOL
+NTAPI
+NtUserSetWindowShowState(
+    _In_ HWND hWnd,
+    _In_ DWORD dwShowState,
+    _In_ DWORD dwReserved,
+    _In_opt_ const RECT *pRect);
+
+BOOL
+NTAPI
+NtUserUpdateWindowTrackingInfo(
+    _In_ HWND hWnd,
+    _In_ const SIZE *pMaxTrack,
+    _In_ const SIZE *pMinTrack);
+
+BOOL
+NTAPI
+NtUserEnableChildWindowDpiMessage(
+    _In_ HWND hWnd,
+    _In_ BOOL bEnable);
+
+BOOL
+NTAPI
+NtUserIsChildWindowDpiMessageEnabled(
+    _In_ HWND hWnd);
+
+BOOL
+NTAPI
+NtUserGetClipboardAccessToken(
+    _Out_ PHANDLE TokenHandle,
+    _In_ ACCESS_MASK DesiredAccess);
 
 BOOL
 NTAPI

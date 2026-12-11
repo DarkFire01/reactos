@@ -286,6 +286,8 @@ InitProcessCallback(PEPROCESS Process)
         goto error;
     }
 
+    UserDecideImmersiveType(ppiCurrent, Process);
+
     /* Initialize GDI process info */
     Status = GdiProcessCreate(Process);
     if (!NT_SUCCESS(Status))
@@ -778,6 +780,7 @@ ExitThreadCallback(PETHREAD Thread)
     ASSERT(ppiCurrent);
 
     IsRemoveAttachThread(ptiCurrent);
+    IntIamThreadCleanup(ptiCurrent);
 
     if (gpwlList)
     {

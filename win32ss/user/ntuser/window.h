@@ -68,13 +68,16 @@ PWND FASTCALL co_UserCreateWindowEx(CREATESTRUCTW* Cs,
                                     PUNICODE_STRING ClassName,
                                     PLARGE_STRING WindowName,
                                     PVOID acbiBuffer,
-                                    DWORD dwVer );
+                                    DWORD dwVer,
+                                    DWORD dwBand,
+                                    DWORD dwTypeFlags);
 BOOL FASTCALL IntEnableWindow(HWND,BOOL);
 BOOL FASTCALL IntIsWindowVisible(PWND);
 DWORD FASTCALL GetNCHitEx(PWND,POINT);
 ULONG FASTCALL IntSetStyle(PWND,ULONG,ULONG);
 PWND FASTCALL VerifyWnd(PWND);
 PWND FASTCALL IntGetNonChildAncestor(PWND);
+BOOL FASTCALL IntIsTopLevelWindow(PWND pWnd);
 LONG FASTCALL co_UserSetWindowLong(HWND,DWORD,LONG,BOOL);
 LONG_PTR FASTCALL co_UserSetWindowLongPtr(HWND, DWORD, LONG_PTR, BOOL);
 HWND FASTCALL IntGetWindow(HWND,UINT);

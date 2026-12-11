@@ -28,7 +28,9 @@ CreateWnd(HINSTANCE hinst,
                                 hinst,
                                 0,
                                 0,
-                                NULL);
+                                NULL,
+                                0,
+                                0);
 }
 
 /* WndProc for class1 */

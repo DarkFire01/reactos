@@ -122,7 +122,7 @@
     SVC_(UserCheckImeHotKey, 2)	//	 0x1074
     SVC_(GdiCreateDIBBrush, 6)	//	 0x1075
     SVC_(GdiGetTextMetricsW, 3)	//	 0x1076
-    SVC_(UserCreateWindowEx, 15)	//	 0x1077
+    SVC_(UserCreateWindowEx, 17)	//	 0x1077
     SVC_(UserSetParent, 2)	//	 0x1078
     SVC_(UserGetKeyboardState, 1)	//	 0x1079
     SVC_(UserToUnicodeEx, 7)	//	 0x107a
@@ -1013,3 +1013,23 @@
     SVC_(UserSetDisplayConfig, 5)
     SVC_(UserGetDisplayConfigBufferSizes, 3)
     SVC_(UserQueryDisplayConfig, 6)
+    SVC_(UserGetWindowBand, 2)
+    SVC_(UserSetWindowBand, 3)
+    SVC_(UserIsTopLevelWindow, 1)
+    SVC_(UserGetWindowCompositionAttribute, 2)
+    SVC_(UserSetWindowCompositionAttribute, 2)
+    SVC_(UserGetWindowCompositionInfo, 2)
+    SVC_(UserCalculatePopupWindowPosition, 5)
+    SVC_(UserGetWindowMinimizeRect, 2)
+    SVC_(UserGhostWindowFromHungWindow, 1)
+    SVC_(UserHungWindowFromGhostWindow, 1)
+    SVC_(UserGetCurrentInputMessageSource, 1)
+    SVC_(UserAcquireIAMKey, 1)
+    SVC_(UserEnableIAMAccess, 2)
+    SVC_(UserClearForeground, 0)
+    SVC_(UserSetWindowArrangement, 4)
+    SVC_(UserSetWindowShowState, 4)
+    SVC_(UserUpdateWindowTrackingInfo, 3)
+    SVC_(UserEnableChildWindowDpiMessage, 2)
+    SVC_(UserIsChildWindowDpiMessageEnabled, 1)
+    SVC_(UserGetClipboardAccessToken, 2)

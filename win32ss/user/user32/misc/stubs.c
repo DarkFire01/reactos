@@ -644,6 +644,74 @@ GetPointerFrameTouchInfoHistory(
 
 /**
  * @brief
+ * Gets every pointer in a pointer's frame.
+ *
+ * @return
+ * FALSE with ERROR_INVALID_PARAMETER, since no pointer exists to have a frame.
+ */
+BOOL
+WINAPI
+GetPointerFrameInfo(
+    _In_ UINT32 pointerId,
+    _Inout_ UINT32 *pointerCount,
+    _Out_opt_ PVOID pointerInfo)
+{
+    UNREFERENCED_PARAMETER(pointerId);
+    UNREFERENCED_PARAMETER(pointerCount);
+    UNREFERENCED_PARAMETER(pointerInfo);
+
+    SetLastError(ERROR_INVALID_PARAMETER);
+    return FALSE;
+}
+
+/**
+ * @brief
+ * Gets the history of every pointer in a pointer's frame.
+ *
+ * @return
+ * FALSE with ERROR_INVALID_PARAMETER, since no pointer exists to have a frame.
+ */
+BOOL
+WINAPI
+GetPointerFrameInfoHistory(
+    _In_ UINT32 pointerId,
+    _Inout_ UINT32 *entriesCount,
+    _Inout_ UINT32 *pointerCount,
+    _Out_opt_ PVOID pointerInfo)
+{
+    UNREFERENCED_PARAMETER(pointerId);
+    UNREFERENCED_PARAMETER(entriesCount);
+    UNREFERENCED_PARAMETER(pointerCount);
+    UNREFERENCED_PARAMETER(pointerInfo);
+
+    SetLastError(ERROR_INVALID_PARAMETER);
+    return FALSE;
+}
+
+/**
+ * @brief
+ * Gets the history of a pointer.
+ *
+ * @return
+ * FALSE with ERROR_INVALID_PARAMETER, since no pointer exists to have a history.
+ */
+BOOL
+WINAPI
+GetPointerInfoHistory(
+    _In_ UINT32 pointerId,
+    _Inout_ UINT32 *entriesCount,
+    _Out_opt_ PVOID pointerInfo)
+{
+    UNREFERENCED_PARAMETER(pointerId);
+    UNREFERENCED_PARAMETER(entriesCount);
+    UNREFERENCED_PARAMETER(pointerInfo);
+
+    SetLastError(ERROR_INVALID_PARAMETER);
+    return FALSE;
+}
+
+/**
+ * @brief
  * Gets the pen history of a pointer.
  *
  * @return

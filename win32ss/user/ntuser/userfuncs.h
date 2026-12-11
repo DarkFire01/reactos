@@ -496,4 +496,110 @@ FASTCALL
 IntDcompFrameProcessCleanup(
     _In_ PPROCESSINFO ProcessInfo);
 
+/************************* zband.c *************************/
+
+BOOLEAN
+FASTCALL
+IntIsValidBand(
+    _In_ ULONG Band);
+
+PWND
+FASTCALL
+IntBandClampInsertAfter(
+    _In_ PWND Wnd,
+    _In_opt_ PWND After);
+
+PWND
+FASTCALL
+IntBandTopSibling(
+    _In_ PWND Wnd);
+
+BOOLEAN
+FASTCALL
+IntBandIsBelow(
+    _In_ PWND Wnd,
+    _In_ PWND Sibling);
+
+VOID
+FASTCALL
+UserDecideImmersiveType(
+    _Inout_ PPROCESSINFO ppi,
+    _In_ PEPROCESS Process);
+
+BOOLEAN
+FASTCALL
+IntIsImmersiveBroker(
+    _In_ PPROCESSINFO ppi);
+
+BOOLEAN
+FASTCALL
+IntIsValidBandForProcess(
+    _In_ PPROCESSINFO ppi,
+    _In_ ULONG Band,
+    _In_opt_ PWND Relative);
+
+DWORD
+FASTCALL
+IntResolveCreateBand(
+    _In_ PTHREADINFO pti,
+    _In_ const CREATESTRUCTW *Cs,
+    _In_opt_ PWND ParentWindow,
+    _In_opt_ PWND OwnerWindow,
+    _In_ ULONG RequestedBand,
+    _In_ ULONG TypeFlags,
+    _Out_ PULONG pBand);
+
+BOOLEAN
+FASTCALL
+IntIamAccessGranted(
+    _In_ PTHREADINFO pti);
+
+BOOLEAN
+FASTCALL
+IntIsShellProcess(
+    _In_ PTHREADINFO pti);
+
+VOID
+FASTCALL
+IntIamResetDesktop(
+    _Inout_ struct _DESKTOP *Desktop);
+
+VOID
+FASTCALL
+IntIamThreadCleanup(
+    _In_ PTHREADINFO pti);
+
+BOOL
+FASTCALL
+IntRegisterWindowArrangementCallout(
+    _In_ PWND Window,
+    _In_ BOOL bRegister);
+
+BOOL
+FASTCALL
+IntEnableShellWindowManagementBehavior(
+    _In_ DWORD Mask,
+    _In_ DWORD Values);
+
+HWND
+FASTCALL
+IntGetModernAppWindow(
+    _In_ PWND Window);
+
+BOOL
+FASTCALL
+IntGetWindowTrackInfoAsync(
+    _In_ PWND Window);
+
+BOOL
+FASTCALL
+IntEnablePerMonitorMenuScaling(VOID);
+
+/************************* wndcomp.c *************************/
+
+BOOLEAN
+FASTCALL
+IntIsWindowCloaked(
+    _In_ PWND Window);
+
 /* EOF */

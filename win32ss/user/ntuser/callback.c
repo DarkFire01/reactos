@@ -630,9 +630,12 @@ co_IntCallHookProc(INT HookId,
       case WH_GETMESSAGE:
          ArgumentLength += sizeof(MSG);
          break;
+      case WH_SHELL:
+         if (Code == HSHELL_GETMINRECT)
+            ArgumentLength += sizeof(RECTL);
+         break;
       case WH_FOREGROUNDIDLE:
       case WH_KEYBOARD:
-      case WH_SHELL:
          break;
       default:
          ERR("Trying to call unsupported window hook %d\n", HookId);
@@ -734,9 +737,15 @@ co_IntCallHookProc(INT HookId,
          RtlCopyMemory(Extra, (PVOID) pMsg, sizeof(MSG));
          Common->lParam = (LPARAM) (Extra - (PCHAR) Common);
          break;
+      case WH_SHELL:
+         if (Code == HSHELL_GETMINRECT)
+         {
+            RtlCopyMemory(Extra, (PVOID) lParam, sizeof(RECTL));
+            Common->lParam = (LPARAM) (Extra - (PCHAR) Common);
+         }
+         break;
       case WH_FOREGROUNDIDLE:
       case WH_KEYBOARD:
-      case WH_SHELL:
          break;
    }
 
@@ -810,7 +819,13 @@ co_IntCallHookProc(INT HookId,
                }
             break;
          }
+         break;
       }
+      case WH_SHELL:
+         /* The shell fills in where the window minimizes to */
+         if (Code == HSHELL_GETMINRECT && lParam)
+            RtlCopyMemory((PVOID) lParam, Extra, sizeof(RECTL));
+         break;
       // "The GetMsgProc hook procedure can examine or modify the message."
       case WH_GETMESSAGE:
          if (pMsg)

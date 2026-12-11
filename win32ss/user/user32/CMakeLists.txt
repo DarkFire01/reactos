@@ -59,6 +59,7 @@ list(APPEND SOURCE
     windows/prop.c
     windows/rect.c
     windows/spy.c
+    windows/shellwnd.c
     windows/text.c
     windows/touch.c
     windows/window.c

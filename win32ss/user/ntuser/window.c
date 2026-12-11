@@ -968,6 +968,9 @@ IntLinkWindow(
         return;
     }
 
+    /* Top level windows stay inside their band */
+    WndInsertAfter = IntBandClampInsertAfter(Wnd, WndInsertAfter);
+
     WndSetPrev(Wnd, WndInsertAfter);
     if (Wnd->spwndPrev)
     {
@@ -1032,13 +1035,13 @@ VOID FASTCALL IntLinkHwnd(PWND Wnd, HWND hWndPrev)
         /* Link it after the last topmost window */
         PWND WndInsertBefore;
 
-        WndInsertBefore = Wnd->spwndParent->spwndChild;
+        WndInsertBefore = IntBandTopSibling(Wnd);
 
         if (!(Wnd->ExStyle & WS_EX_TOPMOST))  /* put it above the first non-topmost window */
         {
             while (WndInsertBefore != NULL && WndInsertBefore->spwndNext != NULL)
             {
-                if (!(WndInsertBefore->ExStyle & WS_EX_TOPMOST))
+                if (!(WndInsertBefore->ExStyle & WS_EX_TOPMOST) || IntBandIsBelow(Wnd, WndInsertBefore))
                     break;
 
                 if (WndInsertBefore == Wnd->spwndOwner)  /* keep it above owner */
@@ -1914,6 +1917,7 @@ PWND FASTCALL IntCreateWindow(CREATESTRUCTW* Cs,
    pWnd->cbwndExtra = pWnd->pcls->cbwndExtra;
    pWnd->pActCtx = acbiBuffer;
    pWnd->DpiAwareness = UserGetThreadDpiAwareness(pti);
+   pWnd->ZBand = (ParentWindow && ParentWindow->ZBand) ? ParentWindow->ZBand : ZBID_DESKTOP;
 
    /* A top level window of a process the DWM stretches lives at 96 DPI, and so do its children */
    if (!ParentWindow || UserIsDesktopWindow(ParentWindow))
@@ -2194,7 +2198,9 @@ co_UserCreateWindowEx(CREATESTRUCTW* Cs,
                      PUNICODE_STRING ClassName,
                      PLARGE_STRING WindowName,
                      PVOID acbiBuffer,
-                     DWORD dwVer )
+                     DWORD dwVer,
+                     DWORD dwBand,
+                     DWORD dwTypeFlags)
 {
    ULONG style;
    PWND Window = NULL, ParentWindow = NULL, OwnerWindow;
@@ -2211,6 +2217,8 @@ co_UserCreateWindowEx(CREATESTRUCTW* Cs,
    CREATESTRUCTW *pCsw = NULL;
    PVOID pszClass = NULL, pszName = NULL;
    PWND ret = NULL;
+   ULONG Band;
+   DWORD BandError;
 
    /* Get the current window station and reference it */
    pti = GetW32ThreadInfo();
@@ -2297,6 +2305,15 @@ co_UserCreateWindowEx(CREATESTRUCTW* Cs,
        }
     }
 
+    /* Decide the band before anything is created */
+    BandError = IntResolveCreateBand(pti, Cs, ParentWindow, OwnerWindow, dwBand, dwTypeFlags, &Band);
+    if (BandError != ERROR_SUCCESS)
+    {
+        EngSetLastError(BandError);
+        ParentWindow = NULL;
+        goto cleanup;
+    }
+
    /* Fix the position and the size of the window */
    if (ParentWindow)
    {
@@ -2321,6 +2338,7 @@ co_UserCreateWindowEx(CREATESTRUCTW* Cs,
 
    hWnd = UserHMGetHandle(Window);
    hwndInsertAfter = HWND_TOP;
+   Window->ZBand = Band;
 
    UserRefObjectCo(Window, &Ref);
    UserDereferenceObject(Window);
@@ -2708,7 +2726,9 @@ NtUserCreateWindowEx(
     HINSTANCE hInstance,
     LPVOID lpParam,
     DWORD dwFlags,
-    PVOID acbiBuffer)
+    PVOID acbiBuffer,
+    DWORD dwBand,
+    DWORD dwTypeFlags)
 {
     NTSTATUS Status;
     LARGE_STRING lstrWindowName;
@@ -2816,7 +2836,7 @@ NtUserCreateWindowEx(
     UserEnterExclusive();
 
     /* Call the internal function */
-    pwnd = co_UserCreateWindowEx(&Cs, &ustrClsVersion, plstrWindowName, acbiBuffer, dwFlags);
+    pwnd = co_UserCreateWindowEx(&Cs, &ustrClsVersion, plstrWindowName, acbiBuffer, dwFlags, dwBand, dwTypeFlags);
 
     if(!pwnd)
     {
@@ -3815,6 +3835,8 @@ NtUserSetShellWindowEx(HWND hwndShell, HWND hwndListView)
    WinStaObject->ShellListView = hwndListView;
 
    ti = GetW32ThreadInfo();
+   if (ti->rpdesk)
+       IntIamResetDesktop(ti->rpdesk);
    if (ti->pDeskInfo)
    {
        ti->pDeskInfo->hShellWindow = hwndShell;

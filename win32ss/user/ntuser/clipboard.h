@@ -28,5 +28,10 @@ UserEmptyClipboard(VOID);
 VOID NTAPI
 UserEmptyClipboardData(struct _WINSTATION_OBJECT *pWinSta);
 
+VOID
+NTAPI
+UserReleaseClipboardToken(
+    _Inout_ struct _WINSTATION_OBJECT *WinSta);
+
 HANDLE NTAPI
 UserSetClipboardData(UINT fmt, HANDLE hData, PSETCLIPBDATA scd);

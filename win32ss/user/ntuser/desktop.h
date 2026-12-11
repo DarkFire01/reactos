@@ -41,6 +41,14 @@ typedef struct _DESKTOP
     /* Thread blocking input */
     PVOID BlockInputThread;
     LIST_ENTRY ShellHookWindows;
+
+    /* Immersive app manager access the shell hands out */
+    ULONG64 IamKey;
+    ULONG IamGeneration;        /* changes each time a shell window is set */
+    HANDLE IamThreadId;         /* the shell thread that took the key */
+    BOOLEAN IamKeyAvailable;
+    HWND hwndShellWndManagement; /* the shell's window arrangement callout */
+    ULONG ShellWndBehavior;     /* what EnableShellWindowManagementBehavior turned on */
 } DESKTOP, *PDESKTOP;
 
 // Desktop flags
@@ -69,6 +77,8 @@ typedef struct _SHELL_HOOK_WINDOW
   LIST_ENTRY ListEntry;
   HWND hWnd;
 } SHELL_HOOK_WINDOW, *PSHELL_HOOK_WINDOW;
+
+HWND* FASTCALL UserBuildShellHookHwndList(PDESKTOP Desktop);
 
 CODE_SEG("INIT")
 NTSTATUS

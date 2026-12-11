@@ -272,6 +272,10 @@ NtUserGetThreadState(
       case THREADSTATE_TASKMANWINDOW: /* FIXME: Delete this HACK */
          ret = (DWORD_PTR)GetW32ThreadInfo()->pDeskInfo->hTaskManWindow;
          break;
+      case THREADSTATE_DESKTOPCOMPOSITED:
+         /* The DWM composes the input desktop only */
+         ret = pti->rpdesk && pti->rpdesk == gpdeskInputDesktop && IntDwmIsActive();
+         break;
       case THREADSTATE_ACTIVEWINDOW:
          ret = (DWORD_PTR)UserGetActiveWindow();
          break;

@@ -162,6 +162,7 @@ list(APPEND SOURCE
     user/ntuser/scrollex.c
     user/ntuser/security.c
     user/ntuser/session.c
+    user/ntuser/shellpos.c
     user/ntuser/shutdown.c
     user/ntuser/simplecall.c
     user/ntuser/dpi.c
@@ -172,6 +173,8 @@ list(APPEND SOURCE
     user/ntuser/vis.c
     user/ntuser/windc.c
     user/ntuser/window.c
+    user/ntuser/wndcomp.c
+    user/ntuser/zband.c
     user/ntuser/winpos.c
     user/ntuser/winsta.c
     user/ntuser/object.c

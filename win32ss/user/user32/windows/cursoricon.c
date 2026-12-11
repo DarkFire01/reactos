@@ -2419,6 +2419,117 @@ BOOL WINAPI GetIconInfo(
     return NtUserGetIconInfo(hIcon, piconinfo, NULL, NULL, NULL, FALSE);
 }
 
+/*
+ * @implemented
+ */
+BOOL
+WINAPI
+GetIconInfoExW(
+    _In_ HICON hicon,
+    _Inout_ PICONINFOEXW piconinfo)
+{
+    ICONINFO IconInfo;
+    UNICODE_STRING ModName, ResName;
+
+    if (piconinfo->cbSize != sizeof(*piconinfo))
+    {
+        SetLastError(ERROR_INVALID_PARAMETER);
+        return FALSE;
+    }
+
+    if (!NtUserGetIconInfo(hicon, &IconInfo, NULL, NULL, NULL, FALSE))
+        return FALSE;
+
+    /* An icon made from memory has no module or resource, which leaves the names empty */
+    ModName.Buffer = piconinfo->szModName;
+    ModName.Length = 0;
+    ModName.MaximumLength = sizeof(piconinfo->szModName);
+    if (!NtUserGetIconInfo(hicon, NULL, &ModName, NULL, NULL, FALSE))
+        ModName.Length = 0;
+
+    ResName.Buffer = piconinfo->szResName;
+    ResName.Length = 0;
+    ResName.MaximumLength = sizeof(piconinfo->szResName);
+    if (!NtUserGetIconInfo(hicon, NULL, NULL, &ResName, NULL, FALSE))
+    {
+        ResName.Buffer = piconinfo->szResName;
+        ResName.Length = 0;
+    }
+
+    piconinfo->fIcon = IconInfo.fIcon;
+    piconinfo->xHotspot = IconInfo.xHotspot;
+    piconinfo->yHotspot = IconInfo.yHotspot;
+    piconinfo->hbmMask = IconInfo.hbmMask;
+    piconinfo->hbmColor = IconInfo.hbmColor;
+    piconinfo->szModName[min(ModName.Length / sizeof(WCHAR), MAX_PATH - 1)] = UNICODE_NULL;
+
+    if (ResName.Buffer == piconinfo->szResName)
+    {
+        piconinfo->szResName[min(ResName.Length / sizeof(WCHAR), MAX_PATH - 1)] = UNICODE_NULL;
+        piconinfo->wResID = 0;
+    }
+    else
+    {
+        /* The resource is named by an integer */
+        piconinfo->szResName[0] = UNICODE_NULL;
+        piconinfo->wResID = LOWORD((ULONG_PTR)ResName.Buffer);
+    }
+    return TRUE;
+}
+
+/* Converts one of the icon's names to the ANSI code page */
+static
+BOOL
+IntIconNameToAnsi(
+    _In_ LPCWSTR Source,
+    _Out_writes_(MAX_PATH) LPSTR Destination)
+{
+    int Count = WideCharToMultiByte(CP_ACP, 0, Source, -1, Destination, MAX_PATH, NULL, NULL);
+
+    if (Count == 0)
+        return FALSE;
+    Destination[min(Count, MAX_PATH - 1)] = ANSI_NULL;
+    return TRUE;
+}
+
+/*
+ * @implemented
+ */
+BOOL
+WINAPI
+GetIconInfoExA(
+    _In_ HICON hicon,
+    _Inout_ PICONINFOEXA piconinfo)
+{
+    ICONINFOEXW InfoW;
+
+    if (piconinfo->cbSize != sizeof(*piconinfo))
+    {
+        SetLastError(ERROR_INVALID_PARAMETER);
+        return FALSE;
+    }
+
+    InfoW.cbSize = sizeof(InfoW);
+    if (!GetIconInfoExW(hicon, &InfoW))
+        return FALSE;
+
+    piconinfo->wResID = InfoW.wResID;
+    if (InfoW.wResID)
+        piconinfo->szResName[0] = ANSI_NULL;
+    else if (!IntIconNameToAnsi(InfoW.szResName, piconinfo->szResName))
+        return FALSE;
+
+    if (!IntIconNameToAnsi(InfoW.szModName, piconinfo->szModName))
+        return FALSE;
+
+    piconinfo->fIcon = InfoW.fIcon;
+    piconinfo->xHotspot = InfoW.xHotspot;
+    piconinfo->yHotspot = InfoW.yHotspot;
+    piconinfo->hbmMask = InfoW.hbmMask;
+    piconinfo->hbmColor = InfoW.hbmColor;
+    return TRUE;
+}
+
 BOOL WINAPI DestroyIcon(
   _In_  HICON hIcon
 )

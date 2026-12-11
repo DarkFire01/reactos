@@ -153,6 +153,66 @@ HWND FASTCALL UserHungWindowFromGhostWindow(HWND hwndGhost)
     return IntHungWindowFromGhostWindow(pGhostWnd);
 }
 
+/* Whether a window is still alive and not on its way out */
+static BOOL IntIsLiveWindow(PWND Window)
+{
+    return Window && !(Window->state & WNDS_DESTROYED) && !(Window->state2 & WNDS2_INDESTROY);
+}
+
+/*
+ * NtUserGhostWindowFromHungWindow
+ *
+ * The ghost window standing in for a hung window, if one exists.
+ */
+HWND
+APIENTRY
+NtUserGhostWindowFromHungWindow(
+    _In_ HWND hwndHung)
+{
+    PWND pHungWnd;
+    HWND hwndGhost = NULL;
+
+    UserEnterShared();
+
+    pHungWnd = UserGetWindowObject(hwndHung);
+    if (pHungWnd && !IntIsGhostWindow(pHungWnd))
+    {
+        hwndGhost = IntGhostWindowFromHungWindow(pHungWnd);
+        if (hwndGhost && !IntIsLiveWindow(ValidateHwndNoErr(hwndGhost)))
+            hwndGhost = NULL;
+    }
+
+    UserLeave();
+    return hwndGhost;
+}
+
+/*
+ * NtUserHungWindowFromGhostWindow
+ *
+ * The hung window a ghost window stands in for.
+ */
+HWND
+APIENTRY
+NtUserHungWindowFromGhostWindow(
+    _In_ HWND hwndGhost)
+{
+    PWND pGhostWnd;
+    HWND hwndHung = NULL;
+
+    UserEnterShared();
+
+    pGhostWnd = UserGetWindowObject(hwndGhost);
+    if (IntIsLiveWindow(pGhostWnd))
+    {
+        hwndHung = IntHungWindowFromGhostWindow(pGhostWnd);
+        if (hwndHung && !IntIsLiveWindow(ValidateHwndNoErr(hwndHung)))
+            hwndHung = NULL;
+    }
+
+    UserLeave();
+    return hwndHung;
+}
+
 BOOL FASTCALL IntMakeHungWindowGhosted(HWND hwndHung)
 {
     PWND pHungWnd = ValidateHwndNoErr(hwndHung);

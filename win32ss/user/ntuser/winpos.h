@@ -56,6 +56,8 @@ IntEqualRect(RECTL *lprc1, RECTL *lprc2)
 
 BOOL FASTCALL ActivateOtherWindowMin(PWND);
 UINT FASTCALL co_WinPosArrangeIconicWindows(PWND parent);
+VOID FASTCALL WinPosInitInternalPos(PWND Wnd, RECTL *RestoreRect);
+VOID FASTCALL WinPosFindIconPos(PWND Window, POINT *Pos);
 BOOL FASTCALL IntGetClientOrigin(PWND Window, LPPOINT Point);
 LRESULT FASTCALL co_WinPosGetNonClientSize(PWND Window, RECTL* WindowRect, RECTL* ClientRect);
 UINT FASTCALL co_WinPosGetMinMaxInfo(PWND Window, POINT* MaxSize, POINT* MaxPos, POINT* MinTrack, POINT* MaxTrack);

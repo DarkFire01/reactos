@@ -790,7 +790,7 @@ co_WinPosArrangeIconicWindows(PWND parent)
    return yspacing;
 }
 
-static VOID FASTCALL
+VOID FASTCALL
 WinPosFindIconPos(PWND Window, POINT *Pos)
 {
    RECT rectParent;

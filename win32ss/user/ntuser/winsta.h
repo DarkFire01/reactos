@@ -42,6 +42,8 @@ typedef struct _WINSTATION_OBJECT
     struct _DESKTOP* ActiveDesktop;
     HANDLE         ShellWindow;
     HANDLE         ShellListView;
+    PACCESS_TOKEN  ClipboardToken;
+    BOOLEAN        ClipboardTokenImpersonated;
 } WINSTATION_OBJECT, *PWINSTATION_OBJECT;
 
 #ifndef _WIN64

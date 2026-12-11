@@ -44,7 +44,6 @@ SET_HOSTS = {
     'api-ms-win-core-registry-l1-1-1': 'advapi32.dll',
     'api-ms-win-core-registry-l1-1-2': 'advapi32.dll',
     'api-ms-win-core-string-l2-1-0': 'user32.dll',
-    'api-ms-win-core-string-l2-1-1': 'user32.dll',
     'api-ms-win-core-stringansi-l1-1-0': 'user32.dll',
     'api-ms-win-core-version-l1-1-0': 'version.dll',
     'api-ms-win-core-version-l1-1-1': 'version.dll',
@@ -64,7 +63,17 @@ EXTRA_SETS = {
     'api-ms-win-core-registry-l1-1-1': 'kernelbase.dll',
     'api-ms-win-eventing-tdh-l1-1-0': 'tdh.dll',
     'api-ms-win-service-core-l1-1-3': 'sechost.dll',
+    'api-ms-win-rtcore-ntuser-private-l1-1-4': 'user32.dll',
     'ext-ms-win-shell32-shellfolders-l1-1-0': 'shell32.dll',
+    'ext-ms-win-ntuser-draw-l1-1-1': 'user32.dll',
+    'ext-ms-win-ntuser-gui-l1-3-0': 'user32.dll',
+    'ext-ms-win-ntuser-message-l1-1-1': 'user32.dll',
+    'ext-ms-win-ntuser-private-l1-3-1': 'user32.dll',
+    'ext-ms-win-ntuser-window-l1-1-1': 'user32.dll',
+    'ext-ms-win-ntuser-windowclass-l1-1-1': 'user32.dll',
+    'ext-ms-win-ntuser-windowstation-l1-1-1': 'user32.dll',
+    'ext-ms-win-rtcore-ntuser-cursor-l1-1-0': 'user32.dll',
+    'ext-ms-win-rtcore-ntuser-window-ext-l1-1-0': 'user32.dll',
 }
 
 OUTPUT_HEADER = """/*

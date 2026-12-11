@@ -1680,7 +1680,6 @@ IntHideDesktop(PDESKTOP Desktop)
     return STATUS_SUCCESS;
 }
 
-static
 HWND* FASTCALL
 UserBuildShellHookHwndList(PDESKTOP Desktop)
 {

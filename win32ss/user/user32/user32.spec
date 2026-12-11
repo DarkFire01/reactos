@@ -23,6 +23,7 @@
 @ stdcall BroadcastSystemMessageW(long ptr long long long)
 @ stdcall BuildReasonArray(ptr)
 @ stdcall CalcMenuBar(long long long long long) NtUserCalcMenuBar
+@ stdcall -version=0x601+ CalculatePopupWindowPosition(ptr ptr long ptr ptr) NtUserCalculatePopupWindowPosition
 @ stdcall CallMsgFilter(ptr long) CallMsgFilterA
 @ stdcall CallMsgFilterA(ptr long)
 @ stdcall CallMsgFilterW(ptr long)
@@ -103,6 +104,8 @@
 @ stdcall -version=0xA00+ CreateSyntheticPointerDevice(long long long)
 @ stdcall CreateWindowExA(long str str long long long long long long long long ptr)
 @ stdcall CreateWindowExW(long wstr wstr long long long long long long long long ptr)
+@ stdcall -version=0xA00+ CreateWindowInBand(long wstr wstr long long long long long ptr ptr ptr ptr long)
+@ stdcall -version=0xA00+ CreateWindowInBandEx(long wstr wstr long long long long long ptr ptr ptr ptr long long)
 @ stdcall CreateWindowStationA(str long long ptr)
 @ stdcall CreateWindowStationW(wstr long long ptr)
 @ stdcall CsrBroadcastSystemMessageExW(long ptr long long long ptr)
@@ -273,6 +276,7 @@
 @ stdcall GetClassWord(long long)
 @ stdcall GetClientRect(long long)
 @ stdcall GetClipCursor(ptr) NtUserGetClipCursor
+@ stdcall -version=0xA00+ GetClipboardAccessToken(ptr long) NtUserGetClipboardAccessToken
 @ stdcall GetClipboardData(long)
 @ stdcall GetClipboardFormatNameA(long ptr long)
 @ stdcall GetClipboardFormatNameW(long ptr long)
@@ -284,6 +288,7 @@
 @ stdcall GetCursorFrameInfo(long long long long long)
 @ stdcall GetCursorInfo(ptr) NtUserGetCursorInfo
 @ stdcall GetCursorPos(ptr)
+@ stdcall -version=0x602+ GetCurrentInputMessageSource(ptr) NtUserGetCurrentInputMessageSource
 @ stdcall -version=0x600+ GetPhysicalCursorPos(ptr)
 @ stdcall GetDC(long) NtUserGetDC
 @ stdcall GetDCEx(long long long) NtUserGetDCEx
@@ -309,6 +314,8 @@
 @ stdcall -version=0x601+ GetGestureInfo(long ptr)
 @ stdcall GetGuiResources(long long) NtUserGetGuiResources
 @ stdcall GetIconInfo(long ptr)
+@ stdcall -version=0x600+ GetIconInfoExA(ptr ptr)
+@ stdcall -version=0x600+ GetIconInfoExW(ptr ptr)
 @ stdcall GetInputDesktop()
 @ stdcall GetInputState()
 @ stdcall GetInternalWindowPos(long ptr ptr) NtUserGetInternalWindowPos
@@ -354,6 +361,9 @@
 @ stdcall GetParent(long)
 @ stdcall -stub -version=0x602+ GetPointerCursorId(long ptr)
 @ stdcall -version=0x602+ GetPointerInfo(long ptr)
+@ stdcall -version=0x602+ GetPointerFrameInfo(long ptr ptr)
+@ stdcall -version=0x602+ GetPointerFrameInfoHistory(long ptr ptr ptr)
+@ stdcall -version=0x602+ GetPointerInfoHistory(long ptr ptr)
 @ stdcall -version=0x602+ GetPointerTouchInfo(long ptr)
 @ stdcall -version=0x602+ GetPointerTouchInfoHistory(long ptr ptr)
 @ stdcall -version=0x601+ GetPointerDevices(ptr ptr)
@@ -399,6 +409,9 @@
 @ stdcall GetUserObjectSecurity (long ptr ptr long ptr)
 @ stdcall GetWinStationInfo(ptr)
 @ stdcall GetWindow(long long)
+@ stdcall -version=0xA00+ GetWindowBand(ptr ptr) NtUserGetWindowBand
+@ stdcall -version=0x601+ GetWindowCompositionAttribute(ptr ptr) NtUserGetWindowCompositionAttribute
+@ stdcall -version=0x601+ GetWindowCompositionInfo(ptr ptr) NtUserGetWindowCompositionInfo
 @ stdcall GetWindowContextHelpId(long)
 @ stdcall GetWindowDC(long) NtUserGetWindowDC
 @ stdcall -version=0x601+ GetWindowDisplayAffinity(long ptr)
@@ -407,6 +420,7 @@
 @ stdcall -arch=x86_64,arm64 GetWindowLongPtrA(ptr long)
 @ stdcall -arch=x86_64,arm64 GetWindowLongPtrW(ptr long)
 @ stdcall GetWindowLongW(long long)
+@ stdcall -version=0x601+ GetWindowMinimizeRect(ptr ptr) NtUserGetWindowMinimizeRect
 @ stdcall GetWindowModuleFileName(long ptr long) GetWindowModuleFileNameA
 @ stdcall GetWindowModuleFileNameA(long ptr long)
 @ stdcall GetWindowModuleFileNameW(long ptr long)
@@ -420,10 +434,12 @@
 @ stdcall GetWindowTextW(long ptr long)
 @ stdcall GetWindowThreadProcessId(long ptr)
 @ stdcall GetWindowWord(long long)
+@ stdcall -version=0x600+ GhostWindowFromHungWindow(ptr) NtUserGhostWindowFromHungWindow
 @ stdcall GrayStringA(long long ptr long long long long long long)
 @ stdcall GrayStringW(long long ptr long long long long long long)
 @ stdcall HideCaret(long) NtUserHideCaret
 @ stdcall HiliteMenuItem(long long long long) NtUserHiliteMenuItem
+@ stdcall -version=0x600+ HungWindowFromGhostWindow(ptr) NtUserHungWindowFromGhostWindow
 @ stdcall IMPGetIMEA(long ptr)
 @ stdcall IMPGetIMEW(long ptr)
 @ stdcall IMPQueryIMEA(ptr)
@@ -474,6 +490,8 @@
 @ stdcall -version=0x602+ InitializeTouchInjection(long long)
 @ stdcall -version=0x602+ InjectTouchInput(long ptr)
 @ stdcall -version=0x601+ IsTouchWindow(long ptr) NtUserIsTouchWindow
+@ stdcall -version=0xA00+ IsThreadDesktopComposited()
+@ stdcall -version=0x601+ IsTopLevelWindow(ptr) NtUserIsTopLevelWindow
 @ stdcall -version=0xA00+ IsValidDpiAwarenessContext(long)
 @ stdcall IsWinEventHookInstalled(long)
 @ stdcall IsWindow(long)
@@ -712,7 +730,8 @@
 @ stdcall SetUserObjectInformationW(long long ptr long) NtUserSetObjectInformation
 @ stdcall SetUserObjectSecurity(long ptr ptr)
 @ stdcall SetWinEventHook(long long long ptr long long long)
-@ stdcall -version=0x601+ SetWindowCompositionAttribute(ptr ptr)
+@ stdcall -version=0x601+ SetWindowCompositionAttribute(ptr ptr) NtUserSetWindowCompositionAttribute
+@ stdcall -version=0xA00+ SetWindowBand(ptr ptr long) NtUserSetWindowBand
 @ stdcall SetWindowContextHelpId(long long)
 @ stdcall -version=0x601+ SetWindowDisplayAffinity(long long)
 @ stdcall SetWindowLongA(long long long)
@@ -847,4 +866,21 @@
 @ stdcall PhysicalToLogicalPoint(ptr ptr)
 @ stdcall PhysicalToLogicalPointForPerMonitorDPI(ptr ptr)
 @ stdcall SystemParametersInfoForDpi(long long ptr long long)
+2509 stdcall -noname -version=0xA00+ NtUserAcquireIAMKey(ptr)
+2510 stdcall -noname -version=0xA00+ NtUserEnableIAMAccess(int64 long)
 2557 stub OrdinalUnknown
+2563 stdcall -noname -version=0xA00+ NtUserClearForeground()
+2564 stdcall -noname -version=0xA00+ RegisterWindowArrangementCallout(ptr long)
+2566 stdcall -noname -version=0xA00+ NtUserSetWindowArrangement(ptr ptr ptr long)
+2567 stdcall -noname -version=0xA00+ EnableShellWindowManagementBehavior(long long)
+2569 stdcall -noname -version=0xA00+ GetModernAppWindow(ptr)
+2573 stdcall -noname -version=0xA00+ IsShellFrameWindow(ptr)
+2574 stdcall -noname -version=0xA00+ IsShellManagedWindow(ptr)
+2577 stdcall -noname -version=0xA00+ EnablePerMonitorDialogScaling()
+2579 stdcall -noname -version=0xA00+ NtUserSetWindowShowState(ptr long long ptr)
+2581 stdcall -noname -version=0xA00+ GetWindowTrackInfoAsync(ptr)
+2585 stdcall -noname -version=0xA00+ NtUserUpdateWindowTrackingInfo(ptr ptr ptr)
+2702 stdcall -noname -version=0xA00+ EnablePerMonitorMenuScaling()
+2704 stdcall -noname -version=0xA00+ NtUserEnableChildWindowDpiMessage(ptr long)
+2705 stdcall -noname -version=0xA00+ NtUserIsChildWindowDpiMessageEnabled(ptr)
+2707 stdcall -noname -version=0xA00+ GetWindowDPI(ptr)

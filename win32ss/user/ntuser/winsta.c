@@ -138,6 +138,7 @@ IntWinStaObjectDelete(
     }
 
     UserEmptyClipboardData(WinSta);
+    UserReleaseClipboardToken(WinSta);
 
     RtlDestroyAtomTable(WinSta->AtomTable);
 

@@ -1482,4 +1482,79 @@ cleanup:
     return uRet;
 }
 
+/* Input message sources, IMDT_ and IMO_ values */
+#define INPUT_DEVICE_UNAVAILABLE    0x00
+#define INPUT_DEVICE_KEYBOARD       0x01
+#define INPUT_DEVICE_MOUSE          0x02
+#define INPUT_ORIGIN_UNAVAILABLE    0x00
+#define INPUT_ORIGIN_HARDWARE       0x01
+
+/**
+ * @brief
+ * Remembers where the message the thread just took came from.
+ *
+ * @param[in] pMsg
+ * The input message taken from the hardware queue, NULL for any other message.
+ */
+VOID
+FASTCALL
+IntSetInputMessageSource(
+    _In_ PTHREADINFO pti,
+    _In_opt_ CONST MSG *pMsg)
+{
+    ULONG Device = INPUT_DEVICE_UNAVAILABLE;
+
+    if (pMsg)
+    {
+        if (pMsg->message >= WM_KEYFIRST && pMsg->message <= WM_KEYLAST)
+            Device = INPUT_DEVICE_KEYBOARD;
+        else if ((pMsg->message >= WM_MOUSEFIRST && pMsg->message <= WM_MOUSELAST) ||
+                 (pMsg->message >= WM_NCMOUSEMOVE && pMsg->message <= WM_NCXBUTTONDBLCLK))
+            Device = INPUT_DEVICE_MOUSE;
+    }
+
+    pti->InputSourceDevice = Device;
+    pti->InputSourceOrigin = (Device != INPUT_DEVICE_UNAVAILABLE) ? INPUT_ORIGIN_HARDWARE : INPUT_ORIGIN_UNAVAILABLE;
+}
+
+/**
+ * @brief
+ * Tells where the input message the thread is processing came from.
+ */
+BOOL
+APIENTRY
+NtUserGetCurrentInputMessageSource(
+    _Out_ struct tagINPUT_MESSAGE_SOURCE *pSource)
+{
+    PTHREADINFO pti;
+    ULONG Source[2];
+    BOOL Ret = FALSE;
+
+    if (!pSource)
+    {
+        EngSetLastError(ERROR_INVALID_PARAMETER);
+        return FALSE;
+    }
+
+    UserEnterShared();
+    pti = PsGetCurrentThreadWin32Thread();
+    Source[0] = pti->InputSourceDevice;
+    Source[1] = pti->InputSourceOrigin;
+    UserLeave();
+
+    _SEH2_TRY
+    {
+        ProbeForWrite(pSource, sizeof(Source), sizeof(ULONG));
+        RtlCopyMemory(pSource, Source, sizeof(Source));
+        Ret = TRUE;
+    }
+    _SEH2_EXCEPT(EXCEPTION_EXECUTE_HANDLER)
+    {
+        SetLastNtError(_SEH2_GetExceptionCode());
+    }
+    _SEH2_END;
+
+    return Ret;
+}
+
 /* EOF */

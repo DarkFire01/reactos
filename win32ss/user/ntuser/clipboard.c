@@ -598,6 +598,45 @@ NtUserOpenClipboard(HWND hWnd, DWORD Unknown1)
     return bRet;
 }
 
+VOID
+NTAPI
+UserReleaseClipboardToken(
+    _Inout_ PWINSTATION_OBJECT WinSta)
+{
+    if (!WinSta->ClipboardToken)
+        return;
+
+    if (WinSta->ClipboardTokenImpersonated)
+    {
+        PsDereferenceImpersonationToken(WinSta->ClipboardToken);
+    }
+    else
+    {
+        PsDereferencePrimaryToken(WinSta->ClipboardToken);
+    }
+
+    WinSta->ClipboardToken = NULL;
+    WinSta->ClipboardTokenImpersonated = FALSE;
+}
+
+/* Takes the thread's impersonation token, or else its process token */
+static
+VOID
+IntCaptureClipboardToken(
+    _Inout_ PWINSTATION_OBJECT WinSta)
+{
+    BOOLEAN CopyOnOpen, EffectiveOnly;
+    SECURITY_IMPERSONATION_LEVEL Level;
+    PACCESS_TOKEN Token;
+
+    Token = PsReferenceImpersonationToken(PsGetCurrentThread(), &CopyOnOpen, &EffectiveOnly, &Level);
+    WinSta->ClipboardTokenImpersonated = (Token != NULL);
+    if (!Token)
+        Token = PsReferencePrimaryToken(PsGetCurrentProcess());
+
+    WinSta->ClipboardToken = Token;
+}
+
 BOOL NTAPI
 UserCloseClipboard(VOID)
 {
@@ -624,6 +663,11 @@ UserCloseClipboard(VOID)
     {
         /* Add synthesized formats - they are rendered later */
         IntAddSynthesizedFormats(pWinStaObj);
+
+        /* Remember who put the data there */
+        UserReleaseClipboardToken(pWinStaObj);
+        if (pWinStaObj->cNumClipFormats)
+            IntCaptureClipboardToken(pWinStaObj);
 
         /* Notify viewer windows in chain and the listeners */
         IntNotifyClipboardChange(pWinStaObj);
@@ -1409,6 +1453,57 @@ cleanup:
     UserLeave();
 
     return dwRet;
+}
+
+/* Hands out the token of whoever last closed the clipboard with data in it */
+BOOL
+APIENTRY
+NtUserGetClipboardAccessToken(
+    _Out_ PHANDLE TokenHandle,
+    _In_ ACCESS_MASK DesiredAccess)
+{
+    PTHREADINFO pti;
+    PWINSTATION_OBJECT WinSta = NULL;
+    HANDLE Handle = NULL;
+    BOOL Ret = FALSE;
+
+    UserEnterExclusive();
+
+    pti = PsGetCurrentThreadWin32Thread();
+    if (pti && pti->rpdesk)
+        WinSta = pti->rpdesk->rpwinstaParent;
+
+    if (!WinSta || !WinSta->ClipboardToken)
+    {
+        EngSetLastError(ERROR_ACCESS_DENIED);
+        goto Leave;
+    }
+
+    Ret = NT_SUCCESS(ObOpenObjectByPointer(WinSta->ClipboardToken,
+                                           0,
+                                           NULL,
+                                           DesiredAccess,
+                                           *SeTokenObjectType,
+                                           UserMode,
+                                           &Handle));
+
+    _SEH2_TRY
+    {
+        ProbeForWrite(TokenHandle, sizeof(*TokenHandle), sizeof(ULONG));
+        *TokenHandle = Handle;
+    }
+    _SEH2_EXCEPT(EXCEPTION_EXECUTE_HANDLER)
+    {
+        if (Handle)
+            ObCloseHandle(Handle, UserMode);
+        SetLastNtError(_SEH2_GetExceptionCode());
+        Ret = FALSE;
+    }
+    _SEH2_END;
+
+Leave:
+    UserLeave();
+    return Ret;
 }
 
 HANDLE APIENTRY

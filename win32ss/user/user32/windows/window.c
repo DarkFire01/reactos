@@ -161,7 +161,9 @@ User32CreateWindowEx(DWORD dwExStyle,
                      HMENU hMenu,
                      HINSTANCE hInstance,
                      LPVOID lpParam,
-                     DWORD dwFlags)
+                     DWORD dwFlags,
+                     DWORD dwBand,
+                     DWORD dwTypeFlags)
 {
     LARGE_STRING WindowName;
     LARGE_STRING lstrClassName, *plstrClassName;
@@ -304,7 +306,9 @@ User32CreateWindowEx(DWORD dwExStyle,
                                       hInstance,
                                       lpParam,
                                       dwFlagsVer,
-                                      pCtx );
+                                      pCtx,
+                                      dwBand,
+                                      dwTypeFlags);
         if (Handle) break;
         if (!lpLibFileName) break;
         if (!ClassFound)
@@ -464,29 +468,31 @@ skip_mdi:
                                 hMenu,
                                 hInstance,
                                 lpParam,
-                                NUCWE_ANSI);
+                                NUCWE_ANSI,
+                                ZBID_DEFAULT,
+                                0);
     return hwnd;
 }
 
 
-/*
- * @implemented
- */
+/* CreateWindowExW, placing a top level window in a band */
+static
 HWND
-WINAPI
-DECLSPEC_HOTPATCH
-CreateWindowExW(DWORD dwExStyle,
-                LPCWSTR lpClassName,
-                LPCWSTR lpWindowName,
-                DWORD dwStyle,
-                int x,
-                int y,
-                int nWidth,
-                int nHeight,
-                HWND hWndParent,
-                HMENU hMenu,
-                HINSTANCE hInstance,
-                LPVOID lpParam)
+IntCreateWindowInBandW(
+    _In_ DWORD dwExStyle,
+    _In_opt_ LPCWSTR lpClassName,
+    _In_opt_ LPCWSTR lpWindowName,
+    _In_ DWORD dwStyle,
+    _In_ int x,
+    _In_ int y,
+    _In_ int nWidth,
+    _In_ int nHeight,
+    _In_opt_ HWND hWndParent,
+    _In_opt_ HMENU hMenu,
+    _In_opt_ HINSTANCE hInstance,
+    _In_opt_ LPVOID lpParam,
+    _In_ DWORD dwBand,
+    _In_ DWORD dwTypeFlags)
 {
     MDICREATESTRUCTW mdi;
     HWND hwnd;
@@ -590,8 +596,126 @@ skip_mdi:
                                 hMenu,
                                 hInstance,
                                 lpParam,
-                                0);
+                                0,
+                                dwBand,
+                                dwTypeFlags);
     return hwnd;
+}
+
+/*
+ * @implemented
+ */
+HWND
+WINAPI
+DECLSPEC_HOTPATCH
+CreateWindowExW(DWORD dwExStyle,
+                LPCWSTR lpClassName,
+                LPCWSTR lpWindowName,
+                DWORD dwStyle,
+                int x,
+                int y,
+                int nWidth,
+                int nHeight,
+                HWND hWndParent,
+                HMENU hMenu,
+                HINSTANCE hInstance,
+                LPVOID lpParam)
+{
+    return IntCreateWindowInBandW(dwExStyle, lpClassName, lpWindowName, dwStyle, x, y, nWidth, nHeight,
+                                  hWndParent, hMenu, hInstance, lpParam, ZBID_DEFAULT, 0);
+}
+
+/* Bands whose windows the shell may ask to keep the creation mitigation for */
+static
+BOOL
+IntIsMitigatedBand(
+    _In_ DWORD dwBand)
+{
+    return (dwBand >= ZBID_IMMERSIVE_INACTIVEMOBODY && dwBand <= ZBID_IMMERSIVE_ACTIVEDOCK) ||
+           dwBand == ZBID_IMMERSIVE_SEARCH;
+}
+
+/* Whether the shell asked not to skip the CreateWindowInBand mitigation, read once */
+static
+BOOL
+IntNoSkipCwibMitigation(VOID)
+{
+    static LONG CachedValue = -1;
+    LONG Value = CachedValue;
+
+    if (Value == -1)
+    {
+        HKEY hKey;
+        DWORD Data = 0, Size = sizeof(Data);
+
+        if (RegOpenKeyExW(HKEY_LOCAL_MACHINE,
+                          L"Software\\Microsoft\\Windows\\CurrentVersion\\ImmersiveShell",
+                          0,
+                          KEY_QUERY_VALUE,
+                          &hKey) == ERROR_SUCCESS)
+        {
+            if (RegQueryValueExW(hKey, L"NoSkipCWIBMitigation", NULL, NULL, (LPBYTE)&Data, &Size) != ERROR_SUCCESS)
+                Data = 0;
+            RegCloseKey(hKey);
+        }
+        Value = (LONG)Data;
+        CachedValue = Value;
+    }
+    return Value != 0;
+}
+
+/*
+ * @implemented
+ */
+HWND
+WINAPI
+CreateWindowInBand(
+    _In_ DWORD dwExStyle,
+    _In_opt_ LPCWSTR lpClassName,
+    _In_opt_ LPCWSTR lpWindowName,
+    _In_ DWORD dwStyle,
+    _In_ int x,
+    _In_ int y,
+    _In_ int nWidth,
+    _In_ int nHeight,
+    _In_opt_ HWND hWndParent,
+    _In_opt_ HMENU hMenu,
+    _In_opt_ HINSTANCE hInstance,
+    _In_opt_ LPVOID lpParam,
+    _In_ DWORD dwBand)
+{
+    DWORD dwTypeFlags = 0;
+
+    if (IntNoSkipCwibMitigation() && IntIsMitigatedBand(dwBand))
+        dwTypeFlags = 1;
+
+    return IntCreateWindowInBandW(dwExStyle, lpClassName, lpWindowName, dwStyle, x, y, nWidth, nHeight,
+                                  hWndParent, hMenu, hInstance, lpParam, dwBand, dwTypeFlags);
+}
+
+/*
+ * @implemented
+ */
+HWND
+WINAPI
+CreateWindowInBandEx(
+    _In_ DWORD dwExStyle,
+    _In_opt_ LPCWSTR lpClassName,
+    _In_opt_ LPCWSTR lpWindowName,
+    _In_ DWORD dwStyle,
+    _In_ int x,
+    _In_ int y,
+    _In_ int nWidth,
+    _In_ int nHeight,
+    _In_opt_ HWND hWndParent,
+    _In_opt_ HMENU hMenu,
+    _In_opt_ HINSTANCE hInstance,
+    _In_opt_ LPVOID lpParam,
+    _In_ DWORD dwBand,
+    _In_ DWORD dwTypeFlags)
+{
+    return IntCreateWindowInBandW(dwExStyle, lpClassName, lpWindowName, dwStyle, x, y, nWidth, nHeight,
+                                  hWndParent, hMenu, hInstance, lpParam, dwBand, dwTypeFlags);
 }
 
 /*
