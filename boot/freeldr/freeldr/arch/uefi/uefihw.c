@@ -246,6 +246,55 @@ UefiGetDebugNetPort(
 }
 
 /**
+ * @brief Returns the port type and subtype of one DBG2 entry, in table order.
+ *
+ * @param[in] Index
+ * Zero based entry number.
+ *
+ * @return FALSE once Index is past the last entry or the table is missing.
+ */
+BOOLEAN
+UefiGetDebugPortEntry(
+    _In_ ULONG Index,
+    _Out_ PUSHORT PortType,
+    _Out_ PUSHORT Subtype)
+{
+    PDBG2_DEVICE_INFO Device;
+    PDBG2_TABLE Dbg2;
+    PUCHAR Current, End;
+    ULONG Entry;
+
+    Dbg2 = (PDBG2_TABLE)UefiFindAcpiTable(DBG2_SIGNATURE);
+    if ((Dbg2 == NULL) || (Dbg2->Header.Length < sizeof(*Dbg2)) || (Index >= Dbg2->DeviceInfoCount))
+        return FALSE;
+
+    End = (PUCHAR)Dbg2 + Dbg2->Header.Length;
+    Current = (PUCHAR)Dbg2 + Dbg2->DeviceInfoOffset;
+
+    for (Entry = 0; Entry <= Index; Entry++)
+    {
+        Device = (PDBG2_DEVICE_INFO)Current;
+        if ((Current + sizeof(*Device) > End) ||
+            (Device->Length < sizeof(*Device)) ||
+            (Current + Device->Length > End))
+        {
+            return FALSE;
+        }
+
+        if (Entry == Index)
+        {
+            *PortType = Device->PortType;
+            *Subtype = Device->PortSubtype;
+            return TRUE;
+        }
+
+        Current += Device->Length;
+    }
+
+    return FALSE;
+}
+
+/**
  * @brief
  * Adds up the bytes of an SMBIOS anchor, which is built to sum to zero.
  *

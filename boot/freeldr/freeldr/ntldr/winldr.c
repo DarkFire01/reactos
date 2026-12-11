@@ -27,6 +27,7 @@ BOOLEAN IsAcpiPresent(VOID);
 #ifdef UEFIBOOT
 PVOID UefiGetSmbiosEntryPoint(_Out_opt_ PULONG Length);
 BOOLEAN UefiGetDebugNetPort(_Out_ PUSHORT Subtype);
+BOOLEAN UefiGetDebugPortEntry(_In_ ULONG Index, _Out_ PUSHORT PortType, _Out_ PUSHORT Subtype);
 PDESCRIPTION_HEADER UefiFindAcpiTable(_In_ ULONG Signature);
 #endif
 
@@ -1419,6 +1420,83 @@ NtLdrNormalizeOptions(
     *NewOptions = ANSI_NULL;
 }
 
+/* DBG2 subtype of the Qualcomm USB network debug device, which kddwc also drives */
+#define WINLDR_DBG2_NET_QUALCOMM 0x5143
+
+/**
+ * @brief Picks the transport for DEBUGPORT=AUTO.
+ *
+ * The firmware's DBG2 entries come first, in table order, then a PCI network
+ * card, then COM. A network transport needs HOST_IP, so without one the
+ * Qualcomm USB device falls back to kddwc on the same controller.
+ *
+ * @return The DEBUGPORT value to use.
+ */
+static
+PCSTR
+WinLdrDetectDebugPort(
+    _In_ PCSTR BootOptions)
+{
+    BOOLEAN HaveHost = (NtLdrGetOption(BootOptions, "HOST_IP=") != NULL);
+    ULONG Config[4];
+#ifdef UEFIBOOT
+    USHORT PortType, Subtype;
+    ULONG Index;
+
+    for (Index = 0; UefiGetDebugPortEntry(Index, &PortType, &Subtype); Index++)
+    {
+        if (PortType == DBG2_PORT_TYPE_SERIAL)
+            return "COM";
+
+        if (PortType == DBG2_PORT_TYPE_NET)
+        {
+            if (HaveHost)
+                return "NET";
+
+            if (Subtype == WINLDR_DBG2_NET_QUALCOMM)
+                return "DWC";
+        }
+    }
+#endif
+
+    if (HaveHost && WinLdrFindDebugPciDevice(NULL, Config))
+        return "NET";
+
+    return "COM";
+}
+
+/**
+ * @brief Replaces DEBUGPORT=AUTO in the boot options with the detected port.
+ *
+ * Done before anything reads the options, so the kernel, the transport DLL and
+ * the loader banner all see the real port name.
+ */
+static
+VOID
+WinLdrResolveAutoDebugPort(
+    _Inout_updates_z_(Size) PSTR BootOptions,
+    _In_ SIZE_T Size)
+{
+    CHAR Resolved[MAX_OPTIONS_LENGTH + 1];
+    PCSTR Option, Port;
+    ULONG OptionLength;
+    SIZE_T Prefix;
+
+    Option = NtLdrGetOptionEx(BootOptions, "DEBUGPORT=", &OptionLength);
+    if ((Option == NULL) || (OptionLength != 14) || (_strnicmp(Option + 10, "AUTO", 4) != 0))
+        return;
+
+    Port = WinLdrDetectDebugPort(BootOptions);
+    TRACE("DEBUGPORT=AUTO resolves to %s\n", Port);
+
+    Prefix = Option - BootOptions;
+    RtlStringCbCopyNA(Resolved, sizeof(Resolved), BootOptions, Prefix);
+    RtlStringCbCatA(Resolved, sizeof(Resolved), "DEBUGPORT=");
+    RtlStringCbCatA(Resolved, sizeof(Resolved), Port);
+    RtlStringCbCatA(Resolved, sizeof(Resolved), Option + OptionLength);
+    RtlStringCbCopyA(BootOptions, Size, Resolved);
+}
+
 ARC_STATUS
 LoadAndBootWindows(
     IN ULONG Argc,
@@ -1557,6 +1635,7 @@ LoadAndBootWindows(
 
     /* Post-process the boot options */
     NtLdrNormalizeOptions(BootOptions);
+    WinLdrResolveAutoDebugPort(BootOptions, sizeof(BootOptions));
     TRACE("BootOptions(2): '%s'\n", BootOptions);
 
     /* Check if a RAM disk file was given */

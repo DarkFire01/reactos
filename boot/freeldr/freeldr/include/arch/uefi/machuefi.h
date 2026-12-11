@@ -73,6 +73,12 @@ BOOLEAN
 UefiGetDebugNetPort(
     _Out_ PUSHORT Subtype);
 
+BOOLEAN
+UefiGetDebugPortEntry(
+    _In_ ULONG Index,
+    _Out_ PUSHORT PortType,
+    _Out_ PUSHORT Subtype);
+
 PVOID
 UefiGetSmbiosEntryPoint(
     _Out_opt_ PULONG Length);
