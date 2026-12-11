@@ -4361,6 +4361,9 @@ NtMapViewOfSection(
         return STATUS_INVALID_PARAMETER_8;
     }
 
+    /* The low bits carry a preferred NUMA node plus one, which a single node machine has no use for */
+    AllocationType &= ~0x7FUL;
+
     /* Allow only valid allocation types */
     if (AllocationType & ~MiValidViewAllocationType)
     {

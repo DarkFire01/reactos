@@ -295,6 +295,68 @@ MapViewOfFile3(
     return BaseAddress;
 }
 
+/**
+ * @brief
+ * Maps a view of a file mapping into a process, preferring a NUMA node.
+ *
+ * @return
+ * The base of the view, or NULL with the last error set.
+ */
+PVOID
+WINAPI
+MapViewOfFileNuma2(
+    _In_ HANDLE FileMappingHandle,
+    _In_ HANDLE ProcessHandle,
+    _In_ ULONG64 Offset,
+    _In_opt_ PVOID BaseAddress,
+    _In_ SIZE_T ViewSize,
+    _In_ ULONG AllocationType,
+    _In_ ULONG PageProtection,
+    _In_ ULONG PreferredNode)
+{
+    /* MEM_RESERVE, MEM_TOP_DOWN, the different image base flag (0x800000) and large pages (0x20000000) */
+    static const ULONG AllowedTypes = MEM_RESERVE | MEM_TOP_DOWN | 0x800000 | 0x20000000;
+    LARGE_INTEGER SectionOffset;
+    NTSTATUS Status;
+
+    if (AllocationType & ~AllowedTypes)
+    {
+        SetLastError(ERROR_INVALID_PARAMETER);
+        return NULL;
+    }
+
+    /* The node travels in the low bits as its number plus one */
+    if (PreferredNode != NUMA_NO_PREFERRED_NODE)
+    {
+        if (PreferredNode >= 64)
+        {
+            SetLastError(ERROR_INVALID_PARAMETER);
+            return NULL;
+        }
+
+        AllocationType |= PreferredNode + 1;
+    }
+
+    SectionOffset.QuadPart = Offset;
+    Status = NtMapViewOfSection(FileMappingHandle,
+                                ProcessHandle,
+                                &BaseAddress,
+                                0,
+                                0,
+                                &SectionOffset,
+                                &ViewSize,
+                                ViewShare,
+                                AllocationType,
+                                PageProtection);
+    if (!NT_SUCCESS(Status))
+    {
+        BaseSetLastNTError(Status);
+        return NULL;
+    }
+
+    return BaseAddress;
+}
+
 /*
  * @implemented
  */

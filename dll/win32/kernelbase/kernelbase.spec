@@ -1010,6 +1010,7 @@
 @ stdcall MapViewOfFileEx(long long long long long ptr)
 @ stdcall -stub MapViewOfFileExNuma(long long long long long ptr long)
 @ stdcall -stub -version=0x602+ MapViewOfFileFromApp(long long int64 long)
+@ stdcall -version=0xA00+ MapViewOfFileNuma2(ptr ptr int64 ptr long long long long)
 @ stdcall MoveFileExW(wstr wstr long)
 # @ stub MoveFileWithProgressTransactedW
 @ stdcall MoveFileWithProgressW(wstr wstr ptr ptr long)
