@@ -1522,6 +1522,8 @@ BOOL sw_SwapBuffers(HDC hdc, struct wgl_dc_data* dc_data)
         BitMasks[2] = 0x0000001F;
     }
 
-    return SetDIBitsToDevice(fb->Hdc, 0, 0, fb->width, fb->height, 0, 0, 0, fb->height, fb->BackBuffer, bmi,
+    /* The DC SetPixelFormat saw may have been released since; the frame goes through the one given */
+    fb->Hdc = hdc;
+    return SetDIBitsToDevice(hdc, 0, 0, fb->width, fb->height, 0, 0, 0, fb->height, fb->BackBuffer, bmi,
             fb->pixel_format->iPixelType == PFD_TYPE_COLORINDEX ? DIB_PAL_COLORS : DIB_RGB_COLORS) != 0;
 }

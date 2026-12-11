@@ -45,8 +45,8 @@ VIS_ComputeVisibleRegion(
    CurrentWindow = Wnd->spwndParent;
    while (CurrentWindow)
    {
-      /* A composed top level window has a surface of its own; nothing above it clips it */
-      if (IntDwmIsRedirected(PreviousWindow))
+      /* Only a window drawing into a surface of its own is free of the screen and its siblings */
+      if (IntDwmGetRedirectedWindow(PreviousWindow, NULL) == PreviousWindow)
          break;
 
       if (!VerifyWnd(CurrentWindow))

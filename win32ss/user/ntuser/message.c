@@ -857,6 +857,12 @@ static LRESULT handle_internal_message( PWND pWnd, UINT msg, WPARAM wparam, LPAR
           else
              co_UserDestroyWindow(pWnd);
        }
+       break;
+
+       /* Another process moved the window; only this one can reach the DCs it holds */
+       case WM_ASYNC_RESETDCES:
+          DceResetActiveDCEs(pWnd);
+          break;
     }
     return 0;
 }

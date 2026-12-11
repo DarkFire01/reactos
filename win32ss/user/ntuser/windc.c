@@ -886,12 +886,32 @@ DceEmptyCache(VOID)
    }
 }
 
+/* Has the thread of a window re-point the DCs its process holds, since no other process can lock them */
+static
+VOID
+DceResetInOwner(
+    _In_ PWND Window)
+{
+   PTHREADINFO pti = PsGetCurrentThreadWin32Thread();
+   PTHREADINFO ptiOwner = Window->head.pti;
+
+   if (!pti || (pti->TIF_flags & TIF_INCLEANUP) || !ptiOwner || ptiOwner->ppi == pti->ppi)
+      return;
+   if ((ptiOwner->TIF_flags & TIF_INCLEANUP) || (Window->state & WNDS_DESTROYED))
+      return;
+
+   /* Another thread only gets it queued, so nothing calls back from here */
+   TRACE("DCs of %p are reset by their own thread\n", UserHMGetHandle(Window));
+   co_IntSendMessageNoWait(UserHMGetHandle(Window), WM_ASYNC_RESETDCES, 0, 0);
+}
+
 VOID FASTCALL
 DceResetActiveDCEs(PWND Window)
 {
    DCE *pDCE;
    PDC dc;
    PWND CurrentWindow;
+   PWND Requested = NULL;
    INT DeltaX;
    INT DeltaY;
    PLIST_ENTRY ListEntry;
@@ -929,6 +949,13 @@ DceResetActiveDCEs(PWND Window)
 
          if (!GreIsHandleValid(pDCE->hDC))
          {
+            /* A held DC of another process would keep drawing where the window was */
+            if (CurrentWindow && CurrentWindow != Requested &&
+                (Window == CurrentWindow || IntIsChildWindow(Window, CurrentWindow)))
+            {
+               Requested = CurrentWindow;
+               DceResetInOwner(CurrentWindow);
+            }
             continue;
          }
 
