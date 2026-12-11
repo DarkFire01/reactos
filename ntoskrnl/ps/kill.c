@@ -1054,8 +1054,11 @@ PspTerminateThreadByPointer(IN PETHREAD Thread,
                               Thread->ThreadsProcess->ImageFileName);
     }
 
-    /* Check if we are already inside the thread */
-    if ((bSelf) || (PsGetCurrentThread() == Thread))
+    /*
+     * Only a caller asking to end itself exits here. The current thread reached any other way,
+     * for example through a kill-on-close job while it is already exiting, gets the APC path.
+     */
+    if ((bSelf) && (PsGetCurrentThread() == Thread))
     {
         /* This should only happen at passive */
         ASSERT_IRQL_EQUAL(PASSIVE_LEVEL);
