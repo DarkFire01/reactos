@@ -14,24 +14,73 @@
 #define NDEBUG
 #include <debug.h>
 
+/* GLOBALS *******************************************************************/
+
+#define IOP_VECTOR_COUNT 256
+
+/* Interrupts connected through the I/O manager on each vector, guarded by IopVectorUseLock */
+static ULONG IopVectorUseCount[IOP_VECTOR_COUNT];
+FAST_MUTEX IopVectorUseLock;
+
 /* FUNCTIONS *****************************************************************/
 
-/*
- * @implemented
- */
+/* Returns the connection count of a vector, or NULL for one outside the table */
+static
+PULONG
+NTAPI
+IopGetVectorUseCount(
+    _In_ ULONG Vector)
+{
+    return (Vector < IOP_VECTOR_COUNT) ? &IopVectorUseCount[Vector] : NULL;
+}
+
+static
+VOID
+NTAPI
+IopDisconnectInterruptObjects(
+    _In_ PKINTERRUPT InterruptObject)
+{
+    PIO_INTERRUPT IoInterrupt;
+    ULONG i;
+
+    /* Get the I/O interrupt */
+    IoInterrupt = CONTAINING_RECORD(InterruptObject,
+                                    IO_INTERRUPT,
+                                    FirstInterrupt);
+
+    /* Disconnect the first one */
+    KeDisconnectInterrupt(&IoInterrupt->FirstInterrupt);
+
+    /* Now disconnect the others */
+    for (i = 0; i < KeNumberProcessors; i++)
+    {
+        /* Make sure one was registered */
+        if (!IoInterrupt->Interrupt[i])
+            continue;
+
+        /* Disconnect it */
+        KeDisconnectInterrupt(IoInterrupt->Interrupt[i]);
+    }
+
+    /* Free the I/O interrupt */
+    ExFreePoolWithTag(IoInterrupt, TAG_IO_INTERRUPT);
+}
+
+static
 NTSTATUS
 NTAPI
-IoConnectInterrupt(OUT PKINTERRUPT *InterruptObject,
-                   IN PKSERVICE_ROUTINE ServiceRoutine,
-                   IN PVOID ServiceContext,
-                   IN PKSPIN_LOCK SpinLock,
-                   IN ULONG Vector,
-                   IN KIRQL Irql,
-                   IN KIRQL SynchronizeIrql,
-                   IN KINTERRUPT_MODE InterruptMode,
-                   IN BOOLEAN ShareVector,
-                   IN KAFFINITY ProcessorEnableMask,
-                   IN BOOLEAN FloatingSave)
+IopConnectInterruptObjects(
+    _Out_ PKINTERRUPT *InterruptObject,
+    _In_ PKSERVICE_ROUTINE ServiceRoutine,
+    _In_opt_ PVOID ServiceContext,
+    _In_opt_ PKSPIN_LOCK SpinLock,
+    _In_ ULONG Vector,
+    _In_ KIRQL Irql,
+    _In_ KIRQL SynchronizeIrql,
+    _In_ KINTERRUPT_MODE InterruptMode,
+    _In_ BOOLEAN ShareVector,
+    _In_ KAFFINITY ProcessorEnableMask,
+    _In_ BOOLEAN FloatingSave)
 {
     PKINTERRUPT Interrupt;
     PKINTERRUPT InterruptUsed;
@@ -121,7 +170,7 @@ IoConnectInterrupt(OUT PKINTERRUPT *InterruptObject,
             else
             {
                 /* Far enough, so disconnect everything */
-                IoDisconnectInterrupt(&IoInterrupt->FirstInterrupt);
+                IopDisconnectInterruptObjects(&IoInterrupt->FirstInterrupt);
             }
 
             /* And fail */
@@ -148,36 +197,67 @@ IoConnectInterrupt(OUT PKINTERRUPT *InterruptObject,
 /*
  * @implemented
  */
+NTSTATUS
+NTAPI
+IoConnectInterrupt(OUT PKINTERRUPT *InterruptObject,
+                   IN PKSERVICE_ROUTINE ServiceRoutine,
+                   IN PVOID ServiceContext,
+                   IN PKSPIN_LOCK SpinLock,
+                   IN ULONG Vector,
+                   IN KIRQL Irql,
+                   IN KIRQL SynchronizeIrql,
+                   IN KINTERRUPT_MODE InterruptMode,
+                   IN BOOLEAN ShareVector,
+                   IN KAFFINITY ProcessorEnableMask,
+                   IN BOOLEAN FloatingSave)
+{
+    PULONG UseCount;
+    NTSTATUS Status;
+
+    PAGED_CODE();
+
+    ExAcquireFastMutex(&IopVectorUseLock);
+
+    Status = IopConnectInterruptObjects(InterruptObject,
+                                        ServiceRoutine,
+                                        ServiceContext,
+                                        SpinLock,
+                                        Vector,
+                                        Irql,
+                                        SynchronizeIrql,
+                                        InterruptMode,
+                                        ShareVector,
+                                        ProcessorEnableMask,
+                                        FloatingSave);
+
+    UseCount = IopGetVectorUseCount(Vector);
+    if (NT_SUCCESS(Status) && UseCount)
+        (*UseCount)++;
+
+    ExReleaseFastMutex(&IopVectorUseLock);
+    return Status;
+}
+
+/*
+ * @implemented
+ */
 VOID
 NTAPI
 IoDisconnectInterrupt(PKINTERRUPT InterruptObject)
 {
-    PIO_INTERRUPT IoInterrupt;
-    ULONG i;
+    PULONG UseCount;
 
     PAGED_CODE();
 
-    /* Get the I/O interrupt */
-    IoInterrupt = CONTAINING_RECORD(InterruptObject,
-                                    IO_INTERRUPT,
-                                    FirstInterrupt);
+    ExAcquireFastMutex(&IopVectorUseLock);
 
-    /* Disconnect the first one */
-    KeDisconnectInterrupt(&IoInterrupt->FirstInterrupt);
+    UseCount = IopGetVectorUseCount(InterruptObject->Vector);
+    IopDisconnectInterruptObjects(InterruptObject);
 
-    /* Now disconnect the others */
-    for (i = 0; i < KeNumberProcessors; i++)
-    {
-        /* Make sure one was registered */
-        if (!IoInterrupt->Interrupt[i])
-            continue;
+    if (UseCount && *UseCount)
+        (*UseCount)--;
 
-        /* Disconnect it */
-        KeDisconnectInterrupt(IoInterrupt->Interrupt[i]);
-    }
-
-    /* Free the I/O interrupt */
-    ExFreePoolWithTag(IoInterrupt, TAG_IO_INTERRUPT);
+    ExReleaseFastMutex(&IopVectorUseLock);
 }
 
 /* CONNECTION DATA BASED CONNECTS *********************************************/
@@ -378,16 +458,6 @@ IopGetVectorTarget(
 #endif
 }
 
-/**
- * @brief
- * Enables the interrupt of one connection data element in the HAL, then
- * connects an interrupt object for it on the target processors that are
- * active.
- *
- * @param[in] SynchronizeIrql
- * The IRQL the service routine is synchronized at. PASSIVE_LEVEL asks for a
- * passive level interrupt, which the kernel does not support.
- */
 /* A secondary controller line runs inside another ISR, so it must not fire before its own is connected */
 static
 BOOLEAN
@@ -618,6 +688,20 @@ IopConnectPassiveVector(
     return STATUS_SUCCESS;
 }
 
+/**
+ * @brief
+ * Enables the interrupt of one connection data element in the HAL, then
+ * connects an interrupt object for it on the target processors that are
+ * active.
+ *
+ * @param[in] SynchronizeIrql
+ * The IRQL the service routine is synchronized at. PASSIVE_LEVEL asks for a
+ * passive level interrupt, which the kernel does not support.
+ *
+ * @remarks
+ * Only the first connection on a vector programs the HAL, so a connection
+ * that fails on a shared vector leaves the interrupts already there running.
+ */
 static
 NTSTATUS
 NTAPI
@@ -631,6 +715,8 @@ IopConnectVector(
     _In_ BOOLEAN FloatingSave,
     _Out_ PIOP_VECTOR_CONNECTION Connection)
 {
+    PULONG UseCount;
+    BOOLEAN FirstUse;
     BOOLEAN Secondary;
     NTSTATUS Status;
 
@@ -644,57 +730,87 @@ IopConnectVector(
         return IopConnectPassiveVector(VectorData, ServiceRoutine, ServiceContext, ShareVector, Connection);
 
     Secondary = IopIsSecondaryVector(VectorData);
-    if (!Secondary)
+
+    ExAcquireFastMutex(&IopVectorUseLock);
+
+    UseCount = IopGetVectorUseCount(VectorData->Vector);
+    FirstUse = (!UseCount || *UseCount == 0);
+
+    /* A primary line is enabled before its ISR exists, a secondary one only after */
+    if (FirstUse && !Secondary)
     {
         Status = HalEnableInterrupt(&Connection->Vector);
         if (!NT_SUCCESS(Status))
-            return Status;
+            goto Exit;
     }
 
-    Status = IoConnectInterrupt(&Connection->Interrupt,
-                                ServiceRoutine,
-                                ServiceContext,
-                                SpinLock,
-                                VectorData->Vector,
-                                VectorData->Irql,
-                                SynchronizeIrql,
-                                VectorData->Mode,
-                                ShareVector,
-                                IopGetVectorTarget(VectorData),
-                                FloatingSave);
+    Status = IopConnectInterruptObjects(&Connection->Interrupt,
+                                        ServiceRoutine,
+                                        ServiceContext,
+                                        SpinLock,
+                                        VectorData->Vector,
+                                        VectorData->Irql,
+                                        SynchronizeIrql,
+                                        VectorData->Mode,
+                                        ShareVector,
+                                        IopGetVectorTarget(VectorData),
+                                        FloatingSave);
     if (!NT_SUCCESS(Status))
     {
-        if (!Secondary)
+        if (FirstUse && !Secondary)
             HalDisableInterrupt(&Connection->Vector);
-        return Status;
+        goto Exit;
     }
 
-    if (Secondary)
+    if (FirstUse && Secondary)
     {
         Status = HalEnableInterrupt(&Connection->Vector);
         if (!NT_SUCCESS(Status))
-            IoDisconnectInterrupt(Connection->Interrupt);
+        {
+            IopDisconnectInterruptObjects(Connection->Interrupt);
+            goto Exit;
+        }
     }
 
+    if (UseCount)
+        (*UseCount)++;
+
+Exit:
+    ExReleaseFastMutex(&IopVectorUseLock);
     return Status;
 }
 
+/* The HAL turns the vector off only when its last interrupt goes */
 static
 VOID
 NTAPI
 IopDisconnectVector(
     _In_ PIOP_VECTOR_CONNECTION Connection)
 {
-    /* A secondary line goes quiet first, nothing else would drop it once its ISR is gone */
-    if (IopIsSecondaryVector(&Connection->Vector.Vectors[0]))
-    {
-        HalDisableInterrupt(&Connection->Vector);
-        IoDisconnectInterrupt(Connection->Interrupt);
-        return;
-    }
+    PULONG UseCount;
+    BOOLEAN LastUse;
+    BOOLEAN Secondary;
 
-    IoDisconnectInterrupt(Connection->Interrupt);
-    HalDisableInterrupt(&Connection->Vector);
+    Secondary = IopIsSecondaryVector(&Connection->Vector.Vectors[0]);
+
+    ExAcquireFastMutex(&IopVectorUseLock);
+
+    UseCount = IopGetVectorUseCount(Connection->Vector.Vectors[0].Vector);
+    LastUse = (!UseCount || *UseCount <= 1);
+
+    /* A secondary line goes quiet first, nothing else would drop it once its ISR is gone */
+    if (LastUse && Secondary)
+        HalDisableInterrupt(&Connection->Vector);
+
+    IopDisconnectInterruptObjects(Connection->Interrupt);
+
+    if (UseCount && *UseCount)
+        (*UseCount)--;
+
+    if (LastUse && !Secondary)
+        HalDisableInterrupt(&Connection->Vector);
+
+    ExReleaseFastMutex(&IopVectorUseLock);
 }
 
 /* Stops the worker of a passive interrupt once its line is gone, then frees it */
