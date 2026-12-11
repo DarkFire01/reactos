@@ -369,7 +369,11 @@ typedef struct _CLIENTINFO
     UCHAR achDbcsCF[2];
     MSG msgDbcsCB;
     LPDWORD lpdwRegisteredClasses;
+#ifdef _WIN64
     ULONG Win32ClientInfo3[26];
+#else
+    ULONG Win32ClientInfo3[24]; /* keeps ppi clear of the slots past CLIENTINFO */
+#endif
 /* It's just a pointer reference not to be used w the structure in user space. */
     struct _PROCESSINFO *ppi;
 } CLIENTINFO, *PCLIENTINFO;
@@ -378,6 +382,9 @@ typedef struct _CLIENTINFO
 C_ASSERT(sizeof(CLIENTINFO) <= sizeof(((PTEB)0)->Win32ClientInfo));
 
 #define GetWin32ClientInfo() ((PCLIENTINFO)(NtCurrentTeb()->Win32ClientInfo))
+
+/* Last Win32ClientInfo slot, past CLIENTINFO: CoreMessaging's per thread entry */
+#define USER_CLIENTINFO_COREMESSAGING_SLOT 61
 
 typedef struct tagDDEPACK
 {
@@ -3385,6 +3392,45 @@ NtUserGetClipboardAccessToken(
     _Out_ PHANDLE TokenHandle,
     _In_ ACCESS_MASK DesiredAccess);
 
+DWORD
+NTAPI
+NtUserGetQueueStatusReadonly(
+    _In_ UINT Flags);
+
+DWORD
+NTAPI
+NtUserScheduleDispatchNotification(
+    _In_ HWND hWnd);
+
+HANDLE
+NTAPI
+NtUserInitThreadCoreMessagingIocp(
+    _In_ HWND hWnd);
+
+HANDLE
+NTAPI
+NtUserInitThreadCoreMessagingIocp2(
+    _In_ HWND hWnd,
+    _Out_ PULONG Slot);
+
+BOOL
+NTAPI
+NtUserDrainThreadCoreMessagingCompletions(VOID);
+
+BOOL
+NTAPI
+NtUserDrainThreadCoreMessagingCompletions2(
+    _In_ HWND hWnd);
+
+HANDLE
+NTAPI
+NtUserGetQueueIocp(VOID);
+
+DWORD
+NTAPI
+NtUserGetQueueStatus(
+    _In_ UINT Flags);
+
 BOOL
 NTAPI
 NtUserRegisterSessionPort(
@@ -4093,11 +4139,9 @@ NtUserYieldTask(VOID);
 
 #include "userdpi.h"
 
-#ifdef _WIN64
 C_ASSERT(sizeof(CLIENTINFO) <= USER_CLIENTINFO_VIRTUAL_DPI_SLOT * sizeof(ULONG_PTR));
-#else
-C_ASSERT(FIELD_OFFSET(CLIENTINFO, Win32ClientInfo3) + 25 * sizeof(ULONG) == USER_CLIENTINFO_VIRTUAL_DPI_SLOT * sizeof(ULONG_PTR));
-#endif
+C_ASSERT(USER_CLIENTINFO_VIRTUAL_DPI_SLOT < USER_CLIENTINFO_COREMESSAGING_SLOT);
+C_ASSERT(USER_CLIENTINFO_COREMESSAGING_SLOT < sizeof(((PTEB)0)->Win32ClientInfo) / sizeof(ULONG_PTR));
 
 #define NOPARAM_ROUTINE_ISCONSOLEMODE             0xffff0001
 #define ONEPARAM_ROUTINE_ENABLEPROCWNDGHSTING     0xfffe000d

@@ -643,6 +643,31 @@ DllMain(
     return GdiDllInitialize(hDll, dwReason, pReserved);
 }
 
+/* Callback CoreMessaging keeps first in its TEB entry */
+typedef VOID (NTAPI *PUSER_CM_THREAD_CALLBACK)(ULONG_PTR, ULONG_PTR, PVOID);
+
+/**
+ * @brief
+ * Tells CoreMessaging, through its TEB entry, that the thread became a GUI thread.
+ */
+static
+VOID
+CallCoreMessagingThreadCallbacks(VOID)
+{
+    PULONG_PTR Entry, Lifted;
+
+    Entry = (PULONG_PTR)NtCurrentTeb()->Win32ClientInfo[USER_CLIENTINFO_COREMESSAGING_SLOT];
+    if (!Entry)
+        return;
+
+    if (Entry[0])
+        ((PUSER_CM_THREAD_CALLBACK)Entry[0])(0, 0, NULL);
+
+    Lifted = (PULONG_PTR)Entry[3];
+    if (Lifted && Lifted[1])
+        ((PUSER_CM_THREAD_CALLBACK)Lifted[1])(0, 0, NULL);
+}
+
 NTSTATUS
 WINAPI
 User32CallClientThreadSetupFromKernel(PVOID Arguments, ULONG ArgumentLength)
@@ -650,6 +675,7 @@ User32CallClientThreadSetupFromKernel(PVOID Arguments, ULONG ArgumentLength)
   TRACE("User32CallClientThreadSetupFromKernel -->\n");
   // FIXME: Disabling this call is a HACK!! See also ClientThreadSetup...
   // ClientThreadSetupHelper(TRUE);
+  CallCoreMessagingThreadCallbacks();
   TRACE("<-- User32CallClientThreadSetupFromKernel\n");
   return ZwCallbackReturn(NULL, 0, STATUS_SUCCESS);
 }

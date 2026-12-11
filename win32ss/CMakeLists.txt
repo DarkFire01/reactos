@@ -118,6 +118,7 @@ list(APPEND SOURCE
     user/ntuser/caret.c
     user/ntuser/class.c
     user/ntuser/clipboard.c
+    user/ntuser/coremsg.c
     user/ntuser/console.c
     user/ntuser/csr.c
     user/ntuser/cursoricon.c

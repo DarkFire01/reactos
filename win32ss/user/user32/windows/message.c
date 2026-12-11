@@ -2170,7 +2170,13 @@ PeekMessageWorker( PMSG pMsg,
               pci->cSpins = 0;
               ZwYieldExecution();
               FIXME("seeSpins!\n");
-              return FALSE;
+
+              /* CoreMessaging completions are only found by the drain in win32k */
+              if (!NtCurrentTeb()->Win32ClientInfo[USER_CLIENTINFO_COREMESSAGING_SLOT] ||
+                  (HIWORD(wRemoveMsg) && !(HIWORD(wRemoveMsg) & QS_POSTMESSAGE)))
+              {
+                 return FALSE;
+              }
            }
         }
      }

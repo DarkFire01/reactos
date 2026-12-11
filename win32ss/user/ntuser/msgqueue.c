@@ -403,6 +403,9 @@ IntMsqClearWakeMask(VOID)
    // Very hacky, but that is what they do.
    Win32Thread->pcti->fsWakeBits = 0;
 
+   /* A wait that ended for the completion port reports what its drain posted */
+   co_UserCmDrainThreadCompletions(Win32Thread);
+
    IdlePong();
 
    return TRUE;
@@ -2093,6 +2096,10 @@ MsqPeekMessage(IN PTHREADINFO pti,
    {
       CurrentMessage = CONTAINING_RECORD(ListHead, USER_MESSAGE, ListEntry);
       ListHead = ListHead->Flink;
+
+      /* Queue events are only seen by the event pass */
+      if (CurrentMessage->dwQEvent && !(QSflags & QS_EVENT))
+         continue;
 /*
  MSDN:
  1: any window that belongs to the current thread, and any messages on the current thread's message queue whose hwnd value is NULL.
@@ -2148,6 +2155,10 @@ co_MsqWaitForNewMessages(PTHREADINFO pti, PWND WndFilter,
                                 FALSE,
                                 NULL );
    UserEnterCo();
+
+   /* Completions that woke the thread are handled even if the wake mask leaves out posted messages */
+   co_UserCmDrainThreadCompletions(pti);
+
    if ( ret == STATUS_USER_APC )
    {
       TRACE("MWFNW User APC\n");

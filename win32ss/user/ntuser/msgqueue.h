@@ -120,11 +120,13 @@ enum internal_event_message
     WM_ASYNC_SHOWWINDOW = 0x80000000,
     WM_ASYNC_SETWINDOWPOS,
     WM_ASYNC_SETACTIVEWINDOW,
-    WM_ASYNC_DESTROYWINDOW
+    WM_ASYNC_DESTROYWINDOW,
+    WM_ASYNC_COREDISPATCH
 };
 
 #define POSTEVENT_DAW 4
 #define POSTEVENT_SAW 5
+#define POSTEVENT_COREDISPATCH 9
 #define POSTEVENT_NWE 14
 #define POSTEVENT_NONE 0xFFFF
 
@@ -271,6 +273,28 @@ UserSetCursor(PCURICON_OBJECT NewCursor,
               BOOL ForceChange);
 
 DWORD APIENTRY IntGetQueueStatus(DWORD);
+
+/* coremsg.c */
+VOID
+FASTCALL
+co_UserCmDrainThreadCompletions(
+    _In_ PTHREADINFO pti);
+
+VOID
+FASTCALL
+co_UserCmDispatchEvent(
+    _In_ PTHREADINFO pti,
+    _In_ HWND hWnd);
+
+VOID
+FASTCALL
+UserCmWindowFreed(
+    _In_ PWND Window);
+
+VOID
+FASTCALL
+UserCmThreadCleanup(
+    _In_ PTHREADINFO pti);
 
 UINT lParamMemorySize(UINT Msg, WPARAM wParam, LPARAM lParam);
 

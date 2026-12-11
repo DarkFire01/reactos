@@ -868,6 +868,7 @@
 @ stdcall SystemParametersInfoForDpi(long long ptr long long)
 2509 stdcall -noname -version=0xA00+ NtUserAcquireIAMKey(ptr)
 2510 stdcall -noname -version=0xA00+ NtUserEnableIAMAccess(int64 long)
+2541 stdcall -noname -version=0xA00+ NtUserGetQueueStatusReadonly(long)
 2557 stub OrdinalUnknown
 2563 stdcall -noname -version=0xA00+ NtUserClearForeground()
 2564 stdcall -noname -version=0xA00+ RegisterWindowArrangementCallout(ptr long)
@@ -879,7 +880,12 @@
 2577 stdcall -noname -version=0xA00+ EnablePerMonitorDialogScaling()
 2579 stdcall -noname -version=0xA00+ NtUserSetWindowShowState(ptr long long ptr)
 2581 stdcall -noname -version=0xA00+ GetWindowTrackInfoAsync(ptr)
+2582 stdcall -noname -version=0xA00+ ScheduleDispatchNotification(ptr) NtUserScheduleDispatchNotification
 2585 stdcall -noname -version=0xA00+ NtUserUpdateWindowTrackingInfo(ptr ptr ptr)
+2612 stdcall -noname -version=0xA00+ NtUserInitThreadCoreMessagingIocp(ptr)
+2613 stdcall -noname -version=0xA00+ NtUserDrainThreadCoreMessagingCompletions()
+2669 stdcall -noname -version=0xA00+ NtUserInitThreadCoreMessagingIocp2(ptr ptr)
+2670 stdcall -noname -version=0xA00+ NtUserDrainThreadCoreMessagingCompletions2(ptr)
 2702 stdcall -noname -version=0xA00+ EnablePerMonitorMenuScaling()
 2704 stdcall -noname -version=0xA00+ NtUserEnableChildWindowDpiMessage(ptr long)
 2705 stdcall -noname -version=0xA00+ NtUserIsChildWindowDpiMessageEnabled(ptr)

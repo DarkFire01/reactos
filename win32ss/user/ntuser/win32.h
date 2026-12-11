@@ -165,6 +165,8 @@ typedef struct _THREADINFO
     ULONG InputSourceOrigin;    /* and its IMO_ value */
     struct _DESKTOP *IamDesktop; /* compared only: the desktop whose shell let this thread manage windows */
     ULONG IamGeneration;        /* that desktop's IamGeneration at the time */
+    struct _USER_CM_PORT *CmPort; /* CoreMessaging completion port, created by the first Init */
+    PWND CmWindows[2];          /* CoreMessaging windows that own each completion slot */
 #if DBG
     USHORT acExclusiveLockCount[GDIObjTypeTotal + 1];
     UINT cRefObjectCo;

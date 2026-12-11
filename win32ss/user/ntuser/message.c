@@ -884,6 +884,9 @@ static LRESULT handle_internal_events( PTHREADINFO pti, PWND pWnd, DWORD dwQEven
           IntDeactivateWindow(pti, (HANDLE)ExtraInfo);
        }
        break;
+       case POSTEVENT_COREDISPATCH:
+          co_UserCmDispatchEvent(pti, pMsg->hwnd);
+          break;
     }
     return Result;
 }
@@ -1056,6 +1059,10 @@ co_IntPeekMessage( PMSG Msg,
            if (HIWORD(RemoveMsg) && !bGMSG) Hit = TRUE; // wine does this; ProcessMask = QS_SENDMESSAGE;
         }
         if (Hit) return FALSE;
+
+        /* CoreMessaging completions post their notification ahead of the posted message scan */
+        if (ProcessMask & QS_POSTMESSAGE)
+            co_UserCmDrainThreadCompletions(pti);
 
         /* Clear changed bits so we can wait on them if we don't find a message */
         if (ProcessMask & QS_POSTMESSAGE)
@@ -2155,6 +2162,9 @@ IntGetQueueStatus(DWORD Changes)
     pti = PsGetCurrentThreadWin32Thread();
 // wine:
     Changes &= (QS_ALLINPUT|QS_ALLPOSTMESSAGE|QS_SMRESULT);
+
+    if (Changes & QS_POSTMESSAGE)
+        co_UserCmDrainThreadCompletions(pti);
 
     /* High word, types of messages currently in the queue.
        Low  word, types of messages that have been added to the queue and that
