@@ -12,7 +12,6 @@ import json
 
 # These are modules we do not have, so redirect them to ones we do have.
 REDIRECT_HOSTS = {
-    'kernel.appcore.dll': 'kernel32.dll',
     'ucrtbase.dll': 'msvcrt.dll',
     'winmmbase.dll': 'winmm.dll',
     'sechost.dll': 'advapi32.dll',
@@ -30,15 +29,10 @@ REDIRECT_APISETS = {
 # in advapi32, the version calls in version.dll and character classing in user32.
 # Keyed on the apiset name without the .dll, lowercased. Wins over REDIRECT_HOSTS.
 SET_HOSTS = {
-    # The package APIs live in kernel.appcore.dll, and kernel32 forwards to them through these
+    # Windows 8 hosted these in kernel32; ReactOS keeps every revision in kernel.appcore.dll
     'api-ms-win-appmodel-identity-l1-1-0': 'kernel.appcore.dll',
-    'api-ms-win-appmodel-identity-l1-2-0': 'kernel.appcore.dll',
-    'api-ms-win-appmodel-runtime-internal-l1-1-0': 'kernel.appcore.dll',
-    'api-ms-win-appmodel-runtime-internal-l1-1-7': 'kernel.appcore.dll',
     'api-ms-win-appmodel-runtime-l1-1-0': 'kernel.appcore.dll',
-    'api-ms-win-appmodel-runtime-l1-1-1': 'kernel.appcore.dll',
-    'api-ms-win-appmodel-runtime-l1-1-2': 'kernel.appcore.dll',
-    'api-ms-win-appmodel-runtime-l1-1-3': 'kernel.appcore.dll',
+    'api-ms-win-appmodel-state-l1-1-0': 'kernel.appcore.dll',
     'api-ms-win-core-localregistry-l1-1-0': 'advapi32.dll',
     'api-ms-win-core-registry-l1-1-0': 'advapi32.dll',
     'api-ms-win-core-registry-l1-1-1': 'advapi32.dll',
@@ -58,6 +52,11 @@ SET_HOSTS = {
 # table is built from.
 # Applications built with a recent SDK import them, so they get the host of the set they extend.
 EXTRA_SETS = {
+    'api-ms-win-appmodel-advertisingid-l1-1-0': 'kernel.appcore.dll',
+    'api-ms-win-appmodel-runtime-internal-l1-1-3': 'kernel.appcore.dll',
+    'api-ms-win-appmodel-runtime-internal-l1-1-11': 'kernel.appcore.dll',
+    'api-ms-win-appmodel-runtime-l1-1-7': 'kernel.appcore.dll',
+    'ext-ms-win-appmodel-state-ext-l1-1-2': 'kernel.appcore.dll',
     'api-ms-win-core-file-l2-1-2': 'kernelbase.dll',
     'api-ms-win-core-libraryloader-l1-2-1': 'kernelbase.dll',
     'api-ms-win-core-registry-l1-1-1': 'kernelbase.dll',

@@ -17,6 +17,14 @@
 @ stdcall AllocConsole()
 @ stdcall AllocateUserPhysicalPages(long ptr ptr)
 @ stdcall -version=0x600+ AllocateUserPhysicalPagesNuma(ptr ptr ptr long)
+@ stdcall -version=0xA00+ AppPolicyGetClrCompat(ptr ptr) api-ms-win-appmodel-runtime-l1-1-2.AppPolicyGetClrCompat
+@ stdcall -version=0xA00+ AppPolicyGetCreateFileAccess(ptr ptr) api-ms-win-appmodel-runtime-l1-1-2.AppPolicyGetCreateFileAccess
+@ stdcall -version=0xA00+ AppPolicyGetLifecycleManagement(ptr ptr) api-ms-win-appmodel-runtime-l1-1-2.AppPolicyGetLifecycleManagement
+@ stdcall -version=0xA00+ AppPolicyGetMediaFoundationCodecLoading(ptr ptr) api-ms-win-appmodel-runtime-l1-1-2.AppPolicyGetMediaFoundationCodecLoading
+@ stdcall -version=0xA00+ AppPolicyGetProcessTerminationMethod(ptr ptr) api-ms-win-appmodel-runtime-l1-1-2.AppPolicyGetProcessTerminationMethod
+@ stdcall -version=0xA00+ AppPolicyGetShowDeveloperDiagnostic(ptr ptr) api-ms-win-appmodel-runtime-l1-1-2.AppPolicyGetShowDeveloperDiagnostic
+@ stdcall -version=0xA00+ AppPolicyGetThreadInitializationType(ptr ptr) api-ms-win-appmodel-runtime-l1-1-2.AppPolicyGetThreadInitializationType
+@ stdcall -version=0xA00+ AppPolicyGetWindowingModel(ptr ptr) api-ms-win-appmodel-runtime-l1-1-2.AppPolicyGetWindowingModel
 @ stdcall AreFileApisANSI() kernelbase.AreFileApisANSI
 @ stdcall AssignProcessToJobObject(ptr ptr)
 @ stdcall AttachConsole(long)
@@ -75,6 +83,7 @@
 @ stdcall -version=0x602+ ClosePackageInfo(ptr) api-ms-win-appmodel-runtime-l1-1-2.ClosePackageInfo
 @ stdcall -version=0x600+ ClosePrivateNamespace(ptr long)
 @ stdcall CloseProfileUserMapping()
+@ stdcall -version=0xA00+ CloseState(ptr) api-ms-win-appmodel-state-l1-2-0.CloseState
 @ stdcall -version=0x600+ CloseThreadpool(ptr) ntdll.TpReleasePool
 @ stdcall -version=0x600+ CloseThreadpoolCleanupGroup(ptr) ntdll.TpReleaseCleanupGroup
 @ stdcall -version=0x600+ CloseThreadpoolCleanupGroupMembers(ptr long ptr) ntdll.TpReleaseCleanupGroupMembers
@@ -553,6 +562,7 @@
 @ stdcall -version=0x602+ GetPackagesByPackageFamily(wstr ptr ptr ptr ptr) api-ms-win-appmodel-runtime-l1-1-2.GetPackagesByPackageFamily
 @ stdcall GetProcessInformation(long long ptr long)
 @ stdcall -version=0x603+ GetStagedPackagePathByFullName(wstr ptr ptr) api-ms-win-appmodel-runtime-l1-1-2.GetStagedPackagePathByFullName
+@ stdcall -version=0xA00+ GetStateFolder(ptr long ptr ptr) api-ms-win-appmodel-state-l1-2-0.GetStateFolder
 @ stdcall -version=0xA00+ GetSystemCpuSetInformation(ptr long ptr ptr long)
 @ stdcall -version=0xA00+ GetSystemWow64Directory2A(ptr long long)
 @ stdcall -version=0xA00+ GetSystemWow64Directory2W(ptr long long)
@@ -955,6 +965,8 @@
 @ stdcall OpenProfileUserMapping()
 @ stdcall OpenSemaphoreA(long long str)
 @ stdcall OpenSemaphoreW(long long wstr)
+@ stdcall -version=0xA00+ OpenState() api-ms-win-appmodel-state-l1-2-0.OpenState
+@ stdcall -version=0xA00+ OpenStateExplicit(ptr wstr) api-ms-win-appmodel-state-l1-2-0.OpenStateExplicit
 @ stdcall OpenThread(long long long)
 @ stdcall -version=0x601+ OpenThreadToken(long long long ptr)
 @ stdcall OpenWaitableTimerA(long long str)

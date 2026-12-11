@@ -1999,6 +1999,48 @@ LdrpInitializePackagePaths(
     return TRUE;
 }
 
+/* Package search path set through LdrUpdatePackageSearchPath, owned by the loader */
+static BOOLEAN LdrpPackageDirectoriesOwned;
+
+/*
+ * Replaces the package folders the loader searches first, ';' separated.
+ * The package graph of the process sets it when it gains or loses dynamic dependencies.
+ */
+NTSTATUS
+NTAPI
+LdrUpdatePackageSearchPath(
+    _In_ PCWSTR SearchPath)
+{
+    UNICODE_STRING Path;
+    PWSTR OldBuffer = NULL;
+    SIZE_T Length;
+
+    if (!SearchPath)
+        return STATUS_INVALID_PARAMETER;
+
+    Length = wcslen(SearchPath) * sizeof(WCHAR);
+    if (Length > MAXUSHORT - sizeof(WCHAR))
+        return STATUS_NAME_TOO_LONG;
+
+    Path.Length = (USHORT)Length;
+    Path.MaximumLength = (USHORT)(Length + sizeof(WCHAR));
+    Path.Buffer = RtlAllocateHeap(RtlGetProcessHeap(), 0, Path.MaximumLength);
+    if (!Path.Buffer)
+        return STATUS_NO_MEMORY;
+    RtlCopyMemory(Path.Buffer, SearchPath, Path.MaximumLength);
+
+    RtlEnterCriticalSection(&LdrpLoaderLock);
+    if (LdrpPackageDirectoriesOwned && LdrpPackageDirectories.Buffer != LdrpDefaultPath.Buffer)
+        OldBuffer = LdrpPackageDirectories.Buffer;
+    LdrpPackageDirectories = Path;
+    LdrpPackageDirectoriesOwned = TRUE;
+    RtlLeaveCriticalSection(&LdrpLoaderLock);
+
+    if (OldBuffer)
+        RtlFreeHeap(RtlGetProcessHeap(), 0, OldBuffer);
+    return STATUS_SUCCESS;
+}
+
 /* Searches the package graph of a packaged process, then DllPath or the default path */
 ULONG
 NTAPI

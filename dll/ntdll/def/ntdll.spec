@@ -195,6 +195,7 @@
 @ stdcall LdrUnloadDll(ptr)
 @ stdcall LdrUnlockLoaderLock(long ptr)
 @ stdcall -version=0x600+ LdrUnregisterDllNotification(ptr)
+@ stdcall -version=0xA00+ LdrUpdatePackageSearchPath(wstr)
 @ stdcall LdrVerifyImageMatchesChecksum(ptr long long long)
 @ stdcall -stub -version=0x600+ LdrVerifyImageMatchesChecksumEx(ptr ptr)
 @ stdcall -stub -version=0x600+ LdrpResGetMappingSize(long ptr long long)
