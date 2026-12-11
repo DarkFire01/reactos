@@ -401,6 +401,29 @@ KeSetTimeIncrement(
     _In_ ULONG MinIncrement
 );
 
+//
+// Kernel Shim Engine Functions
+//
+_IRQL_requires_max_(PASSIVE_LEVEL)
+NTSTATUS
+NTAPI
+KseQueryDeviceData(
+    _In_ PCWSTR DeviceId,
+    _In_ PCWSTR DataName,
+    _Inout_ PULONG DataType,
+    _Inout_ PULONG DataBufferLength,
+    _Out_writes_bytes_opt_(*DataBufferLength) PVOID DataBuffer
+);
+
+_IRQL_requires_max_(PASSIVE_LEVEL)
+NTSTATUS
+NTAPI
+KseQueryDeviceFlags(
+    _In_ PCWSTR DeviceId,
+    _In_ PCWSTR DeviceClass,
+    _Out_ PULONG64 DeviceFlags
+);
+
 NTSTATUS
 NTAPI
 Ke386CallBios(

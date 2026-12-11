@@ -50,6 +50,11 @@ C_ASSERT(KSE_FLAGS_GROUPPOLICY_OK == 2);
 C_ASSERT(KSE_FLAGS_DRV_SHIMS_ACTIVE == 0x800);
 C_ASSERT(KSE_FLAGS_DEV_SHIMS_ACTIVE == 0x1000);
 
+/* High bits of the device data type: where the value came from, or where not to look */
+#define KSE_DEVICE_DATA_FROM_REGISTRY   0x10000000
+#define KSE_DEVICE_DATA_SKIP_REGISTRY   0x20000000
+#define KSE_DEVICE_DATA_SOURCE_MASK     (KSE_DEVICE_DATA_FROM_REGISTRY | KSE_DEVICE_DATA_SKIP_REGISTRY)
+
 typedef struct _KSE_ENGINE
 {
     KSE_DISABLE_FLAGS DisableFlags;
@@ -559,6 +564,159 @@ KseUnregisterShim(
 {
     UNIMPLEMENTED;
     return STATUS_NOT_SUPPORTED;
+}
+
+/* Device data in the registry is keyed by the device ID with '!' for every '\' */
+static NTSTATUS NTAPI
+KsepQueryRegistryDeviceData(
+    _In_ PCWSTR DeviceId,
+    _In_ PCWSTR DataName,
+    _Inout_ PULONG DataType,
+    _Inout_ PULONG DataBufferLength,
+    _Out_writes_bytes_opt_(*DataBufferLength) PVOID DataBuffer)
+{
+    static const WCHAR DeviceRoot[] =
+        L"\\Registry\\Machine\\System\\CurrentControlSet\\Control\\Compatibility\\Device\\";
+    PKEY_VALUE_PARTIAL_INFORMATION Value;
+    OBJECT_ATTRIBUTES ObjectAttributes;
+    UNICODE_STRING KeyName, ValueName;
+    SIZE_T IdLength, KeyLength;
+    ULONG ValueSize, i;
+    HANDLE KeyHandle;
+    NTSTATUS Status;
+
+    IdLength = wcslen(DeviceId);
+    KeyLength = sizeof(DeviceRoot) + IdLength * sizeof(WCHAR);
+    if (KeyLength > UNICODE_STRING_MAX_BYTES)
+        return STATUS_NAME_TOO_LONG;
+
+    KeyName.Buffer = ExAllocatePoolWithTag(PagedPool, KeyLength, TAG_KSE_REGISTRY);
+    if (!KeyName.Buffer)
+        return STATUS_INSUFFICIENT_RESOURCES;
+
+    KeyName.MaximumLength = (USHORT)KeyLength;
+    KeyName.Length = 0;
+    RtlAppendUnicodeToString(&KeyName, DeviceRoot);
+    for (i = 0; i < IdLength; i++)
+        KeyName.Buffer[KeyName.Length / sizeof(WCHAR) + i] = (DeviceId[i] == L'\\') ? L'!' : DeviceId[i];
+    KeyName.Length += (USHORT)(IdLength * sizeof(WCHAR));
+
+    InitializeObjectAttributes(&ObjectAttributes,
+                               &KeyName,
+                               OBJ_CASE_INSENSITIVE | OBJ_KERNEL_HANDLE,
+                               NULL,
+                               NULL);
+    Status = ZwOpenKey(&KeyHandle, KEY_READ, &ObjectAttributes);
+    ExFreePoolWithTag(KeyName.Buffer, TAG_KSE_REGISTRY);
+    if (!NT_SUCCESS(Status))
+        return STATUS_NOT_FOUND;
+
+    RtlInitUnicodeString(&ValueName, DataName);
+    Status = ZwQueryValueKey(KeyHandle, &ValueName, KeyValuePartialInformation, NULL, 0, &ValueSize);
+    if (Status == STATUS_BUFFER_TOO_SMALL)
+    {
+        Value = ExAllocatePoolWithTag(PagedPool, ValueSize, TAG_KSE_REGISTRY);
+        if (!Value)
+        {
+            ZwClose(KeyHandle);
+            return STATUS_INSUFFICIENT_RESOURCES;
+        }
+
+        Status = ZwQueryValueKey(KeyHandle, &ValueName, KeyValuePartialInformation, Value, ValueSize, &ValueSize);
+        if (NT_SUCCESS(Status))
+        {
+            if (Value->DataLength > *DataBufferLength)
+            {
+                Status = STATUS_BUFFER_TOO_SMALL;
+            }
+            else
+            {
+                RtlCopyMemory(DataBuffer, Value->Data, Value->DataLength);
+                *DataType |= Value->Type | KSE_DEVICE_DATA_FROM_REGISTRY;
+            }
+            *DataBufferLength = Value->DataLength;
+        }
+        ExFreePoolWithTag(Value, TAG_KSE_REGISTRY);
+    }
+    ZwClose(KeyHandle);
+
+    if (Status == STATUS_OBJECT_NAME_NOT_FOUND)
+        return STATUS_NOT_FOUND;
+
+    return Status;
+}
+
+_IRQL_requires_max_(PASSIVE_LEVEL)
+NTSTATUS
+NTAPI
+KseQueryDeviceData(
+    _In_ PCWSTR DeviceId,
+    _In_ PCWSTR DataName,
+    _Inout_ PULONG DataType,
+    _Inout_ PULONG DataBufferLength,
+    _Out_writes_bytes_opt_(*DataBufferLength) PVOID DataBuffer)
+{
+    BOOLEAN SkipRegistry;
+    NTSTATUS Status;
+
+    PAGED_CODE();
+
+    if (KseEngine.State != KSE_STATE_INITIALIZED || (KseEngine.Flags & KSE_FLAGS_GROUPPOLICY_OK))
+        return STATUS_NOT_FOUND;
+
+    if (!DeviceId || !DataName || !DataType || !DataBufferLength)
+        return STATUS_INVALID_PARAMETER;
+
+    SkipRegistry = !!(*DataType & KSE_DEVICE_DATA_SKIP_REGISTRY);
+    *DataType = 0;
+
+    /* The registry overrides the driver database */
+    Status = STATUS_NOT_FOUND;
+    if (!SkipRegistry)
+        Status = KsepQueryRegistryDeviceData(DeviceId, DataName, DataType, DataBufferLength, DataBuffer);
+    if (Status == STATUS_NOT_FOUND)
+        Status = KseDbQueryDeviceData(DeviceId, DataName, DataType, DataBufferLength, DataBuffer);
+
+    if (NT_SUCCESS(Status) && *DataBufferLength == 0)
+        Status = STATUS_NOT_FOUND;
+
+    DPRINT("KSE: Query device [%S, %S] => 0x%08lx\n", DataName, DeviceId, Status);
+    return Status;
+}
+
+_IRQL_requires_max_(PASSIVE_LEVEL)
+NTSTATUS
+NTAPI
+KseQueryDeviceFlags(
+    _In_ PCWSTR DeviceId,
+    _In_ PCWSTR DeviceClass,
+    _Out_ PULONG64 DeviceFlags)
+{
+    ULONG64 Flags = 0;
+    ULONG DataType, DataLength;
+    NTSTATUS Status;
+
+    PAGED_CODE();
+
+    if (KseEngine.State != KSE_STATE_INITIALIZED || (KseEngine.Flags & KSE_FLAGS_GROUPPOLICY_OK))
+        return STATUS_NOT_FOUND;
+
+    if (!DeviceId || !DeviceClass || !DeviceFlags)
+        return STATUS_INVALID_PARAMETER;
+
+    *DeviceFlags = 0;
+    DataType = REG_QWORD;
+    DataLength = sizeof(Flags);
+    Status = KseQueryDeviceData(DeviceId, DeviceClass, &DataType, &DataLength, &Flags);
+    if (!NT_SUCCESS(Status))
+        return Status;
+
+    if ((DataType & ~KSE_DEVICE_DATA_SOURCE_MASK) != REG_QWORD)
+        return STATUS_NOT_FOUND;
+
+    DPRINT1("KSE: Device flags 0x%I64x for %S (%S)\n", Flags, DeviceId, DeviceClass);
+    *DeviceFlags = Flags;
+    return Status;
 }
 
 

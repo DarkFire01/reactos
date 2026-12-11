@@ -101,9 +101,7 @@ typedef struct _KSE_SHIM
 
 
 /* Exported functions */
-//KseQueryDeviceData
 //KseQueryDeviceDataList
-//KseQueryDeviceFlags
 //KseSetDeviceFlags
 
 NTSTATUS
@@ -173,6 +171,16 @@ KseDbGetShimsForDriver(
     _In_ PLDR_DATA_TABLE_ENTRY LdrEntry,
     _Inout_ PKSE_SHIM* Shims,
     _Inout_ PULONG NumberOfShims);
+
+_IRQL_requires_max_(PASSIVE_LEVEL)
+NTSTATUS
+NTAPI
+KseDbQueryDeviceData(
+    _In_ PCWSTR DeviceId,
+    _In_ PCWSTR DataName,
+    _Out_ PULONG DataType,
+    _Inout_ PULONG DataBufferLength,
+    _Out_writes_bytes_opt_(*DataBufferLength) PVOID DataBuffer);
 
 CODE_SEG("INIT")
 NTSTATUS
