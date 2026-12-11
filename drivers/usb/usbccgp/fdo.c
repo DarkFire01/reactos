@@ -1,8 +1,8 @@
 /*
- * PROJECT:     ReactOS Universal Serial Bus Bulk Enhanced Host Controller Interface
+ * PROJECT:     ReactOS USB Common Class Generic Parent Driver
  * LICENSE:     GPL - See COPYING in the top level directory
  * FILE:        drivers/usb/usbccgp/fdo.c
- * PURPOSE:     USB  device driver.
+ * PURPOSE:     Parent FDO PnP, child PDO creation and parent I/O
  * PROGRAMMERS:
  *              Michael Martin (michael.martin@reactos.org)
  *              Johannes Anderwald (johannes.anderwald@reactos.org)
@@ -14,792 +14,666 @@
 #define NDEBUG
 #include <debug.h>
 
-NTSTATUS
-NTAPI
-FDO_QueryCapabilitiesCompletionRoutine(
-    IN PDEVICE_OBJECT DeviceObject,
-    IN PIRP Irp,
-    IN PVOID Context)
-{
-    /* Set event */
-    KeSetEvent((PRKEVENT)Context, 0, FALSE);
+#define USBCCGP_SELECT_RETRIES 3
 
-    /* Completion is done in the HidClassFDO_QueryCapabilities routine */
-    return STATUS_MORE_PROCESSING_REQUIRED;
-}
-
+static
 NTSTATUS
-FDO_QueryCapabilities(
-    IN PDEVICE_OBJECT DeviceObject,
-    IN OUT PDEVICE_CAPABILITIES Capabilities)
+FdoQueryParentCapabilities(
+    _In_ PFDO_DEVICE_EXTENSION FdoExtension)
 {
-    PIRP Irp;
     KEVENT Event;
-    NTSTATUS Status;
+    IO_STATUS_BLOCK IoStatus;
     PIO_STACK_LOCATION IoStack;
-    PFDO_DEVICE_EXTENSION FDODeviceExtension;
+    PIRP Irp;
+    NTSTATUS Status;
 
-    /* Get device extension */
-    FDODeviceExtension = (PFDO_DEVICE_EXTENSION)DeviceObject->DeviceExtension;
-    ASSERT(FDODeviceExtension->Common.IsFDO);
+    RtlZeroMemory(&FdoExtension->Capabilities, sizeof(FdoExtension->Capabilities));
+    FdoExtension->Capabilities.Size = sizeof(FdoExtension->Capabilities);
+    FdoExtension->Capabilities.Version = 1;
+    FdoExtension->Capabilities.Address = MAXULONG;
+    FdoExtension->Capabilities.UINumber = MAXULONG;
 
-    /* Init event */
     KeInitializeEvent(&Event, NotificationEvent, FALSE);
-
-    /* Now allocate the irp */
-    Irp = IoAllocateIrp(DeviceObject->StackSize, FALSE);
+    Irp = IoBuildSynchronousFsdRequest(IRP_MJ_PNP,
+                                       FdoExtension->NextDeviceObject,
+                                       NULL,
+                                       0,
+                                       NULL,
+                                       &Event,
+                                       &IoStatus);
     if (!Irp)
-    {
-        /* No memory */
         return STATUS_INSUFFICIENT_RESOURCES;
-    }
 
-    /* Get next stack location */
-    IoStack = IoGetNextIrpStackLocation(Irp);
-
-    /* Init stack location */
-    IoStack->MajorFunction = IRP_MJ_PNP;
-    IoStack->MinorFunction = IRP_MN_QUERY_CAPABILITIES;
-    IoStack->Parameters.DeviceCapabilities.Capabilities = Capabilities;
-
-    /* Set completion routine */
-    IoSetCompletionRoutine(Irp,
-                           FDO_QueryCapabilitiesCompletionRoutine,
-                           (PVOID)&Event,
-                           TRUE,
-                           TRUE,
-                           TRUE);
-
-    /* Init capabilities */
-    RtlZeroMemory(Capabilities, sizeof(DEVICE_CAPABILITIES));
-    Capabilities->Size = sizeof(DEVICE_CAPABILITIES);
-    Capabilities->Version = 1; // FIXME hardcoded constant
-    Capabilities->Address = MAXULONG;
-    Capabilities->UINumber = MAXULONG;
-
-    /* Pnp irps have default completion code */
     Irp->IoStatus.Status = STATUS_NOT_SUPPORTED;
+    IoStack = IoGetNextIrpStackLocation(Irp);
+    IoStack->MinorFunction = IRP_MN_QUERY_CAPABILITIES;
+    IoStack->Parameters.DeviceCapabilities.Capabilities = &FdoExtension->Capabilities;
 
-    /* Call lower device */
-    Status = IoCallDriver(FDODeviceExtension->NextDeviceObject, Irp);
+    Status = IoCallDriver(FdoExtension->NextDeviceObject, Irp);
     if (Status == STATUS_PENDING)
     {
-        /* Wait for completion */
         KeWaitForSingleObject(&Event, Executive, KernelMode, FALSE, NULL);
+        Status = IoStatus.Status;
     }
 
-    /* Get status */
-    Status = Irp->IoStatus.Status;
-
-    /* Complete request */
-    IoFreeIrp(Irp);
-
-    /* Done */
     return Status;
 }
 
-NTSTATUS
-FDO_DeviceRelations(
-    PDEVICE_OBJECT DeviceObject,
-    PIRP Irp)
+/** TRUE if the parent PDO is itself an interface of another composite device */
+static
+BOOLEAN
+FdoIsInterfaceOfComposite(
+    _In_ PFDO_DEVICE_EXTENSION FdoExtension)
 {
-    ULONG DeviceCount = 0;
-    ULONG Index;
-    PDEVICE_RELATIONS DeviceRelations;
-    PIO_STACK_LOCATION IoStack;
-    PFDO_DEVICE_EXTENSION FDODeviceExtension;
+    PWCHAR Buffer;
+    PWCHAR Id;
+    ULONG Length = 0;
+    SIZE_T IdLength;
+    BOOLEAN Result = FALSE;
+    NTSTATUS Status;
 
-    /* Get device extension */
-    FDODeviceExtension = (PFDO_DEVICE_EXTENSION)DeviceObject->DeviceExtension;
+    Status = IoGetDeviceProperty(FdoExtension->PhysicalDeviceObject,
+                                 DevicePropertyHardwareID,
+                                 0,
+                                 NULL,
+                                 &Length);
+    if (Status != STATUS_BUFFER_TOO_SMALL || Length == 0)
+        return FALSE;
 
-    /* Get current irp stack location */
-    IoStack = IoGetCurrentIrpStackLocation(Irp);
+    Buffer = ExAllocatePoolWithTag(PagedPool, Length + 2 * sizeof(WCHAR), USBCCGP_TAG);
+    if (!Buffer)
+        return FALSE;
 
-    /* Check if relation type is BusRelations */
-    if (IoStack->Parameters.QueryDeviceRelations.Type != BusRelations)
+    RtlZeroMemory(Buffer, Length + 2 * sizeof(WCHAR));
+    Status = IoGetDeviceProperty(FdoExtension->PhysicalDeviceObject,
+                                 DevicePropertyHardwareID,
+                                 Length,
+                                 Buffer,
+                                 &Length);
+    if (NT_SUCCESS(Status))
     {
-        /* FDO always only handles bus relations */
-        return STATUS_SUCCESS;
-    }
-
-    /* Go through array and count device objects */
-    for(Index = 0; Index < FDODeviceExtension->FunctionDescriptorCount; Index++)
-    {
-        if (FDODeviceExtension->ChildPDO[Index])
+        for (Id = Buffer; *Id; Id += IdLength + 1)
         {
-            /* Child pdo */
-            DeviceCount++;
+            IdLength = wcslen(Id);
+            if (IdLength >= 6 && _wcsnicmp(&Id[IdLength - 6], L"&MI_", 4) == 0)
+            {
+                Result = TRUE;
+                break;
+            }
         }
     }
 
-    /* Allocate device relations */
-    DeviceRelations = (PDEVICE_RELATIONS)AllocateItem(PagedPool,
-                                                      sizeof(DEVICE_RELATIONS) + (DeviceCount > 1 ? (DeviceCount-1) * sizeof(PDEVICE_OBJECT) : 0));
-    if (!DeviceRelations)
-    {
-        /* No memory */
-        return STATUS_INSUFFICIENT_RESOURCES;
-    }
-
-    /* Add device objects */
-    for(Index = 0; Index < FDODeviceExtension->FunctionDescriptorCount; Index++)
-    {
-        if (FDODeviceExtension->ChildPDO[Index])
-        {
-            /* Store child pdo */
-            DeviceRelations->Objects[DeviceRelations->Count] = FDODeviceExtension->ChildPDO[Index];
-
-            /* Add reference */
-            ObReferenceObject(FDODeviceExtension->ChildPDO[Index]);
-
-            /* Increment count */
-            DeviceRelations->Count++;
-        }
-    }
-
-    /* Store result */
-    Irp->IoStatus.Information = (ULONG_PTR)DeviceRelations;
-    Irp->IoStatus.Status = STATUS_SUCCESS;
-
-    /* Request completed successfully */
-    return STATUS_SUCCESS;
+    ExFreePoolWithTag(Buffer, USBCCGP_TAG);
+    return Result;
 }
 
+static
 NTSTATUS
-FDO_CreateChildPdo(
-    IN PDEVICE_OBJECT DeviceObject)
+FdoCreateChildPdos(
+    _In_ PDEVICE_OBJECT DeviceObject)
 {
-    NTSTATUS Status;
-    PDEVICE_OBJECT PDODeviceObject;
-    PPDO_DEVICE_EXTENSION PDODeviceExtension;
-    PFDO_DEVICE_EXTENSION FDODeviceExtension;
+    PFDO_DEVICE_EXTENSION FdoExtension = DeviceObject->DeviceExtension;
+    PPDO_DEVICE_EXTENSION PdoExtension;
+    PUSBCCGP_FUNCTION Function;
+    PUSB_INTERFACE_DESCRIPTOR First;
+    PDEVICE_OBJECT Pdo;
+    UCHAR Class;
+    UCHAR SubClass;
+    UCHAR Protocol;
     ULONG Index;
+    NTSTATUS Status;
 
-    /* Get device extension */
-    FDODeviceExtension = (PFDO_DEVICE_EXTENSION)DeviceObject->DeviceExtension;
-    ASSERT(FDODeviceExtension->Common.IsFDO);
-
-    /* Lets create array for the child PDO */
-    FDODeviceExtension->ChildPDO = AllocateItem(NonPagedPool,
-                                                sizeof(PDEVICE_OBJECT) * FDODeviceExtension->FunctionDescriptorCount);
-    if (!FDODeviceExtension->ChildPDO)
-    {
-        /* No memory */
+    FdoExtension->ChildPDO = ExAllocatePoolWithTag(NonPagedPool,
+                                                   FdoExtension->FunctionCount * sizeof(PDEVICE_OBJECT),
+                                                   USBCCGP_TAG);
+    if (!FdoExtension->ChildPDO)
         return STATUS_INSUFFICIENT_RESOURCES;
-    }
 
-    /* Create pdo for each function */
-    for (Index = 0; Index < FDODeviceExtension->FunctionDescriptorCount; Index++)
+    RtlZeroMemory(FdoExtension->ChildPDO, FdoExtension->FunctionCount * sizeof(PDEVICE_OBJECT));
+
+    for (Index = 0; Index < FdoExtension->FunctionCount; Index += 1)
     {
-        if (FDODeviceExtension->FunctionDescriptor[Index].NumberOfInterfaces == 0)
+        Function = &FdoExtension->Functions[Index];
+        First = Function->InterfaceDescriptorList[0];
+
+        Class = First->bInterfaceClass;
+        SubClass = First->bInterfaceSubClass;
+        Protocol = First->bInterfaceProtocol;
+        if (Function->Association)
         {
-            // Ignore invalid devices
-            DPRINT1("[USBCCGP] Found descriptor with 0 interfaces\n");
+            Class = Function->Association->bFunctionClass;
+            SubClass = Function->Association->bFunctionSubClass;
+            Protocol = Function->Association->bFunctionProtocol;
+        }
+
+        /* The hub may veto individual functions */
+        if (FdoExtension->HaveBusInterface &&
+            FdoExtension->BusInterface.PdoEnableCallback &&
+            !FdoExtension->BusInterface.PdoEnableCallback(FdoExtension->BusInterface.Context,
+                                                          Function->FirstInterface,
+                                                          Function->NumberOfInterfaces,
+                                                          Class,
+                                                          SubClass,
+                                                          Protocol))
+        {
             continue;
         }
 
-        /* Create the PDO */
-        Status = IoCreateDevice(FDODeviceExtension->DriverObject,
-                                sizeof(PDO_DEVICE_EXTENSION),
+        Status = IoCreateDevice(FdoExtension->DriverObject,
+                                sizeof(*PdoExtension),
                                 NULL,
-                                FILE_DEVICE_USB,
+                                FILE_DEVICE_UNKNOWN,
                                 FILE_AUTOGENERATED_DEVICE_NAME,
                                 FALSE,
-                                &PDODeviceObject);
+                                &Pdo);
         if (!NT_SUCCESS(Status))
         {
-            /* Failed to create device object */
-            DPRINT1("IoCreateDevice failed with %x\n", Status);
+            DPRINT1("FdoCreateChildPdos: IoCreateDevice failed %lx\n", Status);
             return Status;
         }
 
-        /* Store in array */
-        FDODeviceExtension->ChildPDO[Index] = PDODeviceObject;
+        PdoExtension = Pdo->DeviceExtension;
+        RtlZeroMemory(PdoExtension, sizeof(*PdoExtension));
+        PdoExtension->Common.IsFDO = FALSE;
+        PdoExtension->Common.Self = Pdo;
+        PdoExtension->Common.PnpState = UsbcStateNotStarted;
+        PdoExtension->Common.DevicePowerState = PowerDeviceD0;
+        PdoExtension->FDODeviceExtension = FdoExtension;
+        PdoExtension->FdoDeviceObject = DeviceObject;
+        PdoExtension->Function = Function;
+        PdoExtension->FunctionIndex = Index;
+        RtlCopyMemory(&PdoExtension->DeviceDescriptor,
+                      FdoExtension->DeviceDescriptor,
+                      sizeof(PdoExtension->DeviceDescriptor));
 
-        /* Get device extension */
-        PDODeviceExtension = (PPDO_DEVICE_EXTENSION)PDODeviceObject->DeviceExtension;
-        RtlZeroMemory(PDODeviceExtension, sizeof(PDO_DEVICE_EXTENSION));
+        Pdo->StackSize = DeviceObject->StackSize + 1;
+        Pdo->Flags |= DO_POWER_PAGABLE;
 
-        /* Init device extension */
-        PDODeviceExtension->Common.IsFDO = FALSE;
-        PDODeviceExtension->FunctionDescriptor = &FDODeviceExtension->FunctionDescriptor[Index];
-        PDODeviceExtension->NextDeviceObject = DeviceObject;
-        PDODeviceExtension->FunctionIndex = Index;
-        PDODeviceExtension->FDODeviceExtension = FDODeviceExtension;
-        PDODeviceExtension->InterfaceList = FDODeviceExtension->InterfaceList;
-        PDODeviceExtension->InterfaceListCount = FDODeviceExtension->InterfaceListCount;
-        PDODeviceExtension->ConfigurationHandle = FDODeviceExtension->ConfigurationHandle;
-        PDODeviceExtension->ConfigurationDescriptor = FDODeviceExtension->ConfigurationDescriptor;
-        RtlCopyMemory(&PDODeviceExtension->Capabilities, &FDODeviceExtension->Capabilities, sizeof(DEVICE_CAPABILITIES));
-        RtlCopyMemory(&PDODeviceExtension->DeviceDescriptor, FDODeviceExtension->DeviceDescriptor, sizeof(USB_DEVICE_DESCRIPTOR));
-
-        /* Patch the stack size */
-        PDODeviceObject->StackSize = DeviceObject->StackSize + 1;
-
-        /* Set device flags */
-        PDODeviceObject->Flags |= DO_DIRECT_IO | DO_MAP_IO_BUFFER;
-
-        /* Device is initialized */
-        PDODeviceObject->Flags &= ~DO_DEVICE_INITIALIZING;
+        FdoExtension->ChildPDO[Index] = Pdo;
     }
 
-    /* Done */
     return STATUS_SUCCESS;
 }
 
+static
 NTSTATUS
-FDO_StartDevice(
-    PDEVICE_OBJECT DeviceObject,
-    PIRP Irp)
+FdoFirstStart(
+    _In_ PDEVICE_OBJECT DeviceObject)
 {
+    PFDO_DEVICE_EXTENSION FdoExtension = DeviceObject->DeviceExtension;
+    ULONG ConfigIndex = 0;
+    ULONG AltIndex;
+    ULONG Attempt;
     NTSTATUS Status;
-    PFDO_DEVICE_EXTENSION FDODeviceExtension;
 
-    /* Get device extension */
-    FDODeviceExtension = (PFDO_DEVICE_EXTENSION)DeviceObject->DeviceExtension;
-    ASSERT(FDODeviceExtension->Common.IsFDO);
-
-    /* First start lower device */
-    if (IoForwardIrpSynchronously(FDODeviceExtension->NextDeviceObject, Irp))
-    {
-        Status = Irp->IoStatus.Status;
-    }
-    else
-    {
-        Status = STATUS_UNSUCCESSFUL;
-    }
-
+    Status = FdoQueryParentCapabilities(FdoExtension);
     if (!NT_SUCCESS(Status))
-    {
-        /* Failed to start lower device */
-        DPRINT1("FDO_StartDevice lower device failed to start with %x\n", Status);
         return Status;
-    }
 
-    /* Get descriptors */
-    Status = USBCCGP_GetDescriptors(DeviceObject);
+    UsbcQueryBusInterface(FdoExtension);
+
+    UsbcReadRegistryDword(FdoExtension->PhysicalDeviceObject,
+                          PLUGPLAY_REGKEY_DEVICE,
+                          L"OriginalConfigurationValue",
+                          &ConfigIndex);
+
+    Status = UsbcReadDeviceDescriptors(FdoExtension, (UCHAR)ConfigIndex);
     if (!NT_SUCCESS(Status))
-    {
-        /* Failed to start lower device */
-        DPRINT1("FDO_StartDevice failed to get descriptors with %x\n", Status);
         return Status;
-    }
 
-    /* Get capabilities */
-    Status = FDO_QueryCapabilities(DeviceObject,
-                                   &FDODeviceExtension->Capabilities);
+    Status = UsbcBuildInterfaceList(FdoExtension);
     if (!NT_SUCCESS(Status))
-    {
-        /* Failed to start lower device */
-        DPRINT1("FDO_StartDevice failed to get capabilities with %x\n", Status);
         return Status;
-    }
 
-    /* Now select the configuration */
-    Status = USBCCGP_SelectConfiguration(DeviceObject, FDODeviceExtension);
-    if (!NT_SUCCESS(Status))
+    for (Attempt = 0; Attempt < USBCCGP_SELECT_RETRIES; Attempt += 1)
     {
-        /* Failed to select interface */
-        DPRINT1("FDO_StartDevice failed to get capabilities with %x\n", Status);
-        return Status;
-    }
-
-    /* Query bus interface */
-    USBCCGP_QueryInterface(FDODeviceExtension->NextDeviceObject,
-                           &FDODeviceExtension->BusInterface);
-
-    /* Now enumerate the functions */
-    Status = USBCCGP_EnumerateFunctions(DeviceObject);
-    if (!NT_SUCCESS(Status))
-    {
-        /* Failed to enumerate functions */
-        DPRINT1("Failed to enumerate functions with %x\n", Status);
-        return Status;
-    }
-
-    /* Sanity checks */
-    ASSERT(FDODeviceExtension->FunctionDescriptorCount);
-    ASSERT(FDODeviceExtension->FunctionDescriptor);
-    DumpFunctionDescriptor(FDODeviceExtension->FunctionDescriptor,
-                           FDODeviceExtension->FunctionDescriptorCount);
-
-    /* Now create the pdo */
-    Status = FDO_CreateChildPdo(DeviceObject);
-    if (!NT_SUCCESS(Status))
-    {
-        /* Failed */
-        DPRINT1("FDO_CreateChildPdo failed with %x\n", Status);
-        return Status;
-    }
-
-    /* Inform pnp manager of new device objects */
-    IoInvalidateDeviceRelations(FDODeviceExtension->PhysicalDeviceObject,
-                                BusRelations);
-
-    /* Done */
-    DPRINT("[USBCCGP] FDO initialized successfully\n");
-    return Status;
-}
-
-NTSTATUS
-FDO_CloseConfiguration(
-    IN PDEVICE_OBJECT DeviceObject)
-{
-    NTSTATUS Status;
-    PURB Urb;
-    PFDO_DEVICE_EXTENSION FDODeviceExtension;
-
-    /* Get device extension */
-    FDODeviceExtension = (PFDO_DEVICE_EXTENSION)DeviceObject->DeviceExtension;
-    ASSERT(FDODeviceExtension->Common.IsFDO);
-
-    /* Nothing to do if we're not configured */
-    if (FDODeviceExtension->ConfigurationDescriptor == NULL ||
-        FDODeviceExtension->InterfaceList == NULL)
-    {
-        return STATUS_SUCCESS;
-    }
-
-    /* Now allocate the urb */
-    Urb = USBD_CreateConfigurationRequestEx(FDODeviceExtension->ConfigurationDescriptor,
-                                            FDODeviceExtension->InterfaceList);
-    if (!Urb)
-    {
-        /* No memory */
-        return STATUS_INSUFFICIENT_RESOURCES;
-    }
-
-    /* Clear configuration descriptor to make it an unconfigure request */
-    Urb->UrbSelectConfiguration.ConfigurationDescriptor = NULL;
-
-    /* Submit urb */
-    Status = USBCCGP_SyncUrbRequest(FDODeviceExtension->NextDeviceObject, Urb);
-    if (!NT_SUCCESS(Status))
-    {
-        /* Failed to set configuration */
-        DPRINT1("USBCCGP_SyncUrbRequest failed to unconfigure device\n", Status);
-    }
-
-    ExFreePool(Urb);
-    return Status;
-}
-
-
-NTSTATUS
-FDO_HandlePnp(
-    PDEVICE_OBJECT DeviceObject,
-    PIRP Irp)
-{
-    PIO_STACK_LOCATION IoStack;
-    NTSTATUS Status;
-    PFDO_DEVICE_EXTENSION FDODeviceExtension;
-
-    /* Get device extension */
-    FDODeviceExtension = (PFDO_DEVICE_EXTENSION)DeviceObject->DeviceExtension;
-    ASSERT(FDODeviceExtension->Common.IsFDO);
-
-
-    /* Get stack location */
-    IoStack = IoGetCurrentIrpStackLocation(Irp);
-    DPRINT("[USBCCGP] PnP Minor %x\n", IoStack->MinorFunction);
-    switch(IoStack->MinorFunction)
-    {
-        case IRP_MN_REMOVE_DEVICE:
-        {
-            // Unconfigure device */
-            DPRINT1("[USBCCGP] FDO IRP_MN_REMOVE\n");
-            FDO_CloseConfiguration(DeviceObject);
-
-            /* Send the IRP down the stack */
-            Irp->IoStatus.Status = STATUS_SUCCESS;
-            IoSkipCurrentIrpStackLocation(Irp);
-            Status = IoCallDriver(FDODeviceExtension->NextDeviceObject, Irp);
-
-            /* Detach from the device stack */
-            IoDetachDevice(FDODeviceExtension->NextDeviceObject);
-
-            /* Delete the device object */
-            IoDeleteDevice(DeviceObject);
-
-            /* The lower driver completes the IRP for removal */
-            return Status;
-        }
-        case IRP_MN_START_DEVICE:
-        {
-            /* Start the device */
-            Status = FDO_StartDevice(DeviceObject, Irp);
+        Status = UsbcSelectConfiguration(FdoExtension);
+        if (NT_SUCCESS(Status))
             break;
-        }
-        case IRP_MN_QUERY_DEVICE_RELATIONS:
+
+        DPRINT1("FdoFirstStart: select configuration failed %lx\n", Status);
+
+        /* An INF may name a different configuration to fall back to */
+        if (Attempt == 0 &&
+            NT_SUCCESS(UsbcReadRegistryDword(FdoExtension->PhysicalDeviceObject,
+                                             PLUGPLAY_REGKEY_DEVICE,
+                                             L"AltConfigurationValue",
+                                             &AltIndex)) &&
+            AltIndex != ConfigIndex)
         {
-            /* Handle device relations */
-            Status = FDO_DeviceRelations(DeviceObject, Irp);
+            UsbcFreeConfiguration(FdoExtension);
+            Status = UsbcReadDeviceDescriptors(FdoExtension, (UCHAR)AltIndex);
+            if (NT_SUCCESS(Status))
+                Status = UsbcBuildInterfaceList(FdoExtension);
             if (!NT_SUCCESS(Status))
-            {
-                break;
-            }
-
-            /* Forward irp to next device object */
-            IoSkipCurrentIrpStackLocation(Irp);
-            return IoCallDriver(FDODeviceExtension->NextDeviceObject, Irp);
-        }
-        case IRP_MN_QUERY_CAPABILITIES:
-        {
-            /* Copy capabilities */
-            RtlCopyMemory(IoStack->Parameters.DeviceCapabilities.Capabilities,
-                          &FDODeviceExtension->Capabilities,
-                          sizeof(DEVICE_CAPABILITIES));
-            Status = STATUS_UNSUCCESSFUL;
-
-            if (IoForwardIrpSynchronously(FDODeviceExtension->NextDeviceObject, Irp))
-            {
-                Status = Irp->IoStatus.Status;
-                if (NT_SUCCESS(Status))
-                {
-                    IoStack->Parameters.DeviceCapabilities.Capabilities->SurpriseRemovalOK = TRUE;
-                }
-            }
-            break;
-       }
-        case IRP_MN_QUERY_REMOVE_DEVICE:
-        case IRP_MN_QUERY_STOP_DEVICE:
-        {
-            /* Sure */
-            Irp->IoStatus.Status = STATUS_SUCCESS;
-
-            /* Forward irp to next device object */
-            IoSkipCurrentIrpStackLocation(Irp);
-            return IoCallDriver(FDODeviceExtension->NextDeviceObject, Irp);
-        }
-       default:
-       {
-            /* Forward irp to next device object */
-            IoSkipCurrentIrpStackLocation(Irp);
-            return IoCallDriver(FDODeviceExtension->NextDeviceObject, Irp);
-       }
-
-    }
-
-    /* Complete request */
-    Irp->IoStatus.Status = Status;
-    IoCompleteRequest(Irp, IO_NO_INCREMENT);
-    return Status;
-}
-
-NTSTATUS
-FDO_HandleResetCyclePort(
-    PDEVICE_OBJECT DeviceObject,
-    PIRP Irp)
-{
-    PIO_STACK_LOCATION IoStack;
-    NTSTATUS Status;
-    PFDO_DEVICE_EXTENSION FDODeviceExtension;
-    PLIST_ENTRY ListHead, Entry;
-    LIST_ENTRY TempList;
-    PUCHAR ResetActive;
-    PIRP ListIrp;
-    KIRQL OldLevel;
-
-    /* Get device extension */
-    FDODeviceExtension = (PFDO_DEVICE_EXTENSION)DeviceObject->DeviceExtension;
-    ASSERT(FDODeviceExtension->Common.IsFDO);
-
-    /* Get stack location */
-    IoStack = IoGetCurrentIrpStackLocation(Irp);
-    DPRINT("FDO_HandleResetCyclePort IOCTL %x\n", IoStack->Parameters.DeviceIoControl.IoControlCode);
-
-    if (IoStack->Parameters.DeviceIoControl.IoControlCode == IOCTL_INTERNAL_USB_RESET_PORT)
-    {
-        /* Use reset port list */
-        ListHead = &FDODeviceExtension->ResetPortListHead;
-        ResetActive = &FDODeviceExtension->ResetPortActive;
-    }
-    else
-    {
-        /* Use cycle port list */
-        ListHead = &FDODeviceExtension->CyclePortListHead;
-        ResetActive = &FDODeviceExtension->CyclePortActive;
-    }
-
-    /* Acquire lock */
-    KeAcquireSpinLock(&FDODeviceExtension->Lock, &OldLevel);
-
-    if (*ResetActive)
-    {
-        /* Insert into pending list */
-        InsertTailList(ListHead, &Irp->Tail.Overlay.ListEntry);
-
-        /* Mark irp pending */
-        IoMarkIrpPending(Irp);
-        Status = STATUS_PENDING;
-
-        /* Release lock */
-        KeReleaseSpinLock(&FDODeviceExtension->Lock, OldLevel);
-    }
-    else
-    {
-        /* Mark reset active */
-        *ResetActive = TRUE;
-
-        /* Release lock */
-        KeReleaseSpinLock(&FDODeviceExtension->Lock, OldLevel);
-
-        /* Forward request synchronized */
-        NT_VERIFY(IoForwardIrpSynchronously(FDODeviceExtension->NextDeviceObject, Irp));
-
-        /* Reacquire lock */
-        KeAcquireSpinLock(&FDODeviceExtension->Lock, &OldLevel);
-
-        /* Mark reset as completed */
-        *ResetActive = FALSE;
-
-        /* Move all requests into temporary list */
-        InitializeListHead(&TempList);
-        while(!IsListEmpty(ListHead))
-        {
-            Entry = RemoveHeadList(ListHead);
-            InsertTailList(&TempList, Entry);
+                return Status;
         }
 
-        /* Release lock */
-        KeReleaseSpinLock(&FDODeviceExtension->Lock, OldLevel);
-
-        /* Complete pending irps */
-        while(!IsListEmpty(&TempList))
-        {
-            Entry = RemoveHeadList(&TempList);
-            ListIrp = (PIRP)CONTAINING_RECORD(Entry, IRP, Tail.Overlay.ListEntry);
-
-            /* Complete request with status success */
-            ListIrp->IoStatus.Status = STATUS_SUCCESS;
-            IoCompleteRequest(ListIrp, IO_NO_INCREMENT);
-        }
-
-        /* Status success */
-        Status = STATUS_SUCCESS;
+        UsbcSendInternalIoctl(FdoExtension, IOCTL_INTERNAL_USB_RESET_PORT, NULL);
     }
 
-    return Status;
-}
-
-
-
-NTSTATUS
-FDO_HandleInternalDeviceControl(
-    PDEVICE_OBJECT DeviceObject,
-    PIRP Irp)
-{
-    PIO_STACK_LOCATION IoStack;
-    NTSTATUS Status;
-    PFDO_DEVICE_EXTENSION FDODeviceExtension;
-
-    /* Get device extension */
-    FDODeviceExtension = (PFDO_DEVICE_EXTENSION)DeviceObject->DeviceExtension;
-    ASSERT(FDODeviceExtension->Common.IsFDO);
-
-    /* Get stack location */
-    IoStack = IoGetCurrentIrpStackLocation(Irp);
-
-    if (IoStack->Parameters.DeviceIoControl.IoControlCode == IOCTL_INTERNAL_USB_RESET_PORT ||
-        IoStack->Parameters.DeviceIoControl.IoControlCode == IOCTL_INTERNAL_USB_CYCLE_PORT)
-    {
-        /* Handle reset / cycle ports */
-        Status = FDO_HandleResetCyclePort(DeviceObject, Irp);
-        DPRINT("FDO_HandleResetCyclePort Status %x\n", Status);
-        if (Status != STATUS_PENDING)
-        {
-            /* Complete request */
-            Irp->IoStatus.Status = Status;
-            IoCompleteRequest(Irp, IO_NO_INCREMENT);
-        }
-        return Status;
-    }
-
-    /* Forward and forget request */
-    IoSkipCurrentIrpStackLocation(Irp);
-    return IoCallDriver(FDODeviceExtension->NextDeviceObject, Irp);
-}
-
-NTSTATUS
-FDO_HandleSystemControl(
-    PDEVICE_OBJECT DeviceObject,
-    PIRP Irp)
-{
-    PFDO_DEVICE_EXTENSION FDODeviceExtension;
-
-    /* Get device extension */
-    FDODeviceExtension = (PFDO_DEVICE_EXTENSION)DeviceObject->DeviceExtension;
-    ASSERT(FDODeviceExtension->Common.IsFDO);
-
-    /* Forward and forget request */
-    IoSkipCurrentIrpStackLocation(Irp);
-    return IoCallDriver(FDODeviceExtension->NextDeviceObject, Irp);
-}
-
-/**
- * @brief
- * Completes the system power IRP held while the device went to its sleep D state.
- */
-static
-VOID
-NTAPI
-FDO_SleepDeviceComplete(
-    _In_ PDEVICE_OBJECT DeviceObject,
-    _In_ UCHAR MinorFunction,
-    _In_ POWER_STATE PowerState,
-    _In_opt_ PVOID Context,
-    _In_ PIO_STATUS_BLOCK IoStatus)
-{
-    PIRP SystemIrp = Context;
-
-    UNREFERENCED_PARAMETER(DeviceObject);
-    UNREFERENCED_PARAMETER(MinorFunction);
-    UNREFERENCED_PARAMETER(PowerState);
-
-    /* A device that refused Dx does not hold the system back */
-    if (!NT_SUCCESS(IoStatus->Status))
-        DPRINT1("Sleep D IRP failed with 0x%lx\n", IoStatus->Status);
-
-    PoStartNextPowerIrp(SystemIrp);
-    IoCompleteRequest(SystemIrp, IO_NO_INCREMENT);
-}
-
-/**
- * @brief
- * The composite device owns the power policy of its stack, so every system
- * state change becomes a D IRP once the lower drivers have seen the S IRP.
- */
-static
-NTSTATUS
-NTAPI
-FDO_SystemPowerComplete(
-    _In_ PDEVICE_OBJECT DeviceObject,
-    _In_ PIRP Irp,
-    _In_opt_ PVOID Context)
-{
-    PFDO_DEVICE_EXTENSION FDODeviceExtension = Context;
-    SYSTEM_POWER_STATE SystemState;
-    POWER_STATE State;
-    NTSTATUS Status;
-
-    UNREFERENCED_PARAMETER(DeviceObject);
-
-    if (!NT_SUCCESS(Irp->IoStatus.Status))
-    {
-        PoStartNextPowerIrp(Irp);
-        return STATUS_CONTINUE_COMPLETION;
-    }
-
-    SystemState = IoGetCurrentIrpStackLocation(Irp)->Parameters.Power.State.SystemState;
-
-    if (SystemState == PowerSystemWorking)
-    {
-        /* Resume does not wait on the device */
-        if (FDODeviceExtension->DevicePowerState > PowerDeviceD0)
-        {
-            State.DeviceState = PowerDeviceD0;
-            PoRequestPowerIrp(FDODeviceExtension->PhysicalDeviceObject,
-                              IRP_MN_SET_POWER,
-                              State,
-                              NULL,
-                              NULL,
-                              NULL);
-        }
-
-        PoStartNextPowerIrp(Irp);
-        return STATUS_CONTINUE_COMPLETION;
-    }
-
-    /* Shutdown always means D3, a sleep state uses what the bus reported for it */
-    State.DeviceState = PowerDeviceD3;
-    if (SystemState < PowerSystemShutdown &&
-        FDODeviceExtension->Capabilities.DeviceState[SystemState] != PowerDeviceUnspecified)
-    {
-        State.DeviceState = FDODeviceExtension->Capabilities.DeviceState[SystemState];
-    }
-
-    Status = PoRequestPowerIrp(FDODeviceExtension->PhysicalDeviceObject,
-                               IRP_MN_SET_POWER,
-                               State,
-                               FDO_SleepDeviceComplete,
-                               Irp,
-                               NULL);
     if (!NT_SUCCESS(Status))
-    {
-        PoStartNextPowerIrp(Irp);
-        return STATUS_CONTINUE_COMPLETION;
-    }
+        return Status;
 
-    /* FDO_SleepDeviceComplete finishes the S IRP */
-    return STATUS_MORE_PROCESSING_REQUIRED;
+    Status = UsbcCreateFunctionList(DeviceObject);
+    if (!NT_SUCCESS(Status))
+        return Status;
+
+    UsbcReadCompatIdDescriptor(FdoExtension);
+
+    Status = FdoCreateChildPdos(DeviceObject);
+    if (!NT_SUCCESS(Status))
+        return Status;
+
+    IoInvalidateDeviceRelations(FdoExtension->PhysicalDeviceObject, BusRelations);
+    return STATUS_SUCCESS;
 }
 
 static
 NTSTATUS
-FDO_HandlePower(
+FdoStartDevice(
     _In_ PDEVICE_OBJECT DeviceObject,
     _In_ PIRP Irp)
 {
-    PFDO_DEVICE_EXTENSION FDODeviceExtension = DeviceObject->DeviceExtension;
-    PIO_STACK_LOCATION IoStack = IoGetCurrentIrpStackLocation(Irp);
+    PFDO_DEVICE_EXTENSION FdoExtension = DeviceObject->DeviceExtension;
+    NTSTATUS Status;
 
-    if (IoStack->MinorFunction == IRP_MN_SET_POWER)
+    if (FdoIsInterfaceOfComposite(FdoExtension))
+        return UsbcCompleteIrp(FdoExtension, Irp, STATUS_UNSUCCESSFUL);
+
+    Status = UsbcForwardIrpSync(FdoExtension->NextDeviceObject, Irp);
+    if (NT_SUCCESS(Status))
     {
-        if (IoStack->Parameters.Power.Type == SystemPowerState)
+        switch (FdoExtension->Common.PnpState)
         {
-            /* The completion routine may hold the IRP for the D IRP */
-            IoMarkIrpPending(Irp);
-            IoCopyCurrentIrpStackLocationToNext(Irp);
-            IoSetCompletionRoutine(Irp,
-                                   FDO_SystemPowerComplete,
-                                   FDODeviceExtension,
-                                   TRUE,
-                                   TRUE,
-                                   TRUE);
-            PoCallDriver(FDODeviceExtension->NextDeviceObject, Irp);
-            return STATUS_PENDING;
-        }
+            case UsbcStateNotStarted:
+                Status = FdoFirstStart(DeviceObject);
+                break;
 
-        FDODeviceExtension->DevicePowerState = IoStack->Parameters.Power.State.DeviceState;
+            case UsbcStateStopped:
+                Status = UsbcSelectConfiguration(FdoExtension);
+                if (NT_SUCCESS(Status))
+                    FdoExtension->IdleDisabled = FALSE;
+                break;
+
+            case UsbcStateStarted:
+                break;
+
+            default:
+                Status = STATUS_INVALID_DEVICE_STATE;
+                break;
+        }
     }
 
-    PoStartNextPowerIrp(Irp);
+    FdoExtension->Common.PnpState = NT_SUCCESS(Status) ? UsbcStateStarted : UsbcStateStartFailed;
+    return UsbcCompleteIrp(FdoExtension, Irp, Status);
+}
+
+static
+NTSTATUS
+FdoQueryBusRelations(
+    _In_ PFDO_DEVICE_EXTENSION FdoExtension,
+    _In_ PIRP Irp)
+{
+    PDEVICE_RELATIONS Old = (PDEVICE_RELATIONS)Irp->IoStatus.Information;
+    PDEVICE_RELATIONS Relations;
+    ULONG OldCount = Old ? Old->Count : 0;
+    ULONG Count = 0;
+    ULONG Index;
+
+    if (!FdoExtension->ChildPDO)
+        return UsbcCompleteIrp(FdoExtension, Irp, STATUS_DEVICE_DATA_ERROR);
+
+    for (Index = 0; Index < FdoExtension->FunctionCount; Index += 1)
+    {
+        if (FdoExtension->ChildPDO[Index])
+            Count += 1;
+    }
+
+    Relations = ExAllocatePoolWithTag(PagedPool,
+                                      sizeof(*Relations) + (OldCount + Count) * sizeof(PDEVICE_OBJECT),
+                                      USBCCGP_TAG);
+    if (!Relations)
+        return UsbcCompleteIrp(FdoExtension, Irp, STATUS_INSUFFICIENT_RESOURCES);
+
+    Relations->Count = 0;
+    for (Index = 0; Index < OldCount; Index += 1)
+    {
+        Relations->Objects[Relations->Count] = Old->Objects[Index];
+        Relations->Count += 1;
+    }
+
+    for (Index = 0; Index < FdoExtension->FunctionCount; Index += 1)
+    {
+        if (!FdoExtension->ChildPDO[Index])
+            continue;
+
+        ObReferenceObject(FdoExtension->ChildPDO[Index]);
+        FdoExtension->ChildPDO[Index]->Flags &= ~DO_DEVICE_INITIALIZING;
+        Relations->Objects[Relations->Count] = FdoExtension->ChildPDO[Index];
+        Relations->Count += 1;
+    }
+
+    if (Old)
+        ExFreePool(Old);
+
+    Irp->IoStatus.Information = (ULONG_PTR)Relations;
+    Irp->IoStatus.Status = STATUS_SUCCESS;
+    return UsbcForwardIrp(FdoExtension, FdoExtension->NextDeviceObject, Irp);
+}
+
+static
+VOID
+FdoCancelChildRequests(
+    _In_ PFDO_DEVICE_EXTENSION FdoExtension)
+{
+    PPDO_DEVICE_EXTENSION PdoExtension;
+    ULONG Index;
+
+    if (!FdoExtension->ChildPDO)
+        return;
+
+    for (Index = 0; Index < FdoExtension->FunctionCount; Index += 1)
+    {
+        if (!FdoExtension->ChildPDO[Index])
+            continue;
+
+        PdoExtension = FdoExtension->ChildPDO[Index]->DeviceExtension;
+        UsbcCompletePdoIdleIrp(PdoExtension, STATUS_CANCELLED);
+        UsbcCompletePdoWaitWakeIrp(PdoExtension, STATUS_CANCELLED);
+    }
+}
+
+static
+NTSTATUS
+FdoRemoveDevice(
+    _In_ PDEVICE_OBJECT DeviceObject,
+    _In_ PIRP Irp)
+{
+    PFDO_DEVICE_EXTENSION FdoExtension = DeviceObject->DeviceExtension;
+    PPDO_DEVICE_EXTENSION PdoExtension;
+    PDEVICE_OBJECT NextDeviceObject = FdoExtension->NextDeviceObject;
+    ULONG Index;
+    NTSTATUS Status;
+
+    FdoExtension->Common.PnpState = UsbcStateRemoved;
+    FdoExtension->IdleDisabled = TRUE;
+
+    /* Nothing may stay queued against the remove lock */
+    UsbcCancelParentIdle(FdoExtension);
+    UsbcWaitParentIdleDone(FdoExtension);
+    FdoCancelChildRequests(FdoExtension);
+    UsbcCancelParentWaitWake(FdoExtension);
+
+    IoReleaseRemoveLockAndWait(&FdoExtension->RemoveLock, Irp);
+
+    if (FdoExtension->IdleIrp)
+    {
+        IoFreeIrp(FdoExtension->IdleIrp);
+        FdoExtension->IdleIrp = NULL;
+    }
+
+    if (FdoExtension->ChildPDO)
+    {
+        for (Index = 0; Index < FdoExtension->FunctionCount; Index += 1)
+        {
+            if (!FdoExtension->ChildPDO[Index])
+                continue;
+
+            PdoExtension = FdoExtension->ChildPDO[Index]->DeviceExtension;
+            PdoExtension->Common.PnpState = UsbcStateDeleted;
+            IoDeleteDevice(FdoExtension->ChildPDO[Index]);
+            FdoExtension->ChildPDO[Index] = NULL;
+        }
+
+        ExFreePoolWithTag(FdoExtension->ChildPDO, USBCCGP_TAG);
+        FdoExtension->ChildPDO = NULL;
+    }
+
+    Irp->IoStatus.Status = STATUS_SUCCESS;
     IoSkipCurrentIrpStackLocation(Irp);
-    return PoCallDriver(FDODeviceExtension->NextDeviceObject, Irp);
+    Status = IoCallDriver(NextDeviceObject, Irp);
+
+    IoDetachDevice(NextDeviceObject);
+    UsbcFreeFunctionList(FdoExtension);
+    UsbcFreeConfiguration(FdoExtension);
+
+    if (FdoExtension->HaveBusInterface && FdoExtension->BusInterface.InterfaceDereference)
+        FdoExtension->BusInterface.InterfaceDereference(FdoExtension->BusInterface.Context);
+
+    IoDeleteDevice(DeviceObject);
+    return Status;
+}
+
+static
+NTSTATUS
+FdoHandleUsageNotification(
+    _In_ PDEVICE_OBJECT DeviceObject,
+    _In_ PIRP Irp)
+{
+    PFDO_DEVICE_EXTENSION FdoExtension = DeviceObject->DeviceExtension;
+    PIO_STACK_LOCATION IoStack = IoGetCurrentIrpStackLocation(Irp);
+    DEVICE_USAGE_NOTIFICATION_TYPE Type = IoStack->Parameters.UsageNotification.Type;
+    NTSTATUS Status;
+
+    Status = UsbcForwardIrpSync(FdoExtension->NextDeviceObject, Irp);
+    if (NT_SUCCESS(Status))
+    {
+        if (Type == DeviceUsageTypePaging ||
+            Type == DeviceUsageTypeHibernation ||
+            Type == DeviceUsageTypeDumpFile)
+        {
+            if (FdoExtension->NextDeviceObject->Flags & DO_POWER_PAGABLE)
+                DeviceObject->Flags |= DO_POWER_PAGABLE;
+            else
+                DeviceObject->Flags &= ~DO_POWER_PAGABLE;
+        }
+
+        /* A device on a special path never selectively suspends again */
+        FdoExtension->IdleDisabled = TRUE;
+        UsbcCancelParentIdle(FdoExtension);
+    }
+
+    return UsbcCompleteIrp(FdoExtension, Irp, Status);
+}
+
+static
+NTSTATUS
+FDO_HandlePnp(
+    _In_ PDEVICE_OBJECT DeviceObject,
+    _In_ PIRP Irp)
+{
+    PFDO_DEVICE_EXTENSION FdoExtension = DeviceObject->DeviceExtension;
+    PIO_STACK_LOCATION IoStack = IoGetCurrentIrpStackLocation(Irp);
+    NTSTATUS Status;
+
+    /* The parent has to be in D0 for most PnP work */
+    if (FdoExtension->Common.DevicePowerState != PowerDeviceD0 &&
+        IoStack->MinorFunction != IRP_MN_QUERY_CAPABILITIES &&
+        IoStack->MinorFunction != IRP_MN_REMOVE_DEVICE &&
+        IoStack->MinorFunction != IRP_MN_SURPRISE_REMOVAL &&
+        !(IoStack->MinorFunction == IRP_MN_QUERY_DEVICE_RELATIONS &&
+          IoStack->Parameters.QueryDeviceRelations.Type != BusRelations))
+    {
+        UsbcFdoSetD0Sync(FdoExtension);
+    }
+
+    switch (IoStack->MinorFunction)
+    {
+        case IRP_MN_START_DEVICE:
+            return FdoStartDevice(DeviceObject, Irp);
+
+        case IRP_MN_QUERY_REMOVE_DEVICE:
+        case IRP_MN_CANCEL_REMOVE_DEVICE:
+            Irp->IoStatus.Status = STATUS_SUCCESS;
+            break;
+
+        case IRP_MN_REMOVE_DEVICE:
+            return FdoRemoveDevice(DeviceObject, Irp);
+
+        case IRP_MN_QUERY_STOP_DEVICE:
+            FdoExtension->Common.PnpState = UsbcStateStopPending;
+            FdoExtension->IdleDisabled = TRUE;
+            UsbcCancelParentIdle(FdoExtension);
+            Irp->IoStatus.Status = STATUS_SUCCESS;
+            break;
+
+        case IRP_MN_CANCEL_STOP_DEVICE:
+            if (FdoExtension->Common.PnpState == UsbcStateStopPending)
+            {
+                FdoExtension->IdleDisabled = FALSE;
+                FdoExtension->Common.PnpState = UsbcStateStarted;
+            }
+            Irp->IoStatus.Status = STATUS_SUCCESS;
+            break;
+
+        case IRP_MN_STOP_DEVICE:
+            if (FdoExtension->Common.PnpState == UsbcStateStopPending)
+            {
+                UsbcWaitParentIdleDone(FdoExtension);
+                UsbcCancelParentWaitWake(FdoExtension);
+                UsbcCloseConfiguration(FdoExtension);
+                FdoExtension->Common.PnpState = UsbcStateStopped;
+            }
+            Irp->IoStatus.Status = STATUS_SUCCESS;
+            break;
+
+        case IRP_MN_QUERY_DEVICE_RELATIONS:
+            if (IoStack->Parameters.QueryDeviceRelations.Type == BusRelations)
+                return FdoQueryBusRelations(FdoExtension, Irp);
+            break;
+
+        case IRP_MN_QUERY_CAPABILITIES:
+            Status = UsbcForwardIrpSync(FdoExtension->NextDeviceObject, Irp);
+            if (NT_SUCCESS(Status))
+                IoStack->Parameters.DeviceCapabilities.Capabilities->SurpriseRemovalOK = TRUE;
+            return UsbcCompleteIrp(FdoExtension, Irp, Status);
+
+        case IRP_MN_DEVICE_USAGE_NOTIFICATION:
+            return FdoHandleUsageNotification(DeviceObject, Irp);
+
+        case IRP_MN_SURPRISE_REMOVAL:
+            FdoExtension->Common.PnpState = UsbcStateSurpriseRemoved;
+            UsbcCancelParentIdle(FdoExtension);
+            Irp->IoStatus.Status = STATUS_SUCCESS;
+            break;
+
+        default:
+            break;
+    }
+
+    return UsbcForwardIrp(FdoExtension, FdoExtension->NextDeviceObject, Irp);
+}
+
+/** Reset and cycle from several functions collapse into one request at a time */
+static
+NTSTATUS
+FdoResetOrCyclePort(
+    _In_ PFDO_DEVICE_EXTENSION FdoExtension,
+    _In_ PIRP Irp,
+    _In_ PLIST_ENTRY ListHead,
+    _Inout_ PBOOLEAN Active)
+{
+    LIST_ENTRY Waiters;
+    PLIST_ENTRY Entry;
+    PIRP Waiter;
+    KIRQL OldIrql;
+    NTSTATUS Status;
+
+    KeAcquireSpinLock(&FdoExtension->Lock, &OldIrql);
+    if (*Active)
+    {
+        IoMarkIrpPending(Irp);
+        InsertTailList(ListHead, &Irp->Tail.Overlay.ListEntry);
+        KeReleaseSpinLock(&FdoExtension->Lock, OldIrql);
+        return STATUS_PENDING;
+    }
+    *Active = TRUE;
+    KeReleaseSpinLock(&FdoExtension->Lock, OldIrql);
+
+    Status = UsbcForwardIrpSync(FdoExtension->NextDeviceObject, Irp);
+
+    InitializeListHead(&Waiters);
+    KeAcquireSpinLock(&FdoExtension->Lock, &OldIrql);
+    *Active = FALSE;
+    while (!IsListEmpty(ListHead))
+    {
+        Entry = RemoveHeadList(ListHead);
+        InsertTailList(&Waiters, Entry);
+    }
+    KeReleaseSpinLock(&FdoExtension->Lock, OldIrql);
+
+    while (!IsListEmpty(&Waiters))
+    {
+        Entry = RemoveHeadList(&Waiters);
+        Waiter = CONTAINING_RECORD(Entry, IRP, Tail.Overlay.ListEntry);
+        UsbcCompleteIrp(FdoExtension, Waiter, Status);
+    }
+
+    return UsbcCompleteIrp(FdoExtension, Irp, Status);
+}
+
+static
+NTSTATUS
+FDO_HandleInternalDeviceControl(
+    _In_ PDEVICE_OBJECT DeviceObject,
+    _In_ PIRP Irp)
+{
+    PFDO_DEVICE_EXTENSION FdoExtension = DeviceObject->DeviceExtension;
+    PIO_STACK_LOCATION IoStack = IoGetCurrentIrpStackLocation(Irp);
+
+    if ((FdoExtension->Common.PnpState != UsbcStateStarted &&
+         FdoExtension->Common.PnpState != UsbcStateSurpriseRemoved) ||
+        FdoExtension->Common.DevicePowerState != PowerDeviceD0)
+    {
+        return UsbcCompleteIrp(FdoExtension, Irp, STATUS_DEVICE_NOT_READY);
+    }
+
+    switch (IoStack->Parameters.DeviceIoControl.IoControlCode)
+    {
+        case IOCTL_INTERNAL_USB_RESET_PORT:
+            return FdoResetOrCyclePort(FdoExtension,
+                                       Irp,
+                                       &FdoExtension->ResetPortListHead,
+                                       &FdoExtension->ResetPortActive);
+
+        case IOCTL_INTERNAL_USB_CYCLE_PORT:
+            return FdoResetOrCyclePort(FdoExtension,
+                                       Irp,
+                                       &FdoExtension->CyclePortListHead,
+                                       &FdoExtension->CyclePortActive);
+
+        default:
+            return UsbcForwardIrp(FdoExtension, FdoExtension->NextDeviceObject, Irp);
+    }
 }
 
 NTSTATUS
+NTAPI
 FDO_Dispatch(
-    PDEVICE_OBJECT DeviceObject,
-    PIRP Irp)
+    _In_ PDEVICE_OBJECT DeviceObject,
+    _In_ PIRP Irp)
 {
-    PIO_STACK_LOCATION IoStack;
-    NTSTATUS Status;
-    PFDO_DEVICE_EXTENSION FDODeviceExtension;
+    PFDO_DEVICE_EXTENSION FdoExtension = DeviceObject->DeviceExtension;
+    PIO_STACK_LOCATION IoStack = IoGetCurrentIrpStackLocation(Irp);
 
-    /* Get device extension */
-    FDODeviceExtension = DeviceObject->DeviceExtension;
-    ASSERT(FDODeviceExtension->Common.IsFDO);
-
-    /* Get stack location */
-    IoStack = IoGetCurrentIrpStackLocation(Irp);
-
-    switch(IoStack->MajorFunction)
+    switch (IoStack->MajorFunction)
     {
         case IRP_MJ_PNP:
             return FDO_HandlePnp(DeviceObject, Irp);
+
         case IRP_MJ_INTERNAL_DEVICE_CONTROL:
             return FDO_HandleInternalDeviceControl(DeviceObject, Irp);
-        case IRP_MJ_POWER:
-            return FDO_HandlePower(DeviceObject, Irp);
-        case IRP_MJ_SYSTEM_CONTROL:
-            return FDO_HandleSystemControl(DeviceObject, Irp);
-        default:
-            DPRINT1("FDO_Dispatch Function %x not implemented\n", IoStack->MajorFunction);
-            ASSERT(FALSE);
-            Status = Irp->IoStatus.Status;
-            IoCompleteRequest(Irp, IO_NO_INCREMENT);
-            return Status;
-    }
 
+        case IRP_MJ_DEVICE_CONTROL:
+            if (FdoExtension->Common.DevicePowerState != PowerDeviceD0 &&
+                KeGetCurrentIrql() == PASSIVE_LEVEL)
+            {
+                UsbcFdoSetD0Sync(FdoExtension);
+            }
+            return UsbcForwardIrp(FdoExtension, FdoExtension->NextDeviceObject, Irp);
+
+        default:
+            return UsbcForwardIrp(FdoExtension, FdoExtension->NextDeviceObject, Irp);
+    }
 }

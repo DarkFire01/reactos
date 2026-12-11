@@ -4,5 +4,6 @@
 #include <hubbusif.h>
 #include <initguid.h>
 #include <usbbusif.h>
+#include <wdmguid.h>
 
 /* NO CODE HERE, THIS IS JUST REQUIRED FOR THE GUID DEFINITIONS */

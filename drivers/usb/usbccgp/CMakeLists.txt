@@ -5,12 +5,12 @@ add_definitions(-D_WIN32_WINNT=0x600)
 add_definitions(-DDEBUG_MODE)
 
 list(APPEND SOURCE
-    descriptor.c
     fdo.c
     function.c
-    misc.c
     pdo.c
-    usbccgp.c)
+    power.c
+    usbccgp.c
+    usbio.c)
 
 list(APPEND PCH_SKIP_SOURCE
     guid.c)
