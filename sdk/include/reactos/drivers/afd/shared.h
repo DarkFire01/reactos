@@ -124,6 +124,34 @@ typedef struct _AFD_SEND_INFO_UDP {
 
 C_ASSERT(sizeof(AFD_RECV_INFO) == sizeof(AFD_SEND_INFO));
 
+/* WSARecvMsg request, the datagram request plus the control and flags outputs */
+typedef struct _AFD_RECV_MSG_INFO {
+    AFD_RECV_INFO_UDP			Datagram;
+    PVOID				ControlBuffer;
+    PULONG				ControlLength;
+    PULONG				MsgFlags;
+} AFD_RECV_MSG_INFO, *PAFD_RECV_MSG_INFO;
+
+/* WSASendMsg request */
+typedef struct _AFD_SEND_MSG_INFO {
+    PAFD_WSABUF				BufferArray;
+    ULONG				BufferCount;
+    ULONG				AfdFlags;
+    ULONG				TdiFlags;
+    PTRANSPORT_ADDRESS			RemoteAddress;
+    ULONG				RemoteAddressLength;
+    PVOID				ControlBuffer;
+    ULONG				ControlLength;
+    ULONG				MsgFlags;
+} AFD_SEND_MSG_INFO, *PAFD_SEND_MSG_INFO;
+
+/* Completes a request with a result produced in user mode, so emulated
+ * operations reach the caller's event, APC or completion port */
+typedef struct _AFD_FINISH_INFO {
+    ULONG_PTR				Information;
+    NTSTATUS				Status;
+} AFD_FINISH_INFO, *PAFD_FINISH_INFO;
+
 typedef struct  _AFD_CONNECT_INFO {
     BOOLEAN				UseSAN;
     ULONG				Root;
@@ -204,6 +232,17 @@ typedef struct _AFD_TDI_HANDLE_DATA
 #define AFD_INFO_RECEIVE_CONTENT_SIZE   0x11L
 #define AFD_INFO_KEEPALIVE              0x12L
 #define AFD_INFO_KEEPALIVE_VALS         0x13L
+#define AFD_INFO_RECV_CONTROL           0x40L
+
+/* AFD_INFO_RECV_CONTROL bits, the ancillary data a datagram socket asked for */
+#define AFD_RECV_CONTROL_PKTINFO        0x0001
+#define AFD_RECV_CONTROL_HOPLIMIT       0x0002
+#define AFD_RECV_CONTROL_RECVIF         0x0004
+#define AFD_RECV_CONTROL_DSTADDR        0x0008
+#define AFD_RECV_CONTROL_TCLASS         0x0010
+#define AFD_RECV_CONTROL_ECN            0x0020
+#define AFD_RECV_CONTROL_PKTINFO_EX     0x0040
+#define AFD_RECV_CONTROL_ARRIVAL_IF     0x0080
 
 /* AFD Share Flags */
 #define AFD_SHARE_UNIQUE		0x0L
@@ -281,6 +320,9 @@ typedef struct _AFD_TDI_HANDLE_DATA
 #define AFD_GET_PENDING_CONNECT_DATA	41
 #define AFD_VALIDATE_GROUP		42
 #define AFD_SUPER_CONNECT 49
+#define AFD_RECV_MSG			51
+#define AFD_SEND_MSG			52
+#define AFD_FINISH_REQUEST		53
 
 /* AFD IOCTLs */
 
@@ -360,6 +402,12 @@ typedef struct _AFD_TDI_HANDLE_DATA
   _AFD_CONTROL_CODE(AFD_VALIDATE_GROUP, METHOD_NEITHER)
 #define IOCTL_AFD_SUPER_CONNECT \
   _AFD_CONTROL_CODE(AFD_SUPER_CONNECT, METHOD_NEITHER)
+#define IOCTL_AFD_RECV_MSG \
+  _AFD_CONTROL_CODE(AFD_RECV_MSG, METHOD_NEITHER)
+#define IOCTL_AFD_SEND_MSG \
+  _AFD_CONTROL_CODE(AFD_SEND_MSG, METHOD_NEITHER)
+#define IOCTL_AFD_FINISH_REQUEST \
+  _AFD_CONTROL_CODE(AFD_FINISH_REQUEST, METHOD_NEITHER)
 
 typedef struct _AFD_SOCKET_INFORMATION {
     BOOL CommandChannel;

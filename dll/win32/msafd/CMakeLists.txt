@@ -8,8 +8,10 @@ list(APPEND SOURCE
     misc/dllmain.c
     misc/event.c
     misc/helpers.c
+    misc/msg.c
     misc/sndrcv.c
     misc/stubs.c
+    misc/transmit.c
     msafd.h)
 
 add_library(msafd MODULE

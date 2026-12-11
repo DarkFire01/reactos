@@ -175,6 +175,10 @@ AfdGetInfo( PDEVICE_OBJECT DeviceObject, PIRP Irp,
         InfoReq->Information.Ulong = FCB->Recv.Content - FCB->Recv.BytesUsed;
         break;
 
+        case AFD_INFO_RECV_CONTROL:
+            InfoReq->Information.Ulong = FCB->RecvControl;
+            break;
+
         case AFD_INFO_SENDS_IN_PROGRESS:
             InfoReq->Information.Ulong = 0;
 
@@ -340,6 +344,13 @@ AfdSetInfo( PDEVICE_OBJECT DeviceObject, PIRP Irp,
                     Status = AfdApplyPendingTcpOptions(FCB);
                 else
                     Status = STATUS_SUCCESS;
+                break;
+
+            case AFD_INFO_RECV_CONTROL:
+                /* LowPart selects the bits to change, HighPart holds their values */
+                FCB->RecvControl &= ~InfoReq->Information.LargeInteger.u.LowPart;
+                FCB->RecvControl |= InfoReq->Information.LargeInteger.u.LowPart &
+                                    InfoReq->Information.LargeInteger.u.HighPart;
                 break;
 
             case AFD_INFO_KEEPALIVE_VALS:

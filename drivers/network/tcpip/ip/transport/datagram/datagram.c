@@ -48,9 +48,78 @@ BOOLEAN DGRemoveIRP(
     return Found;
 }
 
+/**
+ * @brief
+ * Fills the arrival details of a datagram into the receive options when
+ * the receiver supplied a TCPIP_DGRAM_RECEIVE_INFO block there.
+ */
+static
+VOID
+DGFillReceiveInfo(
+    _In_opt_ PTDI_CONNECTION_INFORMATION ReturnInfo,
+    _In_opt_ PIP_INTERFACE Interface,
+    _In_ PIP_ADDRESS DstAddress,
+    _In_ PIP_PACKET IPPacket)
+{
+    PTCPIP_DGRAM_RECEIVE_INFO Info;
+    PUCHAR Header;
+    ULONG Destination;
+
+    if (ReturnInfo == NULL ||
+        ReturnInfo->Options == NULL ||
+        ReturnInfo->OptionsLength < (LONG)sizeof(*Info))
+    {
+        return;
+    }
+
+    Info = ReturnInfo->Options;
+    if (Info->Signature != TCPIP_DGRAM_INFO_SIGNATURE)
+        return;
+
+    Header = IPPacket->Header;
+    Info->Flags = TCPIP_DGRAM_RECEIVE_VALID;
+    Info->InterfaceIndex = (Interface != NULL) ? Interface->Index : 0;
+    RtlZeroMemory(Info->LocalAddress, sizeof(Info->LocalAddress));
+
+    if (DstAddress->Type == IP_ADDRESS_V4)
+    {
+        Info->AddressType = TDI_ADDRESS_TYPE_IP;
+        Info->Tos = ((PIPv4_HEADER)Header)->Tos;
+        Info->Ttl = ((PIPv4_HEADER)Header)->Ttl;
+        RtlCopyMemory(Info->LocalAddress,
+                      &DstAddress->Address.IPv4Address,
+                      sizeof(DstAddress->Address.IPv4Address));
+
+        Destination = DN2H(DstAddress->Address.IPv4Address);
+        if (Destination == 0xFFFFFFFF ||
+            (Interface != NULL && AddrIsEqual(&Interface->Broadcast, DstAddress)))
+        {
+            Info->Flags |= TCPIP_DGRAM_RECEIVE_BROADCAST;
+        }
+        else if ((Destination & 0xF0000000) == 0xE0000000)
+        {
+            Info->Flags |= TCPIP_DGRAM_RECEIVE_MULTICAST;
+        }
+    }
+    else
+    {
+        /* Traffic class straddles the first two bytes, hop limit is byte 7 */
+        Info->AddressType = TDI_ADDRESS_TYPE_IP6;
+        Info->Tos = (UCHAR)(((Header[0] & 0x0F) << 4) | (Header[1] >> 4));
+        Info->Ttl = Header[7];
+        RtlCopyMemory(Info->LocalAddress,
+                      DstAddress->Address.IPv6Address,
+                      sizeof(Info->LocalAddress));
+
+        if (Info->LocalAddress[0] == 0xFF)
+            Info->Flags |= TCPIP_DGRAM_RECEIVE_MULTICAST;
+    }
+}
+
 VOID
 DGDeliverData(
     PADDRESS_FILE AddrFile,
+    PIP_INTERFACE Interface,
     PIP_ADDRESS SrcAddress,
     PIP_ADDRESS DstAddress,
     USHORT SrcPort,
@@ -61,6 +130,7 @@ DGDeliverData(
  * FUNCTION: Delivers datagram data to a user
  * ARGUMENTS:
  *     AddrFile = Address file to deliver data to
+ *     Interface = Interface the packet arrived on
  *     Address  = Remote address the packet came from
  *     IPPacket = Pointer to IP packet to deliver
  *     DataSize = Number of bytes in data area
@@ -138,6 +208,8 @@ DGDeliverData(
                 RTAIPAddress->Address->Address->in_addr = SrcAddress->Address.IPv4Address;
                 RtlZeroMemory(RTAIPAddress->Address->Address->sin_zero, 8);
 
+                DGFillReceiveInfo(Current->ReturnInfo, Interface, DstAddress, IPPacket);
+
                 TI_DbgPrint(MAX_TRACE, ("(A: %08x) Addr %08x Port %04x\n",
                             RTAIPAddress,
                             SrcAddress->Address.IPv4Address, SrcPort));
@@ -212,6 +284,166 @@ DGDeliverData(
     }
 
     TI_DbgPrint(MAX_TRACE, ("Leaving.\n"));
+}
+
+/**
+ * @brief
+ * Returns the send options block of a datagram send, or NULL when the
+ * sender did not supply one.
+ */
+PTCPIP_DGRAM_SEND_INFO
+DGGetSendInfo(
+    _In_ PTDI_CONNECTION_INFORMATION ConnInfo)
+{
+    PTCPIP_DGRAM_SEND_INFO Info;
+
+    if (ConnInfo == NULL ||
+        ConnInfo->Options == NULL ||
+        ConnInfo->OptionsLength < (LONG)sizeof(*Info))
+    {
+        return NULL;
+    }
+
+    Info = ConnInfo->Options;
+    if (Info->Signature != TCPIP_DGRAM_INFO_SIGNATURE)
+        return NULL;
+
+    return Info;
+}
+
+/**
+ * @brief
+ * Looks up an interface by its index.
+ */
+static
+PIP_INTERFACE
+DGFindInterfaceByIndex(
+    _In_ ULONG Index)
+{
+    PIP_INTERFACE Found = NULL;
+    KIRQL OldIrql;
+    IF_LIST_ITER(CurrentIF);
+
+    TcpipAcquireSpinLock(&InterfaceListLock, &OldIrql);
+
+    ForEachInterface(CurrentIF) {
+        if (CurrentIF->Index == Index)
+        {
+            Found = CurrentIF;
+            break;
+        }
+    } EndFor(CurrentIF);
+
+    TcpipReleaseSpinLock(&InterfaceListLock, OldIrql);
+
+    return Found;
+}
+
+/**
+ * @brief
+ * Picks the source address and next hop of an outgoing datagram, honoring
+ * a source address or interface the sender asked for.
+ *
+ * @return
+ * STATUS_INVALID_PARAMETER when the requested source is not a local
+ * unicast address or the requested interface does not exist.
+ */
+NTSTATUS
+DGSelectSendRoute(
+    _In_ PADDRESS_FILE AddrFile,
+    _In_opt_ PTCPIP_DGRAM_SEND_INFO SendInfo,
+    _In_ PIP_ADDRESS RemoteAddress,
+    _Out_ PIP_ADDRESS LocalAddress,
+    _Out_ PNEIGHBOR_CACHE_ENTRY *Neighbor)
+{
+    PIP_INTERFACE Interface = NULL;
+    PNEIGHBOR_CACHE_ENTRY NCE;
+    IP_ADDRESS Source;
+
+    *Neighbor = NULL;
+    *LocalAddress = AddrFile->Address;
+
+    if (SendInfo != NULL && (SendInfo->Fields & TCPIP_DGRAM_SEND_SOURCE))
+    {
+        if (SendInfo->AddressType != TDI_ADDRESS_TYPE_IP)
+            return STATUS_INVALID_PARAMETER;
+
+        if (SendInfo->InterfaceIndex != 0)
+        {
+            Interface = DGFindInterfaceByIndex(SendInfo->InterfaceIndex);
+            if (Interface == NULL)
+                return STATUS_INVALID_PARAMETER;
+        }
+
+        RtlZeroMemory(&Source, sizeof(Source));
+        Source.Type = IP_ADDRESS_V4;
+        RtlCopyMemory(&Source.Address.IPv4Address,
+                      SendInfo->SourceAddress,
+                      sizeof(Source.Address.IPv4Address));
+
+        if (!AddrIsUnspecified(&Source))
+        {
+            PIP_INTERFACE Owner = AddrLocateInterface(&Source);
+
+            if (Owner == NULL || !AddrIsEqual(&Owner->Unicast, &Source))
+                return STATUS_INVALID_PARAMETER;
+
+            if (Interface != NULL && Interface != Owner)
+                return STATUS_INVALID_PARAMETER;
+
+            *LocalAddress = Source;
+        }
+        else if (Interface != NULL && AddrIsUnspecified(LocalAddress))
+        {
+            *LocalAddress = Interface->Unicast;
+        }
+    }
+
+    if (AddrIsUnspecified(LocalAddress))
+    {
+        /* Unbound sender, use the address of the outgoing interface */
+        NCE = RouteGetRouteToDestination(RemoteAddress);
+        if (NCE == NULL)
+            return STATUS_NETWORK_UNREACHABLE;
+
+        *LocalAddress = NCE->Interface->Unicast;
+    }
+    else
+    {
+        NCE = NBLocateNeighbor(LocalAddress, NULL);
+        if (NCE == NULL)
+            return STATUS_INVALID_PARAMETER;
+    }
+
+    *Neighbor = NCE;
+    return STATUS_SUCCESS;
+}
+
+/**
+ * @brief
+ * Applies the per-send TTL and TOS overrides to a built IPv4 packet.
+ * The header checksum is computed later when the packet is transmitted.
+ */
+VOID
+DGApplySendInfo(
+    _In_opt_ PTCPIP_DGRAM_SEND_INFO SendInfo,
+    _Inout_ PIP_PACKET Packet)
+{
+    PIPv4_HEADER Header;
+
+    if (SendInfo == NULL || Packet->Type != IP_ADDRESS_V4)
+        return;
+
+    Header = Packet->Header;
+
+    if (SendInfo->Fields & TCPIP_DGRAM_SEND_TTL)
+        Header->Ttl = SendInfo->Ttl;
+
+    if (SendInfo->Fields & TCPIP_DGRAM_SEND_TOS)
+        Header->Tos = SendInfo->Tos;
+
+    if (SendInfo->Fields & TCPIP_DGRAM_SEND_ECN)
+        Header->Tos = (UCHAR)((Header->Tos & ~3) | (SendInfo->Ecn & 3));
 }
 
 VOID DGReceiveComplete(PVOID Context, NTSTATUS Status, ULONG Count) {

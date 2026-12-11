@@ -2706,6 +2706,45 @@ WSPGetPeerName(IN SOCKET s,
     return MsafdReturnWithErrno ( Status, lpErrno, 0, NULL );
 }
 
+/**
+ * @brief
+ * Finds the mswsock extension a GUID names. Every socket type gets the
+ * same table; an extension that does not fit the socket fails when called.
+ *
+ * @return
+ * The function, or NULL for an unknown GUID.
+ */
+static
+PVOID
+MsafdLookupExtension(
+    _In_ const GUID *Id)
+{
+    static const struct
+    {
+        GUID Id;
+        PVOID Function;
+    } Extensions[] =
+    {
+        { WSAID_ACCEPTEX, (PVOID)WSPAcceptEx },
+        { WSAID_CONNECTEX, (PVOID)WSPConnectEx },
+        { WSAID_DISCONNECTEX, (PVOID)WSPDisconnectEx },
+        { WSAID_GETACCEPTEXSOCKADDRS, (PVOID)WSPGetAcceptExSockaddrs },
+        { WSAID_TRANSMITFILE, (PVOID)WSPTransmitFile },
+        { WSAID_TRANSMITPACKETS, (PVOID)WSPTransmitPackets },
+        { WSAID_WSARECVMSG, (PVOID)WSPRecvMsg },
+        { WSAID_WSASENDMSG, (PVOID)WSPSendMsg },
+    };
+    ULONG i;
+
+    for (i = 0; i < RTL_NUMBER_OF(Extensions); i++)
+    {
+        if (IsEqualGUID(&Extensions[i].Id, Id))
+            return Extensions[i].Function;
+    }
+
+    return NULL;
+}
+
 INT
 WSPAPI
 WSPIoctl(IN  SOCKET Handle,
@@ -2821,62 +2860,55 @@ WSPIoctl(IN  SOCKET Handle,
             Ret = NO_ERROR;
             break;
         case SIO_GET_EXTENSION_FUNCTION_POINTER:
-            if (cbOutBuffer == 0)
+        {
+            PVOID Function;
+
+            /* Failures leave the returned byte count alone, as Windows does */
+            if (!lpvInBuffer || cbInBuffer < sizeof(GUID) ||
+                !lpvOutBuffer || cbOutBuffer < sizeof(PVOID))
             {
-                cbRet = sizeof(PVOID);
+                if (lpErrno) *lpErrno = WSAEFAULT;
+                return SOCKET_ERROR;
+            }
+
+            Function = MsafdLookupExtension(lpvInBuffer);
+            if (!Function)
+            {
+                ERR("Querying unknown extension function: %x\n", ((GUID*)lpvInBuffer)->Data1);
+                if (lpErrno) *lpErrno = WSAEINVAL;
+                return SOCKET_ERROR;
+            }
+
+            *((PVOID *)lpvOutBuffer) = Function;
+            cbRet = sizeof(PVOID);
+            Errno = NO_ERROR;
+            Ret = NO_ERROR;
+            break;
+        }
+        case SIO_EXT_SENDMSG:
+        {
+            LPWSASENDMSG Request = lpvInBuffer;
+
+            /* The send result travels in the output integer, the ioctl itself succeeds */
+            if (!Request || cbInBuffer < sizeof(*Request) ||
+                !lpvOutBuffer || cbOutBuffer < sizeof(INT))
+            {
                 Errno = WSAEFAULT;
                 break;
             }
 
-            if (cbInBuffer < sizeof(GUID) ||
-                cbOutBuffer < sizeof(PVOID))
-            {
-                Errno = WSAEINVAL;
-                break;
-            }
-
-            {
-                GUID AcceptExGUID = WSAID_ACCEPTEX;
-                GUID ConnectExGUID = WSAID_CONNECTEX;
-                GUID DisconnectExGUID = WSAID_DISCONNECTEX;
-                GUID GetAcceptExSockaddrsGUID = WSAID_GETACCEPTEXSOCKADDRS;
-
-                if (IsEqualGUID(&AcceptExGUID, lpvInBuffer))
-                {
-                    *((PVOID *)lpvOutBuffer) = WSPAcceptEx;
-                    cbRet = sizeof(PVOID);
-                    Errno = NO_ERROR;
-                    Ret = NO_ERROR;
-                }
-                else if (IsEqualGUID(&ConnectExGUID, lpvInBuffer))
-                {
-                    *((PVOID *)lpvOutBuffer) = WSPConnectEx;
-                    cbRet = sizeof(PVOID);
-                    Errno = NO_ERROR;
-                    Ret = NO_ERROR;
-                }
-                else if (IsEqualGUID(&DisconnectExGUID, lpvInBuffer))
-                {
-                    *((PVOID *)lpvOutBuffer) = WSPDisconnectEx;
-                    cbRet = sizeof(PVOID);
-                    Errno = NO_ERROR;
-                    Ret = NO_ERROR;
-                }
-                else if (IsEqualGUID(&GetAcceptExSockaddrsGUID, lpvInBuffer))
-                {
-                    *((PVOID *)lpvOutBuffer) = WSPGetAcceptExSockaddrs;
-                    cbRet = sizeof(PVOID);
-                    Errno = NO_ERROR;
-                    Ret = NO_ERROR;
-                }
-                else
-                {
-                    ERR("Querying unknown extension function: %x\n", ((GUID*)lpvInBuffer)->Data1);
-                    Errno = WSAEOPNOTSUPP;
-                }
-            }
-
+            *((PINT)lpvOutBuffer) = MsafdSendMsg(Handle,
+                                                 Request->lpMsg,
+                                                 Request->dwFlags,
+                                                 Request->lpNumberOfBytesSent,
+                                                 Request->lpOverlapped,
+                                                 Request->lpCompletionRoutine);
+            NeedsCompletion = FALSE;
+            cbRet = sizeof(INT);
+            Errno = NO_ERROR;
+            Ret = NO_ERROR;
             break;
+        }
         case SIO_ADDRESS_LIST_QUERY:
             if (IS_INTRESOURCE(lpvOutBuffer) || cbOutBuffer == 0)
             {
@@ -3033,6 +3065,15 @@ WSPGetSockOpt(IN SOCKET Handle,
     {
         if (lpErrno) *lpErrno = WSAEFAULT;
         return SOCKET_ERROR;
+    }
+
+    if (MsafdRecvControlBit(Level, OptionName) != 0)
+    {
+        return MsafdGetRecvControl(Socket,
+                                   MsafdRecvControlBit(Level, OptionName),
+                                   OptionValue,
+                                   OptionLength,
+                                   lpErrno);
     }
 
     switch (Level)
@@ -3321,6 +3362,16 @@ MsafdApplySockOpt(
         return SOCKET_ERROR;
     }
 
+
+    /* Ancillary data options are kept by AFD */
+    if (MsafdRecvControlBit(level, optname) != 0)
+    {
+        return MsafdSetRecvControl(Socket,
+                                   MsafdRecvControlBit(level, optname),
+                                   optval,
+                                   optlen,
+                                   lpErrno);
+    }
 
     /* FIXME: We should handle some more cases here */
     if (level == SOL_SOCKET)

@@ -40,6 +40,22 @@
 #define SIO_BASE_HANDLE         _WSAIOR(IOC_WS2, 34)
 #endif
 
+/* The message extensions are Vista and later as well */
+#ifndef SIO_EXT_SENDMSG
+#define SIO_EXT_SENDMSG         _WSAIORW(IOC_WS2, 32)
+
+typedef struct {
+    LPWSAMSG lpMsg;
+    DWORD dwFlags;
+    LPDWORD lpNumberOfBytesSent;
+    LPWSAOVERLAPPED lpOverlapped;
+    LPWSAOVERLAPPED_COMPLETION_ROUTINE lpCompletionRoutine;
+} WSASENDMSG, *LPWSASENDMSG;
+
+#define WSAID_WSASENDMSG \
+    {0xa441e712, 0x754f, 0x43ca, {0x84, 0xa7, 0x0d, 0xee, 0x44, 0xcf, 0x60, 0x6d}}
+#endif
+
 #include <wine/debug.h>
 WINE_DEFAULT_DEBUG_CHANNEL(msafd);
 
@@ -448,6 +464,80 @@ WSPGetAcceptExSockaddrs(
     OUT LPINT LocalSockaddrLength,
     OUT struct sockaddr **RemoteSockaddr,
     OUT LPINT RemoteSockaddrLength);
+
+/* msg.c */
+
+INT
+PASCAL
+WSPRecvMsg(
+    _In_ SOCKET Handle,
+    _Inout_ LPWSAMSG lpMsg,
+    _Out_opt_ LPDWORD lpdwNumberOfBytesRecvd,
+    _Inout_opt_ LPWSAOVERLAPPED lpOverlapped,
+    _In_opt_ LPWSAOVERLAPPED_COMPLETION_ROUTINE lpCompletionRoutine);
+
+INT
+PASCAL
+WSPSendMsg(
+    _In_ SOCKET Handle,
+    _In_ LPWSAMSG lpMsg,
+    _In_ DWORD dwFlags,
+    _Out_opt_ LPDWORD lpNumberOfBytesSent,
+    _Inout_opt_ LPWSAOVERLAPPED lpOverlapped,
+    _In_opt_ LPWSAOVERLAPPED_COMPLETION_ROUTINE lpCompletionRoutine);
+
+INT
+MsafdSendMsg(
+    _In_ SOCKET Handle,
+    _In_ LPWSAMSG lpMsg,
+    _In_ DWORD dwFlags,
+    _Out_opt_ LPDWORD lpNumberOfBytesSent,
+    _Inout_opt_ LPWSAOVERLAPPED lpOverlapped,
+    _In_opt_ LPWSAOVERLAPPED_COMPLETION_ROUTINE lpCompletionRoutine);
+
+ULONG
+MsafdRecvControlBit(
+    _In_ INT Level,
+    _In_ INT OptionName);
+
+INT
+MsafdSetRecvControl(
+    _In_ struct _SOCKET_INFORMATION *Socket,
+    _In_ ULONG Bit,
+    _In_reads_bytes_opt_(OptionLength) CONST CHAR FAR *OptionValue,
+    _In_ INT OptionLength,
+    _Out_opt_ LPINT lpErrno);
+
+INT
+MsafdGetRecvControl(
+    _In_ struct _SOCKET_INFORMATION *Socket,
+    _In_ ULONG Bit,
+    _Out_writes_bytes_(*OptionLength) CHAR FAR *OptionValue,
+    _Inout_ LPINT OptionLength,
+    _Out_opt_ LPINT lpErrno);
+
+/* transmit.c */
+
+BOOL
+PASCAL
+WSPTransmitFile(
+    _In_ SOCKET hSocket,
+    _In_opt_ HANDLE hFile,
+    _In_ DWORD nNumberOfBytesToWrite,
+    _In_ DWORD nNumberOfBytesPerSend,
+    _Inout_opt_ LPOVERLAPPED lpOverlapped,
+    _In_opt_ LPTRANSMIT_FILE_BUFFERS lpTransmitBuffers,
+    _In_ DWORD dwReserved);
+
+BOOL
+PASCAL
+WSPTransmitPackets(
+    _In_ SOCKET hSocket,
+    _In_opt_ LPTRANSMIT_PACKETS_ELEMENT lpPacketArray,
+    _In_ DWORD nElementCount,
+    _In_ DWORD nSendSize,
+    _Inout_opt_ LPOVERLAPPED lpOverlapped,
+    _In_ DWORD dwFlags);
 
 PSOCKET_INFORMATION GetSocketStructure(
 	SOCKET Handle

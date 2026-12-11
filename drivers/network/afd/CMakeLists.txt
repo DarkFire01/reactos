@@ -12,6 +12,7 @@ list(APPEND SOURCE
     afd/listen.c
     afd/lock.c
     afd/main.c
+    afd/msg.c
     afd/read.c
     afd/select.c
     ../tdihelpers/tdi.c

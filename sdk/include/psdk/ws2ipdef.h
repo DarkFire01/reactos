@@ -40,6 +40,7 @@ extern "C" {
 #define IP_UNBLOCK_SOURCE         18
 #define IP_PKTINFO                19
 #define IP_HOPLIMIT               21
+#define IP_RECVTTL                21
 #define IP_RECEIVE_BROADCAST      22
 #define IP_RECVIF                 24
 #define IP_RECVDSTADDR            25
@@ -51,7 +52,10 @@ extern "C" {
 #define IP_RECVRTHDR              38
 #define IP_TCLASS                 39
 #define IP_RECVTCLASS             40
+#define IP_RECVTOS                40
 #define IP_ORIGINAL_ARRIVAL_IF    47
+#define IP_ECN                    50
+#define IP_PKTINFO_EX             51
 
 #define IP_UNSPECIFIED_TYPE_OF_SERVICE -1
 
@@ -114,6 +118,11 @@ extern "C" {
 #define IPV6_RECVRTHDR        38
 #define IPV6_TCLASS           39
 #define IPV6_RECVTCLASS       40
+#define IPV6_ECN              50
+#define IPV6_PKTINFO_EX       51
+
+#define UDP_SEND_MSG_SIZE              2
+#define UDP_RECV_MAX_COALESCED_SIZE    3
 
 #define IP_UNSPECIFIED_HOP_LIMIT -1
 
@@ -587,6 +596,16 @@ typedef struct in6_pktinfo {
 } IN6_PKTINFO, *PIN6_PKTINFO;
 
 C_ASSERT(sizeof(IN6_PKTINFO) == 20);
+
+typedef struct in_pktinfo_ex {
+  IN_PKTINFO pkt_info;
+  SCOPE_ID scope_id;
+} IN_PKTINFO_EX, *PIN_PKTINFO_EX;
+
+typedef struct in6_pktinfo_ex {
+  IN6_PKTINFO pkt_info;
+  SCOPE_ID scope_id;
+} IN6_PKTINFO_EX, *PIN6_PKTINFO_EX;
 
 #ifdef __cplusplus
 }

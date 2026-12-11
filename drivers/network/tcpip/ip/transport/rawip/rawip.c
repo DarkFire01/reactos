@@ -191,6 +191,7 @@ NTSTATUS RawIPSendDatagram(
     USHORT RemotePort;
     NTSTATUS Status;
     PNEIGHBOR_CACHE_ENTRY NCE;
+    PTCPIP_DGRAM_SEND_INFO SendInfo;
 
     LockObject(AddrFile);
 
@@ -213,26 +214,13 @@ NTSTATUS RawIPSendDatagram(
 
     TI_DbgPrint(MID_TRACE,("About to get route to destination\n"));
 
-    LocalAddress = AddrFile->Address;
-    if (AddrIsUnspecified(&LocalAddress))
-    {
-        /* If the local address is unspecified (0),
-         * then use the unicast address of the
-         * interface we're sending over
-         */
-        if(!(NCE = RouteGetRouteToDestination( &RemoteAddress ))) {
-            UnlockObject(AddrFile);
-            return STATUS_NETWORK_UNREACHABLE;
-        }
+    SendInfo = DGGetSendInfo(ConnInfo);
 
-        LocalAddress = NCE->Interface->Unicast;
-    }
-    else
+    Status = DGSelectSendRoute(AddrFile, SendInfo, &RemoteAddress, &LocalAddress, &NCE);
+    if (!NT_SUCCESS(Status))
     {
-        if(!(NCE = NBLocateNeighbor( &LocalAddress, NULL ))) {
-            UnlockObject(AddrFile);
-            return STATUS_INVALID_PARAMETER;
-        }
+        UnlockObject(AddrFile);
+        return Status;
     }
 
     Status = BuildRawIpPacket( AddrFile,
@@ -248,6 +236,10 @@ NTSTATUS RawIPSendDatagram(
 
     if( !NT_SUCCESS(Status) )
         return Status;
+
+    /* Header-included sockets supply their own IP header */
+    if (!AddrFile->HeaderIncl)
+        DGApplySendInfo(SendInfo, &Packet);
 
     TI_DbgPrint(MID_TRACE,("About to send datagram\n"));
 
@@ -314,6 +306,7 @@ VOID RawIpReceive(PIP_INTERFACE Interface, PIP_PACKET IPPacket)
   if (AddrFile) {
     do {
       DGDeliverData(AddrFile,
+		    Interface,
 		    SrcAddress,
                     DstAddress,
                     0,

@@ -986,6 +986,15 @@ AfdDispatch(PDEVICE_OBJECT DeviceObject, PIRP Irp)
         case IOCTL_AFD_SEND_DATAGRAM:
             return AfdPacketSocketWriteData( DeviceObject, Irp, IrpSp );
 
+        case IOCTL_AFD_RECV_MSG:
+            return AfdPacketSocketReadMsg(DeviceObject, Irp, IrpSp);
+
+        case IOCTL_AFD_SEND_MSG:
+            return AfdPacketSocketWriteMsg(DeviceObject, Irp, IrpSp);
+
+        case IOCTL_AFD_FINISH_REQUEST:
+            return AfdFinishRequest(DeviceObject, Irp, IrpSp);
+
         case IOCTL_AFD_GET_INFO:
             return AfdGetInfo( DeviceObject, Irp, IrpSp );
 
@@ -1097,51 +1106,57 @@ AfdDispatch(PDEVICE_OBJECT DeviceObject, PIRP Irp)
     return Status;
 }
 
-BOOLEAN CheckUnlockExtraBuffers(PAFD_FCB FCB, PIO_STACK_LOCATION IrpSp)
+UINT CheckUnlockExtraBuffers(PAFD_FCB FCB, PIO_STACK_LOCATION IrpSp)
 {
     if (FCB->Flags & AFD_ENDPOINT_CONNECTIONLESS)
     {
         if (IrpSp->MajorFunction == IRP_MJ_READ || IrpSp->MajorFunction == IRP_MJ_WRITE)
         {
             /* read()/write() call - no extra buffers */
-            return FALSE;
+            return 0;
         }
         else if (IrpSp->MajorFunction == IRP_MJ_DEVICE_CONTROL)
         {
             if (IrpSp->Parameters.DeviceIoControl.IoControlCode == IOCTL_AFD_RECV_DATAGRAM)
             {
                 /* recvfrom() call - extra buffers */
-                return TRUE;
+                return EXTRA_LOCK_BUFFERS;
+            }
+            else if (IrpSp->Parameters.DeviceIoControl.IoControlCode == IOCTL_AFD_RECV_MSG)
+            {
+                /* WSARecvMsg() call - address and message extras */
+                return AFD_MSG_LOCK_BUFFERS;
             }
             else if (IrpSp->Parameters.DeviceIoControl.IoControlCode == IOCTL_AFD_RECV)
             {
                 /* recv() call - no extra buffers */
-                return FALSE;
+                return 0;
             }
             else if (IrpSp->Parameters.DeviceIoControl.IoControlCode == IOCTL_AFD_SEND ||
-                     IrpSp->Parameters.DeviceIoControl.IoControlCode == IOCTL_AFD_SEND_DATAGRAM)
+                     IrpSp->Parameters.DeviceIoControl.IoControlCode == IOCTL_AFD_SEND_DATAGRAM ||
+                     IrpSp->Parameters.DeviceIoControl.IoControlCode == IOCTL_AFD_SEND_MSG)
             {
-                /* send()/sendto() call - no extra buffers */
-                return FALSE;
+                /* send()/sendto()/WSASendMsg() call - no extra buffers */
+                return 0;
             }
             else
             {
                 /* Unknown IOCTL */
                 ASSERT(FALSE);
-                return FALSE;
+                return 0;
             }
         }
         else
         {
             /* Unknown IRP_MJ code */
             ASSERT(FALSE);
-            return FALSE;
+            return 0;
         }
     }
     else
     {
         /* Connection-oriented never has extra buffers */
-        return FALSE;
+        return 0;
     }
 }
 
@@ -1166,12 +1181,16 @@ CleanupPendingIrp(PAFD_FCB FCB, PIRP Irp, PIO_STACK_LOCATION IrpSp, PAFD_ACTIVE_
     {
         ASSERT(IrpSp->MajorFunction == IRP_MJ_DEVICE_CONTROL);
 
-        if (IrpSp->Parameters.DeviceIoControl.IoControlCode == IOCTL_AFD_RECV)
+        if (IrpSp->Parameters.DeviceIoControl.IoControlCode == IOCTL_AFD_RECV ||
+            IrpSp->Parameters.DeviceIoControl.IoControlCode == IOCTL_AFD_RECV_DATAGRAM ||
+            IrpSp->Parameters.DeviceIoControl.IoControlCode == IOCTL_AFD_RECV_MSG)
         {
             RecvReq = GetLockedData(Irp, IrpSp);
             UnlockBuffers(RecvReq->BufferArray, RecvReq->BufferCount, CheckUnlockExtraBuffers(FCB, IrpSp));
         }
-        else if (IrpSp->Parameters.DeviceIoControl.IoControlCode == IOCTL_AFD_SEND)
+        else if (IrpSp->Parameters.DeviceIoControl.IoControlCode == IOCTL_AFD_SEND ||
+                 IrpSp->Parameters.DeviceIoControl.IoControlCode == IOCTL_AFD_SEND_DATAGRAM ||
+                 IrpSp->Parameters.DeviceIoControl.IoControlCode == IOCTL_AFD_SEND_MSG)
         {
             SendReq = GetLockedData(Irp, IrpSp);
             UnlockBuffers(SendReq->BufferArray, SendReq->BufferCount, CheckUnlockExtraBuffers(FCB, IrpSp));
@@ -1231,11 +1250,13 @@ AfdCancelHandler(PDEVICE_OBJECT DeviceObject,
     {
         case IOCTL_AFD_RECV:
         case IOCTL_AFD_RECV_DATAGRAM:
+        case IOCTL_AFD_RECV_MSG:
             Function = FUNCTION_RECV;
             break;
 
         case IOCTL_AFD_SEND:
         case IOCTL_AFD_SEND_DATAGRAM:
+        case IOCTL_AFD_SEND_MSG:
             Function = FUNCTION_SEND;
             break;
 

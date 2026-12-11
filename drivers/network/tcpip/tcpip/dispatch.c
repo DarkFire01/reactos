@@ -1061,9 +1061,17 @@ NTSTATUS DispTdiSendDatagram(
 
 	TI_DbgPrint(MID_TRACE,("About to query buffer %x\n", Irp->MdlAddress));
 
-	NdisQueryBuffer( (PNDIS_BUFFER)Irp->MdlAddress,
-			 &DataBuffer,
-			 &BufferSize );
+        /* A zero-length datagram arrives without a data MDL */
+        DataBuffer = NULL;
+        BufferSize = 0;
+        if (Irp->MdlAddress != NULL)
+        {
+            NdisQueryBuffer((PNDIS_BUFFER)Irp->MdlAddress,
+                            &DataBuffer,
+                            &BufferSize);
+
+            BufferSize = MIN(BufferSize, DgramInfo->SendLength);
+        }
 
         /* FIXME: DgramInfo->SendDatagramInformation->RemoteAddress
            must be of type PTDI_ADDRESS_IP */

@@ -13,6 +13,23 @@
 #define NDEBUG
 #include <debug.h>
 
+/* The message send ioctl and the base handle query are Vista and later */
+#ifndef SIO_BSP_HANDLE
+#define SIO_BSP_HANDLE          _WSAIOR(IOC_WS2, 27)
+#endif
+
+#ifndef SIO_EXT_SENDMSG
+#define SIO_EXT_SENDMSG         _WSAIORW(IOC_WS2, 32)
+
+typedef struct {
+    LPWSAMSG lpMsg;
+    DWORD dwFlags;
+    LPDWORD lpNumberOfBytesSent;
+    LPWSAOVERLAPPED lpOverlapped;
+    LPWSAOVERLAPPED_COMPLETION_ROUTINE lpCompletionRoutine;
+} WSASENDMSG, *LPWSASENDMSG;
+#endif
+
 /* FUNCTIONS *****************************************************************/
 
 /*
@@ -295,6 +312,116 @@ WSASendTo(IN SOCKET s,
     }
 
     /* Return with an Error */
+    SetLastError(ErrorCode);
+    return SOCKET_ERROR;
+}
+
+/**
+ * @brief
+ * Sends a message with ancillary data. The request goes to the base
+ * provider of the socket through SIO_EXT_SENDMSG, which reports the
+ * result of the send in its output integer.
+ *
+ * @implemented
+ */
+INT
+WSAAPI
+WSASendMsg(
+    _In_ SOCKET Handle,
+    _In_ LPWSAMSG lpMsg,
+    _In_ DWORD dwFlags,
+    _Out_opt_ LPDWORD lpNumberOfBytesSent,
+    _Inout_opt_ LPWSAOVERLAPPED lpOverlapped,
+    _In_opt_ LPWSAOVERLAPPED_COMPLETION_ROUTINE lpCompletionRoutine)
+{
+    PWSSOCKET Socket;
+    LPWSATHREADID ThreadId;
+    WSASENDMSG Request;
+    SOCKET BaseHandle = INVALID_SOCKET;
+    DWORD Returned = 0;
+    INT SendResult = NO_ERROR;
+    INT ErrorCode;
+    INT Status;
+
+    DPRINT("WSASendMsg: %lx, %p, %lx\n", Handle, lpMsg, dwFlags);
+
+    ErrorCode = WsQuickPrologTid(&ThreadId);
+    if (ErrorCode != ERROR_SUCCESS)
+        goto Fail;
+
+    if (!Handle)
+    {
+        ErrorCode = WSAEINVAL;
+        goto Fail;
+    }
+
+    /* Layered providers do not see the request, ask for the base socket */
+    Socket = WsSockGetSocket(Handle);
+    if (!Socket)
+    {
+        ErrorCode = WSAENOTSOCK;
+        goto Fail;
+    }
+
+    Status = Socket->Provider->Service.lpWSPIoctl(Handle,
+                                                  SIO_BSP_HANDLE,
+                                                  NULL,
+                                                  0,
+                                                  &BaseHandle,
+                                                  sizeof(BaseHandle),
+                                                  &Returned,
+                                                  NULL,
+                                                  NULL,
+                                                  ThreadId,
+                                                  &ErrorCode);
+    WsSockDereference(Socket);
+
+    if (Status != ERROR_SUCCESS)
+    {
+        if (ErrorCode == NO_ERROR)
+            ErrorCode = WSASYSCALLFAILURE;
+        goto Fail;
+    }
+
+    Socket = WsSockGetSocket(BaseHandle);
+    if (!Socket)
+    {
+        ErrorCode = WSAENOTSOCK;
+        goto Fail;
+    }
+
+    Request.lpMsg = lpMsg;
+    Request.dwFlags = dwFlags;
+    Request.lpNumberOfBytesSent = lpNumberOfBytesSent;
+    Request.lpOverlapped = lpOverlapped;
+    Request.lpCompletionRoutine = lpCompletionRoutine;
+
+    Status = Socket->Provider->Service.lpWSPIoctl(BaseHandle,
+                                                  SIO_EXT_SENDMSG,
+                                                  &Request,
+                                                  sizeof(Request),
+                                                  &SendResult,
+                                                  sizeof(SendResult),
+                                                  &Returned,
+                                                  NULL,
+                                                  NULL,
+                                                  ThreadId,
+                                                  &ErrorCode);
+    WsSockDereference(Socket);
+
+    if (Status != ERROR_SUCCESS)
+    {
+        if (ErrorCode == NO_ERROR)
+            ErrorCode = WSASYSCALLFAILURE;
+        goto Fail;
+    }
+
+    if (SendResult == NO_ERROR)
+        return NO_ERROR;
+
+    ErrorCode = SendResult;
+
+Fail:
     SetLastError(ErrorCode);
     return SOCKET_ERROR;
 }

@@ -22,6 +22,7 @@
 #include <windef.h>
 #include <winsock2.h>
 #include <afd/shared.h>
+#include <tcpip/dgraminfo.h>
 #include <pseh/pseh2.h>
 
 #include "tdi_proto.h"
@@ -55,6 +56,7 @@
 #define TAG_AFD_TDI_CONNECTION_INFORMATION 'cTfA'
 #define TAG_AFD_TCP_SET_INFO               'iTfA'
 #define TAG_AFD_WSA_BUFFER                 'bWfA'
+#define TAG_AFD_MSG_DATA                   'mMfA'
 
 typedef struct IPADDR_ENTRY {
 	ULONG  Addr;
@@ -99,6 +101,10 @@ typedef struct IPADDR_ENTRY {
 #define EXTRA_LOCK_BUFFERS              2 /* Number of extra buffers needed
 					   * for ancillary data on packet
 					   * requests. */
+
+/* Extra buffers of a message receive: address, address length,
+ * control buffer, control length and message flags */
+#define AFD_MSG_LOCK_BUFFERS            5
 
 /* XXX This is a hack we should clean up later
  * We do this in order to get some storage for the locked handle table
@@ -159,6 +165,9 @@ typedef struct _AFD_STORED_DATAGRAM {
     LIST_ENTRY ListEntry;
     UINT Len;
     PTRANSPORT_ADDRESS Address;
+    ULONG MsgFlags;
+    ULONG ControlLength;
+    PCHAR Control;
     CHAR Buffer[1];
 } AFD_STORED_DATAGRAM, *PAFD_STORED_DATAGRAM;
 
@@ -185,6 +194,9 @@ typedef struct _AFD_FCB {
     ULONG KeepAlive;
     ULONG KeepAliveTime;
     ULONG KeepAliveInterval;
+    /* AFD_RECV_CONTROL_* bits and the arrival details tcpip fills in */
+    ULONG RecvControl;
+    TCPIP_DGRAM_RECEIVE_INFO RecvDgramInfo;
     AFD_IN_FLIGHT_REQUEST ConnectIrp, ListenIrp, ReceiveIrp, SendIrp, DisconnectIrp;
     PIRP AcceptIrp;
     AFD_DATA_WINDOW Send, Recv;
@@ -304,7 +316,11 @@ PAFD_WSABUF LockBuffers( PAFD_WSABUF Buf, UINT Count,
 			 PVOID AddressBuf, PINT AddressLen,
 			 BOOLEAN Write, BOOLEAN LockAddress,
              KPROCESSOR_MODE LockMode );
-VOID UnlockBuffers( PAFD_WSABUF Buf, UINT Count, BOOL Address );
+PAFD_WSABUF
+LockMsgBuffers(
+    _In_ PAFD_RECV_MSG_INFO MsgReq,
+    _In_ KPROCESSOR_MODE LockMode);
+VOID UnlockBuffers( PAFD_WSABUF Buf, UINT Count, UINT ExtraBuffers );
 BOOLEAN SocketAcquireStateLock( PAFD_FCB FCB );
 NTSTATUS NTAPI UnlockAndMaybeComplete
 ( PAFD_FCB FCB, NTSTATUS Status, PIRP Irp,
@@ -325,7 +341,36 @@ VOID OskitDumpBuffer( PCHAR Buffer, UINT Len );
 VOID DestroySocket( PAFD_FCB FCB );
 DRIVER_CANCEL AfdCancelHandler;
 VOID RetryDisconnectCompletion(PAFD_FCB FCB);
-BOOLEAN CheckUnlockExtraBuffers(PAFD_FCB FCB, PIO_STACK_LOCATION IrpSp);
+UINT CheckUnlockExtraBuffers(PAFD_FCB FCB, PIO_STACK_LOCATION IrpSp);
+
+/* msg.c */
+
+NTSTATUS
+AfdLaunchDatagramReceive(
+    _In_ PAFD_FCB FCB);
+ULONG
+AfdDatagramControlLength(
+    _In_ PAFD_FCB FCB);
+VOID
+AfdBuildDatagramControl(
+    _In_ PAFD_FCB FCB,
+    _Out_writes_bytes_(Length) PCHAR Control,
+    _In_ ULONG Length);
+NTSTATUS NTAPI
+AfdPacketSocketReadMsg(
+    _In_ PDEVICE_OBJECT DeviceObject,
+    _In_ PIRP Irp,
+    _In_ PIO_STACK_LOCATION IrpSp);
+NTSTATUS NTAPI
+AfdPacketSocketWriteMsg(
+    _In_ PDEVICE_OBJECT DeviceObject,
+    _In_ PIRP Irp,
+    _In_ PIO_STACK_LOCATION IrpSp);
+NTSTATUS NTAPI
+AfdFinishRequest(
+    _In_ PDEVICE_OBJECT DeviceObject,
+    _In_ PIRP Irp,
+    _In_ PIO_STACK_LOCATION IrpSp);
 
 /* read.c */
 
@@ -334,6 +379,13 @@ IO_COMPLETION_ROUTINE AcceptExReceiveComplete;
 IO_COMPLETION_ROUTINE ReceiveComplete;
 
 IO_COMPLETION_ROUTINE PacketSocketRecvComplete;
+
+NTSTATUS NTAPI
+SatisfyPacketRecvRequest(
+    _In_ PAFD_FCB FCB,
+    _In_ PIRP Irp,
+    _In_ PAFD_STORED_DATAGRAM DatagramRecv,
+    _Out_ PUINT TotalBytesCopied);
 
 NTSTATUS NTAPI
 AfdConnectedSocketReadData(PDEVICE_OBJECT DeviceObject, PIRP Irp, PIO_STACK_LOCATION IrpSp, BOOLEAN Short);
@@ -369,5 +421,7 @@ AfdConnectedSocketWriteData(PDEVICE_OBJECT DeviceObject, PIRP Irp,
 NTSTATUS NTAPI
 AfdPacketSocketWriteData(PDEVICE_OBJECT DeviceObject, PIRP Irp,
 			 PIO_STACK_LOCATION IrpSp);
+
+IO_COMPLETION_ROUTINE PacketSocketSendComplete;
 
 #endif /* _AFD_H */

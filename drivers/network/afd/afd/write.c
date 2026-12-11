@@ -257,8 +257,7 @@ static NTSTATUS NTAPI SendComplete
     return STATUS_SUCCESS;
 }
 
-static IO_COMPLETION_ROUTINE PacketSocketSendComplete;
-static NTSTATUS NTAPI PacketSocketSendComplete
+NTSTATUS NTAPI PacketSocketSendComplete
 ( PDEVICE_OBJECT DeviceObject,
   PIRP Irp,
   PVOID Context ) {

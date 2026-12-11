@@ -213,7 +213,12 @@ NTSTATUS UDPSendDatagram(
     NTSTATUS Status;
     PNEIGHBOR_CACHE_ENTRY NCE;
     IP_PACKET LoopPacket;
-    PNEIGHBOR_CACHE_ENTRY LoopNCE = NULL;
+    PNEIGHBOR_CACHE_ENTRY LoopNCE;
+    PTCPIP_DGRAM_SEND_INFO SendInfo;
+    BOOLEAN Broadcast;
+    ULONG Segment;
+    ULONG Offset;
+    ULONG Chunk;
 
     LockObject(AddrFile);
 
@@ -234,72 +239,91 @@ NTSTATUS UDPSendDatagram(
 		return STATUS_UNSUCCESSFUL;
     }
 
-    LocalAddress = AddrFile->Address;
-    if (AddrIsUnspecified(&LocalAddress))
-    {
-        /* If the local address is unspecified (0),
-         * then use the unicast address of the
-         * interface we're sending over
-         */
-        if(!(NCE = RouteGetRouteToDestination( &RemoteAddress ))) {
-            UnlockObject(AddrFile);
-            return STATUS_NETWORK_UNREACHABLE;
-        }
+    SendInfo = DGGetSendInfo(ConnInfo);
 
-        LocalAddress = NCE->Interface->Unicast;
-    }
-    else
-    {
-        if(!(NCE = NBLocateNeighbor( &LocalAddress, NULL ))) {
-            UnlockObject(AddrFile);
-            return STATUS_INVALID_PARAMETER;
-        }
-    }
-
-    Status = BuildUDPPacket( AddrFile,
-							 &Packet,
-							 &RemoteAddress,
-							 RemotePort,
-							 &LocalAddress,
-							 AddrFile->Port,
-							 BufferData,
-							 DataSize );
-
+    Status = DGSelectSendRoute(AddrFile, SendInfo, &RemoteAddress, &LocalAddress, &NCE);
     if (!NT_SUCCESS(Status))
     {
         UnlockObject(AddrFile);
         return Status;
     }
 
-    /* NDIS does not loop broadcasts back to the sender, so deliver a local copy */
-    if (Loopback != NULL &&
-        NCE->Interface != Loopback &&
-        UDPIsBroadcastAddress(&RemoteAddress))
+    Broadcast = (Loopback != NULL &&
+                 NCE->Interface != Loopback &&
+                 UDPIsBroadcastAddress(&RemoteAddress));
+
+    /* A segment size splits the payload into several datagrams */
+    Segment = DataSize;
+    if (SendInfo != NULL &&
+        (SendInfo->Fields & TCPIP_DGRAM_SEND_SEGMENT) &&
+        SendInfo->SegmentSize != 0 &&
+        SendInfo->SegmentSize < DataSize)
     {
-        LoopNCE = NBLocateNeighbor(&Loopback->Unicast, Loopback);
-        if (LoopNCE != NULL &&
-            !NT_SUCCESS(BuildUDPPacket(AddrFile,
-                                       &LoopPacket,
-                                       &RemoteAddress,
-                                       RemotePort,
-                                       &LocalAddress,
-                                       AddrFile->Port,
-                                       BufferData,
-                                       DataSize)))
-        {
-            LoopNCE = NULL;
-        }
+        Segment = SendInfo->SegmentSize;
     }
 
-    UnlockObject(AddrFile);
+    Offset = 0;
+    do
+    {
+        Chunk = MIN(Segment, DataSize - Offset);
 
-    Status = IPSendDatagram(&Packet, NCE);
+        Status = BuildUDPPacket(AddrFile,
+                                &Packet,
+                                &RemoteAddress,
+                                RemotePort,
+                                &LocalAddress,
+                                AddrFile->Port,
+                                BufferData + Offset,
+                                Chunk);
+        if (!NT_SUCCESS(Status))
+        {
+            UnlockObject(AddrFile);
+            return Status;
+        }
 
-    if (LoopNCE != NULL)
-        IPSendDatagram(&LoopPacket, LoopNCE);
+        DGApplySendInfo(SendInfo, &Packet);
 
-    if (!NT_SUCCESS(Status))
-        return Status;
+        /* NDIS does not loop broadcasts back to the sender, so deliver a local copy */
+        LoopNCE = NULL;
+        if (Broadcast)
+        {
+            LoopNCE = NBLocateNeighbor(&Loopback->Unicast, Loopback);
+            if (LoopNCE != NULL)
+            {
+                if (NT_SUCCESS(BuildUDPPacket(AddrFile,
+                                              &LoopPacket,
+                                              &RemoteAddress,
+                                              RemotePort,
+                                              &LocalAddress,
+                                              AddrFile->Port,
+                                              BufferData + Offset,
+                                              Chunk)))
+                {
+                    DGApplySendInfo(SendInfo, &LoopPacket);
+                }
+                else
+                {
+                    LoopNCE = NULL;
+                }
+            }
+        }
+
+        UnlockObject(AddrFile);
+
+        Status = IPSendDatagram(&Packet, NCE);
+
+        if (LoopNCE != NULL)
+            IPSendDatagram(&LoopPacket, LoopNCE);
+
+        if (!NT_SUCCESS(Status))
+            return Status;
+
+        Offset += Chunk;
+        if (Offset >= DataSize)
+            break;
+
+        LockObject(AddrFile);
+    } while (TRUE);
 
     *DataUsed = DataSize;
 
@@ -383,6 +407,7 @@ VOID UDPReceive(PIP_INTERFACE Interface, PIP_PACKET IPPacket)
   if (AddrFile) {
     do {
       DGDeliverData(AddrFile,
+		    Interface,
 		    SrcAddress,
                     DstAddress,
 		    UDPHeader->SourcePort,

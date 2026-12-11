@@ -198,6 +198,140 @@ VOID UnlockRequest( PIRP Irp, PIO_STACK_LOCATION IrpSp )
     Irp->MdlAddress = NULL;
 }
 
+/**
+ * @brief
+ * Probes and locks every entry of a captured buffer array. On failure the
+ * entries locked so far are released again.
+ */
+static
+BOOLEAN
+LockBufferPages(
+    _Inout_updates_(Total) PAFD_WSABUF NewBuf,
+    _Out_writes_(Total) PAFD_MAPBUF MapBuf,
+    _In_ UINT Total,
+    _In_ BOOLEAN Write,
+    _In_ KPROCESSOR_MODE LockMode)
+{
+    BOOLEAN LockFailed = FALSE;
+    UINT i;
+
+    for (i = 0; i < Total; i++)
+    {
+        MapBuf[i].Mdl = NULL;
+
+        if (!NewBuf[i].buf || !NewBuf[i].len)
+            continue;
+
+        MapBuf[i].Mdl = IoAllocateMdl(NewBuf[i].buf, NewBuf[i].len, FALSE, FALSE, NULL);
+        if (!MapBuf[i].Mdl)
+            break;
+
+        _SEH2_TRY
+        {
+            MmProbeAndLockPages(MapBuf[i].Mdl, LockMode, Write ? IoModifyAccess : IoReadAccess);
+        }
+        _SEH2_EXCEPT(EXCEPTION_EXECUTE_HANDLER)
+        {
+            LockFailed = TRUE;
+        }
+        _SEH2_END;
+
+        if (LockFailed)
+        {
+            IoFreeMdl(MapBuf[i].Mdl);
+            MapBuf[i].Mdl = NULL;
+            break;
+        }
+    }
+
+    if (i == Total)
+        return TRUE;
+
+    while (i > 0)
+    {
+        i -= 1;
+        if (MapBuf[i].Mdl)
+        {
+            MmUnlockPages(MapBuf[i].Mdl);
+            IoFreeMdl(MapBuf[i].Mdl);
+            MapBuf[i].Mdl = NULL;
+        }
+    }
+
+    return FALSE;
+}
+
+/**
+ * @brief
+ * Captures and locks the buffers of a message receive. The address,
+ * address length, control buffer, control length and flags words follow
+ * the data buffers as AFD_MSG_LOCK_BUFFERS extra entries.
+ */
+PAFD_WSABUF
+LockMsgBuffers(
+    _In_ PAFD_RECV_MSG_INFO MsgReq,
+    _In_ KPROCESSOR_MODE LockMode)
+{
+    UINT Count = MsgReq->Datagram.BufferCount;
+    UINT Total;
+    SIZE_T Size;
+    PAFD_WSABUF NewBuf;
+    BOOLEAN Failed = FALSE;
+
+    if (Count > (MAXULONG / (sizeof(AFD_WSABUF) + sizeof(AFD_MAPBUF))) - AFD_MSG_LOCK_BUFFERS)
+        return NULL;
+
+    Total = Count + AFD_MSG_LOCK_BUFFERS;
+    Size = (sizeof(AFD_WSABUF) + sizeof(AFD_MAPBUF)) * (SIZE_T)Total;
+    NewBuf = ExAllocatePoolWithTag(PagedPool, Size, TAG_AFD_WSA_BUFFER);
+    if (!NewBuf)
+        return NULL;
+
+    RtlZeroMemory(NewBuf, Size);
+
+    _SEH2_TRY
+    {
+        if (LockMode != KernelMode)
+            ProbeForRead(MsgReq->Datagram.BufferArray, Count * sizeof(AFD_WSABUF), 1);
+
+        RtlCopyMemory(NewBuf, MsgReq->Datagram.BufferArray, Count * sizeof(AFD_WSABUF));
+
+        if (MsgReq->Datagram.Address && MsgReq->Datagram.AddressLength)
+        {
+            NewBuf[Count].buf = MsgReq->Datagram.Address;
+            NewBuf[Count].len = *MsgReq->Datagram.AddressLength;
+        }
+
+        NewBuf[Count + 1].buf = (PVOID)MsgReq->Datagram.AddressLength;
+        NewBuf[Count + 1].len = sizeof(*MsgReq->Datagram.AddressLength);
+
+        if (MsgReq->ControlBuffer && MsgReq->ControlLength)
+        {
+            NewBuf[Count + 2].buf = MsgReq->ControlBuffer;
+            NewBuf[Count + 2].len = *MsgReq->ControlLength;
+        }
+
+        NewBuf[Count + 3].buf = (PVOID)MsgReq->ControlLength;
+        NewBuf[Count + 3].len = sizeof(*MsgReq->ControlLength);
+        NewBuf[Count + 4].buf = (PVOID)MsgReq->MsgFlags;
+        NewBuf[Count + 4].len = sizeof(*MsgReq->MsgFlags);
+    }
+    _SEH2_EXCEPT(EXCEPTION_EXECUTE_HANDLER)
+    {
+        Failed = TRUE;
+    }
+    _SEH2_END;
+
+    if (Failed ||
+        !LockBufferPages(NewBuf, (PAFD_MAPBUF)(NewBuf + Total), Total, TRUE, LockMode))
+    {
+        ExFreePoolWithTag(NewBuf, TAG_AFD_WSA_BUFFER);
+        return NULL;
+    }
+
+    return NewBuf;
+}
+
 /* Note: We add an extra buffer if LockAddress is true.  This allows us to
  * treat the address buffer as an ordinary client buffer.  It's only used
  * for datagrams. */
@@ -206,12 +340,10 @@ PAFD_WSABUF LockBuffers( PAFD_WSABUF Buf, UINT Count,
                          PVOID AddressBuf, PINT AddressLen,
                          BOOLEAN Write, BOOLEAN LockAddress,
                          KPROCESSOR_MODE LockMode) {
-    UINT i;
     /* Copy the buffer array so we don't lose it */
     UINT Lock = LockAddress ? 2 : 0;
     UINT Size = (sizeof(AFD_WSABUF) + sizeof(AFD_MAPBUF)) * (Count + Lock);
     PAFD_WSABUF NewBuf = ExAllocatePoolWithTag(PagedPool, Size, TAG_AFD_WSA_BUFFER);
-    BOOLEAN LockFailed = FALSE;
     PAFD_MAPBUF MapBuf;
 
     AFD_DbgPrint(MID_TRACE,("Called(%p)\n", NewBuf));
@@ -240,44 +372,10 @@ PAFD_WSABUF LockBuffers( PAFD_WSABUF Buf, UINT Count,
             _SEH2_YIELD(return NULL);
         } _SEH2_END;
 
-        for( i = 0; i < Count; i++ ) {
-            AFD_DbgPrint(MID_TRACE,("Locking buffer %u (%p:%u)\n",
-                                    i, NewBuf[i].buf, NewBuf[i].len));
-
-            if( NewBuf[i].buf && NewBuf[i].len ) {
-                MapBuf[i].Mdl = IoAllocateMdl( NewBuf[i].buf,
-                                               NewBuf[i].len,
-                                               FALSE,
-                                               FALSE,
-                                               NULL );
-            } else {
-                MapBuf[i].Mdl = NULL;
-                continue;
-            }
-
-            AFD_DbgPrint(MID_TRACE,("NewMdl @ %p\n", MapBuf[i].Mdl));
-
-            if( MapBuf[i].Mdl ) {
-                AFD_DbgPrint(MID_TRACE,("Probe and lock pages\n"));
-                _SEH2_TRY {
-                    MmProbeAndLockPages( MapBuf[i].Mdl, LockMode,
-                                         Write ? IoModifyAccess : IoReadAccess );
-                } _SEH2_EXCEPT(EXCEPTION_EXECUTE_HANDLER) {
-                    LockFailed = TRUE;
-                } _SEH2_END;
-                AFD_DbgPrint(MID_TRACE,("MmProbeAndLock finished\n"));
-
-                if( LockFailed ) {
+        if (!LockBufferPages(NewBuf, MapBuf, Count, Write, LockMode)) {
             AFD_DbgPrint(MIN_TRACE,("Failed to lock pages\n"));
-                    IoFreeMdl( MapBuf[i].Mdl );
-                    MapBuf[i].Mdl = NULL;
-                    ExFreePoolWithTag(NewBuf, TAG_AFD_WSA_BUFFER);
-                    return NULL;
-                }
-            } else {
-                ExFreePoolWithTag(NewBuf, TAG_AFD_WSA_BUFFER);
-                return NULL;
-            }
+            ExFreePoolWithTag(NewBuf, TAG_AFD_WSA_BUFFER);
+            return NULL;
         }
     }
 
@@ -286,8 +384,8 @@ PAFD_WSABUF LockBuffers( PAFD_WSABUF Buf, UINT Count,
     return NewBuf;
 }
 
-VOID UnlockBuffers( PAFD_WSABUF Buf, UINT Count, BOOL Address ) {
-    UINT Lock = Address ? 2 : 0;
+VOID UnlockBuffers( PAFD_WSABUF Buf, UINT Count, UINT ExtraBuffers ) {
+    UINT Lock = ExtraBuffers;
     PAFD_MAPBUF Map = (PAFD_MAPBUF)(Buf + Count + Lock);
     UINT i;
 
