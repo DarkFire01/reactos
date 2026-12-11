@@ -904,6 +904,50 @@ NtfsCreate(PNTFS_IRP_CONTEXT IrpContext)
 }
 
 /**
+* @name NtfsDiscardUnlinkedRecord
+*
+* Frees a new record whose name didn't make it into the parent index. If the
+* name is there after all the record is kept, so the entry never dangles.
+*/
+static
+VOID
+NtfsDiscardUnlinkedRecord(
+    _In_ PDEVICE_EXTENSION DeviceExt,
+    _In_ ULONGLONG ParentMftIndex,
+    _In_ ULONGLONG FileReference,
+    _In_ PFILENAME_ATTRIBUTE FilenameAttribute,
+    _In_ BOOLEAN CaseSensitive)
+{
+    UNICODE_STRING Name;
+    ULONGLONG FoundMft;
+    ULONG FirstEntry = 0;
+    NTSTATUS Status;
+
+    Name.Buffer = FilenameAttribute->Name;
+    Name.Length = Name.MaximumLength = FilenameAttribute->NameLength * sizeof(WCHAR);
+
+    Status = NtfsFindMftRecord(DeviceExt, ParentMftIndex, &Name, &FirstEntry, FALSE, CaseSensitive, &FoundMft);
+    if (NT_SUCCESS(Status) && FoundMft == (FileReference & NTFS_MFT_MASK))
+    {
+        DPRINT1("'%wZ' reached index %I64u despite the error, keeping record %I64u\n",
+                &Name, ParentMftIndex, FileReference & NTFS_MFT_MASK);
+        return;
+    }
+
+    /* An unreadable index can't prove the name is absent; an orphan is the safer leftover */
+    if (!NT_SUCCESS(Status) && Status != STATUS_OBJECT_NAME_NOT_FOUND)
+    {
+        DPRINT1("Can't check index %I64u for '%wZ' (Status %lx), keeping record %I64u\n",
+                ParentMftIndex, &Name, Status, FileReference & NTFS_MFT_MASK);
+        return;
+    }
+
+    /* Without an index entry the record would be an orphan */
+    DPRINT1("Freeing unlinked record %I64u of '%wZ'\n", FileReference & NTFS_MFT_MASK, &Name);
+    FreeMftEntry(DeviceExt, FileReference & NTFS_MFT_MASK);
+}
+
+/**
 * @name NtfsCreateDirectory()
 * @implemented
 *
@@ -1053,6 +1097,11 @@ NtfsCreateDirectory(PDEVICE_EXTENSION DeviceExt,
                                             FileMftIndex,
                                             FilenameAttribute,
                                             CaseSensitive);
+        if (!NT_SUCCESS(Status))
+        {
+            DPRINT1("Index add for '%wZ' failed (Status %lx)\n", &FileObject->FileName, Status);
+            NtfsDiscardUnlinkedRecord(DeviceExt, ParentMftIndex, FileMftIndex, FilenameAttribute, CaseSensitive);
+        }
     }
 
     ExFreePoolWithTag(NewIndexRoot, TAG_NTFS);
@@ -1218,6 +1267,11 @@ NtfsCreateFileRecord(PDEVICE_EXTENSION DeviceExt,
                                             FileMftIndex,
                                             FilenameAttribute,
                                             CaseSensitive);
+        if (!NT_SUCCESS(Status))
+        {
+            DPRINT1("Index add for '%wZ' failed (Status %lx)\n", &FileObject->FileName, Status);
+            NtfsDiscardUnlinkedRecord(DeviceExt, ParentMftIndex, FileMftIndex, FilenameAttribute, CaseSensitive);
+        }
     }
 
     ExFreeToNPagedLookasideList(&DeviceExt->FileRecLookasideList, FileRecord);

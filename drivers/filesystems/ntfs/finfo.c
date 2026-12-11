@@ -32,9 +32,6 @@
 #define NDEBUG
 #include <debug.h>
 
-/* Longest name a $FILE_NAME can hold, in characters */
-#define NTFS_MAX_NAME_LENGTH 255
-
 /* FUNCTIONS ****************************************************************/
 
 /*
@@ -940,53 +937,6 @@ NtfsSetBasicInformation(PDEVICE_EXTENSION DeviceExt,
 */
 static
 NTSTATUS
-NtfsFindLongFileName(
-    _In_ PDEVICE_EXTENSION DeviceExt,
-    _In_ PFILE_RECORD_HEADER FileRecord,
-    _Outptr_ PFILENAME_ATTRIBUTE *LongName,
-    _Out_ PULONGLONG ParentMft);
-
-/**
-* @name NtfsCheckDeletable
-*
-* Deleting frees the whole record. That's only right for the unnamed stream of
-* a file with a single name; a named stream or another hard link would go too.
-*/
-static
-NTSTATUS
-NTAPI
-NtfsCheckDeletable(
-    _In_ PDEVICE_EXTENSION DeviceExt,
-    _In_ PNTFS_FCB Fcb)
-{
-    PFILE_RECORD_HEADER FileRecord;
-    PFILENAME_ATTRIBUTE LongName;
-    ULONGLONG ParentMft;
-    NTSTATUS Status;
-
-    if (Fcb->Stream[0] != UNICODE_NULL)
-    {
-        DPRINT1("Deleting stream '%S' of %wS on its own isn't supported\n", Fcb->Stream, Fcb->PathName);
-        return STATUS_NOT_IMPLEMENTED;
-    }
-
-    FileRecord = ExAllocateFromNPagedLookasideList(&DeviceExt->FileRecLookasideList);
-    if (FileRecord == NULL)
-        return STATUS_INSUFFICIENT_RESOURCES;
-
-    Status = NtfsReadFcbRecord(Fcb, FileRecord);
-    if (NT_SUCCESS(Status))
-        Status = NtfsFindLongFileName(DeviceExt, FileRecord, &LongName, &ParentMft);
-
-    if (Status == STATUS_NOT_IMPLEMENTED)
-        DPRINT1("%wS has more than one link, deleting one isn't supported\n", Fcb->PathName);
-
-    ExFreeToNPagedLookasideList(&DeviceExt->FileRecLookasideList, FileRecord);
-    return Status;
-}
-
-static
-NTSTATUS
 NtfsSetDispositionInformation(PDEVICE_EXTENSION DeviceExt,
                               PNTFS_FCB Fcb,
                               PFILE_OBJECT FileObject,
@@ -1017,10 +967,6 @@ NtfsSetDispositionInformation(PDEVICE_EXTENSION DeviceExt,
 
     if (Fcb->Entry.FileAttributes & NTFS_FILE_TYPE_READ_ONLY)
         return STATUS_CANNOT_DELETE;
-
-    Status = NtfsCheckDeletable(DeviceExt, Fcb);
-    if (!NT_SUCCESS(Status))
-        return Status;
 
     if (NtfsFCBIsDirectory(Fcb))
     {
@@ -1085,105 +1031,6 @@ NtfsIsValidFileName(
     }
 
     return TRUE;
-}
-
-/**
-* @name NtfsSetFileNameAttribute
-*
-* Rebuilds FileRecord so its only $FILE_NAME is one holding Value. Attributes
-* stay sorted by type, which NTFS requires.
-*
-* @return
-* STATUS_SUCCESS, or STATUS_INSUFFICIENT_RESOURCES if the new name doesn't fit
-* in the record.
-*/
-static
-NTSTATUS
-NtfsSetFileNameAttribute(
-    _In_ PDEVICE_EXTENSION DeviceExt,
-    _Inout_ PFILE_RECORD_HEADER FileRecord,
-    _In_ PFILENAME_ATTRIBUTE Value,
-    _In_ ULONG ValueLength)
-{
-    ULONG RecordSize = DeviceExt->NtfsInfo.BytesPerFileRecord;
-    ULONG HeaderLength = FIELD_OFFSET(NTFS_ATTR_RECORD, Resident.Reserved) + sizeof(UCHAR);
-    ULONG NewLength = ALIGN_UP_BY(HeaderLength + ValueLength, ATTR_RECORD_ALIGNMENT);
-    PFILE_RECORD_HEADER NewRecord;
-    PNTFS_ATTR_RECORD Source;
-    PNTFS_ATTR_RECORD Dest;
-    ULONG SourceOffset = FileRecord->AttributeOffset;
-    ULONG DestOffset = FileRecord->AttributeOffset;
-    BOOLEAN Inserted = FALSE;
-    NTSTATUS Status = STATUS_SUCCESS;
-
-    NewRecord = ExAllocateFromNPagedLookasideList(&DeviceExt->FileRecLookasideList);
-    if (NewRecord == NULL)
-        return STATUS_INSUFFICIENT_RESOURCES;
-
-    RtlZeroMemory(NewRecord, RecordSize);
-    RtlCopyMemory(NewRecord, FileRecord, FileRecord->AttributeOffset);
-
-    for (;;)
-    {
-        BOOLEAN AtEnd;
-
-        Source = (PNTFS_ATTR_RECORD)((ULONG_PTR)FileRecord + SourceOffset);
-        AtEnd = (SourceOffset + sizeof(ULONG) > RecordSize || Source->Type == AttributeEnd);
-
-        /* The new name goes ahead of the first attribute that sorts after it */
-        if (!Inserted && (AtEnd || Source->Type > AttributeFileName))
-        {
-            if (DestOffset + NewLength + 2 * sizeof(ULONG) > RecordSize)
-            {
-                Status = STATUS_INSUFFICIENT_RESOURCES;
-                break;
-            }
-
-            Dest = (PNTFS_ATTR_RECORD)((ULONG_PTR)NewRecord + DestOffset);
-            Dest->Type = AttributeFileName;
-            Dest->Length = NewLength;
-            Dest->Instance = NewRecord->NextAttributeNumber++;
-            Dest->Resident.ValueLength = ValueLength;
-            Dest->Resident.ValueOffset = (USHORT)HeaderLength;
-            Dest->Resident.Flags = RA_INDEXED;
-            RtlCopyMemory((PUCHAR)Dest + HeaderLength, Value, ValueLength);
-
-            DestOffset += NewLength;
-            Inserted = TRUE;
-        }
-
-        if (AtEnd)
-            break;
-
-        if (Source->Length == 0 || SourceOffset + Source->Length > RecordSize)
-        {
-            Status = STATUS_FILE_CORRUPT_ERROR;
-            break;
-        }
-
-        if (Source->Type != AttributeFileName)
-        {
-            if (DestOffset + Source->Length + 2 * sizeof(ULONG) > RecordSize)
-            {
-                Status = STATUS_INSUFFICIENT_RESOURCES;
-                break;
-            }
-
-            RtlCopyMemory((PUCHAR)NewRecord + DestOffset, Source, Source->Length);
-            DestOffset += Source->Length;
-        }
-
-        SourceOffset += Source->Length;
-    }
-
-    if (NT_SUCCESS(Status))
-    {
-        SetFileRecordEnd(NewRecord, (PNTFS_ATTR_RECORD)((ULONG_PTR)NewRecord + DestOffset), FILE_RECORD_END);
-        RtlCopyMemory(FileRecord, NewRecord, RecordSize);
-    }
-
-    ExFreeToNPagedLookasideList(&DeviceExt->FileRecLookasideList, NewRecord);
-    return Status;
 }
 
 /**
@@ -1268,51 +1115,6 @@ NtfsCheckRenamePaths(
 }
 
 /**
-* @name NtfsRelinkFileNames
-*
-* Adds back to the parent index the first Count $FILE_NAMEs in FileRecord. Used
-* to undo a rename that failed after those names were taken out.
-*/
-static
-VOID
-NtfsRelinkFileNames(
-    _In_ PDEVICE_EXTENSION DeviceExt,
-    _In_ PFILE_RECORD_HEADER FileRecord,
-    _In_ ULONGLONG FileReference,
-    _In_ ULONG Count,
-    _In_ BOOLEAN CaseSensitive)
-{
-    PNTFS_ATTR_RECORD Attribute;
-    ULONG Offset = FileRecord->AttributeOffset;
-
-    while (Count != 0 && Offset + sizeof(ULONG) <= DeviceExt->NtfsInfo.BytesPerFileRecord)
-    {
-        Attribute = (PNTFS_ATTR_RECORD)((ULONG_PTR)FileRecord + Offset);
-        if (Attribute->Type == AttributeEnd || Attribute->Length == 0)
-            break;
-
-        if (Attribute->Type == AttributeFileName && !Attribute->IsNonResident)
-        {
-            PFILENAME_ATTRIBUTE Name = (PFILENAME_ATTRIBUTE)((ULONG_PTR)Attribute + Attribute->Resident.ValueOffset);
-
-            if (!NT_SUCCESS(NtfsAddFilenameToDirectory(DeviceExt,
-                                                       Name->DirectoryFileReferenceNumber & NTFS_MFT_MASK,
-                                                       FileReference,
-                                                       Name,
-                                                       CaseSensitive)))
-            {
-                DPRINT1("Couldn't restore '%.*S' in directory %I64u\n",
-                        Name->NameLength, Name->Name, Name->DirectoryFileReferenceNumber & NTFS_MFT_MASK);
-            }
-
-            Count--;
-        }
-
-        Offset += Attribute->Length;
-    }
-}
-
-/**
 * @name NtfsBuildRenamePath
 *
 * Works out the new name and full path of a rename, and checks both.
@@ -1392,63 +1194,6 @@ NtfsBuildRenamePath(
 }
 
 /**
-* @name NtfsFindLongFileName
-*
-* Finds the one non-DOS $FILE_NAME in FileRecord and the directory holding it.
-* More than one long name, or names in more than one directory, means hard
-* links, which rename doesn't handle.
-*/
-static
-NTSTATUS
-NtfsFindLongFileName(
-    _In_ PDEVICE_EXTENSION DeviceExt,
-    _In_ PFILE_RECORD_HEADER FileRecord,
-    _Outptr_ PFILENAME_ATTRIBUTE *LongName,
-    _Out_ PULONGLONG ParentMft)
-{
-    PNTFS_ATTR_RECORD Attribute;
-    ULONG Offset = FileRecord->AttributeOffset;
-    BOOLEAN SeenName = FALSE;
-
-    *LongName = NULL;
-    *ParentMft = 0;
-
-    while (Offset + sizeof(ULONG) <= DeviceExt->NtfsInfo.BytesPerFileRecord)
-    {
-        Attribute = (PNTFS_ATTR_RECORD)((ULONG_PTR)FileRecord + Offset);
-        if (Attribute->Type == AttributeEnd || Attribute->Length == 0)
-            break;
-
-        if (Attribute->Type == AttributeFileName && !Attribute->IsNonResident)
-        {
-            PFILENAME_ATTRIBUTE Name = (PFILENAME_ATTRIBUTE)((ULONG_PTR)Attribute + Attribute->Resident.ValueOffset);
-            ULONGLONG Parent = Name->DirectoryFileReferenceNumber & NTFS_MFT_MASK;
-
-            if (SeenName && Parent != *ParentMft)
-                return STATUS_NOT_IMPLEMENTED;
-
-            SeenName = TRUE;
-            *ParentMft = Parent;
-
-            if (Name->NameType != NTFS_FILE_NAME_DOS)
-            {
-                if (*LongName != NULL)
-                    return STATUS_NOT_IMPLEMENTED;
-
-                *LongName = Name;
-            }
-        }
-
-        Offset += Attribute->Length;
-    }
-
-    if (*LongName == NULL)
-        return STATUS_FILE_CORRUPT_ERROR;
-
-    return STATUS_SUCCESS;
-}
-
-/**
 * @name NtfsClearRenameTarget
 *
 * Makes sure NewName is free in the target directory, deleting the file
@@ -1472,6 +1217,7 @@ NtfsClearRenameTarget(
     PNTFS_FCB ExistingFcb;
     ULONGLONG ExistingMft;
     ULONG FirstEntry = 0;
+    BOOLEAN WasLast;
     NTSTATUS Status;
 
     Status = NtfsFindMftRecord(DeviceExt, TargetDirMft, NewName, &FirstEntry, FALSE, CaseSensitive, &ExistingMft);
@@ -1503,163 +1249,10 @@ NtfsClearRenameTarget(
         return STATUS_ACCESS_DENIED;
     }
 
-    return NtfsDeleteFileRecord(DeviceExt, ExistingMft, CaseSensitive);
-}
-
-/**
-* @name NtfsBuildRenamedFileName
-*
-* Allocates the $FILE_NAME value for the new name. It keeps the duplicated
-* information of OldName. Free it with ExFreePoolWithTag.
-*
-* @param Scratch
-* File record sized buffer the function may overwrite.
-*/
-static
-NTSTATUS
-NtfsBuildRenamedFileName(
-    _In_ PDEVICE_EXTENSION DeviceExt,
-    _In_ PFILENAME_ATTRIBUTE OldName,
-    _In_ ULONGLONG TargetDirMft,
-    _In_ PUNICODE_STRING NewName,
-    _In_ BOOLEAN CaseSensitive,
-    _Out_ PFILE_RECORD_HEADER Scratch,
-    _Outptr_ PFILENAME_ATTRIBUTE *NewValue,
-    _Out_ PULONG NewValueLength)
-{
-    PFILENAME_ATTRIBUTE Value;
-    ULONG Length;
-    NTSTATUS Status;
-
-    *NewValue = NULL;
-    *NewValueLength = 0;
-
-    /* The parent reference needs the directory's sequence number */
-    Status = ReadFileRecord(DeviceExt, TargetDirMft, Scratch);
-    if (!NT_SUCCESS(Status))
-        return Status;
-
-    Length = FIELD_OFFSET(FILENAME_ATTRIBUTE, Name) + NewName->Length;
-    Value = ExAllocatePoolWithTag(NonPagedPool, Length, TAG_NTFS);
-    if (Value == NULL)
-        return STATUS_INSUFFICIENT_RESOURCES;
-
-    RtlCopyMemory(Value, OldName, FIELD_OFFSET(FILENAME_ATTRIBUTE, Name));
-    Value->DirectoryFileReferenceNumber = TargetDirMft | ((ULONGLONG)Scratch->SequenceNumber << 48);
-    Value->NameLength = (UCHAR)(NewName->Length / sizeof(WCHAR));
-    RtlCopyMemory(Value->Name, NewName->Buffer, NewName->Length);
-
-    if (CaseSensitive)
-        Value->NameType = NTFS_FILE_NAME_POSIX;
-    else if (RtlIsNameLegalDOS8Dot3(NewName, NULL, NULL))
-        Value->NameType = NTFS_FILE_NAME_WIN32_AND_DOS;
-    else
-        Value->NameType = NTFS_FILE_NAME_WIN32;
-
-    *NewValue = Value;
-    *NewValueLength = Length;
-    return STATUS_SUCCESS;
-}
-
-/**
-* @name NtfsUnlinkFileNames
-*
-* Takes every $FILE_NAME in FileRecord out of the ParentMft index. Removed
-* receives how many were taken out, even on failure.
-*/
-static
-NTSTATUS
-NtfsUnlinkFileNames(
-    _In_ PDEVICE_EXTENSION DeviceExt,
-    _In_ PFILE_RECORD_HEADER FileRecord,
-    _In_ ULONGLONG ParentMft,
-    _In_ BOOLEAN CaseSensitive,
-    _Out_ PULONG Removed)
-{
-    PNTFS_ATTR_RECORD Attribute;
-    ULONG Offset = FileRecord->AttributeOffset;
-    NTSTATUS Status = STATUS_SUCCESS;
-
-    *Removed = 0;
-
-    while (Offset + sizeof(ULONG) <= DeviceExt->NtfsInfo.BytesPerFileRecord)
-    {
-        Attribute = (PNTFS_ATTR_RECORD)((ULONG_PTR)FileRecord + Offset);
-        if (Attribute->Type == AttributeEnd || Attribute->Length == 0)
-            break;
-
-        if (Attribute->Type == AttributeFileName && !Attribute->IsNonResident)
-        {
-            Status = NtfsRemoveFilenameFromDirectory(DeviceExt,
-                                                     ParentMft,
-                                                     (PFILENAME_ATTRIBUTE)((ULONG_PTR)Attribute + Attribute->Resident.ValueOffset),
-                                                     CaseSensitive);
-            if (!NT_SUCCESS(Status))
-                break;
-
-            (*Removed)++;
-        }
-
-        Offset += Attribute->Length;
-    }
-
-    return Status;
-}
-
-/**
-* @name NtfsCommitRename
-*
-* Swaps the file's names on disk for NewValue. On failure everything is put
-* back as it was in Original.
-*
-* @param FileRecord
-* The file's record, rewritten in place.
-*
-* @param Original
-* Unchanged copy of FileRecord.
-*/
-static
-NTSTATUS
-NtfsCommitRename(
-    _In_ PDEVICE_EXTENSION DeviceExt,
-    _In_ PNTFS_FCB Fcb,
-    _Inout_ PFILE_RECORD_HEADER FileRecord,
-    _In_ PFILE_RECORD_HEADER Original,
-    _In_ ULONGLONG OldParentMft,
-    _In_ ULONGLONG TargetDirMft,
-    _In_ PFILENAME_ATTRIBUTE NewValue,
-    _In_ ULONG NewValueLength,
-    _In_ BOOLEAN CaseSensitive)
-{
-    ULONGLONG FileReference = Fcb->MFTIndex | ((ULONGLONG)FileRecord->SequenceNumber << 48);
-    BOOLEAN RecordChanged = FALSE;
-    ULONG Removed;
-    NTSTATUS Status;
-
-    /* Take the old names out of the index first, so a case-only rename in the
-     * same directory doesn't collide with itself */
-    Status = NtfsUnlinkFileNames(DeviceExt, Original, OldParentMft, CaseSensitive, &Removed);
-
-    if (NT_SUCCESS(Status))
-        Status = NtfsSetFileNameAttribute(DeviceExt, FileRecord, NewValue, NewValueLength);
-
-    if (NT_SUCCESS(Status))
-    {
-        RecordChanged = TRUE;
-        Status = UpdateFileRecord(DeviceExt, Fcb->MFTIndex, FileRecord);
-    }
-
-    if (NT_SUCCESS(Status))
-        Status = NtfsAddFilenameToDirectory(DeviceExt, TargetDirMft, FileReference, NewValue, CaseSensitive);
-
-    if (!NT_SUCCESS(Status))
-    {
-        /* Put the old record back, then the names that were taken out */
-        if (RecordChanged)
-            UpdateFileRecord(DeviceExt, Fcb->MFTIndex, Original);
-
-        NtfsRelinkFileNames(DeviceExt, Original, FileReference, Removed, CaseSensitive);
-    }
+    /* Only that link goes when the file has others */
+    Status = NtfsRemoveLink(DeviceExt, ExistingMft, TargetDirMft, NewName, &WasLast);
+    if (NT_SUCCESS(Status) && WasLast)
+        Status = NtfsDeleteFileRecord(DeviceExt, ExistingMft, CaseSensitive);
 
     return Status;
 }
@@ -1712,14 +1305,12 @@ NtfsSetRenameInformation(
     _In_ ULONG BufferLength)
 {
     UNICODE_STRING NewName;
+    UNICODE_STRING OldName;
     WCHAR NewPath[MAX_PATH];
     ULONGLONG TargetDirMft;
     ULONGLONG OldParentMft;
-    PFILE_RECORD_HEADER FileRecord = NULL;
-    PFILE_RECORD_HEADER Original = NULL;
-    PFILENAME_ATTRIBUTE OldName;
+    PFILE_RECORD_HEADER Scratch = NULL;
     PFILENAME_ATTRIBUTE NewValue = NULL;
-    ULONG NewValueLength;
     NTSTATUS Status;
 
     if (!NtfsGlobalData->EnableWriteSupport)
@@ -1740,62 +1331,41 @@ NtfsSetRenameInformation(
     if (!NT_SUCCESS(Status))
         return Status;
 
-    FileRecord = ExAllocateFromNPagedLookasideList(&DeviceExt->FileRecLookasideList);
-    Original = ExAllocateFromNPagedLookasideList(&DeviceExt->FileRecLookasideList);
-    if (FileRecord == NULL || Original == NULL)
-    {
-        Status = STATUS_INSUFFICIENT_RESOURCES;
-        goto Quit;
-    }
-
-    Status = NtfsReadFcbRecord(Fcb, FileRecord);
+    /* The link the file was opened through is the one that moves */
+    Status = NtfsLinkOfFcb(DeviceExt, Fcb, &OldParentMft, &OldName);
     if (!NT_SUCCESS(Status))
-        goto Quit;
-
-    Status = NtfsFindLongFileName(DeviceExt, FileRecord, &OldName, &OldParentMft);
-    if (!NT_SUCCESS(Status))
-        goto Quit;
+        return Status;
 
     if (TargetFileObject == NULL)
         TargetDirMft = OldParentMft;
 
-    /* Original is scratch space until it holds the backup below */
-    Status = NtfsClearRenameTarget(DeviceExt, Fcb, TargetDirMft, &NewName, NewPath, ReplaceIfExists, CaseSensitive, Original);
-    if (!NT_SUCCESS(Status))
-        goto Quit;
+    Scratch = ExAllocateFromNPagedLookasideList(&DeviceExt->FileRecLookasideList);
+    if (Scratch == NULL)
+        return STATUS_INSUFFICIENT_RESOURCES;
 
-    Status = NtfsBuildRenamedFileName(DeviceExt, OldName, TargetDirMft, &NewName, CaseSensitive, Original, &NewValue, &NewValueLength);
+    Status = NtfsClearRenameTarget(DeviceExt, Fcb, TargetDirMft, &NewName, NewPath, ReplaceIfExists, CaseSensitive, Scratch);
+    ExFreeToNPagedLookasideList(&DeviceExt->FileRecLookasideList, Scratch);
     if (!NT_SUCCESS(Status))
-        goto Quit;
+        return Status;
 
-    RtlCopyMemory(Original, FileRecord, DeviceExt->NtfsInfo.BytesPerFileRecord);
-
-    Status = NtfsCommitRename(DeviceExt,
-                              Fcb,
-                              FileRecord,
-                              Original,
-                              OldParentMft,
-                              TargetDirMft,
-                              NewValue,
-                              NewValueLength,
-                              CaseSensitive);
+    Status = NtfsRenameLink(DeviceExt,
+                            Fcb->MFTIndex,
+                            OldParentMft,
+                            &OldName,
+                            TargetDirMft,
+                            &NewName,
+                            CaseSensitive,
+                            &NewValue);
     if (!NT_SUCCESS(Status))
-        goto Quit;
+        return Status;
 
     NtfsRenameFcbs(DeviceExt, Fcb, NewPath);
 
     RtlCopyMemory(&Fcb->Entry, NewValue, FIELD_OFFSET(FILENAME_ATTRIBUTE, NameLength));
     Fcb->Entry.NameType = NewValue->NameType;
 
-Quit:
-    if (NewValue != NULL)
-        ExFreePoolWithTag(NewValue, TAG_NTFS);
-    if (Original != NULL)
-        ExFreeToNPagedLookasideList(&DeviceExt->FileRecLookasideList, Original);
-    if (FileRecord != NULL)
-        ExFreeToNPagedLookasideList(&DeviceExt->FileRecLookasideList, FileRecord);
-
-    return Status;
+    ExFreePoolWithTag(NewValue, TAG_NTFS);
+    return STATUS_SUCCESS;
 }
 
 NTSTATUS

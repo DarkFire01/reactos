@@ -289,6 +289,70 @@ Quit:
     return Status;
 }
 
+/**
+* @name NtfsReleaseClusters
+*
+* Marks a run of clusters free in the volume bitmap and writes the change.
+* Clusters already free are left alone.
+*/
+NTSTATUS
+NtfsReleaseClusters(
+    _In_ PDEVICE_EXTENSION DeviceExt,
+    _In_ ULONG FirstCluster,
+    _In_ ULONG ClusterCount)
+{
+    PRTL_BITMAP Bitmap = &DeviceExt->ClusterBitmap;
+    ULONG Cluster;
+    ULONG Released = 0;
+    NTSTATUS Status = STATUS_SUCCESS;
+
+    if (ClusterCount == 0)
+        return STATUS_SUCCESS;
+
+    if (FirstCluster >= Bitmap->SizeOfBitMap ||
+        ClusterCount > Bitmap->SizeOfBitMap - FirstCluster)
+    {
+        DPRINT1("Cluster run %lu+%lu lies outside the volume\n", FirstCluster, ClusterCount);
+        return STATUS_FILE_CORRUPT_ERROR;
+    }
+
+    KeEnterCriticalRegion();
+    ExAcquireResourceExclusiveLite(&DeviceExt->BitmapResource, TRUE);
+
+    if (RtlAreBitsSet(Bitmap, FirstCluster, ClusterCount))
+    {
+        RtlClearBits(Bitmap, FirstCluster, ClusterCount);
+        Released = ClusterCount;
+    }
+    else
+    {
+        for (Cluster = FirstCluster; Cluster < FirstCluster + ClusterCount; Cluster++)
+        {
+            if (RtlCheckBit(Bitmap, Cluster))
+            {
+                RtlClearBit(Bitmap, Cluster);
+                Released++;
+            }
+        }
+    }
+
+    if (Released != ClusterCount)
+        DPRINT1("%lu of clusters %lu+%lu were already free\n", ClusterCount - Released, FirstCluster, ClusterCount);
+
+    if (Released != 0)
+    {
+        DeviceExt->FreeClusterCount += Released;
+        Status = NtfsWriteVolumeBitmap(DeviceExt, FirstCluster, ClusterCount);
+        if (!NT_SUCCESS(Status))
+            DPRINT1("Bitmap write for freed clusters %lu+%lu failed (Status %lx)\n", FirstCluster, ClusterCount, Status);
+    }
+
+    ExReleaseResourceLite(&DeviceExt->BitmapResource);
+    KeLeaveCriticalRegion();
+
+    return Status;
+}
+
 static
 NTSTATUS
 NtfsGetFsVolumeInformation(PDEVICE_OBJECT DeviceObject,

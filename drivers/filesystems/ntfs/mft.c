@@ -763,6 +763,7 @@ InternalSetResidentAttributeLength(PDEVICE_EXTENSION DeviceExt,
     PNTFS_ATTR_RECORD NextAttribute = (PNTFS_ATTR_RECORD)((ULONG_PTR)Destination + Destination->Length);
     PNTFS_ATTR_RECORD FinalAttribute;
     ULONG OldAttributeLength = Destination->Length;
+    ULONG OldValueLength = Destination->Resident.ValueLength;
     ULONG NewAttributeLength;
     ULONG NextAttributeOffset;
 
@@ -820,6 +821,13 @@ InternalSetResidentAttributeLength(PDEVICE_EXTENSION DeviceExt,
         FinalAttribute = (PNTFS_ATTR_RECORD)((ULONG_PTR)NextAttribute - OldAttributeLength + Destination->Length);
     }
 
+    /* A longer value reads as zeros past the old end, not as moved attribute bytes */
+    if (DataSize > OldValueLength)
+    {
+        RtlZeroMemory((PCHAR)Destination + Destination->Resident.ValueOffset + OldValueLength,
+                      NewAttributeLength - Destination->Resident.ValueOffset - OldValueLength);
+    }
+
     // Update pRecord's length
     AttrContext->pRecord->Length = Destination->Length;
     AttrContext->pRecord->Resident.ValueLength = DataSize;
@@ -845,7 +853,7 @@ SetAttributeDataLength(PFILE_OBJECT FileObject,
                        PFILE_RECORD_HEADER FileRecord,
                        PLARGE_INTEGER DataSize)
 {
-    NTSTATUS Status = STATUS_SUCCESS;
+    NTSTATUS Status;
 
     DPRINT("SetAttributeDataLength(%p, %p, %p, %lu, %p, %I64u)\n",
             FileObject,
@@ -854,6 +862,8 @@ SetAttributeDataLength(PFILE_OBJECT FileObject,
             AttrOffset,
             FileRecord,
             DataSize->QuadPart);
+
+    UNREFERENCED_PARAMETER(AttrOffset);
 
     // are we truncating the file?
     if (DataSize->QuadPart < AttributeDataLength(AttrContext->pRecord))
@@ -865,47 +875,28 @@ SetAttributeDataLength(PFILE_OBJECT FileObject,
         }
     }
 
-    if (AttrContext->pRecord->IsNonResident)
-    {
-        Status = SetNonResidentAttributeDataLength(Fcb->Vcb,
-                                                   AttrContext,
-                                                   AttrOffset,
-                                                   FileRecord,
-                                                   DataSize);
-    }
-    else
-    {
-        // resident attribute
-        Status = SetResidentAttributeDataLength(Fcb->Vcb,
-                                                AttrContext,
-                                                AttrOffset,
-                                                FileRecord,
-                                                DataSize);
-    }
-
+    /* Writes every record that changes, and rereads FileRecord and the context */
+    Status = NtfsResizeStream(Fcb->Vcb,
+                              Fcb->MFTIndex,
+                              FileRecord,
+                              AttrContext,
+                              DataSize->QuadPart,
+                              NTFS_KEEP_SIZE);
     if (!NT_SUCCESS(Status))
     {
-        DPRINT1("ERROR: Failed to set size of attribute!\n");
+        DPRINT1("New size of %wS didn't reach record %I64u (Status %lx)\n", Fcb->ObjectName, Fcb->MFTIndex, Status);
         return Status;
     }
 
-    //NtfsDumpFileAttributes(Fcb->Vcb, FileRecord);
+    if (AttrContext->pRecord->IsNonResident)
+        Fcb->RFCB.AllocationSize.QuadPart = AttrContext->pRecord->NonResident.AllocatedSize;
+    else
+        Fcb->RFCB.AllocationSize = *DataSize;
+    Fcb->RFCB.FileSize = *DataSize;
+    Fcb->RFCB.ValidDataLength = *DataSize;
+    CcSetFileSizes(FileObject, (PCC_FILE_SIZES)&Fcb->RFCB.AllocationSize);
 
-    // write the updated file record back to disk
-    Status = UpdateFileRecord(Fcb->Vcb, Fcb->MFTIndex, FileRecord);
-
-    if (NT_SUCCESS(Status))
-    {
-        if (AttrContext->pRecord->IsNonResident)
-            Fcb->RFCB.AllocationSize.QuadPart = AttrContext->pRecord->NonResident.AllocatedSize;
-        else
-            Fcb->RFCB.AllocationSize = *DataSize;
-        Fcb->RFCB.FileSize = *DataSize;
-        Fcb->RFCB.ValidDataLength = *DataSize;
-        CcSetFileSizes(FileObject, (PCC_FILE_SIZES)&Fcb->RFCB.AllocationSize);
-    }
-
-    return STATUS_SUCCESS;
+    return Status;
 }
 
 /**
@@ -972,8 +963,8 @@ SetFileRecordEnd(PFILE_RECORD_HEADER FileRecord,
 * STATUS_SUCCESS on success, or the error from NtfsAllocateClusters() or AddRun().
 *
 * @remarks
-* AddRun() writes the file record for each run it adds, but the new AllocatedSize
-* only reaches the disk with the caller's next UpdateFileRecord().
+* AddRun() writes the file record, with a matching AllocatedSize, for each run it adds.
+* On failure the runs already added stay, and the clusters of the failed one are freed.
 */
 NTSTATUS
 NtfsExtendAllocation(
@@ -1030,16 +1021,15 @@ NtfsExtendAllocation(
         }
 
         // now we need to add the clusters we allocated to the data run
+        /* AddRun() also moves AllocatedSize, so every record it writes is consistent */
         Status = AddRun(Vcb, AttrContext, AttrOffset, FileRecord, NextAssignedCluster, AssignedClusters);
         if (!NT_SUCCESS(Status))
         {
-            DPRINT1("Error: Unable to add data run!\n");
+            DPRINT1("Can't add run %lu+%lu to record %I64u (Status %lx), giving the clusters back\n",
+                    NextAssignedCluster, AssignedClusters, AttrContext->FileMFTIndex, Status);
+            NtfsReleaseClusters(Vcb, NextAssignedCluster, AssignedClusters);
             return Status;
         }
-
-        /* AddRun() places the next run after HighestVCN only once the
-         * attribute owns clusters, so count these before looping */
-        AttrContext->pRecord->NonResident.AllocatedSize += (ULONGLONG)AssignedClusters * BytesPerCluster;
 
         ClustersNeeded -= AssignedClusters;
         DesiredCluster = NextAssignedCluster + AssignedClusters;
@@ -1073,8 +1063,6 @@ NtfsTrimAllocation(
     ULONG BytesPerCluster = Vcb->NtfsInfo.BytesPerCluster;
     PFILE_RECORD_HEADER FileRecord;
     PNTFS_ATTR_CONTEXT DataContext;
-    PNTFS_ATTR_RECORD DestinationAttribute;
-    ULONG AttributeOffset;
     ULONGLONG NeededSize = 0;
     NTSTATUS Status;
 
@@ -1089,7 +1077,7 @@ NtfsTrimAllocation(
     if (!NT_SUCCESS(Status))
         goto Quit;
 
-    Status = FindAttribute(Vcb, FileRecord, AttributeData, Fcb->Stream, wcslen(Fcb->Stream), &DataContext, &AttributeOffset);
+    Status = FindAttribute(Vcb, FileRecord, AttributeData, Fcb->Stream, wcslen(Fcb->Stream), &DataContext, NULL);
     if (!NT_SUCCESS(Status))
         goto Quit;
 
@@ -1101,20 +1089,9 @@ NtfsTrimAllocation(
         !(DataContext->pRecord->Flags & (NTFS_ATTR_COMPRESSION_MASK | NTFS_ATTR_SPARSE)) &&
         DataContext->pRecord->NonResident.AllocatedSize > NeededSize)
     {
-        Status = FreeClusters(Vcb,
-                              DataContext,
-                              AttributeOffset,
-                              FileRecord,
-                              (ULONG)((DataContext->pRecord->NonResident.AllocatedSize - NeededSize) / BytesPerCluster));
+        Status = NtfsResizeStream(Vcb, Fcb->MFTIndex, FileRecord, DataContext, NTFS_KEEP_SIZE, NeededSize);
         if (NT_SUCCESS(Status))
-        {
-            DestinationAttribute = (PNTFS_ATTR_RECORD)((ULONG_PTR)FileRecord + AttributeOffset);
-            DestinationAttribute->NonResident.AllocatedSize = NeededSize;
-
-            Status = UpdateFileRecord(Vcb, Fcb->MFTIndex, FileRecord);
-            if (NT_SUCCESS(Status))
-                Fcb->RFCB.AllocationSize.QuadPart = NeededSize;
-        }
+            Fcb->RFCB.AllocationSize.QuadPart = DataContext->pRecord->NonResident.AllocatedSize;
     }
 
     ReleaseAttributeContext(DataContext);
@@ -1158,8 +1135,6 @@ NtfsResizeAllocation(
     ULONG BytesPerCluster = Vcb->NtfsInfo.BytesPerCluster;
     PFILE_RECORD_HEADER FileRecord;
     PNTFS_ATTR_CONTEXT DataContext;
-    PNTFS_ATTR_RECORD DestinationAttribute;
-    ULONG AttributeOffset;
     ULONGLONG CurrentSize;
     BOOLEAN Changed = FALSE;
     NTSTATUS Status;
@@ -1174,7 +1149,7 @@ NtfsResizeAllocation(
     if (!NT_SUCCESS(Status))
         goto Quit;
 
-    Status = FindAttribute(Vcb, FileRecord, AttributeData, Fcb->Stream, wcslen(Fcb->Stream), &DataContext, &AttributeOffset);
+    Status = FindAttribute(Vcb, FileRecord, AttributeData, Fcb->Stream, wcslen(Fcb->Stream), &DataContext, NULL);
     if (!NT_SUCCESS(Status))
         goto Quit;
 
@@ -1206,31 +1181,12 @@ NtfsResizeAllocation(
     /* Paging writes look the runs up again, keep them out while those change */
     ExAcquireResourceExclusiveLite(&Fcb->PagingIoResource, TRUE);
 
-    if (AllocationSize > CurrentSize)
+    if (AllocationSize != CurrentSize)
     {
-        Status = NtfsExtendAllocation(Vcb, DataContext, AttributeOffset, FileRecord, AllocationSize);
+        Status = NtfsResizeStream(Vcb, Fcb->MFTIndex, FileRecord, DataContext, NTFS_KEEP_SIZE, AllocationSize);
         Changed = NT_SUCCESS(Status);
-    }
-    else if (AllocationSize < CurrentSize)
-    {
-        Status = FreeClusters(Vcb,
-                              DataContext,
-                              AttributeOffset,
-                              FileRecord,
-                              (ULONG)((CurrentSize - AllocationSize) / BytesPerCluster));
-        if (NT_SUCCESS(Status))
-        {
-            DestinationAttribute = (PNTFS_ATTR_RECORD)((ULONG_PTR)FileRecord + AttributeOffset);
-            DestinationAttribute->NonResident.AllocatedSize = AllocationSize;
-            Changed = TRUE;
-        }
-    }
-
-    if (Changed)
-    {
-        Status = UpdateFileRecord(Vcb, Fcb->MFTIndex, FileRecord);
-        if (NT_SUCCESS(Status))
-            Fcb->RFCB.AllocationSize.QuadPart = AllocationSize;
+        if (Changed)
+            Fcb->RFCB.AllocationSize.QuadPart = DataContext->pRecord->NonResident.AllocatedSize;
     }
 
     ExReleaseResourceLite(&Fcb->PagingIoResource);
@@ -1315,6 +1271,12 @@ SetNonResidentAttributeDataLength(PDEVICE_EXTENSION Vcb,
     {
         // shrink allocation size
         ULONG ClustersToFree = ExistingClusters - (AllocationSize / BytesPerCluster);
+
+        /* FreeClusters() writes the record, so the sizes must already fit the smaller allocation */
+        DestinationAttribute->NonResident.DataSize = DataSize->QuadPart;
+        DestinationAttribute->NonResident.InitializedSize = min(DestinationAttribute->NonResident.InitializedSize,
+                                                                (ULONGLONG)DataSize->QuadPart);
+
         Status = FreeClusters(Vcb, AttrContext, AttrOffset, FileRecord, ClustersToFree);
         if (!NT_SUCCESS(Status))
             return Status;
@@ -1384,173 +1346,144 @@ SetResidentAttributeDataLength(PDEVICE_EXTENSION Vcb,
                                PLARGE_INTEGER DataSize)
 {
     NTSTATUS Status;
-
-    // find the next attribute
-    ULONG NextAttributeOffset = AttrOffset + AttrContext->pRecord->Length;
-    PNTFS_ATTR_RECORD NextAttribute = (PNTFS_ATTR_RECORD)((PCHAR)FileRecord + NextAttributeOffset);
+    PNTFS_ATTR_RECORD Destination = (PNTFS_ATTR_RECORD)((ULONG_PTR)FileRecord + AttrOffset);
+    ULONG NextAttributeOffset = AttrOffset + Destination->Length;
+    PNTFS_ATTR_RECORD NextAttribute = (PNTFS_ATTR_RECORD)((ULONG_PTR)FileRecord + NextAttributeOffset);
+    PNTFS_ATTR_RECORD NewRecord;
+    PNTFS_ATTR_RECORD FinalAttribute;
+    PVOID AttribData = NULL;
+    ULONG AttribDataSize;
+    ULONG NewRecordLength;
+    ULONG FreeInRecord;
+    ULONG LengthWritten;
 
     ASSERT(!AttrContext->pRecord->IsNonResident);
 
-    //NtfsDumpFileAttributes(Vcb, FileRecord);
-
-    // Do we need to increase the data length?
-    if (DataSize->QuadPart > AttrContext->pRecord->Resident.ValueLength)
-    {
-        // There's usually padding at the end of a record. Do we need to extend past it?
-        ULONG MaxValueLength = AttrContext->pRecord->Length - AttrContext->pRecord->Resident.ValueOffset;
-        if (MaxValueLength < (ULONGLONG)DataSize->QuadPart)
-        {
-            // If this is the last attribute, we could move the end marker to the very end of the file record
-            MaxValueLength += Vcb->NtfsInfo.BytesPerFileRecord - NextAttributeOffset - (sizeof(ULONG) * 2);
-
-            if (MaxValueLength < (ULONGLONG)DataSize->QuadPart || NextAttribute->Type != AttributeEnd)
-            {
-                // convert attribute to non-resident
-                PNTFS_ATTR_RECORD Destination = (PNTFS_ATTR_RECORD)((ULONG_PTR)FileRecord + AttrOffset);
-                PNTFS_ATTR_RECORD NewRecord;
-                LARGE_INTEGER AttribDataSize;
-                PVOID AttribData;
-                ULONG NewRecordLength;
-                ULONG EndAttributeOffset;
-                ULONG LengthWritten;
-
-                DPRINT("Converting attribute to non-resident.\n");
-
-                AttribDataSize.QuadPart = AttrContext->pRecord->Resident.ValueLength;
-
-                // Is there existing data we need to back-up?
-                if (AttribDataSize.QuadPart > 0)
-                {
-                    AttribData = ExAllocatePoolWithTag(NonPagedPool, AttribDataSize.QuadPart, TAG_NTFS);
-                    if (AttribData == NULL)
-                    {
-                        DPRINT1("ERROR: Couldn't allocate memory for attribute data. Can't migrate to non-resident!\n");
-                        return STATUS_INSUFFICIENT_RESOURCES;
-                    }
-
-                    // read data to temp buffer
-                    Status = ReadAttribute(Vcb, AttrContext, 0, AttribData, AttribDataSize.QuadPart);
-                    if (!NT_SUCCESS(Status))
-                    {
-                        DPRINT1("ERROR: Unable to read attribute before migrating!\n");
-                        ExFreePoolWithTag(AttribData, TAG_NTFS);
-                        return Status;
-                    }
-                }
-
-                // Start by turning this attribute into a 0-length, non-resident attribute, then enlarge it.
-
-                // The size of a 0-length, non-resident attribute will be 0x41 + the size of the attribute name, aligned to an 8-byte boundary
-                NewRecordLength = ALIGN_UP_BY(0x41 + (AttrContext->pRecord->NameLength * sizeof(WCHAR)), ATTR_RECORD_ALIGNMENT);
-
-                // Create a new attribute record that will store the 0-length, non-resident attribute
-                NewRecord = ExAllocatePoolWithTag(NonPagedPool, NewRecordLength, TAG_NTFS);
-
-                // Zero out the NonResident structure
-                RtlZeroMemory(NewRecord, NewRecordLength);
-
-                // Copy the data that's common to both non-resident and resident attributes
-                RtlCopyMemory(NewRecord, AttrContext->pRecord, FIELD_OFFSET(NTFS_ATTR_RECORD, Resident.ValueLength));
-
-                // The name follows the non-resident header, not the resident one
-                NewRecord->NameOffset = FIELD_OFFSET(NTFS_ATTR_RECORD, NonResident.CompressedSize);
-
-                // if there's a name
-                if (AttrContext->pRecord->NameLength != 0)
-                {
-                    // copy the name
-                    // An attribute name will be located at offset 0x18 for a resident attribute, 0x40 for non-resident
-                    RtlCopyMemory((PCHAR)((ULONG_PTR)NewRecord + 0x40),
-                                  (PCHAR)((ULONG_PTR)AttrContext->pRecord + 0x18),
-                                  AttrContext->pRecord->NameLength * sizeof(WCHAR));
-                }
-
-                // update the mapping pairs offset, which will be 0x40 (size of a non-resident header) + length in bytes of the name
-                NewRecord->NonResident.MappingPairsOffset = 0x40 + (AttrContext->pRecord->NameLength * sizeof(WCHAR));
-
-                // update the end of the file record
-                // calculate position of end markers (1 byte for empty data run)
-                EndAttributeOffset = AttrOffset + NewRecord->NonResident.MappingPairsOffset + 1;
-                EndAttributeOffset = ALIGN_UP_BY(EndAttributeOffset, ATTR_RECORD_ALIGNMENT);
-
-                // Update the length
-                NewRecord->Length = EndAttributeOffset - AttrOffset;
-
-                ASSERT(NewRecord->Length == NewRecordLength);
-
-                // Copy the new attribute record into the file record
-                RtlCopyMemory(Destination, NewRecord, NewRecord->Length);
-
-                // Update the file record end
-                SetFileRecordEnd(FileRecord,
-                                 (PNTFS_ATTR_RECORD)((ULONG_PTR)FileRecord + EndAttributeOffset),
-                                 FILE_RECORD_END);
-
-                // Initialize the MCB, potentially catch an exception
-                _SEH2_TRY
-                {
-                    FsRtlInitializeLargeMcb(&AttrContext->DataRunsMCB, NonPagedPool);
-                }
-                _SEH2_EXCEPT(EXCEPTION_EXECUTE_HANDLER)
-                {
-                    DPRINT1("Unable to create LargeMcb!\n");
-                    if (AttribDataSize.QuadPart > 0)
-                        ExFreePoolWithTag(AttribData, TAG_NTFS);
-                    ExFreePoolWithTag(NewRecord, TAG_NTFS);
-                    _SEH2_YIELD(return _SEH2_GetExceptionCode());
-                } _SEH2_END;
-
-                // Mark the attribute as non-resident (we wait until after we know the LargeMcb was initialized)
-                NewRecord->IsNonResident = Destination->IsNonResident = 1;
-
-                // Update file record on disk
-                Status = UpdateFileRecord(Vcb, AttrContext->FileMFTIndex, FileRecord);
-                if (!NT_SUCCESS(Status))
-                {
-                    DPRINT1("ERROR: Couldn't update file record to continue migration!\n");
-                    if (AttribDataSize.QuadPart > 0)
-                        ExFreePoolWithTag(AttribData, TAG_NTFS);
-                    ExFreePoolWithTag(NewRecord, TAG_NTFS);
-                    return Status;
-                }
-
-                // Now we need to free the old copy of the attribute record in the context and replace it with the new one
-                ExFreePoolWithTag(AttrContext->pRecord, TAG_NTFS);
-                AttrContext->pRecord = NewRecord;
-
-                // Now we can treat the attribute as non-resident and enlarge it normally
-                Status = SetNonResidentAttributeDataLength(Vcb, AttrContext, AttrOffset, FileRecord, DataSize);
-                if (!NT_SUCCESS(Status))
-                {
-                    DPRINT1("ERROR: Unable to migrate resident attribute!\n");
-                    if (AttribDataSize.QuadPart > 0)
-                        ExFreePoolWithTag(AttribData, TAG_NTFS);
-                    return Status;
-                }
-
-                // restore the back-up attribute, if we made one
-                if (AttribDataSize.QuadPart > 0)
-                {
-                    Status = WriteAttribute(Vcb, AttrContext, 0, AttribData, AttribDataSize.QuadPart, &LengthWritten, FileRecord);
-                    if (!NT_SUCCESS(Status))
-                    {
-                        DPRINT1("ERROR: Unable to write attribute data to non-resident clusters during migration!\n");
-                        // TODO: Reverse migration so no data is lost
-                        ExFreePoolWithTag(AttribData, TAG_NTFS);
-                        return Status;
-                    }
-
-                    ExFreePoolWithTag(AttribData, TAG_NTFS);
-                }
-            }
-        }
-    }
-
-    // set the new length of the resident attribute (if we didn't migrate it)
-    if (!AttrContext->pRecord->IsNonResident)
+    if ((ULONGLONG)DataSize->QuadPart <= AttrContext->pRecord->Resident.ValueLength)
         return InternalSetResidentAttributeLength(Vcb, AttrContext, FileRecord, AttrOffset, DataSize->LowPart);
 
-    return STATUS_SUCCESS;
+    /* Stay resident while the value still fits in the record */
+    FreeInRecord = Vcb->NtfsInfo.BytesPerFileRecord - FileRecord->BytesInUse;
+    if ((ULONGLONG)DataSize->QuadPart < Vcb->NtfsInfo.BytesPerFileRecord &&
+        ALIGN_UP_BY(Destination->Resident.ValueOffset + DataSize->LowPart, ATTR_RECORD_ALIGNMENT) <= Destination->Length + FreeInRecord)
+    {
+        return InternalSetResidentAttributeLength(Vcb, AttrContext, FileRecord, AttrOffset, DataSize->LowPart);
+    }
+
+    DPRINT("Converting attribute to non-resident.\n");
+
+    /* An empty non-resident header plus the name and the end of the run list */
+    NewRecordLength = ALIGN_UP_BY(FIELD_OFFSET(NTFS_ATTR_RECORD, NonResident.CompressedSize) +
+                                  Destination->NameLength * sizeof(WCHAR) + 1,
+                                  ATTR_RECORD_ALIGNMENT);
+
+    if (NewRecordLength > Destination->Length &&
+        NewRecordLength - Destination->Length > FreeInRecord)
+    {
+        DPRINT1("No room in record %lu to make attribute 0x%lx non-resident\n",
+                FileRecord->MFTRecordNumber, Destination->Type);
+        return STATUS_NOT_IMPLEMENTED;
+    }
+
+    if (Destination->Flags & NTFS_ATTR_COMPRESSION_MASK)
+    {
+        DPRINT1("Can't make compressed attribute 0x%lx non-resident\n", Destination->Type);
+        return STATUS_NOT_IMPLEMENTED;
+    }
+
+    /* Keep the value; it moves to clusters once the attribute has some */
+    AttribDataSize = Destination->Resident.ValueLength;
+    if (AttribDataSize > 0)
+    {
+        AttribData = ExAllocatePoolWithTag(NonPagedPool, AttribDataSize, TAG_NTFS);
+        if (AttribData == NULL)
+        {
+            DPRINT1("ERROR: Couldn't allocate memory for attribute data. Can't migrate to non-resident!\n");
+            return STATUS_INSUFFICIENT_RESOURCES;
+        }
+
+        RtlCopyMemory(AttribData, (PCHAR)Destination + Destination->Resident.ValueOffset, AttribDataSize);
+    }
+
+    NewRecord = ExAllocatePoolWithTag(NonPagedPool, NewRecordLength, TAG_NTFS);
+    if (NewRecord == NULL)
+    {
+        DPRINT1("Can't allocate the non-resident copy of attribute 0x%lx\n", Destination->Type);
+        if (AttribData != NULL)
+            ExFreePoolWithTag(AttribData, TAG_NTFS);
+        return STATUS_INSUFFICIENT_RESOURCES;
+    }
+
+    RtlZeroMemory(NewRecord, NewRecordLength);
+
+    // Copy the data that's common to both non-resident and resident attributes
+    RtlCopyMemory(NewRecord, Destination, FIELD_OFFSET(NTFS_ATTR_RECORD, Resident.ValueLength));
+
+    // The name follows the non-resident header, not the resident one
+    NewRecord->NameOffset = FIELD_OFFSET(NTFS_ATTR_RECORD, NonResident.CompressedSize);
+    if (Destination->NameLength != 0)
+    {
+        RtlCopyMemory((PCHAR)NewRecord + NewRecord->NameOffset,
+                      (PCHAR)Destination + Destination->NameOffset,
+                      Destination->NameLength * sizeof(WCHAR));
+    }
+
+    NewRecord->NonResident.MappingPairsOffset = NewRecord->NameOffset + Destination->NameLength * sizeof(WCHAR);
+    NewRecord->Length = NewRecordLength;
+    NewRecord->IsNonResident = 1;
+
+    /* Owning no clusters means no last VCN */
+    NewRecord->NonResident.LowestVCN = 0;
+    NewRecord->NonResident.HighestVCN = (ULONGLONG)-1;
+
+    _SEH2_TRY
+    {
+        FsRtlInitializeLargeMcb(&AttrContext->DataRunsMCB, NonPagedPool);
+    }
+    _SEH2_EXCEPT(EXCEPTION_EXECUTE_HANDLER)
+    {
+        DPRINT1("Unable to create LargeMcb!\n");
+        if (AttribData != NULL)
+            ExFreePoolWithTag(AttribData, TAG_NTFS);
+        ExFreePoolWithTag(NewRecord, TAG_NTFS);
+        _SEH2_YIELD(return _SEH2_GetExceptionCode());
+    } _SEH2_END;
+
+    /* Trailing attributes slide to just past the new header */
+    if (NextAttribute->Type != AttributeEnd)
+        FinalAttribute = MoveAttributes(Vcb, NextAttribute, NextAttributeOffset, (ULONG_PTR)Destination + NewRecordLength);
+    else
+        FinalAttribute = (PNTFS_ATTR_RECORD)((ULONG_PTR)Destination + NewRecordLength);
+
+    RtlCopyMemory(Destination, NewRecord, NewRecordLength);
+    SetFileRecordEnd(FileRecord, FinalAttribute, FILE_RECORD_END);
+
+    ExFreePoolWithTag(AttrContext->pRecord, TAG_NTFS);
+    AttrContext->pRecord = NewRecord;
+
+    /* The record isn't written here; the first AddRun() writes it with the
+     * clusters, so the disk never holds a non-resident copy without the data */
+    Status = SetNonResidentAttributeDataLength(Vcb, AttrContext, AttrOffset, FileRecord, DataSize);
+    if (!NT_SUCCESS(Status))
+    {
+        DPRINT1("ERROR: Unable to migrate resident attribute 0x%lx of record %lu (Status %lx)\n",
+                Destination->Type, FileRecord->MFTRecordNumber, Status);
+        if (AttribData != NULL)
+            ExFreePoolWithTag(AttribData, TAG_NTFS);
+        return Status;
+    }
+
+    // restore the back-up attribute, if we made one
+    if (AttribData != NULL)
+    {
+        Status = WriteAttribute(Vcb, AttrContext, 0, AttribData, AttribDataSize, &LengthWritten, FileRecord);
+        if (!NT_SUCCESS(Status))
+            DPRINT1("ERROR: Unable to write attribute data to non-resident clusters during migration!\n");
+
+        ExFreePoolWithTag(AttribData, TAG_NTFS);
+    }
+
+    return Status;
 }
 
 /**
@@ -1871,6 +1804,22 @@ WriteAttributeFromIrp(PDEVICE_EXTENSION Vcb,
                 return Status;
             }
         }
+        else if (FileRecord->MFTRecordNumber != (ULONG)Context->FileMFTIndex)
+        {
+            /* The value lives in an extension record, not the one passed in */
+            FileRecord = ExAllocateFromNPagedLookasideList(&Vcb->FileRecLookasideList);
+            if (!FileRecord)
+                return STATUS_NO_MEMORY;
+
+            FileRecordAllocated = TRUE;
+
+            Status = ReadFileRecord(Vcb, Context->FileMFTIndex, FileRecord);
+            if (!NT_SUCCESS(Status))
+            {
+                ExFreeToNPagedLookasideList(&Vcb->FileRecLookasideList, FileRecord);
+                return Status;
+            }
+        }
 
         // find where to write the attribute data to
         Status = FindAttribute(Vcb, FileRecord,
@@ -2083,6 +2032,7 @@ ReadFileRecord(PDEVICE_EXTENSION Vcb,
                PFILE_RECORD_HEADER file)
 {
     ULONGLONG BytesRead;
+    NTSTATUS Status;
 
     DPRINT("ReadFileRecord(%p, %I64x, %p)\n", Vcb, index, file);
 
@@ -2101,125 +2051,44 @@ ReadFileRecord(PDEVICE_EXTENSION Vcb,
 
     /* Apply update sequence array fixups. */
     DPRINT("Sequence number: %u\n", file->SequenceNumber);
-    return FixupUpdateSequenceArray(Vcb, &file->Ntfs);
+    Status = FixupUpdateSequenceArray(Vcb, &file->Ntfs);
+    if (NT_SUCCESS(Status))
+        NtfsStampRecordNumber(file, index);
+
+    return Status;
 }
 
+/* TRUE when the record predates the stored MFT record number (NTFS 3.0) */
+static
+BOOLEAN
+NtfsIsLegacyRecordHeader(
+    _In_ PFILE_RECORD_HEADER FileRecord)
+{
+    return FileRecord->Ntfs.UsaOffset < FIELD_OFFSET(FILE_RECORD_HEADER, MFTRecordNumber) + sizeof(ULONG);
+}
 
 /**
-* @name NtfsUpdateDuplicatedInformation
-* @implemented
+* @name NtfsStampRecordNumber
 *
-* Pushes the fields NTFS keeps in more than one place out to all of them.
-*
-* @param Vcb
-* Volume the file lives on
-*
-* @param FileRecord
-* The file's record, already holding the new values in $STANDARD_INFORMATION
-* and its $DATA attribute
-*
-* @param MFTIndex
-* MFT index of the file
-*
-* @param Flags
-* Which groups of fields changed; see NTFS_FILENAME_UPDATE_*
-*
-* @param CaseSensitive
-* Whether the parent's index should be searched case-sensitively
-*
-* @return
-* STATUS_SUCCESS once every copy agrees, or the status of the failing update.
-*
-* @remarks NTFS stores a file's sizes, timestamps and attributes three times:
-* in $STANDARD_INFORMATION, in the record's own $FILE_NAME, and again in the
-* parent directory's index entry. Windows funnels all three through one
-* routine (NtfsUpdateDuplicateInfo) precisely so they cannot drift; this is
-* that funnel. Callers change $STANDARD_INFORMATION and then say what moved.
-*
-* The file record is written back here, so callers need not write it again.
-*
-* The directory flag is the one field that does not come from
-* $STANDARD_INFORMATION. NTFS masks it out of there and keeps it in the
-* record header, so it is restored from the header on the way past.
+* Records written before NTFS 3.1 have no MFTRecordNumber; that space holds
+* the update sequence array, which is only meaningful on disk. Once the fixups
+* are applied, the in-memory copy carries the index its reader passed, so code
+* can always ask a record for its own number.
 */
-NTSTATUS
-NtfsUpdateDuplicatedInformation(PDEVICE_EXTENSION Vcb,
-                                PFILE_RECORD_HEADER FileRecord,
-                                ULONGLONG MFTIndex,
-                                ULONG Flags,
-                                BOOLEAN CaseSensitive)
+VOID
+NtfsStampRecordNumber(
+    _Inout_ PFILE_RECORD_HEADER FileRecord,
+    _In_ ULONGLONG MftIndex)
 {
-    NTFS_FILENAME_UPDATE Update;
-    PSTANDARD_INFORMATION StdInfo;
-    PFILENAME_ATTRIBUTE FileName;
-    UNICODE_STRING Name;
-    ULONGLONG ParentMFTIndex;
-    ULONG DirFlag;
-    NTSTATUS Status;
+    if (!NtfsIsLegacyRecordHeader(FileRecord))
+        return;
 
-    if (Flags == 0)
-        return STATUS_SUCCESS;
+    if (FileRecord->AttributeOffset < sizeof(*FileRecord))
+        return;
 
-    StdInfo = GetStandardInformationFromRecord(Vcb, FileRecord);
-    FileName = GetBestFileNameFromRecord(Vcb, FileRecord);
-    if (StdInfo == NULL || FileName == NULL)
-    {
-        DPRINT1("Record %I64u is missing $STANDARD_INFORMATION or $FILE_NAME\n", MFTIndex);
-        return STATUS_INVALID_PARAMETER;
-    }
-
-    DirFlag = (FileRecord->Flags & FRH_DIRECTORY) ? NTFS_FILE_TYPE_DIRECTORY : 0;
-
-    RtlZeroMemory(&Update, sizeof(Update));
-    Update.Flags = Flags;
-
-    if (Flags & NTFS_FILENAME_UPDATE_TIMES)
-    {
-        Update.CreationTime = StdInfo->CreationTime;
-        Update.LastWriteTime = StdInfo->LastWriteTime;
-        Update.ChangeTime = StdInfo->ChangeTime;
-        Update.LastAccessTime = StdInfo->LastAccessTime;
-
-        FileName->CreationTime = StdInfo->CreationTime;
-        FileName->LastWriteTime = StdInfo->LastWriteTime;
-        FileName->ChangeTime = StdInfo->ChangeTime;
-        FileName->LastAccessTime = StdInfo->LastAccessTime;
-    }
-
-    if (Flags & NTFS_FILENAME_UPDATE_ATTRS)
-    {
-        Update.FileAttributes = StdInfo->FileAttribute | DirFlag;
-        FileName->FileAttributes = Update.FileAttributes;
-    }
-
-    if (Flags & NTFS_FILENAME_UPDATE_SIZES)
-    {
-        /* Sizes come from the unnamed $DATA attribute, the same way the times
-         * come from $STANDARD_INFORMATION: one source of truth per field. */
-        Update.DataSize = NtfsGetFileSize(Vcb, FileRecord, L"", 0, &Update.AllocatedSize);
-
-        FileName->DataSize = Update.DataSize;
-        FileName->AllocatedSize = Update.AllocatedSize;
-    }
-
-    /* Persist the $FILE_NAME just modified. Callers have no reason to write the record again,
-     * and leaving it unwritten would let the copy in the parent index disagree with it. */
-    Status = UpdateFileRecord(Vcb, MFTIndex, FileRecord);
-    if (!NT_SUCCESS(Status))
-    {
-        DPRINT1("Failed to write file record %I64u (Status %lx)\n", MFTIndex, Status);
-        return Status;
-    }
-
-    /* Now the parent's index entry, which carries the same values */
-    ParentMFTIndex = FileName->DirectoryFileReferenceNumber & NTFS_MFT_MASK;
-
-    Name.Buffer = FileName->Name;
-    Name.Length = FileName->NameLength * sizeof(WCHAR);
-    Name.MaximumLength = Name.Length;
-
-    return UpdateFileNameRecord(Vcb, ParentMFTIndex, &Name, FALSE, &Update, CaseSensitive);
+    FileRecord->MFTRecordNumber = (ULONG)MftIndex;
 }
+
 
 /**
 * Searches a file's parent directory (given the parent's index in the mft)
@@ -2358,6 +2227,45 @@ UpdateFileNameRecord(PDEVICE_EXTENSION Vcb,
 }
 
 /**
+* @name NtfsReadIndexBitmap
+*
+* Reads the $I30 bitmap of a directory record. Free the result with
+* ExFreePoolWithTag; NULL means it couldn't be read.
+*/
+static
+PUCHAR
+NtfsReadIndexBitmap(
+    _In_ PDEVICE_EXTENSION Vcb,
+    _In_ PFILE_RECORD_HEADER DirectoryRecord,
+    _Out_ PULONG Length)
+{
+    PNTFS_ATTR_CONTEXT BitmapCtx;
+    PUCHAR Bitmap;
+    ULONG BitmapLength;
+
+    *Length = 0;
+
+    if (!NT_SUCCESS(FindAttribute(Vcb, DirectoryRecord, AttributeBitmap, L"$I30", 4, &BitmapCtx, NULL)))
+        return NULL;
+
+    BitmapLength = (ULONG)AttributeDataLength(BitmapCtx->pRecord);
+    Bitmap = ExAllocatePoolWithTag(NonPagedPool, max(BitmapLength, 1), TAG_NTFS);
+    if (Bitmap != NULL &&
+        ReadAttribute(Vcb, BitmapCtx, 0, (PCHAR)Bitmap, BitmapLength) != BitmapLength)
+    {
+        ExFreePoolWithTag(Bitmap, TAG_NTFS);
+        Bitmap = NULL;
+    }
+
+    ReleaseAttributeContext(BitmapCtx);
+
+    if (Bitmap != NULL)
+        *Length = BitmapLength;
+
+    return Bitmap;
+}
+
+/**
 * Recursively searches a directory index and applies the requested update to the $FILE_NAME
 * attribute of the proper index entry.
 * (Heavily based on BrowseIndexEntries)
@@ -2382,6 +2290,8 @@ UpdateIndexEntryFileName(PDEVICE_EXTENSION Vcb,
     PNTFS_ATTR_CONTEXT IndexAllocationCtx;
     ULONGLONG IndexAllocationSize;
     PINDEX_BUFFER IndexBuffer;
+    PUCHAR IndexBitmap;
+    ULONG IndexBitmapLength;
 
     DPRINT("UpdateIndexEntryFileName(%p, %p, %p, %lu, %p, %p, %wZ, %lu, %lu, %s, %lx, %s)\n",
            Vcb,
@@ -2456,14 +2366,37 @@ UpdateIndexEntryFileName(PDEVICE_EXTENSION Vcb,
         return Status;
     }
 
+    /* Freed buffers keep stale copies of entries; only the bitmap says which are live */
+    IndexBitmap = NtfsReadIndexBitmap(Vcb, MftRecord, &IndexBitmapLength);
+    if (IndexBitmap == NULL)
+    {
+        DPRINT1("Can't read the $I30 bitmap of directory %lu\n", MftRecord->MFTRecordNumber);
+        ReleaseAttributeContext(IndexAllocationCtx);
+        return STATUS_FILE_CORRUPT_ERROR;
+    }
+
     IndexAllocationSize = AttributeDataLength(IndexAllocationCtx->pRecord);
     Status = STATUS_OBJECT_PATH_NOT_FOUND;
     for (RecordOffset = 0; RecordOffset < IndexAllocationSize; RecordOffset += IndexBlockSize)
     {
-        ReadAttribute(Vcb, IndexAllocationCtx, RecordOffset, IndexRecord, IndexBlockSize);
+        ULONG BufferNumber = RecordOffset / IndexBlockSize;
+
+        if (BufferNumber / 8 >= IndexBitmapLength ||
+            !(IndexBitmap[BufferNumber / 8] & (1 << (BufferNumber % 8))))
+        {
+            continue;
+        }
+
+        if (ReadAttribute(Vcb, IndexAllocationCtx, RecordOffset, IndexRecord, IndexBlockSize) != IndexBlockSize)
+        {
+            Status = STATUS_FILE_CORRUPT_ERROR;
+            break;
+        }
+
         Status = FixupUpdateSequenceArray(Vcb, &((PFILE_RECORD_HEADER)IndexRecord)->Ntfs);
         if (!NT_SUCCESS(Status))
         {
+            DPRINT1("Index buffer at 0x%lx of directory %lu fails its fixups\n", RecordOffset, MftRecord->MFTRecordNumber);
             break;
         }
 
@@ -2515,6 +2448,7 @@ UpdateIndexEntryFileName(PDEVICE_EXTENSION Vcb,
         }
     }
 
+    ExFreePoolWithTag(IndexBitmap, TAG_NTFS);
     ReleaseAttributeContext(IndexAllocationCtx);
     return Status;
 }
@@ -2557,6 +2491,10 @@ UpdateFileRecord(PDEVICE_EXTENSION Vcb,
         return STATUS_FILE_CORRUPT_ERROR;
     }
 
+    /* The carried number must not reach the padding of a legacy header */
+    if (NtfsIsLegacyRecordHeader(FileRecord) && FileRecord->AttributeOffset >= sizeof(*FileRecord))
+        FileRecord->MFTRecordNumber = 0;
+
     // Add the fixup array to prepare the data for writing to disk
     AddFixupArray(Vcb, &FileRecord->Ntfs);
 
@@ -2580,6 +2518,7 @@ UpdateFileRecord(PDEVICE_EXTENSION Vcb,
 
     // remove the fixup array (so the file record pointer can still be used)
     FixupUpdateSequenceArray(Vcb, &FileRecord->Ntfs);
+    NtfsStampRecordNumber(FileRecord, MftIndex);
 
     return Status;
 }
@@ -2617,6 +2556,62 @@ FixupUpdateSequenceArray(PDEVICE_EXTENSION Vcb,
 }
 
 /**
+* @name NtfsGetSlotSequenceNumber
+*
+* Returns the sequence number a new record in MftIndex must carry. A slot that
+* was never formatted starts at 1.
+*/
+static
+NTSTATUS
+NtfsGetSlotSequenceNumber(
+    _In_ PDEVICE_EXTENSION DeviceExt,
+    _In_ ULONGLONG MftIndex,
+    _Out_ PUSHORT SequenceNumber)
+{
+    PFILE_RECORD_HEADER Slot;
+    ULONG BytesRead;
+
+    *SequenceNumber = 1;
+
+    Slot = ExAllocateFromNPagedLookasideList(&DeviceExt->FileRecLookasideList);
+    if (Slot == NULL)
+        return STATUS_INSUFFICIENT_RESOURCES;
+
+    /* Only the header is used, so the raw image is enough */
+    KeEnterCriticalRegion();
+    ExAcquireResourceSharedLite(&DeviceExt->MftResource, TRUE);
+    BytesRead = ReadAttribute(DeviceExt,
+                              DeviceExt->MFTContext,
+                              MftIndex * DeviceExt->NtfsInfo.BytesPerFileRecord,
+                              (PCHAR)Slot,
+                              DeviceExt->NtfsInfo.BytesPerFileRecord);
+    ExReleaseResourceLite(&DeviceExt->MftResource);
+    KeLeaveCriticalRegion();
+
+    if (BytesRead != DeviceExt->NtfsInfo.BytesPerFileRecord)
+    {
+        ExFreeToNPagedLookasideList(&DeviceExt->FileRecLookasideList, Slot);
+        return STATUS_PARTIAL_COPY;
+    }
+
+    if (Slot->Ntfs.Type == NRH_FILE_TYPE)
+    {
+        if (Slot->Flags & FRH_IN_USE)
+        {
+            DPRINT1("MFT bitmap says slot %I64u is free but the record is in use\n", MftIndex);
+            ExFreeToNPagedLookasideList(&DeviceExt->FileRecLookasideList, Slot);
+            return STATUS_FILE_CORRUPT_ERROR;
+        }
+
+        if (Slot->SequenceNumber != 0)
+            *SequenceNumber = Slot->SequenceNumber;
+    }
+
+    ExFreeToNPagedLookasideList(&DeviceExt->FileRecLookasideList, Slot);
+    return STATUS_SUCCESS;
+}
+
+/**
 * @name AddNewMftEntry
 * @implemented
 *
@@ -2642,11 +2637,12 @@ FixupUpdateSequenceArray(PDEVICE_EXTENSION Vcb,
 * STATUS_INSUFFICIENT_RESOURCES if we can't allocate enough memory for a copy of $Bitmap.
 * STATUS_CANT_WAIT if CanWait was FALSE and the function could not get immediate, exclusive access to the MFT.
 */
+static
 NTSTATUS
-AddNewMftEntry(PFILE_RECORD_HEADER FileRecord,
-               PDEVICE_EXTENSION DeviceExt,
-               PULONGLONG DestinationIndex,
-               BOOLEAN CanWait)
+AddNewMftEntryWorker(PFILE_RECORD_HEADER FileRecord,
+                     PDEVICE_EXTENSION DeviceExt,
+                     PULONGLONG DestinationIndex,
+                     BOOLEAN CanWait)
 {
     NTSTATUS Status = STATUS_SUCCESS;
     ULONGLONG MftIndex;
@@ -2736,13 +2732,31 @@ AddNewMftEntry(PFILE_RECORD_HEADER FileRecord,
             return Status;
         }
 
-        return AddNewMftEntry(FileRecord, DeviceExt, DestinationIndex, CanWait);
+        return AddNewMftEntryWorker(FileRecord, DeviceExt, DestinationIndex, CanWait);
     }
 
     DPRINT("Creating file record at MFT index: %I64u\n", MftIndex);
 
     // update file record with index
     FileRecord->MFTRecordNumber = MftIndex;
+
+    /* Reuse keeps the slot's sequence number so old references stay stale */
+    Status = NtfsGetSlotSequenceNumber(DeviceExt, MftIndex, &FileRecord->SequenceNumber);
+    if (!NT_SUCCESS(Status))
+    {
+        DPRINT1("Can't reuse MFT slot %I64u (Status %lx)\n", MftIndex, Status);
+
+        /* A live record behind a clear bit keeps its bit so it is never handed out */
+        if (Status == STATUS_FILE_CORRUPT_ERROR)
+        {
+            BitmapData[2] = SystemReservedBits;
+            WriteAttribute(DeviceExt, BitmapContext, 0, BitmapData, BitmapDataSize, &LengthWritten, DeviceExt->MasterFileTable);
+        }
+
+        ExFreePoolWithTag(BitmapBuffer, TAG_NTFS);
+        ReleaseAttributeContext(BitmapContext);
+        return Status;
+    }
 
     // [BitmapData should have been updated via RtlFindClearBitsAndSet()]
 
@@ -2764,7 +2778,9 @@ AddNewMftEntry(PFILE_RECORD_HEADER FileRecord,
 
     if (!NT_SUCCESS(Status))
     {
-        DPRINT1("ERROR: Unable to write file record!\n");
+        DPRINT1("ERROR: Unable to write file record %I64u, releasing its bitmap bit\n", MftIndex);
+        RtlClearBit(&Bitmap, (ULONG)MftIndex);
+        WriteAttribute(DeviceExt, BitmapContext, 0, BitmapData, BitmapDataSize, &LengthWritten, DeviceExt->MasterFileTable);
         ExFreePoolWithTag(BitmapBuffer, TAG_NTFS);
         ReleaseAttributeContext(BitmapContext);
         return Status;
@@ -2779,450 +2795,154 @@ AddNewMftEntry(PFILE_RECORD_HEADER FileRecord,
 }
 
 /**
-* @name GetMaxIndexRootSize
-* @implemented
+* @name NtfsEditDirectoryIndex
 *
-* Calculates how many bytes of index entries the index root can hold, given the space
-* left in the file record.
+* Adds a name to a directory's $I30 index, or takes one out, and writes the
+* index back. Buffers split, move and free the way ntfs.sys does it, and the
+* directory record grows extension records when the index needs room.
 *
-* @param DeviceExt
-* Points to the target disk's DEVICE_EXTENSION.
-*
-* @param FileRecord
-* Pointer to the file record containing the index root.
-*
-* @param IndexRootOffset
-* Offset of the index root attribute within FileRecord.
-*
-* @param IndexRootRecord
-* Pointer to the index root attribute record.
-*
-* @return
-* The maximum size of the index root's entries, leaving room for any attributes that
-* follow the index root.
+* @param FileReferenceNumber
+* File reference of the entry to add. Not used when removing.
 */
 static
-ULONG
-GetMaxIndexRootSize(PDEVICE_EXTENSION DeviceExt,
-                    PFILE_RECORD_HEADER FileRecord,
-                    ULONG IndexRootOffset,
-                    PNTFS_ATTR_RECORD IndexRootRecord)
+NTSTATUS
+NtfsEditDirectoryIndex(
+    _In_ PDEVICE_EXTENSION DeviceExt,
+    _In_ ULONGLONG DirectoryMftIndex,
+    _In_ ULONGLONG FileReferenceNumber,
+    _In_ PFILENAME_ATTRIBUTE FilenameAttribute,
+    _In_ BOOLEAN CaseSensitive,
+    _In_ BOOLEAN Insert)
 {
-    ULONG MaxIndexRootSize;
-    PNTFS_ATTR_RECORD CurrentAttribute;
+    PFILE_RECORD_HEADER ParentFileRecord;
+    PNTFS_ATTR_CONTEXT IndexRootContext = NULL;
+    PINDEX_ROOT_ATTRIBUTE IndexRoot = NULL;
+    ULONGLONG IndexRootLength;
+    PB_TREE Tree = NULL;
+    NTFS_RECORD_SET Set;
+    ULONG BufferSize;
+    NTSTATUS Status;
 
-    // First, find the max index size assuming index root is the last attribute
-    MaxIndexRootSize = DeviceExt->NtfsInfo.BytesPerFileRecord   // Start with the size of a file record
-                       - IndexRootOffset                        // Subtract the length of everything that comes before index root
-                       - IndexRootRecord->Resident.ValueOffset  // Subtract the length of the attribute header for index root
-                       - sizeof(INDEX_ROOT_ATTRIBUTE)           // Subtract the length of the index root header
-                       - (sizeof(ULONG) * 2);                   // Subtract the length of the file record end marker and padding
+    ParentFileRecord = ExAllocateFromNPagedLookasideList(&DeviceExt->FileRecLookasideList);
+    if (ParentFileRecord == NULL)
+        return STATUS_INSUFFICIENT_RESOURCES;
 
-
-    // Leave room for any attributes after this one, not counting the end marker
-    CurrentAttribute = (PNTFS_ATTR_RECORD)((ULONG_PTR)FileRecord + IndexRootOffset + IndexRootRecord->Length);
-    while (CurrentAttribute->Type != AttributeEnd)
+    Status = ReadFileRecord(DeviceExt, DirectoryMftIndex, ParentFileRecord);
+    if (!NT_SUCCESS(Status))
     {
-        MaxIndexRootSize -= CurrentAttribute->Length;
-        CurrentAttribute = (PNTFS_ATTR_RECORD)((ULONG_PTR)CurrentAttribute + CurrentAttribute->Length);
+        DPRINT1("Can't read directory record %I64u (Status %lx)\n", DirectoryMftIndex, Status);
+        goto Quit;
     }
 
-    /* The attribute's length gets rounded up to the alignment, so the limit can't sit between steps */
-    return ALIGN_DOWN_BY(MaxIndexRootSize, ATTR_RECORD_ALIGNMENT);
+    Status = FindAttribute(DeviceExt, ParentFileRecord, AttributeIndexRoot, L"$I30", 4, &IndexRootContext, NULL);
+    if (!NT_SUCCESS(Status))
+    {
+        DPRINT1("Directory record %I64u has no $I30 index root\n", DirectoryMftIndex);
+        IndexRootContext = NULL;
+        goto Quit;
+    }
+
+    IndexRootLength = AttributeDataLength(IndexRootContext->pRecord);
+    if (IndexRootLength < sizeof(INDEX_ROOT_ATTRIBUTE) || IndexRootLength > DeviceExt->NtfsInfo.BytesPerFileRecord)
+    {
+        Status = STATUS_FILE_CORRUPT_ERROR;
+        goto Quit;
+    }
+
+    IndexRoot = ExAllocatePoolWithTag(NonPagedPool, (SIZE_T)IndexRootLength, TAG_NTFS);
+    if (IndexRoot == NULL)
+    {
+        Status = STATUS_INSUFFICIENT_RESOURCES;
+        goto Quit;
+    }
+
+    if (ReadAttribute(DeviceExt, IndexRootContext, 0, (PCHAR)IndexRoot, (ULONG)IndexRootLength) != IndexRootLength)
+    {
+        Status = STATUS_FILE_CORRUPT_ERROR;
+        goto Quit;
+    }
+
+    BufferSize = IndexRoot->SizeOfEntry;
+    if (BufferSize < DeviceExt->NtfsInfo.BytesPerSector || (BufferSize & (BufferSize - 1)) != 0)
+    {
+        DPRINT1("Directory %I64u has index buffers of %lu bytes\n", DirectoryMftIndex, BufferSize);
+        Status = STATUS_FILE_CORRUPT_ERROR;
+        goto Quit;
+    }
+
+    Status = CreateBTreeFromIndex(DeviceExt, ParentFileRecord, IndexRootContext, IndexRoot, &Tree);
+    if (!NT_SUCCESS(Status))
+    {
+        DPRINT1("Index of directory %I64u can't be loaded (Status %lx)\n", DirectoryMftIndex, Status);
+        Tree = NULL;
+        goto Quit;
+    }
+
+    if (Insert)
+        Status = NtfsInsertIndexKey(Tree, FileReferenceNumber, FilenameAttribute, CaseSensitive, BufferSize);
+    else
+        Status = NtfsRemoveIndexKey(Tree, FilenameAttribute, CaseSensitive, BufferSize);
+
+    /* A failed edit leaves only the copy in memory changed; nothing is written */
+    if (!NT_SUCCESS(Status))
+    {
+        DPRINT1("Can't %s '%.*S' in directory %I64u (Status %lx)\n",
+                Insert ? "add" : "remove",
+                FilenameAttribute->NameLength,
+                FilenameAttribute->Name,
+                DirectoryMftIndex,
+                Status);
+        goto Quit;
+    }
+
+    Status = NtfsRecordSetOpen(DeviceExt, DirectoryMftIndex, ParentFileRecord, &Set);
+    if (!NT_SUCCESS(Status))
+        goto Quit;
+
+    Status = NtfsWriteIndexTree(&Set, Tree, BufferSize);
+    NtfsRecordSetClose(&Set);
+
+    if (!NT_SUCCESS(Status))
+        DPRINT1("Index of directory %I64u wasn't written (Status %lx)\n", DirectoryMftIndex, Status);
+
+Quit:
+    if (Tree != NULL)
+        DestroyBTree(Tree);
+    if (IndexRoot != NULL)
+        ExFreePoolWithTag(IndexRoot, TAG_NTFS);
+    if (IndexRootContext != NULL)
+        ReleaseAttributeContext(IndexRootContext);
+
+    ExFreeToNPagedLookasideList(&DeviceExt->FileRecLookasideList, ParentFileRecord);
+    return Status;
 }
 
 /**
 * @name NtfsAddFilenameToDirectory
 * @implemented
 *
-* Adds a $FILE_NAME attribute to a given directory index.
-*
-* @param DeviceExt
-* Points to the target disk's DEVICE_EXTENSION.
-*
-* @param DirectoryMftIndex
-* Mft index of the parent directory which will receive the file.
+* Adds a $FILE_NAME attribute to a directory's index. One entry goes in per
+* name, so a file with a long name and an 8.3 name needs a call for each.
 *
 * @param FileReferenceNumber
-* File reference of the file to be added to the directory. This is a combination of the
-* Mft index and sequence number.
-*
-* @param FilenameAttribute
-* Pointer to the FILENAME_ATTRIBUTE of the file being added to the directory.
+* File reference of the file being added, MFT index and sequence number.
 *
 * @param CaseSensitive
-* Boolean indicating if the function should operate in case-sensitive mode. This will be TRUE
-* if an application created the file with the FILE_FLAG_POSIX_SEMANTICS flag.
-*
-* @return
-* STATUS_SUCCESS on success.
-* STATUS_INSUFFICIENT_RESOURCES if an allocation fails.
-* STATUS_NOT_IMPLEMENTED if target address isn't at the end of the given file record.
-*
-* @remarks
-* WIP - Can only support a few files in a directory.
-* One FILENAME_ATTRIBUTE is added to the directory's index for each link to that file. So, each
-* file which contains one FILENAME_ATTRIBUTE for a long name and another for the 8.3 name, will
-* get both attributes added to its parent directory.
+* TRUE when the name was created with FILE_FLAG_POSIX_SEMANTICS.
 */
-static
 NTSTATUS
-AddFilenameToDirectoryWorker(PDEVICE_EXTENSION DeviceExt,
-                             ULONGLONG DirectoryMftIndex,
-                             ULONGLONG FileReferenceNumber,
-                             PFILENAME_ATTRIBUTE FilenameAttribute,
-                             BOOLEAN CaseSensitive)
-{
-    NTSTATUS Status = STATUS_SUCCESS;
-    PFILE_RECORD_HEADER ParentFileRecord;
-    PNTFS_ATTR_CONTEXT IndexRootContext;
-    PINDEX_ROOT_ATTRIBUTE I30IndexRoot;
-    ULONG IndexRootOffset;
-    ULONGLONG I30IndexRootLength;
-    ULONG LengthWritten;
-    PINDEX_ROOT_ATTRIBUTE NewIndexRoot;
-    ULONG AttributeLength;
-    PB_TREE NewTree;
-    ULONG BtreeIndexLength;
-    ULONG MaxIndexRootSize;
-    PB_TREE_KEY NewLeftKey;
-    PB_TREE_FILENAME_NODE NewRightHandNode;
-    LARGE_INTEGER MinIndexRootSize;
-    ULONG NewMaxIndexRootSize;
-    ULONG NodeSize;
-
-    // Allocate memory for the parent directory
-    ParentFileRecord = ExAllocateFromNPagedLookasideList(&DeviceExt->FileRecLookasideList);
-    if (!ParentFileRecord)
-    {
-        DPRINT1("ERROR: Couldn't allocate memory for file record!\n");
-        return STATUS_INSUFFICIENT_RESOURCES;
-    }
-
-    // Open the parent directory
-    Status = ReadFileRecord(DeviceExt, DirectoryMftIndex, ParentFileRecord);
-    if (!NT_SUCCESS(Status))
-    {
-        ExFreeToNPagedLookasideList(&DeviceExt->FileRecLookasideList, ParentFileRecord);
-        DPRINT1("ERROR: Couldn't read parent directory with index %I64u\n",
-                DirectoryMftIndex);
-        return Status;
-    }
-
-#ifndef NDEBUG
-    DPRINT1("Dumping old parent file record:\n");
-    NtfsDumpFileRecord(DeviceExt, ParentFileRecord);
-#endif
-
-    // Find the index root attribute for the directory
-    Status = FindAttribute(DeviceExt,
-                           ParentFileRecord,
-                           AttributeIndexRoot,
-                           L"$I30",
-                           4,
-                           &IndexRootContext,
-                           &IndexRootOffset);
-    if (!NT_SUCCESS(Status))
-    {
-        DPRINT1("ERROR: Couldn't find $I30 $INDEX_ROOT attribute for parent directory with MFT #: %I64u!\n",
-                DirectoryMftIndex);
-        ExFreeToNPagedLookasideList(&DeviceExt->FileRecLookasideList, ParentFileRecord);
-        return Status;
-    }
-
-    // Find the maximum index size given what the file record can hold
-    MaxIndexRootSize = GetMaxIndexRootSize(DeviceExt, ParentFileRecord, IndexRootOffset, IndexRootContext->pRecord);
-
-    // Allocate memory for the index root data
-    I30IndexRootLength = AttributeDataLength(IndexRootContext->pRecord);
-    I30IndexRoot = ExAllocatePoolWithTag(NonPagedPool, I30IndexRootLength, TAG_NTFS);
-    if (!I30IndexRoot)
-    {
-        DPRINT1("ERROR: Couldn't allocate memory for index root attribute!\n");
-        ReleaseAttributeContext(IndexRootContext);
-        ExFreeToNPagedLookasideList(&DeviceExt->FileRecLookasideList, ParentFileRecord);
-        return STATUS_INSUFFICIENT_RESOURCES;
-    }
-
-    // Read the Index Root
-    Status = ReadAttribute(DeviceExt, IndexRootContext, 0, (PCHAR)I30IndexRoot, I30IndexRootLength);
-    if (!NT_SUCCESS(Status))
-    {
-        DPRINT1("ERROR: Couln't read index root attribute for Mft index #%I64u\n", DirectoryMftIndex);
-        ReleaseAttributeContext(IndexRootContext);
-        ExFreePoolWithTag(I30IndexRoot, TAG_NTFS);
-        ExFreeToNPagedLookasideList(&DeviceExt->FileRecLookasideList, ParentFileRecord);
-        return Status;
-    }
-
-    // Convert the index to a B*Tree
-    Status = CreateBTreeFromIndex(DeviceExt,
-                                  ParentFileRecord,
-                                  IndexRootContext,
-                                  I30IndexRoot,
-                                  &NewTree);
-    if (!NT_SUCCESS(Status))
-    {
-        DPRINT1("ERROR: Failed to create B-Tree from Index!\n");
-        ReleaseAttributeContext(IndexRootContext);
-        ExFreePoolWithTag(I30IndexRoot, TAG_NTFS);
-        ExFreeToNPagedLookasideList(&DeviceExt->FileRecLookasideList, ParentFileRecord);
-        return Status;
-    }
-
-#ifndef NDEBUG
-    DumpBTree(NewTree);
-#endif
-
-    // Insert the key for the file we're adding
-    Status = NtfsInsertKey(NewTree,
-                           FileReferenceNumber,
-                           FilenameAttribute,
-                           NewTree->RootNode,
-                           CaseSensitive,
-                           MaxIndexRootSize,
-                           I30IndexRoot->SizeOfEntry,
-                           &NewLeftKey,
-                           &NewRightHandNode);
-    if (!NT_SUCCESS(Status))
-    {
-        DPRINT1("ERROR: Failed to insert '%.*S' into the index of MFT record %I64u (Status %lx)\n",
-                FilenameAttribute->NameLength,
-                FilenameAttribute->Name,
-                DirectoryMftIndex,
-                Status);
-        DestroyBTree(NewTree);
-        ReleaseAttributeContext(IndexRootContext);
-        ExFreePoolWithTag(I30IndexRoot, TAG_NTFS);
-        ExFreeToNPagedLookasideList(&DeviceExt->FileRecLookasideList, ParentFileRecord);
-        return Status;
-    }
-
-#ifndef NDEBUG
-    DumpBTree(NewTree);
-#endif
-
-    // The root node can't be split
-    ASSERT(NewLeftKey == NULL);
-    ASSERT(NewRightHandNode == NULL);
-
-    // Convert B*Tree back to Index
-
-    // Updating the index allocation can change the size available for the index root,
-    // And if the index root is demoted, the index allocation will need to be updated again,
-    // which may change the size available for index root... etc.
-    // My solution is to decrease index root to the size it would be if it was demoted,
-    // then UpdateIndexAllocation will have an accurate representation of the maximum space
-    // it can use in the file record. There's still a chance that the act of allocating an
-    // index node after demoting the index root will increase the size of the file record beyond
-    // it's limit, but if that happens, an attribute-list will most definitely be needed.
-    // This a bit hacky, but it seems to be functional.
-
-    // Calculate the minimum size of the index root attribute, considering one dummy key and one VCN
-    MinIndexRootSize.QuadPart = sizeof(INDEX_ROOT_ATTRIBUTE) // size of the index root headers
-                                + 0x18; // Size of dummy key with a VCN for a subnode
-    ASSERT(MinIndexRootSize.QuadPart % ATTR_RECORD_ALIGNMENT == 0);
-
-    // Temporarily shrink the index root to it's minimal size
-    AttributeLength = MinIndexRootSize.LowPart;
-    AttributeLength += sizeof(INDEX_ROOT_ATTRIBUTE);
-
-
-    // FIXME: IndexRoot will probably be invalid until we're finished. If we fail before we finish, the directory will probably be toast.
-    // The potential for catastrophic data-loss exists!!! :)
-
-    // Update the length of the attribute in the file record of the parent directory
-    Status = InternalSetResidentAttributeLength(DeviceExt,
-                                                IndexRootContext,
-                                                ParentFileRecord,
-                                                IndexRootOffset,
-                                                AttributeLength);
-    if (!NT_SUCCESS(Status))
-    {
-        DPRINT1("ERROR: Unable to set length of index root!\n");
-        DestroyBTree(NewTree);
-        ReleaseAttributeContext(IndexRootContext);
-        ExFreePoolWithTag(I30IndexRoot, TAG_NTFS);
-        ExFreeToNPagedLookasideList(&DeviceExt->FileRecLookasideList, ParentFileRecord);
-        return Status;
-    }
-
-    // Update the index allocation
-    Status = UpdateIndexAllocation(DeviceExt, NewTree, I30IndexRoot->SizeOfEntry, ParentFileRecord);
-    if (!NT_SUCCESS(Status))
-    {
-        DPRINT1("ERROR: Failed to update index allocation from B-Tree!\n");
-        DestroyBTree(NewTree);
-        ReleaseAttributeContext(IndexRootContext);
-        ExFreePoolWithTag(I30IndexRoot, TAG_NTFS);
-        ExFreeToNPagedLookasideList(&DeviceExt->FileRecLookasideList, ParentFileRecord);
-        return Status;
-    }
-
-#ifndef NDEBUG
-    DPRINT1("Index Allocation updated\n");
-    DumpBTree(NewTree);
-#endif
-
-    // Find the maximum index root size given what the file record can hold
-    NewMaxIndexRootSize = GetMaxIndexRootSize(DeviceExt, ParentFileRecord, IndexRootOffset, IndexRootContext->pRecord);
-
-    // The index allocation and index bitmap may have grown, leaving less room for the index root,
-    // so now we need to double-check that index root isn't too large
-    NodeSize = GetSizeOfIndexEntries(NewTree->RootNode);
-    if (NodeSize > NewMaxIndexRootSize)
-    {
-        DPRINT("Demoting index root.\nNodeSize: 0x%lx\nNewMaxIndexRootSize: 0x%lx\n", NodeSize, NewMaxIndexRootSize);
-
-        Status = DemoteBTreeRoot(NewTree);
-        if (!NT_SUCCESS(Status))
-        {
-            DPRINT1("ERROR: Failed to demote index root!\n");
-            DestroyBTree(NewTree);
-            ReleaseAttributeContext(IndexRootContext);
-            ExFreePoolWithTag(I30IndexRoot, TAG_NTFS);
-            ExFreeToNPagedLookasideList(&DeviceExt->FileRecLookasideList, ParentFileRecord);
-            return Status;
-        }
-
-        // We need to update the index allocation once more
-        Status = UpdateIndexAllocation(DeviceExt, NewTree, I30IndexRoot->SizeOfEntry, ParentFileRecord);
-        if (!NT_SUCCESS(Status))
-        {
-            DPRINT1("ERROR: Failed to update index allocation from B-Tree!\n");
-            DestroyBTree(NewTree);
-            ReleaseAttributeContext(IndexRootContext);
-            ExFreePoolWithTag(I30IndexRoot, TAG_NTFS);
-            ExFreeToNPagedLookasideList(&DeviceExt->FileRecLookasideList, ParentFileRecord);
-            return Status;
-        }
-
-        // re-recalculate max size of index root
-        NewMaxIndexRootSize = GetMaxIndexRootSize(DeviceExt, ParentFileRecord, IndexRootOffset, IndexRootContext->pRecord);
-    }
-
-    // Create the Index Root from the B*Tree
-    Status = CreateIndexRootFromBTree(DeviceExt, NewTree, NewMaxIndexRootSize, &NewIndexRoot, &BtreeIndexLength);
-    if (!NT_SUCCESS(Status))
-    {
-        DPRINT1("ERROR: Failed to create Index root from B-Tree!\n");
-        DestroyBTree(NewTree);
-        ReleaseAttributeContext(IndexRootContext);
-        ExFreePoolWithTag(I30IndexRoot, TAG_NTFS);
-        ExFreeToNPagedLookasideList(&DeviceExt->FileRecLookasideList, ParentFileRecord);
-        return Status;
-    }
-
-    // We're done with the B-Tree now
-    DestroyBTree(NewTree);
-
-    // Write back the new index root attribute to the parent directory file record
-
-    // First, we need to resize the attribute.
-    // CreateIndexRootFromBTree() should have verified that the index root fits within MaxIndexSize.
-    // We can't set the size as we normally would, because $INDEX_ROOT must always be resident.
-    AttributeLength = NewIndexRoot->Header.AllocatedSize + FIELD_OFFSET(INDEX_ROOT_ATTRIBUTE, Header);
-
-    if (AttributeLength != IndexRootContext->pRecord->Resident.ValueLength)
-    {
-        // Update the length of the attribute in the file record of the parent directory
-        Status = InternalSetResidentAttributeLength(DeviceExt,
-                                                    IndexRootContext,
-                                                    ParentFileRecord,
-                                                    IndexRootOffset,
-                                                    AttributeLength);
-        if (!NT_SUCCESS(Status))
-        {
-            ExFreePoolWithTag(NewIndexRoot, TAG_NTFS);
-            ReleaseAttributeContext(IndexRootContext);
-            ExFreePoolWithTag(I30IndexRoot, TAG_NTFS);
-            ExFreeToNPagedLookasideList(&DeviceExt->FileRecLookasideList, ParentFileRecord);
-            DPRINT1("ERROR: Unable to set resident attribute length!\n");
-            return Status;
-        }
-
-    }
-
-    NT_ASSERT(ParentFileRecord->BytesInUse <= DeviceExt->NtfsInfo.BytesPerFileRecord);
-
-    Status = UpdateFileRecord(DeviceExt, DirectoryMftIndex, ParentFileRecord);
-    if (!NT_SUCCESS(Status))
-    {
-        DPRINT1("ERROR: Failed to update file record of directory with index: %llx\n", DirectoryMftIndex);
-        ExFreeToNPagedLookasideList(&DeviceExt->FileRecLookasideList, ParentFileRecord);
-        ExFreePoolWithTag(NewIndexRoot, TAG_NTFS);
-        ReleaseAttributeContext(IndexRootContext);
-        ExFreePoolWithTag(I30IndexRoot, TAG_NTFS);
-        return Status;
-    }
-
-    // Write the new index root to disk
-    Status = WriteAttribute(DeviceExt,
-                            IndexRootContext,
-                            0,
-                            (PUCHAR)NewIndexRoot,
-                            AttributeLength,
-                            &LengthWritten,
-                            ParentFileRecord);
-    if (!NT_SUCCESS(Status) || LengthWritten != AttributeLength)
-    {
-        DPRINT1("ERROR: Unable to write new index root attribute to parent directory!\n");
-        ExFreePoolWithTag(NewIndexRoot, TAG_NTFS);
-        ReleaseAttributeContext(IndexRootContext);
-        ExFreePoolWithTag(I30IndexRoot, TAG_NTFS);
-        ExFreeToNPagedLookasideList(&DeviceExt->FileRecLookasideList, ParentFileRecord);
-        return Status;
-    }
-
-    // re-read the parent file record, so we can dump it
-    Status = ReadFileRecord(DeviceExt, DirectoryMftIndex, ParentFileRecord);
-    if (!NT_SUCCESS(Status))
-    {
-        DPRINT1("ERROR: Couldn't read parent directory after messing with it!\n");
-    }
-    else
-    {
-#ifndef NDEBUG
-        DPRINT1("Dumping new B-Tree:\n");
-
-        Status = CreateBTreeFromIndex(DeviceExt, ParentFileRecord, IndexRootContext, NewIndexRoot, &NewTree);
-        if (!NT_SUCCESS(Status))
-        {
-            DPRINT1("ERROR: Couldn't re-create b-tree\n");
-            return Status;
-        }
-
-        DumpBTree(NewTree);
-
-        DestroyBTree(NewTree);
-
-        NtfsDumpFileRecord(DeviceExt, ParentFileRecord);
-#endif
-    }
-
-    // Cleanup
-    ExFreePoolWithTag(NewIndexRoot, TAG_NTFS);
-    ReleaseAttributeContext(IndexRootContext);
-    ExFreePoolWithTag(I30IndexRoot, TAG_NTFS);
-    ExFreeToNPagedLookasideList(&DeviceExt->FileRecLookasideList, ParentFileRecord);
-
-    return Status;
-}
-
-/* The worker rewrites the directory record from a copy it reads, so it
- * must not overlap any other update of a directory index */
-NTSTATUS
-NtfsAddFilenameToDirectory(PDEVICE_EXTENSION DeviceExt,
-                           ULONGLONG DirectoryMftIndex,
-                           ULONGLONG FileReferenceNumber,
-                           PFILENAME_ATTRIBUTE FilenameAttribute,
-                           BOOLEAN CaseSensitive)
+NtfsAddFilenameToDirectory(
+    _In_ PDEVICE_EXTENSION DeviceExt,
+    _In_ ULONGLONG DirectoryMftIndex,
+    _In_ ULONGLONG FileReferenceNumber,
+    _In_ PFILENAME_ATTRIBUTE FilenameAttribute,
+    _In_ BOOLEAN CaseSensitive)
 {
     NTSTATUS Status;
 
     KeEnterCriticalRegion();
     ExAcquireResourceExclusiveLite(&DeviceExt->IndexResource, TRUE);
-    Status = AddFilenameToDirectoryWorker(DeviceExt, DirectoryMftIndex, FileReferenceNumber, FilenameAttribute, CaseSensitive);
+    Status = NtfsEditDirectoryIndex(DeviceExt, DirectoryMftIndex, FileReferenceNumber, FilenameAttribute, CaseSensitive, TRUE);
     ExReleaseResourceLite(&DeviceExt->IndexResource);
     KeLeaveCriticalRegion();
 
@@ -3233,243 +2953,24 @@ NtfsAddFilenameToDirectory(PDEVICE_EXTENSION DeviceExt,
 * @name NtfsRemoveFilenameFromDirectory
 * @implemented
 *
-* Removes a $FILE_NAME attribute from a given directory index.
-*
-* @param DeviceExt
-* Points to the target disk's DEVICE_EXTENSION.
-*
-* @param DirectoryMftIndex
-* Mft index of the parent directory the file is being removed from.
-*
-* @param FilenameAttribute
-* Pointer to the FILENAME_ATTRIBUTE of the file being removed from the directory.
-*
-* @param CaseSensitive
-* Boolean indicating if the function should operate in case-sensitive mode. This will be TRUE
-* if an application created the file with the FILE_FLAG_POSIX_SEMANTICS flag.
+* Removes a $FILE_NAME attribute from a directory's index. The inverse of
+* NtfsAddFilenameToDirectory().
 *
 * @return
-* STATUS_SUCCESS on success.
-* STATUS_OBJECT_NAME_NOT_FOUND if the name isn't in the directory's index.
-* STATUS_INSUFFICIENT_RESOURCES if an allocation fails.
-*
-* @remarks
-* The inverse of NtfsAddFilenameToDirectory(). One $FILE_NAME attribute is indexed per link, so
-* a file carrying both a long name and an 8.3 name needs one call for each.
+* STATUS_OBJECT_NAME_NOT_FOUND if the name isn't in the index.
 */
-static
 NTSTATUS
-RemoveFilenameFromDirectoryWorker(PDEVICE_EXTENSION DeviceExt,
-                                  ULONGLONG DirectoryMftIndex,
-                                  PFILENAME_ATTRIBUTE FilenameAttribute,
-                                  BOOLEAN CaseSensitive)
-{
-    NTSTATUS Status;
-    PFILE_RECORD_HEADER ParentFileRecord;
-    PNTFS_ATTR_CONTEXT IndexRootContext;
-    PINDEX_ROOT_ATTRIBUTE I30IndexRoot;
-    PINDEX_ROOT_ATTRIBUTE NewIndexRoot;
-    ULONG IndexRootOffset;
-    ULONGLONG I30IndexRootLength;
-    ULONG LengthWritten;
-    ULONG AttributeLength;
-    ULONG BtreeIndexLength;
-    ULONG MaxIndexRootSize;
-    PB_TREE Tree;
-    PB_TREE_KEY SearchKey;
-
-    DPRINT("NtfsRemoveFilenameFromDirectory(%p, %I64u, %p, %s)\n",
-           DeviceExt, DirectoryMftIndex, FilenameAttribute, CaseSensitive ? "TRUE" : "FALSE");
-
-    ParentFileRecord = ExAllocateFromNPagedLookasideList(&DeviceExt->FileRecLookasideList);
-    if (!ParentFileRecord)
-    {
-        DPRINT1("ERROR: Couldn't allocate memory for file record!\n");
-        return STATUS_INSUFFICIENT_RESOURCES;
-    }
-
-    Status = ReadFileRecord(DeviceExt, DirectoryMftIndex, ParentFileRecord);
-    if (!NT_SUCCESS(Status))
-    {
-        DPRINT1("ERROR: Couldn't read parent directory with index %I64u\n", DirectoryMftIndex);
-        ExFreeToNPagedLookasideList(&DeviceExt->FileRecLookasideList, ParentFileRecord);
-        return Status;
-    }
-
-    Status = FindAttribute(DeviceExt,
-                           ParentFileRecord,
-                           AttributeIndexRoot,
-                           L"$I30",
-                           4,
-                           &IndexRootContext,
-                           &IndexRootOffset);
-    if (!NT_SUCCESS(Status))
-    {
-        DPRINT1("ERROR: Couldn't find $I30 $INDEX_ROOT attribute for parent directory with MFT #: %I64u!\n",
-                DirectoryMftIndex);
-        ExFreeToNPagedLookasideList(&DeviceExt->FileRecLookasideList, ParentFileRecord);
-        return Status;
-    }
-
-    I30IndexRootLength = AttributeDataLength(IndexRootContext->pRecord);
-    I30IndexRoot = ExAllocatePoolWithTag(NonPagedPool, I30IndexRootLength, TAG_NTFS);
-    if (!I30IndexRoot)
-    {
-        DPRINT1("ERROR: Couldn't allocate memory for index root attribute!\n");
-        ReleaseAttributeContext(IndexRootContext);
-        ExFreeToNPagedLookasideList(&DeviceExt->FileRecLookasideList, ParentFileRecord);
-        return STATUS_INSUFFICIENT_RESOURCES;
-    }
-
-    Status = ReadAttribute(DeviceExt, IndexRootContext, 0, (PCHAR)I30IndexRoot, I30IndexRootLength);
-    if (!NT_SUCCESS(Status))
-    {
-        DPRINT1("ERROR: Couldn't read index root attribute for Mft index #%I64u\n", DirectoryMftIndex);
-        ReleaseAttributeContext(IndexRootContext);
-        ExFreePoolWithTag(I30IndexRoot, TAG_NTFS);
-        ExFreeToNPagedLookasideList(&DeviceExt->FileRecLookasideList, ParentFileRecord);
-        return Status;
-    }
-
-    Status = CreateBTreeFromIndex(DeviceExt, ParentFileRecord, IndexRootContext, I30IndexRoot, &Tree);
-    if (!NT_SUCCESS(Status))
-    {
-        DPRINT1("ERROR: Failed to create B-Tree from Index!\n");
-        ReleaseAttributeContext(IndexRootContext);
-        ExFreePoolWithTag(I30IndexRoot, TAG_NTFS);
-        ExFreeToNPagedLookasideList(&DeviceExt->FileRecLookasideList, ParentFileRecord);
-        return Status;
-    }
-
-    // NtfsRemoveKey() compares filenames, so the file reference here is only a placeholder
-    SearchKey = CreateBTreeKeyFromFilename(0, FilenameAttribute);
-    if (!SearchKey)
-    {
-        DestroyBTree(Tree);
-        ReleaseAttributeContext(IndexRootContext);
-        ExFreePoolWithTag(I30IndexRoot, TAG_NTFS);
-        ExFreeToNPagedLookasideList(&DeviceExt->FileRecLookasideList, ParentFileRecord);
-        return STATUS_INSUFFICIENT_RESOURCES;
-    }
-
-    Status = NtfsRemoveKey(Tree->RootNode, SearchKey, CaseSensitive);
-
-    DestroyBTreeKey(SearchKey);
-
-    if (!NT_SUCCESS(Status))
-    {
-        DPRINT1("ERROR: Failed to remove '%.*S' from the index of MFT record %I64u (Status %lx)\n",
-                FilenameAttribute->NameLength,
-                FilenameAttribute->Name,
-                DirectoryMftIndex,
-                Status);
-        DestroyBTree(Tree);
-        ReleaseAttributeContext(IndexRootContext);
-        ExFreePoolWithTag(I30IndexRoot, TAG_NTFS);
-        ExFreeToNPagedLookasideList(&DeviceExt->FileRecLookasideList, ParentFileRecord);
-        return Status;
-    }
-
-    // Push the tree back out to the index allocation before sizing the index root, for the same
-    // reason the insert path does: growing or shrinking the allocation changes how much of the
-    // file record is left for the root.
-    Status = UpdateIndexAllocation(DeviceExt, Tree, I30IndexRoot->SizeOfEntry, ParentFileRecord);
-    if (!NT_SUCCESS(Status))
-    {
-        DPRINT1("ERROR: Failed to update index allocation from B-Tree!\n");
-        DestroyBTree(Tree);
-        ReleaseAttributeContext(IndexRootContext);
-        ExFreePoolWithTag(I30IndexRoot, TAG_NTFS);
-        ExFreeToNPagedLookasideList(&DeviceExt->FileRecLookasideList, ParentFileRecord);
-        return Status;
-    }
-
-    // Find the maximum index root size given what the file record can hold
-    MaxIndexRootSize = GetMaxIndexRootSize(DeviceExt, ParentFileRecord, IndexRootOffset, IndexRootContext->pRecord);
-
-    Status = CreateIndexRootFromBTree(DeviceExt, Tree, MaxIndexRootSize, &NewIndexRoot, &BtreeIndexLength);
-    if (!NT_SUCCESS(Status))
-    {
-        DPRINT1("ERROR: Failed to create Index root from B-Tree!\n");
-        DestroyBTree(Tree);
-        ReleaseAttributeContext(IndexRootContext);
-        ExFreePoolWithTag(I30IndexRoot, TAG_NTFS);
-        ExFreeToNPagedLookasideList(&DeviceExt->FileRecLookasideList, ParentFileRecord);
-        return Status;
-    }
-
-    DestroyBTree(Tree);
-
-    // $INDEX_ROOT must always be resident, so its length is set directly rather than through
-    // the usual attribute-resizing path.
-    AttributeLength = NewIndexRoot->Header.AllocatedSize + FIELD_OFFSET(INDEX_ROOT_ATTRIBUTE, Header);
-
-    if (AttributeLength != IndexRootContext->pRecord->Resident.ValueLength)
-    {
-        Status = InternalSetResidentAttributeLength(DeviceExt,
-                                                    IndexRootContext,
-                                                    ParentFileRecord,
-                                                    IndexRootOffset,
-                                                    AttributeLength);
-        if (!NT_SUCCESS(Status))
-        {
-            DPRINT1("ERROR: Unable to set resident attribute length!\n");
-            ExFreePoolWithTag(NewIndexRoot, TAG_NTFS);
-            ReleaseAttributeContext(IndexRootContext);
-            ExFreePoolWithTag(I30IndexRoot, TAG_NTFS);
-            ExFreeToNPagedLookasideList(&DeviceExt->FileRecLookasideList, ParentFileRecord);
-            return Status;
-        }
-    }
-
-    NT_ASSERT(ParentFileRecord->BytesInUse <= DeviceExt->NtfsInfo.BytesPerFileRecord);
-
-    Status = UpdateFileRecord(DeviceExt, DirectoryMftIndex, ParentFileRecord);
-    if (!NT_SUCCESS(Status))
-    {
-        DPRINT1("ERROR: Failed to update file record of directory with index: %I64x\n", DirectoryMftIndex);
-        ExFreePoolWithTag(NewIndexRoot, TAG_NTFS);
-        ReleaseAttributeContext(IndexRootContext);
-        ExFreePoolWithTag(I30IndexRoot, TAG_NTFS);
-        ExFreeToNPagedLookasideList(&DeviceExt->FileRecLookasideList, ParentFileRecord);
-        return Status;
-    }
-
-    Status = WriteAttribute(DeviceExt,
-                            IndexRootContext,
-                            0,
-                            (PUCHAR)NewIndexRoot,
-                            AttributeLength,
-                            &LengthWritten,
-                            ParentFileRecord);
-    if (!NT_SUCCESS(Status) || LengthWritten != AttributeLength)
-    {
-        DPRINT1("ERROR: Unable to write new index root attribute to parent directory!\n");
-        if (NT_SUCCESS(Status))
-            Status = STATUS_UNSUCCESSFUL;
-    }
-
-    ExFreePoolWithTag(NewIndexRoot, TAG_NTFS);
-    ReleaseAttributeContext(IndexRootContext);
-    ExFreePoolWithTag(I30IndexRoot, TAG_NTFS);
-    ExFreeToNPagedLookasideList(&DeviceExt->FileRecLookasideList, ParentFileRecord);
-
-    return Status;
-}
-
-/* The worker rewrites the directory record from a copy it reads, so it
- * must not overlap any other update of a directory index */
-NTSTATUS
-NtfsRemoveFilenameFromDirectory(PDEVICE_EXTENSION DeviceExt,
-                                ULONGLONG DirectoryMftIndex,
-                                PFILENAME_ATTRIBUTE FilenameAttribute,
-                                BOOLEAN CaseSensitive)
+NtfsRemoveFilenameFromDirectory(
+    _In_ PDEVICE_EXTENSION DeviceExt,
+    _In_ ULONGLONG DirectoryMftIndex,
+    _In_ PFILENAME_ATTRIBUTE FilenameAttribute,
+    _In_ BOOLEAN CaseSensitive)
 {
     NTSTATUS Status;
 
     KeEnterCriticalRegion();
     ExAcquireResourceExclusiveLite(&DeviceExt->IndexResource, TRUE);
-    Status = RemoveFilenameFromDirectoryWorker(DeviceExt, DirectoryMftIndex, FilenameAttribute, CaseSensitive);
+    Status = NtfsEditDirectoryIndex(DeviceExt, DirectoryMftIndex, 0, FilenameAttribute, CaseSensitive, FALSE);
     ExReleaseResourceLite(&DeviceExt->IndexResource);
     KeLeaveCriticalRegion();
 
@@ -3498,9 +2999,10 @@ NtfsRemoveFilenameFromDirectory(PDEVICE_EXTENSION DeviceExt,
 * The record's sequence number is incremented before it's written back, so any file reference
 * still pointing at the old incarnation can be recognised as stale.
 */
+static
 NTSTATUS
-FreeMftEntry(PDEVICE_EXTENSION DeviceExt,
-             ULONGLONG MftIndex)
+FreeMftEntryWorker(PDEVICE_EXTENSION DeviceExt,
+                   ULONGLONG MftIndex)
 {
     NTSTATUS Status;
     RTL_BITMAP Bitmap;
@@ -3608,11 +3110,239 @@ FreeMftEntry(PDEVICE_EXTENSION DeviceExt,
 }
 
 /**
+* @name NtfsListExtensionRecords
+*
+* Reads the $ATTRIBUTE_LIST of a base record and returns the other records it
+* names. Free Indexes with ExFreePoolWithTag when it isn't NULL.
+*/
+static
+NTSTATUS
+NtfsListExtensionRecords(
+    _In_ PDEVICE_EXTENSION DeviceExt,
+    _In_ PFILE_RECORD_HEADER BaseRecord,
+    _In_ ULONGLONG BaseIndex,
+    _Outptr_result_maybenull_ PULONGLONG *Indexes,
+    _Out_ PULONG Count)
+{
+    PNTFS_ATTR_RECORD Attribute;
+    PNTFS_ATTR_CONTEXT ListContext = NULL;
+    PUCHAR List;
+    ULONG ListLength;
+    ULONG Offset;
+    ULONG Found = 0;
+    ULONG i;
+    PULONGLONG Result;
+
+    *Indexes = NULL;
+    *Count = 0;
+
+    Attribute = (PNTFS_ATTR_RECORD)((ULONG_PTR)BaseRecord + BaseRecord->AttributeOffset);
+    Offset = BaseRecord->AttributeOffset;
+    while (Offset < DeviceExt->NtfsInfo.BytesPerFileRecord &&
+           Attribute->Type != AttributeEnd &&
+           Attribute->Type != AttributeAttributeList)
+    {
+        if (Attribute->Length == 0)
+            return STATUS_FILE_CORRUPT_ERROR;
+
+        Offset += Attribute->Length;
+        Attribute = (PNTFS_ATTR_RECORD)((ULONG_PTR)BaseRecord + Offset);
+    }
+
+    if (Offset >= DeviceExt->NtfsInfo.BytesPerFileRecord || Attribute->Type != AttributeAttributeList)
+        return STATUS_SUCCESS;
+
+    if (Attribute->IsNonResident)
+    {
+        ListContext = PrepareAttributeContext(Attribute);
+        if (ListContext == NULL)
+            return STATUS_INSUFFICIENT_RESOURCES;
+
+        ListLength = (ULONG)ListContext->pRecord->NonResident.DataSize;
+    }
+    else
+    {
+        ListLength = Attribute->Resident.ValueLength;
+    }
+
+    List = ExAllocatePoolWithTag(NonPagedPool, max(ListLength, 1), TAG_NTFS);
+    if (List == NULL)
+    {
+        if (ListContext != NULL)
+            ReleaseAttributeContext(ListContext);
+        return STATUS_INSUFFICIENT_RESOURCES;
+    }
+
+    if (ListContext != NULL)
+    {
+        if (ReadAttribute(DeviceExt, ListContext, 0, (PCHAR)List, ListLength) != ListLength)
+        {
+            DPRINT1("Can't read the attribute list of record %I64u\n", BaseIndex);
+            ExFreePoolWithTag(List, TAG_NTFS);
+            ReleaseAttributeContext(ListContext);
+            return STATUS_FILE_CORRUPT_ERROR;
+        }
+
+        ReleaseAttributeContext(ListContext);
+    }
+    else
+    {
+        RtlCopyMemory(List, (PUCHAR)Attribute + Attribute->Resident.ValueOffset, ListLength);
+    }
+
+    /* No more records than items, and every item is at least this long */
+    Result = ExAllocatePoolWithTag(NonPagedPool,
+                                   max(ListLength / FIELD_OFFSET(NTFS_ATTRIBUTE_LIST_ITEM, Instance), 1) * sizeof(*Result),
+                                   TAG_NTFS);
+    if (Result == NULL)
+    {
+        ExFreePoolWithTag(List, TAG_NTFS);
+        return STATUS_INSUFFICIENT_RESOURCES;
+    }
+
+    Offset = 0;
+    while (Offset + FIELD_OFFSET(NTFS_ATTRIBUTE_LIST_ITEM, Instance) <= ListLength)
+    {
+        PNTFS_ATTRIBUTE_LIST_ITEM Item = (PNTFS_ATTRIBUTE_LIST_ITEM)(List + Offset);
+        ULONGLONG ItemIndex = Item->MFTIndex & NTFS_MFT_MASK;
+        BOOLEAN Known = (ItemIndex == BaseIndex);
+
+        if (Item->Length == 0)
+        {
+            DPRINT1("Attribute list of record %I64u has a zero length item\n", BaseIndex);
+            ExFreePoolWithTag(Result, TAG_NTFS);
+            ExFreePoolWithTag(List, TAG_NTFS);
+            return STATUS_FILE_CORRUPT_ERROR;
+        }
+
+        for (i = 0; i < Found && !Known; i++)
+        {
+            if (Result[i] == ItemIndex)
+                Known = TRUE;
+        }
+
+        if (!Known)
+        {
+            Result[Found] = ItemIndex;
+            Found++;
+        }
+
+        Offset += Item->Length;
+    }
+
+    ExFreePoolWithTag(List, TAG_NTFS);
+
+    *Indexes = Result;
+    *Count = Found;
+    return STATUS_SUCCESS;
+}
+
+/* Gives back every cluster the non-resident attributes of a record map */
+static
+VOID
+NtfsReleaseRecordClusters(
+    _In_ PDEVICE_EXTENSION DeviceExt,
+    _In_ PFILE_RECORD_HEADER FileRecord,
+    _In_ ULONGLONG MftIndex)
+{
+    PNTFS_ATTR_RECORD Attribute;
+    ULONG Offset = FileRecord->AttributeOffset;
+
+    Attribute = (PNTFS_ATTR_RECORD)((ULONG_PTR)FileRecord + Offset);
+    while (Offset < DeviceExt->NtfsInfo.BytesPerFileRecord && Attribute->Type != AttributeEnd)
+    {
+        if (Attribute->Length == 0)
+            break;
+
+        if (Attribute->IsNonResident)
+        {
+            PUCHAR Run = (PUCHAR)Attribute + Attribute->NonResident.MappingPairsOffset;
+            PUCHAR RunEnd = (PUCHAR)Attribute + Attribute->Length;
+            LONGLONG Lcn = 0;
+
+            while (Run < RunEnd && *Run != 0)
+            {
+                LONGLONG RunOffset;
+                ULONGLONG RunLength;
+
+                Run = DecodeRun(Run, &RunOffset, &RunLength);
+                if (Run > RunEnd)
+                {
+                    DPRINT1("Run list of attribute 0x%lx in record %I64u runs past the attribute\n", Attribute->Type, MftIndex);
+                    break;
+                }
+
+                /* Sparse runs own nothing */
+                if (RunOffset == -1)
+                    continue;
+
+                Lcn += RunOffset;
+                if (Lcn < 0 || RunLength > MAXULONG)
+                {
+                    DPRINT1("Bad run %I64d+%I64u in attribute 0x%lx of record %I64u\n", Lcn, RunLength, Attribute->Type, MftIndex);
+                    break;
+                }
+
+                NtfsReleaseClusters(DeviceExt, (ULONG)Lcn, (ULONG)RunLength);
+            }
+        }
+
+        Offset += Attribute->Length;
+        Attribute = (PNTFS_ATTR_RECORD)((ULONG_PTR)FileRecord + Offset);
+    }
+}
+
+/* Takes every $FILE_NAME of a record out of its parent's index */
+static
+NTSTATUS
+NtfsUnlinkRecordNames(
+    _In_ PDEVICE_EXTENSION DeviceExt,
+    _In_ PFILE_RECORD_HEADER FileRecord,
+    _In_ BOOLEAN CaseSensitive)
+{
+    PNTFS_ATTR_RECORD Attribute;
+    ULONG Offset = FileRecord->AttributeOffset;
+    NTSTATUS Status;
+
+    Attribute = (PNTFS_ATTR_RECORD)((ULONG_PTR)FileRecord + Offset);
+    while (Offset < DeviceExt->NtfsInfo.BytesPerFileRecord && Attribute->Type != AttributeEnd)
+    {
+        if (Attribute->Length == 0)
+            break;
+
+        if (Attribute->Type == AttributeFileName && !Attribute->IsNonResident)
+        {
+            PFILENAME_ATTRIBUTE FileName =
+                (PFILENAME_ATTRIBUTE)((ULONG_PTR)Attribute + Attribute->Resident.ValueOffset);
+
+            Status = NtfsRemoveFilenameFromDirectory(DeviceExt,
+                                                     FileName->DirectoryFileReferenceNumber & NTFS_MFT_MASK,
+                                                     FileName,
+                                                     CaseSensitive);
+            if (!NT_SUCCESS(Status))
+            {
+                DPRINT1("ERROR: Failed to remove '%.*S' from directory %I64u (Status %lx)!\n",
+                        FileName->NameLength,
+                        FileName->Name,
+                        FileName->DirectoryFileReferenceNumber & NTFS_MFT_MASK,
+                        Status);
+                return Status;
+            }
+        }
+
+        Offset += Attribute->Length;
+        Attribute = (PNTFS_ATTR_RECORD)((ULONG_PTR)FileRecord + Offset);
+    }
+
+    return STATUS_SUCCESS;
+}
+
+/**
 * @name NtfsDeleteFileRecord
 * @implemented
 *
-* Deletes a file or empty directory: releases every cluster its non-resident attributes hold,
-* removes each of its names from the parent index, and frees its MFT record.
+* Deletes a file or empty directory: removes each of its names from the parent index, frees
+* its MFT records, extension records included, and releases every cluster they map.
 *
 * @param DeviceExt
 * Points to the target disk's DEVICE_EXTENSION.
@@ -3629,8 +3359,8 @@ FreeMftEntry(PDEVICE_EXTENSION DeviceExt,
 *
 * @remarks
 * Callers must have established that the file may be deleted, in particular that a directory
-* is empty. Clusters are released before the names, so a failure part-way through leaves a
-* reachable file rather than orphaned allocation.
+* is empty. Names go first, then the records, then the clusters, so a failure part way leaves
+* a reachable file or leaked space, never an entry or a cluster that points at freed data.
 */
 NTSTATUS
 NtfsDeleteFileRecord(PDEVICE_EXTENSION DeviceExt,
@@ -3639,9 +3369,11 @@ NtfsDeleteFileRecord(PDEVICE_EXTENSION DeviceExt,
 {
     NTSTATUS Status;
     PFILE_RECORD_HEADER FileRecord;
-    PNTFS_ATTR_RECORD Attribute;
-    PNTFS_ATTR_CONTEXT AttributeContext;
-    ULONG AttributeOffset;
+    PFILE_RECORD_HEADER *Extensions = NULL;
+    PULONGLONG ExtensionIndexes = NULL;
+    ULONG ExtensionCount = 0;
+    ULONG Loaded = 0;
+    ULONG i;
 
     DPRINT("NtfsDeleteFileRecord(%p, %I64u, %s)\n", DeviceExt, MftIndex, CaseSensitive ? "TRUE" : "FALSE");
 
@@ -3653,88 +3385,96 @@ NtfsDeleteFileRecord(PDEVICE_EXTENSION DeviceExt,
     if (!NT_SUCCESS(Status))
     {
         DPRINT1("ERROR: Couldn't read file record %I64u to delete it!\n", MftIndex);
-        ExFreeToNPagedLookasideList(&DeviceExt->FileRecLookasideList, FileRecord);
-        return Status;
+        goto Quit;
     }
 
-    // Remove every name this file has from its parent's index before anything is freed, so a
-    // failure leaves the file whole instead of an entry pointing at a released record. A file
-    // with both a long name and an 8.3 name is indexed twice, and both parents are named by
-    // the attributes themselves.
-    Attribute = (PNTFS_ATTR_RECORD)((ULONG_PTR)FileRecord + FileRecord->AttributeOffset);
-    AttributeOffset = FileRecord->AttributeOffset;
-
-    while (AttributeOffset < DeviceExt->NtfsInfo.BytesPerFileRecord &&
-           Attribute->Type != AttributeEnd)
+    /* Names and clusters can live in extension records too */
+    Status = NtfsListExtensionRecords(DeviceExt, FileRecord, MftIndex, &ExtensionIndexes, &ExtensionCount);
+    if (!NT_SUCCESS(Status))
     {
-        if (Attribute->Type == AttributeFileName && !Attribute->IsNonResident)
-        {
-            PFILENAME_ATTRIBUTE FileName =
-                (PFILENAME_ATTRIBUTE)((ULONG_PTR)Attribute + Attribute->Resident.ValueOffset);
+        DPRINT1("Can't list the extension records of %I64u (Status %lx), not deleting it\n", MftIndex, Status);
+        goto Quit;
+    }
 
-            Status = NtfsRemoveFilenameFromDirectory(DeviceExt,
-                                                     FileName->DirectoryFileReferenceNumber & NTFS_MFT_MASK,
-                                                     FileName,
-                                                     CaseSensitive);
+    if (ExtensionCount != 0)
+    {
+        Extensions = ExAllocatePoolWithTag(NonPagedPool, ExtensionCount * sizeof(*Extensions), TAG_NTFS);
+        if (Extensions == NULL)
+        {
+            Status = STATUS_INSUFFICIENT_RESOURCES;
+            goto Quit;
+        }
+
+        for (Loaded = 0; Loaded < ExtensionCount; Loaded++)
+        {
+            PFILE_RECORD_HEADER Extension;
+
+            Extension = ExAllocateFromNPagedLookasideList(&DeviceExt->FileRecLookasideList);
+            if (Extension == NULL)
+            {
+                Status = STATUS_INSUFFICIENT_RESOURCES;
+                goto Quit;
+            }
+
+            Extensions[Loaded] = Extension;
+            Status = ReadFileRecord(DeviceExt, ExtensionIndexes[Loaded], Extension);
+            if (NT_SUCCESS(Status) &&
+                (!(Extension->Flags & FRH_IN_USE) || (Extension->BaseFileRecord & NTFS_MFT_MASK) != MftIndex))
+            {
+                /* Freeing it would destroy some other file */
+                DPRINT1("Record %I64u listed by %I64u doesn't belong to it, not deleting\n",
+                        ExtensionIndexes[Loaded], MftIndex);
+                Status = STATUS_FILE_CORRUPT_ERROR;
+            }
+
             if (!NT_SUCCESS(Status))
             {
-                DPRINT1("ERROR: Failed to remove '%.*S' from directory %I64u!\n",
-                        FileName->NameLength,
-                        FileName->Name,
-                        FileName->DirectoryFileReferenceNumber & NTFS_MFT_MASK);
-                ExFreeToNPagedLookasideList(&DeviceExt->FileRecLookasideList, FileRecord);
-                return Status;
+                Loaded++;
+                goto Quit;
             }
         }
-
-        if (Attribute->Length == 0)
-            break;
-
-        AttributeOffset += Attribute->Length;
-        Attribute = (PNTFS_ATTR_RECORD)((ULONG_PTR)FileRecord + AttributeOffset);
     }
 
-    // Release the clusters held by every non-resident attribute
-    Attribute = (PNTFS_ATTR_RECORD)((ULONG_PTR)FileRecord + FileRecord->AttributeOffset);
-    AttributeOffset = FileRecord->AttributeOffset;
+    Status = NtfsUnlinkRecordNames(DeviceExt, FileRecord, CaseSensitive);
+    for (i = 0; i < ExtensionCount && NT_SUCCESS(Status); i++)
+        Status = NtfsUnlinkRecordNames(DeviceExt, Extensions[i], CaseSensitive);
 
-    while (AttributeOffset < DeviceExt->NtfsInfo.BytesPerFileRecord &&
-           Attribute->Type != AttributeEnd)
+    if (!NT_SUCCESS(Status))
+        goto Quit;
+
+    for (i = 0; i < ExtensionCount; i++)
     {
-        if (Attribute->IsNonResident)
-        {
-            Status = FindAttribute(DeviceExt,
-                                   FileRecord,
-                                   Attribute->Type,
-                                   (PCWSTR)((ULONG_PTR)Attribute + Attribute->NameOffset),
-                                   Attribute->NameLength,
-                                   &AttributeContext,
-                                   NULL);
-            if (NT_SUCCESS(Status))
-            {
-                ULONGLONG ClusterCount = Attribute->NonResident.HighestVCN - Attribute->NonResident.LowestVCN + 1;
-
-                Status = FreeClusters(DeviceExt, AttributeContext, AttributeOffset, FileRecord, (ULONG)ClusterCount);
-                if (!NT_SUCCESS(Status))
-                {
-                    DPRINT1("ERROR: Failed to free clusters of attribute 0x%lx of file %I64u!\n",
-                            Attribute->Type, MftIndex);
-                }
-
-                ReleaseAttributeContext(AttributeContext);
-            }
-        }
-
-        if (Attribute->Length == 0)
-            break;
-
-        AttributeOffset += Attribute->Length;
-        Attribute = (PNTFS_ATTR_RECORD)((ULONG_PTR)FileRecord + AttributeOffset);
+        Status = FreeMftEntry(DeviceExt, ExtensionIndexes[i]);
+        if (!NT_SUCCESS(Status))
+            DPRINT1("Can't free extension record %I64u of %I64u (Status %lx)\n", ExtensionIndexes[i], MftIndex, Status);
     }
+
+    Status = FreeMftEntry(DeviceExt, MftIndex);
+    if (!NT_SUCCESS(Status))
+    {
+        /* The clusters stay in use; a leak is safe, handing them out again isn't */
+        DPRINT1("Can't free record %I64u (Status %lx), keeping its clusters\n", MftIndex, Status);
+        goto Quit;
+    }
+
+    NtfsReleaseRecordClusters(DeviceExt, FileRecord, MftIndex);
+    for (i = 0; i < ExtensionCount; i++)
+        NtfsReleaseRecordClusters(DeviceExt, Extensions[i], ExtensionIndexes[i]);
+
+Quit:
+    if (Extensions != NULL)
+    {
+        for (i = 0; i < Loaded; i++)
+            ExFreeToNPagedLookasideList(&DeviceExt->FileRecLookasideList, Extensions[i]);
+        ExFreePoolWithTag(Extensions, TAG_NTFS);
+    }
+
+    if (ExtensionIndexes != NULL)
+        ExFreePoolWithTag(ExtensionIndexes, TAG_NTFS);
 
     ExFreeToNPagedLookasideList(&DeviceExt->FileRecLookasideList, FileRecord);
 
-    return FreeMftEntry(DeviceExt, MftIndex);
+    return Status;
 }
 
 NTSTATUS
@@ -5172,3 +4912,38 @@ Quit:
 }
 
 /* EOF */
+
+/* Record allocation reads, changes and writes $MFT's $Bitmap, one caller at a time */
+NTSTATUS
+AddNewMftEntry(
+    _Inout_ PFILE_RECORD_HEADER FileRecord,
+    _In_ PDEVICE_EXTENSION DeviceExt,
+    _Out_ PULONGLONG DestinationIndex,
+    _In_ BOOLEAN CanWait)
+{
+    NTSTATUS Status;
+
+    KeEnterCriticalRegion();
+    ExAcquireResourceExclusiveLite(&DeviceExt->MftBitmapResource, TRUE);
+    Status = AddNewMftEntryWorker(FileRecord, DeviceExt, DestinationIndex, CanWait);
+    ExReleaseResourceLite(&DeviceExt->MftBitmapResource);
+    KeLeaveCriticalRegion();
+
+    return Status;
+}
+
+NTSTATUS
+FreeMftEntry(
+    _In_ PDEVICE_EXTENSION DeviceExt,
+    _In_ ULONGLONG MftIndex)
+{
+    NTSTATUS Status;
+
+    KeEnterCriticalRegion();
+    ExAcquireResourceExclusiveLite(&DeviceExt->MftBitmapResource, TRUE);
+    Status = FreeMftEntryWorker(DeviceExt, MftIndex);
+    ExReleaseResourceLite(&DeviceExt->MftBitmapResource);
+    KeLeaveCriticalRegion();
+
+    return Status;
+}

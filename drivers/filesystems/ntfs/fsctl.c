@@ -308,6 +308,8 @@ NtfsGetVolumeData(PDEVICE_OBJECT DeviceObject,
         return Status;
     }
 
+    NtfsStampRecordNumber(DeviceExt->MasterFileTable, NTFS_FILE_MFT);
+
     /* A non-resident attribute list in $MFT is read through this */
     DeviceExt->StorageDevice = DeviceObject;
 
@@ -564,6 +566,7 @@ NtfsMountVolume(PDEVICE_OBJECT DeviceObject,
 
     ExInitializeResourceLite(&Vcb->DirResource);
     ExInitializeResourceLite(&Vcb->IndexResource);
+    ExInitializeResourceLite(&Vcb->MftBitmapResource);
     ExInitializeResourceLite(&Vcb->BitmapResource);
 
     KeInitializeSpinLock(&Vcb->FcbListLock);

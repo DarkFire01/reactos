@@ -112,6 +112,9 @@ typedef struct
      * shared; growing the MFT rewrites them exclusive. Taken before BitmapResource. */
     ERESOURCE MftResource;
 
+    /* Serializes handing out and freeing MFT records through $MFT's $Bitmap */
+    ERESOURCE MftBitmapResource;
+
     /* In-memory copy of $Bitmap, loaded at mount. BitmapResource guards
      * the copy and keeps it in step with the disk. */
     ERESOURCE BitmapResource;
@@ -475,6 +478,7 @@ typedef struct _B_TREE_KEY
 {
     struct _B_TREE_KEY *NextKey;
     B_TREE_FILENAME_NODE *LesserChild;  // Child-Node. All the keys in this node will be sorted before IndexEntry
+    B_TREE_FILENAME_NODE *Home;         /* Buffer the entry was read from, NULL if new */
     PINDEX_ENTRY_ATTRIBUTE IndexEntry;  // must be last member for FIELD_OFFSET
 }B_TREE_KEY, *PB_TREE_KEY;
 
@@ -488,11 +492,18 @@ typedef struct _B_TREE_FILENAME_NODE
     BOOLEAN DiskNeedsUpdating;
     ULONGLONG VCN;
     PB_TREE_KEY FirstKey;
+    struct _B_TREE_FILENAME_NODE *BuriedUnder;  /* Parent that pointed at it before it left the tree */
+    struct _B_TREE_FILENAME_NODE *NextBuried;
 } B_TREE_FILENAME_NODE, *PB_TREE_FILENAME_NODE;
 
 typedef struct
 {
     PB_TREE_FILENAME_NODE RootNode;
+    PULONGLONG FreedVcns;       /* Index buffers a removal took out of the tree */
+    ULONG FreedVcnCount;
+    ULONG FreedVcnCapacity;
+    PCWCH UpCaseTable;          /* Volume $UpCase used for collation */
+    PB_TREE_FILENAME_NODE Graveyard;    /* Nodes taken out of the tree, freed with it */
 } B_TREE, *PB_TREE;
 
 typedef struct
@@ -590,12 +601,74 @@ typedef struct _NTFS_ATTR_CONTEXT
     ULONG               ExtentCount;       /* Records the attribute's runs are spread over */
 } NTFS_ATTR_CONTEXT, *PNTFS_ATTR_CONTEXT;
 
+/* Names one attribute of a file, or one extent of it */
+typedef struct _NTFS_ATTR_ID
+{
+    ULONG Type;
+    UCHAR NameLength;
+    WCHAR Name[255];
+    LONGLONG LowestVcn;
+} NTFS_ATTR_ID, *PNTFS_ATTR_ID;
+
+/* Sizes the first extent of a non-resident attribute carries */
+typedef struct _NTFS_STREAM_SIZES
+{
+    ULONGLONG AllocatedSize;
+    ULONGLONG DataSize;
+    ULONGLONG InitializedSize;
+    ULONGLONG CompressedSize;
+} NTFS_STREAM_SIZES, *PNTFS_STREAM_SIZES;
+
+/* Size argument that leaves the current value alone */
+#define NTFS_KEEP_SIZE ((ULONGLONG)-1)
+
+typedef struct _NTFS_CLUSTER_RUN
+{
+    ULONGLONG Lcn;
+    ULONGLONG Count;
+} NTFS_CLUSTER_RUN, *PNTFS_CLUSTER_RUN;
+
+typedef struct _NTFS_RUN_ARRAY
+{
+    PNTFS_CLUSTER_RUN Runs;
+    ULONG Count;
+    ULONG Capacity;
+} NTFS_RUN_ARRAY, *PNTFS_RUN_ARRAY;
+
+/* One record of a file held in memory while the file is edited */
+typedef struct _NTFS_RECORD_SLOT
+{
+    PFILE_RECORD_HEADER Record;
+    ULONGLONG MftIndex;     /* 0 until a created record gets its MFT slot */
+    BOOLEAN Dirty;
+    BOOLEAN Created;        /* Made by this edit */
+    BOOLEAN Emptied;        /* Holds nothing any more, freed on commit */
+    BOOLEAN Pending;        /* Written, but the base doesn't name it yet */
+} NTFS_RECORD_SLOT, *PNTFS_RECORD_SLOT;
+
+/* A base record and its extension records, edited and written as one */
+typedef struct _NTFS_RECORD_SET
+{
+    PDEVICE_EXTENSION Vcb;
+    ULONGLONG BaseIndex;
+    PNTFS_RECORD_SLOT Slots;    /* Slot 0 is the base record */
+    ULONG SlotCount;
+    ULONG SlotCapacity;
+    BOOLEAN HadList;
+    BOOLEAN ListDirty;
+    NTFS_RUN_ARRAY Claimed;     /* Taken by this edit, given back if it is dropped */
+    NTFS_RUN_ARRAY Released;    /* Given back once the records are written */
+} NTFS_RECORD_SET, *PNTFS_RECORD_SET;
+
 #define FCB_CACHE_INITIALIZED   0x0001
 #define FCB_IS_VOLUME_STREAM    0x0002
 #define FCB_IS_VOLUME           0x0004
 #define FCB_DELETE_PENDING      0x0008
 #define FCB_DELETED             0x0010
 #define MAX_PATH                260
+
+/* Longest name a $FILE_NAME can hold, in characters */
+#define NTFS_MAX_NAME_LENGTH 255
 
 typedef struct _FCB
 {
@@ -709,6 +782,10 @@ AddIndexRoot(PNTFS_VCB Vcb,
              ULONG RootLength,
              PCWSTR Name,
              USHORT NameLength);
+
+BOOLEAN
+NtfsIsNameDosCompatible(
+    _In_ PUNICODE_STRING Name);
 
 NTSTATUS
 AddFileName(PFILE_RECORD_HEADER FileRecord,
@@ -878,9 +955,11 @@ NtfsDeviceIoControl(IN PDEVICE_OBJECT DeviceObject,
 /* btree.c */
 
 LONG
-CompareTreeKeys(PB_TREE_KEY Key1,
-                PB_TREE_KEY Key2,
-                BOOLEAN CaseSensitive);
+CompareTreeKeys(
+    _In_ PB_TREE_KEY Key1,
+    _In_ PB_TREE_KEY Key2,
+    _In_ BOOLEAN CaseSensitive,
+    _In_opt_ PCWCH UpCaseTable);
 
 NTSTATUS
 CreateBTreeFromIndex(PDEVICE_EXTENSION Vcb,
@@ -942,42 +1021,49 @@ GetIndexEntryVCN(PINDEX_ENTRY_ATTRIBUTE IndexEntry);
 ULONG
 GetSizeOfIndexEntries(PB_TREE_FILENAME_NODE Node);
 
-NTSTATUS
-NtfsInsertKey(PB_TREE Tree,
-              ULONGLONG FileReference,
-              PFILENAME_ATTRIBUTE FileNameAttribute,
-              PB_TREE_FILENAME_NODE Node,
-              BOOLEAN CaseSensitive,
-              ULONG MaxIndexRootSize,
-              ULONG IndexRecordSize,
-              PB_TREE_KEY *MedianKey,
-              PB_TREE_FILENAME_NODE *NewRightHandSibling);
+PB_TREE_KEY
+CreateDummyKey(
+    _In_ BOOLEAN HasChildNode);
+
+ULONG
+CountBTreeKeys(
+    _In_opt_ PB_TREE_KEY FirstKey);
+
+VOID
+SetIndexEntryVCN(
+    _Inout_ PINDEX_ENTRY_ATTRIBUTE IndexEntry,
+    _In_ ULONGLONG VCN);
 
 NTSTATUS
-NtfsRemoveKey(PB_TREE_FILENAME_NODE Node,
-              PB_TREE_KEY SearchKey,
-              BOOLEAN CaseSensitive);
+CreateIndexBufferFromBTreeNode(
+    _In_ PDEVICE_EXTENSION DeviceExt,
+    _In_ PB_TREE_FILENAME_NODE Node,
+    _In_ ULONG BufferSize,
+    _In_ BOOLEAN HasChildren,
+    _Out_writes_bytes_(BufferSize) PINDEX_BUFFER IndexBuffer);
+
+/* index.c */
 
 NTSTATUS
-SplitBTreeNode(PB_TREE Tree,
-               PB_TREE_FILENAME_NODE Node,
-               PB_TREE_KEY *MedianKey,
-               PB_TREE_FILENAME_NODE *NewRightHandSibling,
-               BOOLEAN CaseSensitive);
+NtfsInsertIndexKey(
+    _Inout_ PB_TREE Tree,
+    _In_ ULONGLONG FileReference,
+    _In_ PFILENAME_ATTRIBUTE FileNameAttribute,
+    _In_ BOOLEAN CaseSensitive,
+    _In_ ULONG BufferSize);
 
 NTSTATUS
-UpdateIndexAllocation(PDEVICE_EXTENSION DeviceExt,
-                      PB_TREE Tree,
-                      ULONG IndexBufferSize,
-                      PFILE_RECORD_HEADER FileRecord);
+NtfsRemoveIndexKey(
+    _Inout_ PB_TREE Tree,
+    _In_ PFILENAME_ATTRIBUTE FileNameAttribute,
+    _In_ BOOLEAN CaseSensitive,
+    _In_ ULONG BufferSize);
 
 NTSTATUS
-UpdateIndexNode(PDEVICE_EXTENSION DeviceExt,
-                PFILE_RECORD_HEADER FileRecord,
-                PB_TREE_FILENAME_NODE Node,
-                ULONG IndexBufferSize,
-                PNTFS_ATTR_CONTEXT IndexAllocationContext,
-                ULONG IndexAllocationOffset);
+NtfsWriteIndexTree(
+    _Inout_ PNTFS_RECORD_SET Set,
+    _Inout_ PB_TREE Tree,
+    _In_ ULONG BufferSize);
 
 /* close.c */
 
@@ -1410,6 +1496,11 @@ UpdateFileNameRecord(PDEVICE_EXTENSION Vcb,
                      PNTFS_FILENAME_UPDATE Update,
                      BOOLEAN CaseSensitive);
 
+VOID
+NtfsStampRecordNumber(
+    _Inout_ PFILE_RECORD_HEADER FileRecord,
+    _In_ ULONGLONG MftIndex);
+
 NTSTATUS
 UpdateFileRecord(PDEVICE_EXTENSION Vcb,
                  ULONGLONG MftIndex,
@@ -1541,6 +1632,170 @@ NtfsFileFlagsToAttributes(ULONG NtfsAttributes,
                           PULONG FileAttributes);
 
 
+/* recset.c */
+
+ULONG
+NtfsMoveThreshold(
+    _In_ PDEVICE_EXTENSION Vcb);
+
+VOID
+NtfsAttrIdInit(
+    _Out_ PNTFS_ATTR_ID Id,
+    _In_ ULONG Type,
+    _In_reads_opt_(NameLength) PCWSTR Name,
+    _In_ UCHAR NameLength);
+
+VOID
+NtfsAttrIdFromRecord(
+    _In_ PNTFS_ATTR_RECORD Attribute,
+    _Out_ PNTFS_ATTR_ID Id);
+
+NTSTATUS
+NtfsRecordInsertAttribute(
+    _In_ PDEVICE_EXTENSION Vcb,
+    _Inout_ PFILE_RECORD_HEADER Record,
+    _In_ PNTFS_ATTR_RECORD Attribute,
+    _In_ BOOLEAN KeepInstance,
+    _Out_opt_ PULONG InsertedAt);
+
+VOID
+NtfsRecordRemoveAttribute(
+    _In_ PDEVICE_EXTENSION Vcb,
+    _Inout_ PFILE_RECORD_HEADER Record,
+    _In_ ULONG Offset);
+
+NTSTATUS
+NtfsRecordResizeAttribute(
+    _In_ PDEVICE_EXTENSION Vcb,
+    _Inout_ PFILE_RECORD_HEADER Record,
+    _In_ ULONG Offset,
+    _In_ ULONG NewLength);
+
+NTSTATUS
+NtfsRecordSetOpen(
+    _In_ PDEVICE_EXTENSION Vcb,
+    _In_ ULONGLONG BaseIndex,
+    _In_opt_ PFILE_RECORD_HEADER BaseImage,
+    _Out_ PNTFS_RECORD_SET Set);
+
+VOID
+NtfsRecordSetClose(
+    _Inout_ PNTFS_RECORD_SET Set);
+
+BOOLEAN
+NtfsRecordSetLocate(
+    _In_ PNTFS_RECORD_SET Set,
+    _In_ PNTFS_ATTR_ID Id,
+    _In_ BOOLEAN MatchVcn,
+    _Out_ PULONG SlotIndex,
+    _Out_ PULONG Offset);
+
+PNTFS_ATTR_RECORD
+NtfsRecordSetAttribute(
+    _In_ PNTFS_RECORD_SET Set,
+    _In_ ULONG SlotIndex,
+    _In_ ULONG Offset);
+
+NTSTATUS
+NtfsRecordSetMoveToOwnRecord(
+    _Inout_ PNTFS_RECORD_SET Set,
+    _In_ ULONG SlotIndex,
+    _In_ ULONG Offset,
+    _Out_ PULONG NewSlot,
+    _Out_opt_ PULONG NewOffset);
+
+NTSTATUS
+NtfsRecordSetMakeRoom(
+    _Inout_ PNTFS_RECORD_SET Set,
+    _In_ ULONG SlotIndex,
+    _In_ ULONG Needed,
+    _In_opt_ PNTFS_ATTR_ID Keep);
+
+NTSTATUS
+NtfsRecordSetInsertAttribute(
+    _Inout_ PNTFS_RECORD_SET Set,
+    _In_ PNTFS_ATTR_RECORD Attribute);
+
+VOID
+NtfsRecordSetRemoveAttribute(
+    _Inout_ PNTFS_RECORD_SET Set,
+    _In_ ULONG SlotIndex,
+    _In_ ULONG Offset);
+
+NTSTATUS
+NtfsRecordSetResizeValue(
+    _Inout_ PNTFS_RECORD_SET Set,
+    _In_ PNTFS_ATTR_ID Id,
+    _In_ ULONG NewValueLength);
+
+NTSTATUS
+NtfsRecordSetResizeStream(
+    _Inout_ PNTFS_RECORD_SET Set,
+    _In_ PNTFS_ATTR_ID StreamId,
+    _In_ ULONGLONG NewDataSize,
+    _In_ ULONGLONG NewAllocationSize);
+
+NTSTATUS
+NtfsRecordSetCommit(
+    _Inout_ PNTFS_RECORD_SET Set);
+
+NTSTATUS
+NtfsRecordSetMapStream(
+    _In_ PNTFS_RECORD_SET Set,
+    _In_ PNTFS_ATTR_ID Id,
+    _Out_ PLARGE_MCB Mcb);
+
+NTSTATUS
+NtfsResizeStream(
+    _In_ PDEVICE_EXTENSION Vcb,
+    _In_ ULONGLONG BaseIndex,
+    _Inout_ PFILE_RECORD_HEADER BaseRecord,
+    _Inout_ PNTFS_ATTR_CONTEXT Context,
+    _In_ ULONGLONG NewDataSize,
+    _In_ ULONGLONG NewAllocationSize);
+
+/* link.c */
+
+NTSTATUS
+NtfsLinkOfFcb(
+    _In_ PDEVICE_EXTENSION Vcb,
+    _In_ PNTFS_FCB Fcb,
+    _Out_ PULONGLONG ParentMft,
+    _Out_ PUNICODE_STRING LinkName);
+
+NTSTATUS
+NtfsFileHasOtherLinks(
+    _In_ PDEVICE_EXTENSION Vcb,
+    _In_ ULONGLONG FileMft,
+    _In_ ULONGLONG ParentMft,
+    _In_ PCUNICODE_STRING Name,
+    _Out_ PBOOLEAN Others);
+
+NTSTATUS
+NtfsRemoveLink(
+    _In_ PDEVICE_EXTENSION Vcb,
+    _In_ ULONGLONG FileMft,
+    _In_ ULONGLONG ParentMft,
+    _In_ PCUNICODE_STRING Name,
+    _Out_ PBOOLEAN WasLast);
+
+NTSTATUS
+NtfsRenameLink(
+    _In_ PDEVICE_EXTENSION Vcb,
+    _In_ ULONGLONG FileMft,
+    _In_ ULONGLONG OldParentMft,
+    _In_ PCUNICODE_STRING OldName,
+    _In_ ULONGLONG TargetDirMft,
+    _In_ PCUNICODE_STRING NewName,
+    _In_ BOOLEAN CaseSensitive,
+    _Outptr_ PFILENAME_ATTRIBUTE *NewValue);
+
+NTSTATUS
+NtfsDeleteStream(
+    _In_ PDEVICE_EXTENSION Vcb,
+    _In_ ULONGLONG FileMft,
+    _In_z_ PCWSTR StreamName);
+
 /* rw.c */
 
 NTSTATUS
@@ -1572,6 +1827,12 @@ NtfsFreeVolumeBitmap(
 
 NTSTATUS
 NtfsWriteVolumeBitmap(
+    _In_ PDEVICE_EXTENSION DeviceExt,
+    _In_ ULONG FirstCluster,
+    _In_ ULONG ClusterCount);
+
+NTSTATUS
+NtfsReleaseClusters(
     _In_ PDEVICE_EXTENSION DeviceExt,
     _In_ ULONG FirstCluster,
     _In_ ULONG ClusterCount);

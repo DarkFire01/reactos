@@ -530,11 +530,12 @@ NtfsGrowStream(
         ULONGLONG Ahead;
 
         Ahead = min(max(DataSize.QuadPart / 4, NTFS_GROW_AHEAD_MIN), NTFS_GROW_AHEAD_MAX);
-        Status = NtfsExtendAllocation(DeviceExt,
-                                      DataContext,
-                                      AttributeOffset,
-                                      FileRecord,
-                                      ROUND_UP(DataSize.QuadPart + Ahead, DeviceExt->NtfsInfo.BytesPerCluster));
+        Status = NtfsResizeStream(DeviceExt,
+                                  Fcb->MFTIndex,
+                                  FileRecord,
+                                  DataContext,
+                                  NTFS_KEEP_SIZE,
+                                  ROUND_UP(DataSize.QuadPart + Ahead, DeviceExt->NtfsInfo.BytesPerCluster));
         if (!NT_SUCCESS(Status))
         {
             /* Not fatal; SetAttributeDataLength() still allocates what's needed */

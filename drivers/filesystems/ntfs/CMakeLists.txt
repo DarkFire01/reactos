@@ -21,6 +21,9 @@ list(APPEND SOURCE
     mft.c
     misc.c
     ntfs.c
+    recset.c
+    index.c
+    link.c
     rw.c
     volinfo.c
     ntfs.h)

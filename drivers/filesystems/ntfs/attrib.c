@@ -38,6 +38,14 @@
  * prints whatever NDEBUG is set to. */
 #define NTFS_DUMP_DATA_RUNS 0
 
+/* A run FreeClusters() takes off the end of a stream */
+typedef struct _NTFS_FREED_RUN
+{
+    LONGLONG Vcn;
+    LONGLONG Lcn;
+    LONGLONG Count;
+} NTFS_FREED_RUN, *PNTFS_FREED_RUN;
+
 /* FUNCTIONS ****************************************************************/
 
 /**
@@ -191,6 +199,31 @@ AddData(PFILE_RECORD_HEADER FileRecord,
 }
 
 /**
+* @name NtfsIsNameDosCompatible
+*
+* TRUE if a long name can also serve as its own 8.3 name, so one $FILE_NAME
+* flagged WIN32_AND_DOS covers both.
+*/
+BOOLEAN
+NtfsIsNameDosCompatible(
+    _In_ PUNICODE_STRING Name)
+{
+    USHORT i;
+
+    if (Name->Length == 0 || Name->Length > 12 * sizeof(WCHAR))
+        return FALSE;
+
+    /* Windows keeps 8.3 names to printable ASCII, without spaces or '|' */
+    for (i = 0; i < Name->Length / sizeof(WCHAR); i++)
+    {
+        if (Name->Buffer[i] < 0x21 || Name->Buffer[i] > 0x7E || Name->Buffer[i] == L'|')
+            return FALSE;
+    }
+
+    return RtlIsNameLegalDOS8Dot3(Name, NULL, NULL);
+}
+
+/**
 * @name AddFileName
 * @implemented
 *
@@ -244,6 +277,7 @@ AddFileName(PFILE_RECORD_HEADER FileRecord,
     ULONG FileRecordEnd = AttributeAddress->Length;
     ULONGLONG CurrentMFTIndex = NTFS_FILE_ROOT;
     UNICODE_STRING Current, Remaining, FilenameNoPath;
+    PFILE_RECORD_HEADER ParentRecord;
     NTSTATUS Status = STATUS_SUCCESS;
     ULONG FirstEntry;
 
@@ -307,25 +341,36 @@ AddFileName(PFILE_RECORD_HEADER FileRecord,
     FileNameAttribute->DirectoryFileReferenceNumber = CurrentMFTIndex;
     *ParentMftIndex = CurrentMFTIndex;
 
-    DPRINT("SequenceNumber: 0x%02x\n", FileRecord->SequenceNumber);
+    /* The high 16 bits carry the parent's own sequence number */
+    ParentRecord = ExAllocateFromNPagedLookasideList(&DeviceExt->FileRecLookasideList);
+    if (ParentRecord == NULL)
+        return STATUS_INSUFFICIENT_RESOURCES;
 
-    // The highest 2 bytes should be the sequence number, unless the parent happens to be root
-    if (CurrentMFTIndex == NTFS_FILE_ROOT)
-        FileNameAttribute->DirectoryFileReferenceNumber |= (ULONGLONG)NTFS_FILE_ROOT << 48;
-    else
-        FileNameAttribute->DirectoryFileReferenceNumber |= (ULONGLONG)FileRecord->SequenceNumber << 48;
+    Status = ReadFileRecord(DeviceExt, CurrentMFTIndex, ParentRecord);
+    if (!NT_SUCCESS(Status))
+    {
+        DPRINT1("Can't read parent record %I64u for '%wZ' (Status %lx)\n",
+                CurrentMFTIndex, &FileObject->FileName, Status);
+        ExFreeToNPagedLookasideList(&DeviceExt->FileRecLookasideList, ParentRecord);
+        return Status;
+    }
+
+    FileNameAttribute->DirectoryFileReferenceNumber |= (ULONGLONG)ParentRecord->SequenceNumber << 48;
+    ExFreeToNPagedLookasideList(&DeviceExt->FileRecLookasideList, ParentRecord);
 
     DPRINT("FileNameAttribute->DirectoryFileReferenceNumber: 0x%016I64x\n", FileNameAttribute->DirectoryFileReferenceNumber);
 
     FileNameAttribute->NameLength = FilenameNoPath.Length / sizeof(WCHAR);
     RtlCopyMemory(FileNameAttribute->Name, FilenameNoPath.Buffer, FilenameNoPath.Length);
 
-    // For now, we're emulating the way Windows behaves when 8.3 name generation is disabled
-    // TODO: add DOS Filename as needed
-    if (!CaseSensitive && RtlIsNameLegalDOS8Dot3(&FilenameNoPath, NULL, NULL))
+    /* As Windows does with 8.3 names turned off: a legal 8.3 name serves as both,
+     * any other name is Win32 only, and case sensitive names are POSIX */
+    if (CaseSensitive)
+        FileNameAttribute->NameType = NTFS_FILE_NAME_POSIX;
+    else if (NtfsIsNameDosCompatible(&FilenameNoPath))
         FileNameAttribute->NameType = NTFS_FILE_NAME_WIN32_AND_DOS;
     else
-        FileNameAttribute->NameType = NTFS_FILE_NAME_POSIX;
+        FileNameAttribute->NameType = NTFS_FILE_NAME_WIN32;
 
     FileRecord->LinkCount++;
 
@@ -601,6 +646,10 @@ AddRun(PNTFS_VCB Vcb,
     ULONG NextAttributeOffset = AttrOffset + AttrContext->pRecord->Length;
     ULONGLONG NextVBN = 0;
     ULONGLONG HighestVcn;
+    ULONGLONG OldHighestVcn;
+    ULONGLONG OldAllocatedSize;
+    ULONGLONG OldCompressedSize;
+    BOOLEAN Counted;
 
     PUCHAR RunBuffer;
     ULONG RunBufferSize;
@@ -615,11 +664,24 @@ AddRun(PNTFS_VCB Vcb,
         return STATUS_NOT_IMPLEMENTED;
     }
 
+    /* AttrOffset is relative to the record the attribute lives in */
+    if (AttrContext->FileMFTIndex != FileRecord->MFTRecordNumber)
+    {
+        DPRINT1("Can't grow attribute 0x%lx, it lives in extension record %I64u, not %lu\n",
+                AttrContext->pRecord->Type, AttrContext->FileMFTIndex, FileRecord->MFTRecordNumber);
+        return STATUS_NOT_IMPLEMENTED;
+    }
+
     if (AttrContext->pRecord->NonResident.AllocatedSize != 0)
         NextVBN = AttrContext->pRecord->NonResident.HighestVCN + 1;
 
     /* The run goes on the end, so it holds the new last VCN */
     HighestVcn = NextVBN + RunLength - 1;
+
+    OldHighestVcn = AttrContext->pRecord->NonResident.HighestVCN;
+    OldAllocatedSize = AttrContext->pRecord->NonResident.AllocatedSize;
+    Counted = (AttrContext->pRecord->Flags & (NTFS_ATTR_COMPRESSION_MASK | NTFS_ATTR_SPARSE)) != 0;
+    OldCompressedSize = Counted ? AttrContext->pRecord->NonResident.CompressedSize : 0;
 
     // Add newly-assigned clusters to mcb
     _SEH2_TRY
@@ -643,7 +705,8 @@ AddRun(PNTFS_VCB Vcb,
     if (!RunBuffer)
     {
         DPRINT1("ERROR: Couldn't allocate memory for data runs!\n");
-        return STATUS_INSUFFICIENT_RESOURCES;
+        Status = STATUS_INSUFFICIENT_RESOURCES;
+        goto Undo;
     }
 
     // Convert the map control block back to encoded data runs.
@@ -652,14 +715,13 @@ AddRun(PNTFS_VCB Vcb,
     {
         // Runs won't fit in a single record; migrating to an $ATTRIBUTE_LIST isn't supported yet.
         DPRINT1("Data runs too large for one file record - $ATTRIBUTE_LIST needed (not implemented)\n");
-        ExFreePoolWithTag(RunBuffer, TAG_NTFS);
-        return STATUS_NOT_IMPLEMENTED;
+        Status = STATUS_NOT_IMPLEMENTED;
+        goto Undo;
     }
     else if (!NT_SUCCESS(Status))
     {
         DPRINT1("ERROR: Failed to convert data runs! (Status %lx)\n", Status);
-        ExFreePoolWithTag(RunBuffer, TAG_NTFS);
-        return Status;
+        goto Undo;
     }
 
     // Get the amount of free space between the start of the of the first data run and the attribute end
@@ -670,6 +732,7 @@ AddRun(PNTFS_VCB Vcb,
     {
         PNTFS_ATTR_RECORD NextAttribute = (PNTFS_ATTR_RECORD)((ULONG_PTR)FileRecord + NextAttributeOffset);
         PNTFS_ATTR_RECORD NewRecord;
+        ULONG NewLength;
 
         // Add free space at the end of the file record to DataRunMaxLength
         DataRunMaxLength += Vcb->NtfsInfo.BytesPerFileRecord - FileRecord->BytesInUse;
@@ -678,8 +741,19 @@ AddRun(PNTFS_VCB Vcb,
         if (DataRunMaxLength < RunBufferSize)
         {
             DPRINT1("FIXME: Need to create attribute list! Max Data Run Length available: %d, RunBufferSize: %d\n", DataRunMaxLength, RunBufferSize);
-            ExFreePoolWithTag(RunBuffer, TAG_NTFS);
-            return STATUS_NOT_IMPLEMENTED;
+            Status = STATUS_NOT_IMPLEMENTED;
+            goto Undo;
+        }
+
+        NewLength = ALIGN_UP_BY(AttrContext->pRecord->NonResident.MappingPairsOffset + RunBufferSize, ATTR_RECORD_ALIGNMENT);
+
+        /* Get the bigger copy first so a failure leaves the record untouched */
+        NewRecord = ExAllocatePoolWithTag(NonPagedPool, NewLength, TAG_NTFS);
+        if (NewRecord == NULL)
+        {
+            DPRINT1("Can't allocate a %lu byte attribute copy\n", NewLength);
+            Status = STATUS_INSUFFICIENT_RESOURCES;
+            goto Undo;
         }
 
         // Are there more attributes after the one we're resizing?
@@ -688,8 +762,7 @@ AddRun(PNTFS_VCB Vcb,
             PNTFS_ATTR_RECORD FinalAttribute;
 
             // Calculate where to move the trailing attributes
-            ULONG_PTR MoveTo = (ULONG_PTR)DestinationAttribute + AttrContext->pRecord->NonResident.MappingPairsOffset + RunBufferSize;
-            MoveTo = ALIGN_UP_BY(MoveTo, ATTR_RECORD_ALIGNMENT);
+            ULONG_PTR MoveTo = (ULONG_PTR)DestinationAttribute + NewLength;
 
             DPRINT("Moving attribute(s) after this one starting with type 0x%lx\n", NextAttribute->Type);
 
@@ -701,16 +774,15 @@ AddRun(PNTFS_VCB Vcb,
         }
 
         // calculate position of end markers
-        NextAttributeOffset = AttrOffset + AttrContext->pRecord->NonResident.MappingPairsOffset + RunBufferSize;
-        NextAttributeOffset = ALIGN_UP_BY(NextAttributeOffset, ATTR_RECORD_ALIGNMENT);
+        NextAttributeOffset = AttrOffset + NewLength;
 
         // Update the length of the destination attribute
-        DestinationAttribute->Length = NextAttributeOffset - AttrOffset;
+        DestinationAttribute->Length = NewLength;
 
         // Create a new copy of the attribute record
-        NewRecord = ExAllocatePoolWithTag(NonPagedPool, DestinationAttribute->Length, TAG_NTFS);
+        RtlZeroMemory(NewRecord, NewLength);
         RtlCopyMemory(NewRecord, AttrContext->pRecord, AttrContext->pRecord->Length);
-        NewRecord->Length = DestinationAttribute->Length;
+        NewRecord->Length = NewLength;
 
         // Free the old copy of the attribute record, which won't be large enough
         ExFreePoolWithTag(AttrContext->pRecord, TAG_NTFS);
@@ -727,12 +799,14 @@ AddRun(PNTFS_VCB Vcb,
         }
     }
 
-    // Update HighestVCN
+    /* The record on disk must never describe more clusters than AllocatedSize */
     DestinationAttribute->NonResident.HighestVCN =
     AttrContext->pRecord->NonResident.HighestVCN = HighestVcn;
+    DestinationAttribute->NonResident.AllocatedSize =
+    AttrContext->pRecord->NonResident.AllocatedSize = (HighestVcn + 1) * Vcb->NtfsInfo.BytesPerCluster;
 
     /* Sparse and compressed streams also count the clusters they really own */
-    if (AttrContext->pRecord->Flags & (NTFS_ATTR_COMPRESSION_MASK | NTFS_ATTR_SPARSE))
+    if (Counted)
     {
         AttrContext->pRecord->NonResident.CompressedSize += (ULONGLONG)RunLength * Vcb->NtfsInfo.BytesPerCluster;
         DestinationAttribute->NonResident.CompressedSize = AttrContext->pRecord->NonResident.CompressedSize;
@@ -750,12 +824,50 @@ AddRun(PNTFS_VCB Vcb,
 
     // Update the file record
     Status = UpdateFileRecord(Vcb, AttrContext->FileMFTIndex, FileRecord);
+    if (!NT_SUCCESS(Status))
+    {
+        DPRINT1("Record %I64u with the new run didn't reach the disk (Status %lx)\n", AttrContext->FileMFTIndex, Status);
+
+        AttrContext->pRecord->NonResident.HighestVCN = OldHighestVcn;
+        AttrContext->pRecord->NonResident.AllocatedSize = OldAllocatedSize;
+        if (Counted)
+            AttrContext->pRecord->NonResident.CompressedSize = OldCompressedSize;
+
+        /* The record copy may still be written by the caller, so it must not keep the run */
+        FsRtlRemoveLargeMcbEntry(&AttrContext->DataRunsMCB, NextVBN, RunLength);
+        if (NT_SUCCESS(ConvertLargeMCBToDataRuns(&AttrContext->DataRunsMCB,
+                                                 OldHighestVcn + 1,
+                                                 RunBuffer,
+                                                 Vcb->NtfsInfo.BytesPerFileRecord,
+                                                 &RunBufferSize)))
+        {
+            RtlCopyMemory((PUCHAR)DestinationAttribute + DestinationAttribute->NonResident.MappingPairsOffset, RunBuffer, RunBufferSize);
+            RtlCopyMemory((PUCHAR)AttrContext->pRecord + AttrContext->pRecord->NonResident.MappingPairsOffset, RunBuffer, RunBufferSize);
+        }
+
+        DestinationAttribute->NonResident.HighestVCN = OldHighestVcn;
+        DestinationAttribute->NonResident.AllocatedSize = OldAllocatedSize;
+        if (Counted)
+            DestinationAttribute->NonResident.CompressedSize = OldCompressedSize;
+
+        ExFreePoolWithTag(RunBuffer, TAG_NTFS);
+        return Status;
+    }
 
     ExFreePoolWithTag(RunBuffer, TAG_NTFS);
 
 #if NTFS_DUMP_DATA_RUNS
     NtfsDumpDataRuns((PUCHAR)((ULONG_PTR)DestinationAttribute + DestinationAttribute->NonResident.MappingPairsOffset), 0);
 #endif
+
+    return Status;
+
+Undo:
+    /* The clusters are not part of the stream, so the map must not claim them */
+    FsRtlRemoveLargeMcbEntry(&AttrContext->DataRunsMCB, NextVBN, RunLength);
+
+    if (RunBuffer != NULL)
+        ExFreePoolWithTag(RunBuffer, TAG_NTFS);
 
     return Status;
 }
@@ -1135,24 +1247,27 @@ FreeClusters(PNTFS_VCB Vcb,
              PFILE_RECORD_HEADER FileRecord,
              ULONG ClustersToFree)
 {
-    NTSTATUS Status = STATUS_SUCCESS;
-    ULONG ClustersLeftToFree = ClustersToFree;
-
+    NTSTATUS Status;
+    ULONG BytesPerCluster = Vcb->NtfsInfo.BytesPerCluster;
     PNTFS_ATTR_RECORD DestinationAttribute = (PNTFS_ATTR_RECORD)((ULONG_PTR)FileRecord + AttrOffset);
     ULONG NextAttributeOffset = AttrOffset + AttrContext->pRecord->Length;
     PNTFS_ATTR_RECORD NextAttribute = (PNTFS_ATTR_RECORD)((ULONG_PTR)FileRecord + NextAttributeOffset);
-
+    PNTFS_FREED_RUN Runs;
+    ULONG RunCount = 0;
+    ULONG MaxRuns;
+    ULONG i;
+    ULONGLONG OldVcnCount;
+    ULONGLONG NewVcnCount;
+    ULONGLONG Vcn;
+    ULONGLONG OldAllocatedSize;
+    ULONGLONG OldCompressedSize;
+    ULONGLONG FreedClusters = 0;
+    BOOLEAN Counted;
     PUCHAR RunBuffer;
     ULONG RunBufferSize = 0;
 
-    ULONG LowestFreed = MAXULONG;
-    ULONG HighestFreed = 0;
-    ULONG Freed = 0;
-
     if (!AttrContext->pRecord->IsNonResident)
-    {
         return STATUS_INVALID_PARAMETER;
-    }
 
     if (AttrContext->ExtentCount > 1)
     {
@@ -1160,88 +1275,104 @@ FreeClusters(PNTFS_VCB Vcb,
         return STATUS_NOT_IMPLEMENTED;
     }
 
-    /* Same lock NtfsAllocateClusters() holds over the bitmap copy */
-    KeEnterCriticalRegion();
-    ExAcquireResourceExclusiveLite(&Vcb->BitmapResource, TRUE);
-
-    // free clusters in $BITMAP file
-    while (ClustersLeftToFree > 0)
+    /* AttrOffset is relative to the record the attribute lives in */
+    if (AttrContext->FileMFTIndex != FileRecord->MFTRecordNumber)
     {
-        ULONGLONG LastVcn = AttrContext->pRecord->NonResident.HighestVCN;
-        LONGLONG LargeLbn;
-
-        /* An empty stream has HighestVCN -1 */
-        if (LastVcn == (ULONGLONG)-1)
-        {
-            Status = STATUS_INVALID_PARAMETER;
-            DPRINT1("DRIVER ERROR: FreeClusters called to free %lu clusters, which is %lu more clusters than are assigned to attribute!",
-                    ClustersToFree,
-                    ClustersLeftToFree);
-            break;
-        }
-
-        /* The last VCN of a sparse stream can sit in a hole, which owns no cluster */
-        if (FsRtlLookupLargeMcbEntry(&AttrContext->DataRunsMCB, LastVcn, &LargeLbn, NULL, NULL, NULL, NULL) &&
-            LargeLbn != -1)
-        {
-            // deallocate this cluster
-            RtlClearBits(&Vcb->ClusterBitmap, (ULONG)LargeLbn, 1);
-            LowestFreed = min(LowestFreed, (ULONG)LargeLbn);
-            HighestFreed = max(HighestFreed, (ULONG)LargeLbn);
-            Freed++;
-        }
-        FsRtlTruncateLargeMcb(&AttrContext->DataRunsMCB, LastVcn);
-
-        /* Freeing the last cluster leaves the -1 of an empty stream */
-        AttrContext->pRecord->NonResident.HighestVCN = LastVcn - 1;
-        ClustersLeftToFree--;
+        DPRINT1("Can't shrink attribute 0x%lx, it lives in extension record %I64u, not %lu\n",
+                AttrContext->pRecord->Type, AttrContext->FileMFTIndex, FileRecord->MFTRecordNumber);
+        return STATUS_NOT_IMPLEMENTED;
     }
 
-    if (AttrContext->pRecord->Flags & (NTFS_ATTR_COMPRESSION_MASK | NTFS_ATTR_SPARSE))
-        AttrContext->pRecord->NonResident.CompressedSize -= (ULONGLONG)Freed * Vcb->NtfsInfo.BytesPerCluster;
-
-    if (Freed != 0)
+    /* An empty stream has HighestVCN -1, so this is 0 for it */
+    OldVcnCount = AttrContext->pRecord->NonResident.HighestVCN + 1;
+    if (ClustersToFree > OldVcnCount)
     {
-        NTSTATUS WriteStatus;
-
-        Vcb->FreeClusterCount += Freed;
-
-        // update $BITMAP file on disk
-        WriteStatus = NtfsWriteVolumeBitmap(Vcb, LowestFreed, HighestFreed - LowestFreed + 1);
-        if (NT_SUCCESS(Status))
-            Status = WriteStatus;
+        DPRINT1("DRIVER ERROR: FreeClusters called to free %lu clusters of a %I64u cluster attribute\n",
+                ClustersToFree, OldVcnCount);
+        return STATUS_INVALID_PARAMETER;
     }
 
-    ExReleaseResourceLite(&Vcb->BitmapResource);
-    KeLeaveCriticalRegion();
+    if (ClustersToFree == 0)
+        return STATUS_SUCCESS;
 
-    if (!NT_SUCCESS(Status))
-        return Status;
+    NewVcnCount = OldVcnCount - ClustersToFree;
 
-    // Save updated data runs to file record
+    /* Cutting into a run adds at most one piece */
+    MaxRuns = FsRtlNumberOfRunsInLargeMcb(&AttrContext->DataRunsMCB) + 1;
+    Runs = ExAllocatePoolWithTag(NonPagedPool, MaxRuns * sizeof(*Runs), TAG_NTFS);
+    if (Runs == NULL)
+        return STATUS_INSUFFICIENT_RESOURCES;
 
-    // Allocate some memory for a new RunBuffer
     RunBuffer = ExAllocatePoolWithTag(NonPagedPool, Vcb->NtfsInfo.BytesPerFileRecord, TAG_NTFS);
-    if (!RunBuffer)
+    if (RunBuffer == NULL)
     {
-        DPRINT1("ERROR: Couldn't allocate memory for data runs!\n");
+        ExFreePoolWithTag(Runs, TAG_NTFS);
         return STATUS_INSUFFICIENT_RESOURCES;
     }
 
-    // Convert the map control block back to encoded data runs.
-    // RunBuffer is one file record long (not one cluster) - see AddRun().
-    ConvertLargeMCBToDataRuns(&AttrContext->DataRunsMCB,
-                              AttrContext->pRecord->NonResident.HighestVCN + 1,
-                              RunBuffer,
-                              Vcb->NtfsInfo.BytesPerFileRecord,
-                              &RunBufferSize);
+    /* Note what goes away before touching anything. Holes own no clusters. */
+    Vcn = NewVcnCount;
+    while (Vcn < OldVcnCount)
+    {
+        LONGLONG Lbn;
+        LONGLONG Count;
 
-    // Update HighestVCN
-    DestinationAttribute->NonResident.HighestVCN = AttrContext->pRecord->NonResident.HighestVCN;
+        if (!FsRtlLookupLargeMcbEntry(&AttrContext->DataRunsMCB, Vcn, &Lbn, &Count, NULL, NULL, NULL))
+            break;
+
+        if (Count <= 0)
+            break;
+
+        Count = min((ULONGLONG)Count, OldVcnCount - Vcn);
+        if (Lbn != -1)
+        {
+            if (RunCount == MaxRuns)
+            {
+                DPRINT1("Run map of attribute 0x%lx changed while freeing\n", AttrContext->pRecord->Type);
+                ExFreePoolWithTag(RunBuffer, TAG_NTFS);
+                ExFreePoolWithTag(Runs, TAG_NTFS);
+                return STATUS_FILE_CORRUPT_ERROR;
+            }
+
+            Runs[RunCount].Vcn = Vcn;
+            Runs[RunCount].Lcn = Lbn;
+            Runs[RunCount].Count = Count;
+            RunCount++;
+            FreedClusters += Count;
+        }
+
+        Vcn += Count;
+    }
+
+    FsRtlTruncateLargeMcb(&AttrContext->DataRunsMCB, NewVcnCount);
+
+    Status = ConvertLargeMCBToDataRuns(&AttrContext->DataRunsMCB,
+                                       NewVcnCount,
+                                       RunBuffer,
+                                       Vcb->NtfsInfo.BytesPerFileRecord,
+                                       &RunBufferSize);
+    if (!NT_SUCCESS(Status))
+    {
+        DPRINT1("Can't encode the shortened runs of attribute 0x%lx (Status %lx)\n", AttrContext->pRecord->Type, Status);
+        goto Restore;
+    }
+
+    OldAllocatedSize = AttrContext->pRecord->NonResident.AllocatedSize;
+    Counted = (AttrContext->pRecord->Flags & (NTFS_ATTR_COMPRESSION_MASK | NTFS_ATTR_SPARSE)) != 0;
+    OldCompressedSize = Counted ? AttrContext->pRecord->NonResident.CompressedSize : 0;
+
+    /* Freeing the last cluster leaves the -1 of an empty stream */
+    DestinationAttribute->NonResident.HighestVCN =
+    AttrContext->pRecord->NonResident.HighestVCN = NewVcnCount - 1;
+    DestinationAttribute->NonResident.AllocatedSize =
+    AttrContext->pRecord->NonResident.AllocatedSize = NewVcnCount * BytesPerCluster;
 
     /* Only these headers have the field; in others its offset is the name or the runs */
-    if (AttrContext->pRecord->Flags & (NTFS_ATTR_COMPRESSION_MASK | NTFS_ATTR_SPARSE))
+    if (Counted)
+    {
+        AttrContext->pRecord->NonResident.CompressedSize -= FreedClusters * BytesPerCluster;
         DestinationAttribute->NonResident.CompressedSize = AttrContext->pRecord->NonResident.CompressedSize;
+    }
 
     // Write data runs to destination attribute
     RtlCopyMemory((PVOID)((ULONG_PTR)DestinationAttribute + DestinationAttribute->NonResident.MappingPairsOffset),
@@ -1264,14 +1395,52 @@ FreeClusters(PNTFS_VCB Vcb,
         SetFileRecordEnd(FileRecord, NextAttribute, FILE_RECORD_END);
     }
 
-    // Update the file record
+    /* The record lets go of the clusters before the bitmap does, so a failure
+     * here leaks them instead of handing them out twice */
     Status = UpdateFileRecord(Vcb, AttrContext->FileMFTIndex, FileRecord);
-
-    ExFreePoolWithTag(RunBuffer, TAG_NTFS);
+    if (!NT_SUCCESS(Status))
+    {
+        DPRINT1("Shortened record %I64u didn't reach the disk (Status %lx), clusters stay in use\n",
+                AttrContext->FileMFTIndex, Status);
+        AttrContext->pRecord->NonResident.HighestVCN = OldVcnCount - 1;
+        AttrContext->pRecord->NonResident.AllocatedSize = OldAllocatedSize;
+        if (Counted)
+            AttrContext->pRecord->NonResident.CompressedSize = OldCompressedSize;
+        goto Restore;
+    }
 
 #if NTFS_DUMP_DATA_RUNS
     NtfsDumpDataRuns((PUCHAR)((ULONG_PTR)DestinationAttribute + DestinationAttribute->NonResident.MappingPairsOffset), 0);
 #endif
+
+    for (i = 0; i < RunCount; i++)
+    {
+        NTSTATUS ReleaseStatus;
+
+        ReleaseStatus = NtfsReleaseClusters(Vcb, (ULONG)Runs[i].Lcn, (ULONG)Runs[i].Count);
+        if (!NT_SUCCESS(ReleaseStatus))
+            Status = ReleaseStatus;
+    }
+
+    ExFreePoolWithTag(RunBuffer, TAG_NTFS);
+    ExFreePoolWithTag(Runs, TAG_NTFS);
+
+    return Status;
+
+Restore:
+    _SEH2_TRY
+    {
+        for (i = 0; i < RunCount; i++)
+            FsRtlAddLargeMcbEntry(&AttrContext->DataRunsMCB, Runs[i].Vcn, Runs[i].Lcn, Runs[i].Count);
+    }
+    _SEH2_EXCEPT(EXCEPTION_EXECUTE_HANDLER)
+    {
+        DPRINT1("Can't put the runs of attribute 0x%lx back in its map\n", AttrContext->pRecord->Type);
+    }
+    _SEH2_END;
+
+    ExFreePoolWithTag(RunBuffer, TAG_NTFS);
+    ExFreePoolWithTag(Runs, TAG_NTFS);
 
     return Status;
 }

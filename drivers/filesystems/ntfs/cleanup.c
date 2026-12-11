@@ -43,6 +43,9 @@ NtfsCleanupFile(PDEVICE_EXTENSION DeviceExt,
 {
     PNTFS_FCB Fcb;
     BOOLEAN DeletePending = FALSE;
+    BOOLEAN LinkOnly = FALSE;
+    ULONGLONG LinkParent = 0;
+    UNICODE_STRING LinkName = { 0 };
 
     DPRINT("NtfsCleanupFile(DeviceExt %p, FileObject %p, CanWait %u)\n",
            DeviceExt,
@@ -83,7 +86,14 @@ NtfsCleanupFile(PDEVICE_EXTENSION DeviceExt,
         {
             DeletePending = TRUE;
 
-            if (!NtfsFCBIsDirectory(Fcb))
+            /* A file with other links loses only this one and keeps its data */
+            if (Fcb->Stream[0] == UNICODE_NULL && !NtfsFCBIsDirectory(Fcb) &&
+                NT_SUCCESS(NtfsLinkOfFcb(DeviceExt, Fcb, &LinkParent, &LinkName)))
+            {
+                NtfsFileHasOtherLinks(DeviceExt, Fcb->MFTIndex, LinkParent, &LinkName, &LinkOnly);
+            }
+
+            if (!NtfsFCBIsDirectory(Fcb) && !LinkOnly)
             {
                 Fcb->RFCB.FileSize.QuadPart = 0;
                 Fcb->RFCB.ValidDataLength.QuadPart = 0;
@@ -124,7 +134,7 @@ NtfsCleanupFile(PDEVICE_EXTENSION DeviceExt,
             /* Something may have been created in the directory since the delete
              * was requested; freeing it now would orphan that child */
             Status = STATUS_SUCCESS;
-            if (NtfsFCBIsDirectory(Fcb))
+            if (NtfsFCBIsDirectory(Fcb) && Fcb->Stream[0] == UNICODE_NULL)
             {
                 BOOLEAN Empty;
 
@@ -139,7 +149,22 @@ NtfsCleanupFile(PDEVICE_EXTENSION DeviceExt,
             }
 
             if (NT_SUCCESS(Status))
-                Status = NtfsDeleteFileRecord(DeviceExt, Fcb->MFTIndex, FALSE);
+            {
+                BOOLEAN WasLast = TRUE;
+
+                if (Fcb->Stream[0] != UNICODE_NULL)
+                {
+                    Status = NtfsDeleteStream(DeviceExt, Fcb->MFTIndex, Fcb->Stream);
+                    WasLast = FALSE;
+                }
+                else if (LinkOnly)
+                {
+                    Status = NtfsRemoveLink(DeviceExt, Fcb->MFTIndex, LinkParent, &LinkName, &WasLast);
+                }
+
+                if (NT_SUCCESS(Status) && WasLast)
+                    Status = NtfsDeleteFileRecord(DeviceExt, Fcb->MFTIndex, FALSE);
+            }
 
             /* A cached FCB for a path that no longer exists would make it look present */
             if (NT_SUCCESS(Status))
