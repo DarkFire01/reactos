@@ -25,6 +25,7 @@
 #include <wdmdefs.h>
 #include <wdf.h>
 #include <wudfhost.h>
+#include <wudfpnp.h>
 
 #define NTOS_MODE_USER
 #ifndef _NTDEF_
@@ -447,6 +448,40 @@ NTAPI
 HostReplyStatus(
     _In_ PHOST_LPC_REQUEST Request,
     _In_ NTSTATUS Status);
+
+/* devstack.cpp */
+
+/* A module the stack runs; D1 loads it, until then it only answers ADD_DEVICE */
+typedef struct _HOST_MODULE
+{
+    LIST_ENTRY Link;
+    ULONG MinorVersion;
+    WCHAR ImagePath[ANYSIZE_ARRAY];
+} HOST_MODULE, *PHOST_MODULE;
+
+/* One device stack; its address is the devnode context the reflector sends back */
+typedef struct _HOST_DEVICE_STACK
+{
+    LIST_ENTRY Link;
+    ULONG DebugModeFlags;
+    BOOLEAN IsLegacyStack;
+    BOOLEAN Added;
+    USHORT MarshallersNeeded;
+    PVOID KernelDevice;
+    PWSTR PdoName;
+    PWSTR ControlName;
+    LIST_ENTRY Modules;
+    ULONG ModuleCount;
+} HOST_DEVICE_STACK, *PHOST_DEVICE_STACK;
+
+BOOLEAN
+NTAPI
+HostIsDeviceStackAdded(
+    _In_opt_ WUDF_DEVNODE_CONTEXT Context);
+
+VOID
+NTAPI
+HostFreeDeviceStacks(VOID);
 
 /* loader.cpp */
 

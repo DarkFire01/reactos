@@ -63,6 +63,86 @@ typedef struct _TEST_EXIT_REQUEST
 C_ASSERT(sizeof(TEST_REMOVE_REQUEST) == 0x10);
 C_ASSERT(sizeof(TEST_CANCEL_REQUEST) == 0x38);
 
+/* Device stack messages as the reflector lays them out on x64 */
+typedef struct _TEST_STATUS_BLOCK
+{
+    union
+    {
+        NTSTATUS Status;
+        PVOID Pointer;
+    };
+    ULONG_PTR Information;
+} TEST_STATUS_BLOCK;
+
+typedef struct _TEST_CREATE_STACK_REQUEST
+{
+    WUDFMESSAGE_HEADER Header;
+    ULONG DebugModeFlags;
+    UCHAR IsLegacyStack;
+    USHORT MarshallersNeeded;
+} TEST_CREATE_STACK_REQUEST;
+
+typedef struct _TEST_CREATE_STACK_REPLY
+{
+    NTSTATUS Status;
+    PVOID DevnodeContext;
+} TEST_CREATE_STACK_REPLY;
+
+typedef struct _TEST_IRP_REQUEST
+{
+    WUDFMESSAGE_HEADER Header;
+    PVOID Irp;
+    PVOID DevnodeContext;
+    TEST_STATUS_BLOCK IoStatus;
+    UCHAR MajorCode;
+    UCHAR MinorCode;
+    ULONG64 Parameters[8];
+} TEST_IRP_REQUEST;
+
+typedef struct _TEST_IRP_REPLY
+{
+    NTSTATUS Status;
+    ULONG64 Information;
+    ULONG64 Parameters[8];
+    ULONG IrpHandling;
+    PVOID CompletionContext;
+} TEST_IRP_REPLY;
+
+typedef struct _TEST_COMPLETION_REQUEST
+{
+    WUDFMESSAGE_HEADER Header;
+    PVOID CompletionContext;
+    TEST_STATUS_BLOCK IoStatus;
+    ULONG64 Parameters[8];
+} TEST_COMPLETION_REQUEST;
+
+typedef struct _TEST_COMPLETION_REPLY
+{
+    NTSTATUS Status;
+    ULONG64 Information;
+    ULONG64 Parameters[8];
+} TEST_COMPLETION_REPLY;
+
+typedef struct _TEST_CLOSE_STACK_REQUEST
+{
+    WUDFMESSAGE_HEADER Header;
+    PVOID DevnodeContext;
+} TEST_CLOSE_STACK_REQUEST;
+
+#ifdef _WIN64
+C_ASSERT(sizeof(TEST_CREATE_STACK_REQUEST) == 0x0C);
+C_ASSERT(sizeof(TEST_CREATE_STACK_REPLY) == 0x10);
+C_ASSERT(sizeof(TEST_IRP_REQUEST) == 0x70);
+C_ASSERT(sizeof(TEST_IRP_REPLY) == 0x60);
+C_ASSERT(sizeof(TEST_COMPLETION_REQUEST) == 0x60);
+C_ASSERT(sizeof(TEST_COMPLETION_REPLY) == 0x50);
+C_ASSERT(sizeof(TEST_CLOSE_STACK_REQUEST) == 0x10);
+#endif
+
+#define TEST_IRP_MJ_PNP 0x1B
+#define TEST_IRP_MN_START_DEVICE 0x00
+#define TEST_IRP_HANDLING_FORWARD 1
+
 static WCHAR g_HostPath[MAX_PATH];
 static ULONG g_HostRun;
 
@@ -536,6 +616,103 @@ TestSendRequest(
     Message->Release();
 }
 
+/* Sends a whole request and copies out a reply of the expected size */
+static
+BOOLEAN
+TestSendForReply(
+    _In_ IUMDFLPCInterface *Factory,
+    _In_ IUMDFLPCCommPortInterface *Port,
+    _In_reads_bytes_(BodyCb) const VOID *Request,
+    _In_ SIZE_T BodyCb,
+    _Out_writes_bytes_(ReplyCb) PVOID ReplyCopy,
+    _In_ SIZE_T ReplyCb)
+{
+    IUMDFLPCMessage *Message = NULL;
+    PWUDFMESSAGE_REPLY_HEADER Reply;
+    LARGE_INTEGER Timeout;
+    NTSTATUS Status;
+
+    ZeroMemory(ReplyCopy, ReplyCb);
+
+    Status = Factory->WdfGetLpcMessage(&Message, BodyCb, ReplyCb, Port, 0, 0, NULL, FALSE);
+    ok_hex(Status, STATUS_SUCCESS);
+    if (!NT_SUCCESS(Status))
+        return FALSE;
+
+    CopyMemory(Message->MessageBody(BodyCb), Request, BodyCb);
+
+    Timeout.QuadPart = -100000000LL;
+    Status = STATUS_UNSUCCESSFUL;
+    Reply = Message->SendWait(Timeout, &Status);
+    ok(Status == STATUS_SUCCESS, "message 0x%x: send returned 0x%lx\n", ((PWUDFMESSAGE_HEADER)Request)->Message, Status);
+    if (Reply != NULL)
+        CopyMemory(ReplyCopy, Reply, ReplyCb);
+
+    Message->Release();
+    return (Reply != NULL);
+}
+
+/* With no driver to load the host still keeps stacks and answers for them */
+static
+VOID
+TestDeviceStackMessages(
+    _In_ IUMDFLPCInterface *Factory,
+    _In_ IUMDFLPCCommPortInterface *Port)
+{
+    TEST_CREATE_STACK_REQUEST Create;
+    TEST_CREATE_STACK_REPLY Created;
+    TEST_IRP_REQUEST Irp;
+    TEST_IRP_REPLY IrpReply;
+    TEST_COMPLETION_REQUEST Done;
+    TEST_COMPLETION_REPLY DoneReply;
+    TEST_CLOSE_STACK_REQUEST Close;
+    WUDFMESSAGE_REPLY_HEADER Closed;
+
+    ZeroMemory(&Create, sizeof(Create));
+    Create.Header.Message = WudfMsg_CREATE_DEVICE_STACK;
+    if (!TestSendForReply(Factory, Port, &Create, sizeof(Create), &Created, sizeof(Created)))
+        return;
+
+    ok_hex(Created.Status, STATUS_SUCCESS);
+    ok(Created.DevnodeContext != NULL, "no devnode context\n");
+
+    /* Before ADD_DEVICE a request passes through untouched */
+    ZeroMemory(&Irp, sizeof(Irp));
+    Irp.Header.Message = WudfMsg_IRP;
+    Irp.DevnodeContext = Created.DevnodeContext;
+    Irp.IoStatus.Status = STATUS_NOT_SUPPORTED;
+    Irp.MajorCode = TEST_IRP_MJ_PNP;
+    Irp.MinorCode = TEST_IRP_MN_START_DEVICE;
+    Irp.Parameters[0] = 0x1234;
+    if (TestSendForReply(Factory, Port, &Irp, sizeof(Irp), &IrpReply, sizeof(IrpReply)))
+    {
+        ok_hex(IrpReply.Status, STATUS_SUCCESS);
+        ok_eq_ulong(IrpReply.IrpHandling, (ULONG)TEST_IRP_HANDLING_FORWARD);
+        ok(IrpReply.CompletionContext == NULL, "completion context %p\n", IrpReply.CompletionContext);
+        ok(IrpReply.Parameters[0] == 0, "parameters were kept\n");
+    }
+
+    /* The lower stack's answer goes back unchanged */
+    ZeroMemory(&Done, sizeof(Done));
+    Done.Header.Message = WudfMsg_IRP_Completion;
+    Done.CompletionContext = Created.DevnodeContext;
+    Done.IoStatus.Status = STATUS_DEVICE_BUSY;
+    Done.IoStatus.Information = 5;
+    Done.Parameters[7] = 0x77;
+    if (TestSendForReply(Factory, Port, &Done, sizeof(Done), &DoneReply, sizeof(DoneReply)))
+    {
+        ok_hex(DoneReply.Status, STATUS_DEVICE_BUSY);
+        ok(DoneReply.Information == 5, "information %I64u\n", DoneReply.Information);
+        ok(DoneReply.Parameters[7] == 0x77, "parameters were not echoed\n");
+    }
+
+    ZeroMemory(&Close, sizeof(Close));
+    Close.Header.Message = WudfMsg_CLOSE_DEVICE_STACK;
+    Close.DevnodeContext = Created.DevnodeContext;
+    if (TestSendForReply(Factory, Port, &Close, sizeof(Close), &Closed, sizeof(Closed)))
+        ok_hex(Closed.NtStatus, STATUS_SUCCESS);
+}
+
 static
 VOID
 TestHostPorts(
@@ -586,6 +763,9 @@ TestHostPorts(
     /* Cancelling a request the host never saw asks the reflector to retry */
     if (Ports[TestPortIoCancel] != NULL)
         TestSendRequest(Factory, Ports[TestPortIoCancel], WudfMsg_Cancel, sizeof(TEST_CANCEL_REQUEST), STATUS_RETRY);
+
+    if (Ports[TestPortSystem] != NULL)
+        TestDeviceStackMessages(Factory, Ports[TestPortSystem]);
 
     if (Ports[TestPortSystem] != NULL)
         TestSendRequest(Factory, Ports[TestPortSystem], WudfMsg_ExitProcess, sizeof(TEST_EXIT_REQUEST), STATUS_SUCCESS);

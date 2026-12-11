@@ -156,6 +156,7 @@ Exit:
     else
         HOST_TRACE("WUDFHost: startup failed %#lx\n", Result);
 
+    HostFreeDeviceStacks();
     HostVerifyIrpTableEmpty();
     SetPlatformErrorReportingCallbacks(NULL, NULL);
 

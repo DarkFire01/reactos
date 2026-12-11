@@ -134,6 +134,14 @@ KmLpcClient::Disconnect(VOID)
     m_Port = NULL;
 }
 
+/* Fails every later send on the port but keeps the handle for the owner to close */
+VOID
+KmLpcClient::Sever(VOID)
+{
+    if (m_Port != NULL)
+        ZwAlpcDisconnectPort(m_Port, 0);
+}
+
 /* Request */
 
 KmLpcRequest::KmLpcRequest(
@@ -145,7 +153,9 @@ KmLpcRequest::KmLpcRequest(
     m_Header(NULL),
     m_BodyCb(BodyCb),
     m_ReplyCb(ReplyCb),
-    m_DataCb(0),
+    m_BufferCb((BodyCb > ReplyCb) ? BodyCb : ReplyCb),
+    m_ViewCb(0),
+    m_ReplyDataCb(0),
     m_Reserve(NULL)
 {
 }
@@ -168,6 +178,7 @@ KmLpcRequest::Create(
     _In_ SIZE_T BodyCb,
     _In_ SIZE_T ReplyCb,
     _In_ SIZE_T DataCb,
+    _In_ SIZE_T ReplyDataCb,
     _In_ BOOLEAN Reserve,
     _Outptr_ KmLpcRequest **Request)
 {
@@ -188,7 +199,7 @@ KmLpcRequest::Create(
     if (Created == NULL)
         return STATUS_NO_MEMORY;
 
-    Status = Created->Setup(RdRoundToQuad(AttributesCb), DataCb, Reserve);
+    Status = Created->Setup(RdRoundToQuad(AttributesCb), DataCb, ReplyDataCb, Reserve);
     if (!NT_SUCCESS(Status))
     {
         delete Created;
@@ -203,10 +214,12 @@ NTSTATUS
 KmLpcRequest::Setup(
     _In_ SIZE_T AttributesCb,
     _In_ SIZE_T DataCb,
+    _In_ SIZE_T ReplyDataCb,
     _In_ BOOLEAN Reserve)
 {
-    SIZE_T LargestBody = (m_BodyCb > m_ReplyCb) ? m_BodyCb : m_ReplyCb;
+    SIZE_T LargestBody = m_BufferCb;
     SIZE_T MessageCb = RdRoundToQuad(LargestBody + sizeof(PORT_MESSAGE));
+    SIZE_T ViewCb = (DataCb > ReplyDataCb) ? DataCb : ReplyDataCb;
     PALPC_CONTEXT_ATTR Context;
     PALPC_DATA_VIEW_ATTR View;
     SIZE_T Needed;
@@ -248,15 +261,14 @@ KmLpcRequest::Setup(
         }
     }
 
-    m_DataCb = DataCb;
-    if (DataCb == 0)
+    if (ViewCb == 0)
         return STATUS_SUCCESS;
 
     View = (PALPC_DATA_VIEW_ATTR)AlpcGetMessageAttribute(m_Attributes, ALPC_MESSAGE_VIEW_ATTRIBUTE);
     Status = ZwAlpcCreatePortSection(m_Client->PortHandle(),
                                      0,
                                      NULL,
-                                     DataCb,
+                                     ViewCb,
                                      (PHANDLE)&View->SectionHandle,
                                      &ActualCb);
     if (!NT_SUCCESS(Status))
@@ -265,14 +277,19 @@ KmLpcRequest::Setup(
     m_Attributes->ValidAttributes |= ALPC_MESSAGE_VIEW_ATTRIBUTE;
     View->Flags = 0;
     View->ViewBase = NULL;
-    View->ViewSize = DataCb;
+    View->ViewSize = ViewCb;
 
     Status = ZwAlpcCreateSectionView(m_Client->PortHandle(), 0, View);
     if (!NT_SUCCESS(Status))
         return Status;
 
-    /* Nothing comes back in the section, so ALPC drops it with the reply */
-    View->Flags |= ALPC_VIEWFLG_AUTO_RELEASE;
+    m_ViewCb = ViewCb;
+    m_ReplyDataCb = ReplyDataCb;
+
+    /* When nothing comes back in the section, ALPC drops it with the reply */
+    if (ReplyDataCb == 0)
+        View->Flags |= ALPC_VIEWFLG_AUTO_RELEASE;
+
     return STATUS_SUCCESS;
 }
 
@@ -306,16 +323,37 @@ KmLpcRequest::ReleaseView(VOID)
     }
 
     m_Attributes->ValidAttributes &= ~ALPC_MESSAGE_VIEW_ATTRIBUTE;
+    m_ViewCb = 0;
+    m_ReplyDataCb = 0;
+}
+
+/* Later sends of this request carry no data section */
+VOID
+KmLpcRequest::DropData(VOID)
+{
+    ReleaseView();
 }
 
 PVOID
 KmLpcRequest::Body(
     _In_ SIZE_T BodyCb)
 {
+    ASSERT(BodyCb <= m_BufferCb);
+
+    m_BodyCb = BodyCb;
     m_Header->u1.s1.DataLength = (CSHORT)BodyCb;
     m_Header->u1.s1.TotalLength = (CSHORT)(BodyCb + sizeof(PORT_MESSAGE));
 
     return m_Header + 1;
+}
+
+/* The same request may be sent again expecting a different reply */
+VOID
+KmLpcRequest::ExpectReply(
+    _In_ SIZE_T ReplyCb)
+{
+    ASSERT(ReplyCb <= m_BufferCb);
+    m_ReplyCb = ReplyCb;
 }
 
 VOID
@@ -326,11 +364,27 @@ KmLpcRequest::CopyData(
 {
     PALPC_DATA_VIEW_ATTR View;
 
-    ASSERT(Offset < m_DataCb);
-    ASSERT(DataCb <= m_DataCb - Offset);
+    ASSERT(Offset < m_ViewCb);
+    ASSERT(DataCb <= m_ViewCb - Offset);
 
     View = (PALPC_DATA_VIEW_ATTR)AlpcGetMessageAttribute(m_Attributes, ALPC_MESSAGE_VIEW_ATTRIBUTE);
     RtlCopyMemory((PUCHAR)View->ViewBase + Offset, Data, DataCb);
+}
+
+/* Reads what the peer wrote back into a section the reply kept */
+VOID
+KmLpcRequest::ReadData(
+    _Out_writes_bytes_(DataCb) PVOID Data,
+    _In_ SIZE_T DataCb,
+    _In_ SIZE_T Offset)
+{
+    PALPC_DATA_VIEW_ATTR View;
+
+    ASSERT(Offset < m_ViewCb);
+    ASSERT(DataCb <= m_ViewCb - Offset);
+
+    View = (PALPC_DATA_VIEW_ATTR)AlpcGetMessageAttribute(m_Attributes, ALPC_MESSAGE_VIEW_ATTRIBUTE);
+    RtlCopyMemory(Data, (PUCHAR)View->ViewBase + Offset, DataCb);
 }
 
 PWUDFMESSAGE_REPLY_HEADER
@@ -352,8 +406,15 @@ KmLpcRequest::SendWait(
         goto Exit;
     }
 
+    /* A reply landed in this buffer last time; the header must look new again */
+    m_Header->u2.ZeroInit = 0;
     m_Header->u2.s2.Type = LPC_REQUEST | LPC_KERNELMODE_MESSAGE;
+    m_Header->ClientId.UniqueProcess = NULL;
+    m_Header->ClientId.UniqueThread = NULL;
     m_Header->MessageId = (ULONG)(ULONG_PTR)m_Reserve;
+    m_Header->ClientViewSize = 0;
+    m_Header->u1.s1.DataLength = (CSHORT)m_BodyCb;
+    m_Header->u1.s1.TotalLength = (CSHORT)(m_BodyCb + sizeof(PORT_MESSAGE));
 
     ExpectedCb = m_ReplyCb + sizeof(PORT_MESSAGE);
     ReceivedCb = ExpectedCb;
@@ -367,6 +428,10 @@ KmLpcRequest::SendWait(
                                        &ReceivedCb,
                                        NULL,
                                        &Wait);
+    /* A synchronous wait that runs out reports STATUS_TIMEOUT, which is not an answer */
+    if (Result == STATUS_TIMEOUT)
+        Result = STATUS_IO_TIMEOUT;
+
     if (NT_SUCCESS(Result))
     {
         if (ReceivedCb >= ExpectedCb)

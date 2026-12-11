@@ -18,6 +18,7 @@
 #include <winver.h>
 #include <setupapi.h>
 #include <cfgmgr32.h>
+#include <userenv.h>
 #undef WIN32_NO_STATUS
 #include <ntstatus.h>
 
@@ -344,6 +345,9 @@ public:
     Terminate(
         _Inout_ PWUDF_PROBLEM Problem);
 
+    VOID
+    Shutdown(VOID);
+
     LIST_ENTRY m_Link;
     BOOLEAN m_Listed;
     volatile BOOLEAN m_Dying;
@@ -358,6 +362,7 @@ public:
     WCHAR m_PortNames[DmHostPortCount][WUDFDM_PORT_NAME_CCH];
     IUMDFLPCCommPortInterface *m_SystemEventPort;
     LONG m_DebugDevNodes;
+    ULONG m_DevNodeCount;
 
 private:
     NTSTATUS
@@ -371,6 +376,9 @@ private:
     WaitForSystemEventPort(
         _In_ BOOLEAN WaitForever);
 
+    VOID
+    LoadHostProfile(VOID);
+
     static
     VOID
     CALLBACK
@@ -380,6 +388,7 @@ private:
 
     LONG m_References;
     HANDLE m_Token;
+    HANDLE m_Profile;
     PSID m_HostSid;
     HANDLE m_ExitWait;
     BOOLEAN m_Terminated;
@@ -429,6 +438,10 @@ public:
 
     VOID
     UnlinkHost(
+        _In_ class DmHostProcess *Process);
+
+    VOID
+    DetachHost(
         _In_ class DmHostProcess *Process);
 
     BOOLEAN

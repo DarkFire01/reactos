@@ -777,7 +777,7 @@ DmDevNode::LoadProcess(VOID)
     if (Process->m_HostPriority != m_HostPriority)
     {
         DPRINT1("WUDF: Host priority %lu does not match %S\n", Process->m_HostPriority, m_PdoName);
-        Process->Release();
+        g_DriverManager->DetachHost(Process);
         return STATUS_INVALID_GROUP_ATTRIBUTES;
     }
 
@@ -787,7 +787,7 @@ DmDevNode::LoadProcess(VOID)
     if (!g_DriverManager->SetRdProcessId(Process, this))
     {
         m_Process = NULL;
-        Process->Release();
+        g_DriverManager->DetachHost(Process);
         return STATUS_INSUFFICIENT_RESOURCES;
     }
 
@@ -810,7 +810,7 @@ DmDevNode::UnloadProcess(VOID)
         InterlockedDecrement(&Process->m_DebugDevNodes);
 
     m_Process = NULL;
-    Process->Release();
+    g_DriverManager->DetachHost(Process);
 }
 
 /**
@@ -862,8 +862,10 @@ DmHostProcess::DmHostProcess(
     RtlZeroMemory(m_PortNames, sizeof(m_PortNames));
     m_SystemEventPort = NULL;
     m_DebugDevNodes = 0;
+    m_DevNodeCount = 0;
     m_References = 1;
     m_Token = NULL;
+    m_Profile = NULL;
     m_HostSid = NULL;
     m_ExitWait = NULL;
     m_Terminated = FALSE;
@@ -884,6 +886,9 @@ DmHostProcess::~DmHostProcess(VOID)
 
     if (m_Info.hProcess != NULL)
         CloseHandle(m_Info.hProcess);
+
+    if (m_Profile != NULL)
+        UnloadUserProfile(m_Token, m_Profile);
 
     if (m_Token != NULL || m_HostSid != NULL)
         g_PlatformSecurity->FreeHostTokenAndSid(m_Token, m_HostSid);
@@ -1174,6 +1179,8 @@ DmHostProcess::Launch(
     Attributes.nLength = sizeof(Attributes);
     Attributes.lpSecurityDescriptor = Descriptor;
 
+    LoadHostProfile();
+
     RtlZeroMemory(&StartupInfo, sizeof(StartupInfo));
     StartupInfo.cb = sizeof(StartupInfo);
 
@@ -1253,6 +1260,28 @@ Exit:
     return Status;
 }
 
+/**
+ * @brief Loads the LocalService profile for the host. A host can run without it.
+ */
+VOID
+DmHostProcess::LoadHostProfile(VOID)
+{
+    PROFILEINFOW Profile;
+
+    RtlZeroMemory(&Profile, sizeof(Profile));
+    Profile.dwSize = sizeof(Profile);
+    Profile.dwFlags = PI_NOUI;
+    Profile.lpUserName = (LPWSTR)L"LocalService";
+
+    if (!LoadUserProfileW(m_Token, &Profile))
+    {
+        DPRINT1("WUDF: Host profile load failed (%lu)\n", GetLastError());
+        return;
+    }
+
+    m_Profile = Profile.hProfile;
+}
+
 VOID
 CALLBACK
 DmHostProcess::HostExited(
@@ -1312,6 +1341,67 @@ DmHostProcess::Terminate(
         Running = TRUE;
 
     return Running;
+}
+
+/**
+ * @brief Asks a host whose last devnode went away to exit, and ends it if it does not.
+ */
+VOID
+DmHostProcess::Shutdown(VOID)
+{
+    IUMDFLPCMessage *Message = NULL;
+    PWUDFMESSAGE_HEADER Body;
+    LARGE_INTEGER Timeout;
+    WUDF_PROBLEM Problem;
+    DWORD WaitMs;
+    NTSTATUS Status = STATUS_SUCCESS;
+
+    if (m_Info.hProcess == NULL || m_Terminated)
+        return;
+
+    WaitMs = (m_TimeoutSeconds == MAXULONG) ? INFINITE : m_TimeoutSeconds * 1000;
+
+    if (m_SystemEventPort != NULL)
+    {
+        DPRINT1("WUDF: Host %lu has no devices left\n", m_Info.dwProcessId);
+
+        Status = g_DriverManager->LpcInterface()->WdfGetLpcMessage(&Message,
+                                                                    sizeof(*Body),
+                                                                    sizeof(WUDFMESSAGE_REPLY_HEADER),
+                                                                    m_SystemEventPort,
+                                                                    0,
+                                                                    0,
+                                                                    NULL,
+                                                                    TRUE);
+        if (NT_SUCCESS(Status))
+        {
+            Body = (PWUDFMESSAGE_HEADER)Message->MessageBody(sizeof(*Body));
+            Body->Message = WudfMsg_ExitProcess;
+
+            Timeout.QuadPart = (m_TimeoutSeconds == MAXULONG) ? MINLONGLONG : -10000000LL * m_TimeoutSeconds;
+            if (Message->SendWait(Timeout, &Status) == NULL)
+                WaitMs = 0;
+
+            Message->Release();
+        }
+        else
+        {
+            WaitMs = 0;
+        }
+    }
+
+    if (WaitForSingleObject(m_Info.hProcess, WaitMs) == WAIT_OBJECT_0)
+        return;
+
+    DPRINT1("WUDF: Host %lu did not exit (0x%lx)\n", m_Info.dwProcessId, Status);
+
+    RtlZeroMemory(&Problem, sizeof(Problem));
+    Problem.ProblemCode = WudfProblem_FailedToExit;
+    Problem.Detector = WdfComponentDriverManager;
+    Problem.ExitCode = WdfHostExit_CodeUnknown;
+    Problem.Operation = WudfOperation_HostShutdown;
+    Problem.Status = ERROR_TIMEOUT;
+    Terminate(&Problem);
 }
 
 /* Driver manager */
@@ -1434,6 +1524,7 @@ WudfDriverManager::FindOrLaunchHost(
         if (!Found->m_Dying && Found->Matches(DevNode, Group))
         {
             Found->AddRef();
+            Found->m_DevNodeCount += 1;
             break;
         }
 
@@ -1464,6 +1555,7 @@ WudfDriverManager::FindOrLaunchHost(
         InsertTailList(&m_Processes, &Found->m_Link);
         Found->m_Listed = TRUE;
         Found->AddRef();
+        Found->m_DevNodeCount = 1;
     }
 
 Exit:
@@ -1490,6 +1582,43 @@ WudfDriverManager::UnlinkHost(
 
     if (Listed)
         Process->Release();
+}
+
+/**
+ * @brief Drops a devnode's hold on its host; the last devnode to go shuts the host down.
+ */
+VOID
+WudfDriverManager::DetachHost(
+    _In_ DmHostProcess *Process)
+{
+    BOOLEAN Last = FALSE;
+    BOOLEAN Listed = FALSE;
+
+    EnterCriticalSection(&m_Lock);
+    if (Process->m_DevNodeCount != 0)
+        Process->m_DevNodeCount -= 1;
+
+    /* Marking it dying first keeps FindOrLaunchHost from handing it out again */
+    if (Process->m_DevNodeCount == 0 && !Process->m_Dying)
+    {
+        Last = TRUE;
+        Process->m_Dying = TRUE;
+        Listed = Process->m_Listed;
+        if (Listed)
+        {
+            RemoveEntryList(&Process->m_Link);
+            Process->m_Listed = FALSE;
+        }
+    }
+    LeaveCriticalSection(&m_Lock);
+
+    if (Last)
+        Process->Shutdown();
+
+    if (Listed)
+        Process->Release();
+
+    Process->Release();
 }
 
 /**

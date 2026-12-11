@@ -1327,29 +1327,198 @@ AccRewriteSetNamedRights(LPWSTR pObjectName,
 }
 
 
+/* What happens to one ACE of the old ACL */
+typedef struct _ACCP_OLD_ACE
+{
+    PACE_HEADER Header;
+    ACCESS_MASK Mask;
+    BOOLEAN Keep;
+} ACCP_OLD_ACE, *PACCP_OLD_ACE;
+
+/* grfInheritance bits that become ACE flags */
+#define ACCP_ENTRY_INHERIT_FLAGS \
+    (OBJECT_INHERIT_ACE | CONTAINER_INHERIT_ACE | NO_PROPAGATE_INHERIT_ACE | INHERIT_ONLY_ACE)
+
+static
+BOOLEAN
+AccpIsKeptExplicitAce(
+    _In_ PACCP_OLD_ACE OldAce)
+{
+    return OldAce->Keep && !(OldAce->Header->AceFlags & INHERITED_ACE);
+}
+
+/* Explicit allow and deny ACEs of the trustee go away; inherited ones stay */
+static
+VOID
+AccpDropTrusteeAces(
+    _Inout_updates_(Count) PACCP_OLD_ACE OldAces,
+    _In_ ULONG Count,
+    _In_ PSID Sid)
+{
+    ACCESS_MODE Mode;
+    ULONG Index;
+
+    for (Index = 0; Index < Count; Index++)
+    {
+        if (!AccpIsKeptExplicitAce(&OldAces[Index]))
+            continue;
+
+        Mode = AccpGetAceAccessMode(OldAces[Index].Header);
+        if (Mode != GRANT_ACCESS && Mode != DENY_ACCESS)
+            continue;
+
+        if (RtlEqualSid(Sid, AccpGetAceSid(OldAces[Index].Header)))
+            OldAces[Index].Keep = FALSE;
+    }
+}
+
+/* Granted rights are taken out of deny ACEs with the same trustee and flags */
+static
+VOID
+AccpStripDeniedRights(
+    _Inout_updates_(Count) PACCP_OLD_ACE OldAces,
+    _In_ ULONG Count,
+    _In_ UCHAR AceFlags,
+    _In_ PSID Sid,
+    _In_ ACCESS_MASK Granted)
+{
+    ULONG Index;
+
+    for (Index = 0; Index < Count; Index++)
+    {
+        if (!AccpIsKeptExplicitAce(&OldAces[Index]) ||
+            OldAces[Index].Header->AceType != ACCESS_DENIED_ACE_TYPE ||
+            OldAces[Index].Header->AceFlags != AceFlags ||
+            !RtlEqualSid(Sid, AccpGetAceSid(OldAces[Index].Header)))
+        {
+            continue;
+        }
+
+        OldAces[Index].Mask &= ~Granted;
+        if (OldAces[Index].Mask == 0)
+            OldAces[Index].Keep = FALSE;
+    }
+}
+
+/* An entry merges into the first old explicit ACE of the same type, flags and trustee */
+static
+PACCP_OLD_ACE
+AccpFindMergeTarget(
+    _In_reads_(Count) PACCP_OLD_ACE OldAces,
+    _In_ ULONG Count,
+    _In_ UCHAR AceType,
+    _In_ UCHAR AceFlags,
+    _In_ PSID Sid)
+{
+    ULONG Index;
+
+    for (Index = 0; Index < Count; Index++)
+    {
+        if (AccpIsKeptExplicitAce(&OldAces[Index]) &&
+            OldAces[Index].Header->AceType == AceType &&
+            OldAces[Index].Header->AceFlags == AceFlags &&
+            RtlEqualSid(Sid, AccpGetAceSid(OldAces[Index].Header)))
+        {
+            return &OldAces[Index];
+        }
+    }
+
+    return NULL;
+}
+
+static
+DWORD
+AccpCopyOldAce(
+    _Inout_ PACL Acl,
+    _In_ DWORD Revision,
+    _In_ PACCP_OLD_ACE OldAce)
+{
+    PACE_HEADER Copy;
+
+    if (!AddAce(Acl, Revision, MAXDWORD, OldAce->Header, OldAce->Header->AceSize))
+        return GetLastError();
+
+    if (!GetAce(Acl, Acl->AceCount - 1, (PVOID *)&Copy))
+        return GetLastError();
+
+    /* Every ACE type keeps its access mask right after the header */
+    *(PACCESS_MASK)(Copy + 1) = OldAce->Mask;
+    return ERROR_SUCCESS;
+}
+
+static
+DWORD
+AccpAddEntryAce(
+    _Inout_ PACL Acl,
+    _In_ DWORD Revision,
+    _In_ PEXPLICIT_ACCESS_W Entry,
+    _Inout_ LSA_HANDLE *PolicyHandle)
+{
+    UCHAR Flags = (UCHAR)(Entry->grfInheritance & ACCP_ENTRY_INHERIT_FLAGS);
+    BOOL NeedToClean;
+    BOOL Added;
+    PSID Sid;
+    DWORD Ret;
+
+    Ret = AccpGetTrusteeSid(&Entry->Trustee, PolicyHandle, &Sid, &NeedToClean);
+    if (Ret != ERROR_SUCCESS)
+        return Ret;
+
+    if (AccpGetTrusteeObjects(&Entry->Trustee, NULL, NULL) != 0)
+    {
+        /* FIXME: AddAccessAllowedObjectAce and AddAccessDeniedObjectAce */
+        DPRINT1("Object ACEs not yet supported!\n");
+        Ret = ERROR_CALL_NOT_IMPLEMENTED;
+    }
+    else
+    {
+        if (Entry->grfAccessMode == DENY_ACCESS)
+            Added = AddAccessDeniedAceEx(Acl, Revision, Flags, Entry->grfAccessPermissions, Sid);
+        else
+            Added = AddAccessAllowedAceEx(Acl, Revision, Flags, Entry->grfAccessPermissions, Sid);
+
+        Ret = Added ? ERROR_SUCCESS : GetLastError();
+    }
+
+    if (NeedToClean)
+        LocalFree((HLOCAL)Sid);
+
+    return Ret;
+}
+
 /**********************************************************************
  * AccRewriteSetEntriesInAcl				EXPORTED
  *
  * @implemented
+ *
+ * Entries merge into old explicit ACEs of the same trustee and flags. The new
+ * ACL holds new deny ACEs, the old explicit ACEs with new allow ACEs placed
+ * after the last explicit deny, and then the old inherited ACEs.
  */
-DWORD WINAPI
-AccRewriteSetEntriesInAcl(ULONG cCountOfExplicitEntries,
-                          PEXPLICIT_ACCESS_W pListOfExplicitEntries,
-                          PACL OldAcl,
-                          PACL* NewAcl)
+DWORD
+WINAPI
+AccRewriteSetEntriesInAcl(
+    _In_ ULONG cCountOfExplicitEntries,
+    _In_reads_opt_(cCountOfExplicitEntries) PEXPLICIT_ACCESS_W pListOfExplicitEntries,
+    _In_opt_ PACL OldAcl,
+    _Out_ PACL *NewAcl)
 {
-    PACL pNew = NULL;
     ACL_SIZE_INFORMATION SizeInformation;
-    PACE_HEADER pAce;
-    BOOLEAN KeepAceBuf[8];
-    BOOLEAN *pKeepAce = NULL;
-    GUID ObjectTypeGuid, InheritedObjectTypeGuid;
-    DWORD ObjectsPresent;
-    BOOL needToClean;
-    PSID pSid1, pSid2;
-    ULONG i, j;
+    PEXPLICIT_ACCESS_W Entry;
+    PACCP_OLD_ACE OldAces = NULL;
+    PACCP_OLD_ACE Target;
+    PBOOLEAN AddsAce = NULL;
     LSA_HANDLE PolicyHandle = NULL;
-    BOOL bRet;
+    PACL pNew = NULL;
+    ULONG OldCount = 0;
+    ULONG LastDeny = 0;
+    DWORD AclSize = sizeof(ACL);
+    DWORD Revision = ACL_REVISION;
+    DWORD Objects;
+    BOOL NeedToClean;
+    UCHAR Flags;
+    PSID Sid;
+    ULONG i;
     DWORD LastErr;
     DWORD Ret = ERROR_SUCCESS;
 
@@ -1358,210 +1527,212 @@ AccRewriteSetEntriesInAcl(ULONG cCountOfExplicitEntries,
 
     *NewAcl = NULL;
 
-    /* Get information about previous ACL */
-    if (OldAcl)
+    /* Nothing to merge gives no ACL at all */
+    if (OldAcl == NULL && cCountOfExplicitEntries == 0)
+        goto Cleanup;
+
+    if (OldAcl != NULL)
     {
-        if (!GetAclInformation(OldAcl, &SizeInformation, sizeof(ACL_SIZE_INFORMATION), AclSizeInformation))
+        if (!GetAclInformation(OldAcl, &SizeInformation, sizeof(SizeInformation), AclSizeInformation))
         {
             Ret = GetLastError();
             goto Cleanup;
         }
 
-        if (SizeInformation.AceCount > sizeof(KeepAceBuf) / sizeof(KeepAceBuf[0]))
+        OldCount = SizeInformation.AceCount;
+        Revision = max(OldAcl->AclRevision, ACL_REVISION);
+
+        if (OldCount != 0)
         {
-            pKeepAce = (BOOLEAN *)LocalAlloc(LMEM_FIXED, SizeInformation.AceCount * sizeof(*pKeepAce));
-            if (!pKeepAce)
+            OldAces = (PACCP_OLD_ACE)LocalAlloc(LPTR, OldCount * sizeof(*OldAces));
+            if (OldAces == NULL)
             {
                 Ret = ERROR_NOT_ENOUGH_MEMORY;
                 goto Cleanup;
             }
         }
-        else
-            pKeepAce = KeepAceBuf;
 
-        memset(pKeepAce, TRUE, SizeInformation.AceCount * sizeof(*pKeepAce));
+        for (i = 0; i < OldCount; i++)
+        {
+            if (!GetAce(OldAcl, i, (PVOID *)&OldAces[i].Header))
+            {
+                Ret = GetLastError();
+                goto Cleanup;
+            }
+
+            OldAces[i].Mask = AccpGetAceAccessMask(OldAces[i].Header);
+            OldAces[i].Keep = TRUE;
+        }
     }
-    else
+
+    if (cCountOfExplicitEntries != 0)
     {
-        ZeroMemory(&SizeInformation, sizeof(ACL_SIZE_INFORMATION));
-        SizeInformation.AclBytesInUse = sizeof(ACL);
+        AddsAce = (PBOOLEAN)LocalAlloc(LPTR, cCountOfExplicitEntries * sizeof(*AddsAce));
+        if (AddsAce == NULL)
+        {
+            Ret = ERROR_NOT_ENOUGH_MEMORY;
+            goto Cleanup;
+        }
     }
 
-    /* Get size required for new entries */
+    /* Apply each entry to the old ACEs; what cannot merge becomes a new ACE */
     for (i = 0; i < cCountOfExplicitEntries; i++)
     {
-        Ret = AccpGetTrusteeSid(&pListOfExplicitEntries[i].Trustee,
-                                &PolicyHandle,
-                                &pSid1,
-                                &needToClean);
+        Entry = &pListOfExplicitEntries[i];
+
+        /* Entries cannot claim to be inherited */
+        if (Entry->grfInheritance & INHERITED_ACE)
+            continue;
+
+        Ret = AccpGetTrusteeSid(&Entry->Trustee, &PolicyHandle, &Sid, &NeedToClean);
         if (Ret != ERROR_SUCCESS)
             goto Cleanup;
 
-        ObjectsPresent = AccpGetTrusteeObjects(&pListOfExplicitEntries[i].Trustee,
-                                               NULL,
-                                               NULL);
+        Objects = AccpGetTrusteeObjects(&Entry->Trustee, NULL, NULL);
+        Flags = (UCHAR)(Entry->grfInheritance & ACCP_ENTRY_INHERIT_FLAGS);
+        Target = NULL;
 
-        switch (pListOfExplicitEntries[i].grfAccessMode)
+        switch (Entry->grfAccessMode)
         {
             case REVOKE_ACCESS:
-            case SET_ACCESS:
-                /* Discard all accesses for the trustee... */
-                for (j = 0; j < SizeInformation.AceCount; j++)
-                {
-                    if (!pKeepAce[j])
-                        continue;
-                    if (!GetAce(OldAcl, j, (PVOID*)&pAce))
-                    {
-                        Ret = GetLastError();
-                        goto Cleanup;
-                    }
-
-                    pSid2 = AccpGetAceSid(pAce);
-                    if (RtlEqualSid(pSid1, pSid2))
-                    {
-                        pKeepAce[j] = FALSE;
-                        SizeInformation.AclBytesInUse -= pAce->AceSize;
-                    }
-                }
-                if (pListOfExplicitEntries[i].grfAccessMode == REVOKE_ACCESS)
-                    break;
-                /* ...and replace by the current access */
-            case GRANT_ACCESS:
-            case DENY_ACCESS:
-                /* Add to ACL */
-                SizeInformation.AclBytesInUse += AccpCalcNeededAceSize(pSid1, ObjectsPresent);
+                AccpDropTrusteeAces(OldAces, OldCount, Sid);
                 break;
+
+            case SET_ACCESS:
+                AccpDropTrusteeAces(OldAces, OldCount, Sid);
+                AddsAce[i] = TRUE;
+                break;
+
+            case GRANT_ACCESS:
+                if (Objects == 0)
+                {
+                    AccpStripDeniedRights(OldAces, OldCount, Flags, Sid, Entry->grfAccessPermissions);
+                    Target = AccpFindMergeTarget(OldAces, OldCount, ACCESS_ALLOWED_ACE_TYPE, Flags, Sid);
+                }
+
+                if (Target != NULL)
+                    Target->Mask |= Entry->grfAccessPermissions;
+                else
+                    AddsAce[i] = TRUE;
+                break;
+
+            case DENY_ACCESS:
+                if (Objects == 0)
+                    Target = AccpFindMergeTarget(OldAces, OldCount, ACCESS_DENIED_ACE_TYPE, Flags, Sid);
+
+                if (Target != NULL)
+                    Target->Mask |= Entry->grfAccessPermissions;
+                else
+                    AddsAce[i] = TRUE;
+                break;
+
             case SET_AUDIT_SUCCESS:
             case SET_AUDIT_FAILURE:
                 /* FIXME */
                 DPRINT1("Case not implemented!\n");
                 break;
+
             default:
-                DPRINT1("Unknown access mode 0x%x. Ignoring it\n", pListOfExplicitEntries[i].grfAccessMode);
+                DPRINT1("Unknown access mode 0x%x. Ignoring it\n", Entry->grfAccessMode);
                 break;
         }
 
-        if (needToClean)
-            LocalFree((HLOCAL)pSid1);
+        if (AddsAce[i])
+            AclSize += AccpCalcNeededAceSize(Sid, Objects);
+
+        if (NeedToClean)
+            LocalFree((HLOCAL)Sid);
     }
 
-    /* Succeed, if no ACL needs to be allocated */
-    if (SizeInformation.AclBytesInUse == 0)
-        goto Cleanup;
+    for (i = 0; i < OldCount; i++)
+    {
+        if (!OldAces[i].Keep)
+            continue;
 
-    /* OK, now create the new ACL */
-    DPRINT("Allocating %u bytes for the new ACL\n", SizeInformation.AclBytesInUse);
-    pNew = (PACL)LocalAlloc(LMEM_FIXED, SizeInformation.AclBytesInUse);
-    if (!pNew)
+        AclSize += OldAces[i].Header->AceSize;
+        if (AccpIsKeptExplicitAce(&OldAces[i]) && AccpGetAceAccessMode(OldAces[i].Header) == DENY_ACCESS)
+            LastDeny = i + 1;
+    }
+
+    DPRINT("Allocating %u bytes for the new ACL\n", AclSize);
+    pNew = (PACL)LocalAlloc(LMEM_FIXED, AclSize);
+    if (pNew == NULL)
     {
         Ret = ERROR_NOT_ENOUGH_MEMORY;
         goto Cleanup;
     }
-    if (!InitializeAcl(pNew, SizeInformation.AclBytesInUse, ACL_REVISION))
+
+    if (!InitializeAcl(pNew, AclSize, Revision))
     {
         Ret = GetLastError();
         goto Cleanup;
     }
 
-    /* Fill it */
-    /* 1a) New audit entries (SET_AUDIT_SUCCESS, SET_AUDIT_FAILURE) */
-    /* FIXME */
-
-    /* 1b) Existing audit entries */
-    /* FIXME */
-
-    /* 2a) New denied entries (DENY_ACCESS) */
+    /* New deny ACEs lead */
     for (i = 0; i < cCountOfExplicitEntries; i++)
     {
-        if (pListOfExplicitEntries[i].grfAccessMode == DENY_ACCESS)
-        {
-            /* FIXME: take care of pListOfExplicitEntries[i].grfInheritance */
-            Ret = AccpGetTrusteeSid(&pListOfExplicitEntries[i].Trustee,
-                                    &PolicyHandle,
-                                    &pSid1,
-                                    &needToClean);
-            if (Ret != ERROR_SUCCESS)
-                goto Cleanup;
+        if (!AddsAce[i] || pListOfExplicitEntries[i].grfAccessMode != DENY_ACCESS)
+            continue;
 
-            ObjectsPresent = AccpGetTrusteeObjects(&pListOfExplicitEntries[i].Trustee,
-                                                   &ObjectTypeGuid,
-                                                   &InheritedObjectTypeGuid);
-
-            if (ObjectsPresent == 0)
-            {
-                /* FIXME: Call AddAccessDeniedAceEx instead! */
-                bRet = AddAccessDeniedAce(pNew, ACL_REVISION, pListOfExplicitEntries[i].grfAccessPermissions, pSid1);
-            }
-            else
-            {
-                /* FIXME: Call AddAccessDeniedObjectAce */
-                DPRINT1("Object ACEs not yet supported!\n");
-                SetLastError(ERROR_CALL_NOT_IMPLEMENTED);
-                bRet = FALSE;
-            }
-
-            if (needToClean) LocalFree((HLOCAL)pSid1);
-            if (!bRet)
-            {
-                Ret = GetLastError();
-                goto Cleanup;
-            }
-        }
+        Ret = AccpAddEntryAce(pNew, Revision, &pListOfExplicitEntries[i], &PolicyHandle);
+        if (Ret != ERROR_SUCCESS)
+            goto Cleanup;
     }
 
-    /* 2b) Existing denied entries */
-    /* FIXME */
+    /* Old explicit ACEs up to the last deny */
+    for (i = 0; i < LastDeny; i++)
+    {
+        if (!AccpIsKeptExplicitAce(&OldAces[i]))
+            continue;
 
-    /* 3a) New allow entries (GRANT_ACCESS, SET_ACCESS) */
+        Ret = AccpCopyOldAce(pNew, Revision, &OldAces[i]);
+        if (Ret != ERROR_SUCCESS)
+            goto Cleanup;
+    }
+
+    /* New allow ACEs */
     for (i = 0; i < cCountOfExplicitEntries; i++)
     {
-        if (pListOfExplicitEntries[i].grfAccessMode == SET_ACCESS ||
-            pListOfExplicitEntries[i].grfAccessMode == GRANT_ACCESS)
-        {
-            /* FIXME: take care of pListOfExplicitEntries[i].grfInheritance */
-            Ret = AccpGetTrusteeSid(&pListOfExplicitEntries[i].Trustee,
-                                    &PolicyHandle,
-                                    &pSid1,
-                                    &needToClean);
-            if (Ret != ERROR_SUCCESS)
-                goto Cleanup;
+        if (!AddsAce[i] || pListOfExplicitEntries[i].grfAccessMode == DENY_ACCESS)
+            continue;
 
-            ObjectsPresent = AccpGetTrusteeObjects(&pListOfExplicitEntries[i].Trustee,
-                                                   &ObjectTypeGuid,
-                                                   &InheritedObjectTypeGuid);
-
-            if (ObjectsPresent == 0)
-            {
-                /* FIXME: Call AddAccessAllowedAceEx instead! */
-                bRet = AddAccessAllowedAce(pNew, ACL_REVISION, pListOfExplicitEntries[i].grfAccessPermissions, pSid1);
-            }
-            else
-            {
-                /* FIXME: Call AddAccessAllowedObjectAce */
-                DPRINT1("Object ACEs not yet supported!\n");
-                SetLastError(ERROR_CALL_NOT_IMPLEMENTED);
-                bRet = FALSE;
-            }
-
-            if (needToClean) LocalFree((HLOCAL)pSid1);
-            if (!bRet)
-            {
-                Ret = GetLastError();
-                goto Cleanup;
-            }
-        }
+        Ret = AccpAddEntryAce(pNew, Revision, &pListOfExplicitEntries[i], &PolicyHandle);
+        if (Ret != ERROR_SUCCESS)
+            goto Cleanup;
     }
 
-    /* 3b) Existing allow entries */
-    /* FIXME */
+    /* The rest of the old explicit ACEs */
+    for (i = LastDeny; i < OldCount; i++)
+    {
+        if (!AccpIsKeptExplicitAce(&OldAces[i]))
+            continue;
+
+        Ret = AccpCopyOldAce(pNew, Revision, &OldAces[i]);
+        if (Ret != ERROR_SUCCESS)
+            goto Cleanup;
+    }
+
+    /* Inherited ACEs always come last, in their old order */
+    for (i = 0; i < OldCount; i++)
+    {
+        if (!OldAces[i].Keep || !(OldAces[i].Header->AceFlags & INHERITED_ACE))
+            continue;
+
+        Ret = AccpCopyOldAce(pNew, Revision, &OldAces[i]);
+        if (Ret != ERROR_SUCCESS)
+            goto Cleanup;
+    }
 
     *NewAcl = pNew;
 
 Cleanup:
-    if (pKeepAce && pKeepAce != KeepAceBuf)
-        LocalFree((HLOCAL)pKeepAce);
+    if (OldAces != NULL)
+        LocalFree((HLOCAL)OldAces);
 
-    if (pNew && Ret != ERROR_SUCCESS)
+    if (AddsAce != NULL)
+        LocalFree((HLOCAL)AddsAce);
+
+    if (pNew != NULL && Ret != ERROR_SUCCESS)
         LocalFree((HLOCAL)pNew);
 
     if (PolicyHandle)

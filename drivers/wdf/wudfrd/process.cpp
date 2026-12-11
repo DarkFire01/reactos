@@ -77,6 +77,8 @@ RdProcess::RdProcess(
     NTSTATUS Status = STATUS_SUCCESS;
 
     InitializeListHead(&m_Link);
+    KeInitializeEvent(&m_ConnectLock, SynchronizationEvent, TRUE);
+    RtlZeroMemory(m_Ports, sizeof(m_Ports));
     ObReferenceObject(Process);
 
     m_IoEventPortName = RdCopyField(Request->IoEventPortName, RTL_NUMBER_OF(Request->IoEventPortName), &Status);
@@ -97,6 +99,14 @@ RdProcess::RdProcess(
 
 RdProcess::~RdProcess()
 {
+    ULONG Index;
+
+    for (Index = 0; Index < RdHostPortCount; Index++)
+    {
+        if (m_Ports[Index] != NULL)
+            delete m_Ports[Index];
+    }
+
     RdFreeField(m_LifetimeId);
     RdFreeField(m_NonStateChangingPortName);
     RdFreeField(m_SystemEventPortName);
@@ -129,6 +139,139 @@ RdProcess::CountDebugDevice(
 
     if (DebugFlags & WUDF_DEBUG_MODE_NO_TIMEOUTS)
         InterlockedIncrement(&m_NoTimeoutDevices);
+}
+
+/* A debugger on the host stops every timeout of every device it serves */
+ULONG
+RdProcess::HostTimeoutSeconds(VOID) const
+{
+    if (m_NoTimeoutDevices != 0)
+        return MAXULONG;
+
+    return m_TimeoutSeconds;
+}
+
+static
+BOOLEAN
+RdPortWanted(
+    _In_ ULONG Index,
+    _In_ BOOLEAN Companion)
+{
+    /* A companion host only listens for I/O and system events */
+    if (Companion)
+        return (Index == RdHostPortIoEvent || Index == RdHostPortSystemEvent);
+
+    return TRUE;
+}
+
+/**
+ * @brief Connects the reflector to the host ports once; later FDOs of the same host reuse them.
+ */
+NTSTATUS
+RdProcess::ConnectToProcess(VOID)
+{
+    PCWSTR Names[RdHostPortCount];
+    KmLpcClient *Client;
+    ULONG Connected = 0;
+    ULONG Wanted = 0;
+    ULONG Index;
+    NTSTATUS Status = STATUS_SUCCESS;
+
+    Names[RdHostPortIoEvent] = m_IoEventPortName;
+    Names[RdHostPortIoCancel] = m_IoCancelPortName;
+    Names[RdHostPortSystemEvent] = m_SystemEventPortName;
+    Names[RdHostPortNonStateChanging] = m_NonStateChangingPortName;
+
+    KeWaitForSingleObject(&m_ConnectLock, Executive, KernelMode, FALSE, NULL);
+
+    for (Index = 0; Index < RdHostPortCount; Index++)
+    {
+        if (!RdPortWanted(Index, m_IsCompanion))
+            continue;
+
+        Wanted += 1;
+        if (m_Ports[Index] != NULL)
+            Connected += 1;
+    }
+
+    if (Connected == Wanted)
+    {
+        Status = m_IsCompanion ? STATUS_INVALID_DEVICE_STATE : STATUS_SUCCESS;
+        goto Exit;
+    }
+
+    if (Connected != 0)
+    {
+        Status = STATUS_UNSUCCESSFUL;
+        goto Exit;
+    }
+
+    for (Index = 0; Index < RdHostPortCount; Index++)
+    {
+        if (!RdPortWanted(Index, m_IsCompanion))
+            continue;
+
+        if (Names[Index] == NULL)
+        {
+            Status = STATUS_INVALID_PARAMETER;
+            break;
+        }
+
+        Client = new KmLpcClient();
+        if (Client == NULL)
+        {
+            Status = STATUS_INSUFFICIENT_RESOURCES;
+            break;
+        }
+
+        /* Only a LocalService server may answer, and that is the host */
+        Status = Client->Connect(Names[Index],
+                                 SeExports->SeLocalServiceSid,
+                                 ProcessId(),
+                                 m_IsCompanion ? ClientIdCompanionReflector : ClientIdUmdfReflector,
+                                 m_IsCompanion ? RD_COMPANION_MAX_MESSAGE_LENGTH : RD_MAX_MESSAGE_LENGTH);
+        if (!NT_SUCCESS(Status))
+        {
+            DPRINT1("WUDFRd: Connecting to host port %S failed (0x%lx)\n", Names[Index], Status);
+            delete Client;
+            break;
+        }
+
+        m_Ports[Index] = Client;
+    }
+
+    if (!NT_SUCCESS(Status))
+    {
+        for (Index = 0; Index < RdHostPortCount; Index++)
+        {
+            if (m_Ports[Index] != NULL)
+            {
+                delete m_Ports[Index];
+                m_Ports[Index] = NULL;
+            }
+        }
+    }
+    else
+    {
+        DPRINT1("WUDFRd: Connected to host %lu\n", HandleToUlong(ProcessId()));
+    }
+
+Exit:
+    KeSetEvent(&m_ConnectLock, IO_NO_INCREMENT, FALSE);
+    return Status;
+}
+
+/* Stops all traffic to a host that can no longer be trusted */
+VOID
+RdProcess::DisableProcess(VOID)
+{
+    ULONG Index;
+
+    for (Index = 0; Index < RdHostPortCount; Index++)
+    {
+        if (m_Ports[Index] != NULL)
+            m_Ports[Index]->Sever();
+    }
 }
 
 /* Driver side bookkeeping */
@@ -250,7 +393,7 @@ ReflectorDriver::BuildProcessRequest(
         ServiceCb += sizeof(WCHAR);
     }
 
-    Status = KmLpcRequest::Create(m_Manager, sizeof(*Body), ReplyCb, NameCb + ServiceCb, TRUE, &Request);
+    Status = KmLpcRequest::Create(m_Manager, sizeof(*Body), ReplyCb, NameCb + ServiceCb, 0, TRUE, &Request);
     if (!NT_SUCCESS(Status))
     {
         DPRINT1("WUDFRd: Process request 0x%x failed (0x%lx)\n", Message, Status);
@@ -284,6 +427,7 @@ ReflectorDriver::BuildCloseProcess(VOID)
     Status = KmLpcRequest::Create(m_Manager,
                                   sizeof(*Body),
                                   sizeof(WDFPROCMGMT_MESSAGE_CLOSE_PROCESS_REPLY),
+                                  0,
                                   0,
                                   TRUE,
                                   &Request);
@@ -378,6 +522,9 @@ NTSTATUS
 ReflectorFdo::SetHostProcess(
     _In_ RdProcess *Process)
 {
+    UNICODE_STRING Name;
+    ULONGLONG Pid;
+    SIZE_T LifetimeCb;
     ULONG ProcessId;
     NTSTATUS Status;
 
@@ -385,6 +532,25 @@ ReflectorFdo::SetHostProcess(
         return STATUS_UNSUCCESSFUL;
 
     ProcessId = HandleToUlong(Process->ProcessId());
+
+    if (m_DiagnosticsKey != NULL)
+    {
+        Pid = ProcessId;
+        RtlInitUnicodeString(&Name, L"HostPid");
+        ZwSetValueKey(m_DiagnosticsKey, &Name, 0, REG_QWORD, &Pid, sizeof(Pid));
+
+        if (NT_SUCCESS(RtlStringCbLengthW(Process->m_LifetimeId, NTSTRSAFE_MAX_CCH * sizeof(WCHAR), &LifetimeCb)))
+        {
+            RtlInitUnicodeString(&Name, L"LifetimeID");
+            ZwSetValueKey(m_DiagnosticsKey,
+                          &Name,
+                          0,
+                          REG_SZ,
+                          Process->m_LifetimeId,
+                          (ULONG)(LifetimeCb + sizeof(WCHAR)));
+        }
+    }
+
     Status = IoSetDevicePropertyData(m_Pdo,
                                      &RdHostProcessIdKey,
                                      LOCALE_NEUTRAL,
@@ -520,50 +686,53 @@ ReflectorFdo::TerminateHost(
 }
 
 /**
- * @brief Sends the prebuilt CloseProcess and lets go of the host.
+ * @brief Sends the prebuilt CloseProcess once; the host stays referenced until the FDO goes.
+ * @return STATUS_UNSUCCESSFUL when the message was already used up.
  */
-VOID
-ReflectorFdo::CloseHostProcess(
-    _In_ BOOLEAN AddDeviceFailed)
+NTSTATUS
+ReflectorFdo::SendCloseProcess(VOID)
 {
     PWDFPROCMGMT_MESSAGE_CLOSE_PROCESS Body;
-    PWUDFMESSAGE_REPLY_HEADER Reply;
+    PWUDFMESSAGE_REPLY_HEADER Reply = NULL;
     KmLpcRequest *Close;
     ULONG Seconds = RD_DEFAULT_HOST_TIMEOUT_SECONDS;
     NTSTATUS Status = STATUS_UNSUCCESSFUL;
 
     Close = (KmLpcRequest *)InterlockedExchangePointer((PVOID *)&m_CloseProcess, NULL);
-    if (Close != NULL)
+    if (Close == NULL)
+        return STATUS_UNSUCCESSFUL;
+
+    if (m_Process != NULL)
+        Seconds = m_Process->HostTimeoutSeconds();
+
+    Body = (PWDFPROCMGMT_MESSAGE_CLOSE_PROCESS)Close->Body(sizeof(*Body));
+    Body->HasProblem = m_HasProblem;
+    if (m_HasProblem)
     {
-        if (m_Process != NULL)
-            Seconds = m_Process->TimeoutSeconds();
+        Body->HostProblem = m_HostProblem;
+        DPRINT1("WUDFRd: %S closes its host with problem %d\n", m_Name, m_HostProblem.ProblemCode);
+    }
 
-        Body = (PWDFPROCMGMT_MESSAGE_CLOSE_PROCESS)Close->Body(sizeof(*Body));
-        Body->HasProblem = m_HasProblem;
-        if (m_HasProblem)
-            Body->HostProblem = m_HostProblem;
-
-        /* Without a cookie the driver manager never gave this device a host */
-        Reply = NULL;
-        if (Body->ProcessHandle != NULL)
-            Reply = Close->SendWait(RD_ONE_SECOND * Seconds, &Status);
-
+    /* Without a cookie the driver manager never gave this device a host */
+    if (Body->ProcessHandle != NULL)
+    {
+        Reply = Close->SendWait(RdSecondsToTimeout(Seconds), &Status);
         if (Reply != NULL)
             Status = Reply->NtStatus;
 
-        if (Body->ProcessHandle != NULL && !NT_SUCCESS(Status))
+        if (!NT_SUCCESS(Status))
         {
+            /* The driver manager could not end the host, so the reflector does */
             DPRINT1("WUDFRd: CloseProcess for %S failed (0x%lx)\n", m_Name, Status);
-            if (AddDeviceFailed)
-                TerminateHost((Reply != NULL) ? Reply->NtStatus : STATUS_INSUFFICIENT_RESOURCES);
+            TerminateHost(Status);
+            if (m_Process != NULL)
+                m_Process->DisableProcess();
         }
 
-        delete Close;
+        IoSetDevicePropertyData(m_Pdo, &RdHostProcessIdKey, LOCALE_NEUTRAL, 0, DEVPROP_TYPE_EMPTY, 0, NULL);
     }
 
-    if (m_Process != NULL)
-    {
-        m_Driver->ReleaseProcess(m_Process);
-        m_Process = NULL;
-    }
+    delete Close;
+    KeSetEvent(&m_CloseProcessDone, IO_NO_INCREMENT, FALSE);
+    return STATUS_SUCCESS;
 }

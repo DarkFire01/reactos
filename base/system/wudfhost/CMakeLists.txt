@@ -23,6 +23,6 @@ target_include_directories(wudfhost BEFORE
         ${REACTOS_SOURCE_DIR}/sdk/include/reactos/wudf)
 
 target_link_libraries(wudfhost uuid cpprt)
-add_importlibs(wudfhost wudfplatform ole32 rpcrt4 advapi32 msvcrt kernel32 ntdll)
+add_importlibs(wudfhost wudfplatform setupapi ole32 rpcrt4 advapi32 msvcrt kernel32 ntdll)
 add_pch(wudfhost hostp.h guid.cpp)
 add_cd_file(TARGET wudfhost DESTINATION reactos/system32 FOR all)

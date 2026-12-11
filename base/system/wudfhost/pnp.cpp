@@ -7,24 +7,64 @@
 
 #include "hostp.h"
 
-/* Requests the framework sees; filled in with the device stack work (C6) */
-static
-VOID
-NTAPI
-HostPnpToFramework(
-    _In_ PHOST_LPC_REQUEST Request)
-{
-    HostReplyStatus(Request, STATUS_NOT_IMPLEMENTED);
-}
-
-/* Requests the host completes on its own (C6) */
+/**
+ * @brief Answers a request with no driver behind it: owned requests succeed, the rest keep their status.
+ * Everything goes on down the kernel stack.
+ */
 static
 VOID
 NTAPI
 HostPnpDefault(
     _In_ PHOST_LPC_REQUEST Request)
 {
-    HostReplyStatus(Request, STATUS_NOT_IMPLEMENTED);
+    PWUDFMESSAGE_IRP Irp = (PWUDFMESSAGE_IRP)Request->Body;
+    WUDFMESSAGE_IRP_REPLY Reply;
+    BOOLEAN ForceSuccess;
+    BOOLEAN WantCompletion;
+
+    WantCompletion = WudfHostDefaultHandling(Irp->MajorCode, Irp->MinorCode, &ForceSuccess);
+
+    ZeroMemory(&Reply, sizeof(Reply));
+    Reply.Header.NtStatus = ForceSuccess ? STATUS_SUCCESS : Irp->IoStatus.Status;
+    Reply.Information = (ULONG64)Irp->IoStatus.Information;
+    Reply.Parameters = Irp->Parameters;
+    Reply.IrpHandling = IRP_HANDLING__FORWARD;
+    if (WantCompletion)
+        Reply.CompletionContext = (IRP_COMPLETION_CONTEXT)Irp->DevnodeContext;
+
+    HOST_TRACE("WUDFHost: IRP 0x%x/0x%x for %p: 0x%lx, forward%s\n",
+               Irp->MajorCode,
+               Irp->MinorCode,
+               Irp->DevnodeContext,
+               Reply.Header.NtStatus,
+               WantCompletion ? " and call back" : "");
+
+    Request->Port->FastReply(Request->MessageId, &Reply, sizeof(Reply));
+}
+
+/* Requests the framework sees; until D2 brings the framework they get the default answer */
+static
+VOID
+NTAPI
+HostPnpToFramework(
+    _In_ PHOST_LPC_REQUEST Request)
+{
+    HostPnpDefault(Request);
+}
+
+/* A stack that is not ready, or not known at all, lets the request pass untouched */
+static
+VOID
+NTAPI
+HostPnpPassThrough(
+    _In_ PHOST_LPC_REQUEST Request)
+{
+    WUDFMESSAGE_IRP_REPLY Reply;
+
+    ZeroMemory(&Reply, sizeof(Reply));
+    Reply.Header.NtStatus = STATUS_SUCCESS;
+    Reply.IrpHandling = IRP_HANDLING__FORWARD;
+    Request->Port->FastReply(Request->MessageId, &Reply, sizeof(Reply));
 }
 
 /*
@@ -92,20 +132,46 @@ HostPortServer::InitializePnpTables(VOID)
     m_PowerStateChanging[IRP_MN_SET_POWER] = TRUE;
 }
 
-/* WudfMsg_IRP: routed through the tables above once device stacks exist (C6) */
+/* WudfMsg_IRP: one PnP or power request of a device stack */
 VOID
 HostPortServer::OnPnpPowerIrp(
     _In_ PHOST_LPC_REQUEST Request)
 {
-    HostReplyStatus(Request, STATUS_NOT_IMPLEMENTED);
+    PWUDFMESSAGE_IRP Irp = (PWUDFMESSAGE_IRP)Request->Body;
+    PFN_HOST_PNP_HANDLER Handler = HostPnpDefault;
+
+    if (!HostIsDeviceStackAdded(Irp->DevnodeContext))
+    {
+        HOST_TRACE("WUDFHost: IRP 0x%x/0x%x for stack %p passes through\n", Irp->MajorCode, Irp->MinorCode, Irp->DevnodeContext);
+        HostPnpPassThrough(Request);
+        return;
+    }
+
+    if (Irp->MajorCode == IRP_MJ_PNP && Irp->MinorCode < HOST_PNP_MINOR_COUNT)
+        Handler = m_PnpHandlers[Irp->MinorCode];
+    else if (Irp->MajorCode == IRP_MJ_POWER && Irp->MinorCode < HOST_POWER_MINOR_COUNT)
+        Handler = m_PowerHandlers[Irp->MinorCode];
+
+    Handler(Request);
 }
 
-/* WudfMsg_IRP_Completion: the lower stack finished a request the host forwarded (C6) */
+/* WudfMsg_IRP_Completion: the lower stack finished a request the host asked to see again */
 VOID
 HostPortServer::OnIrpCompletion(
     _In_ PHOST_LPC_REQUEST Request)
 {
-    HostReplyStatus(Request, STATUS_NOT_IMPLEMENTED);
+    PWUDFMESSAGE_IRP_COMPLETION Done = (PWUDFMESSAGE_IRP_COMPLETION)Request->Body;
+    WUDFMESSAGE_IRP_COMPLETION_REPLY Reply;
+
+    /* Without a driver the lower stack has the last word */
+    ZeroMemory(&Reply, sizeof(Reply));
+    Reply.Header.NtStatus = Done->IoStatus.Status;
+    Reply.Information = (ULONG64)Done->IoStatus.Information;
+    Reply.Parameters = Done->Parameters;
+
+    HOST_TRACE("WUDFHost: IRP completion for %p: 0x%lx\n", Done->CompletionContext, Reply.Header.NtStatus);
+
+    Request->Port->FastReply(Request->MessageId, &Reply, sizeof(Reply));
 }
 
 /* WudfMsg_POWER_IRP_COMPLETE: a power request the driver asked for completed (D5) */

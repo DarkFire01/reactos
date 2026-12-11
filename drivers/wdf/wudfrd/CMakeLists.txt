@@ -1,10 +1,13 @@
 
 list(APPEND SOURCE
+    ctrl.cpp
     device.cpp
     driver.cpp
     fdo.cpp
     lpc.cpp
+    pnp.cpp
     process.cpp
+    stack.cpp
     wudfrd.h)
 
 add_library(wudfrd MODULE ${SOURCE} wudfrd.rc)

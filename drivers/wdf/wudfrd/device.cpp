@@ -335,12 +335,15 @@ ReflectorDevice::DispatchIrp(
         case IRP_MJ_PNP:
             return OnPnp(Irp);
 
+        case IRP_MJ_POWER:
+            return OnPower(Irp);
+
         case IRP_MJ_CREATE_NAMED_PIPE:
         case IRP_MJ_CREATE_MAILSLOT:
             return CompleteAndRelease(Irp, STATUS_NOT_SUPPORTED);
 
         default:
-            return ForwardOrComplete(Irp);
+            return OnOther(Irp);
     }
 }
 

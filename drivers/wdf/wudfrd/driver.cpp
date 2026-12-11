@@ -52,9 +52,10 @@ RdReadDword(
     return TRUE;
 }
 
-static
 NTSTATUS
+NTAPI
 RdOpenKey(
+    _In_opt_ HANDLE Root,
     _In_ PCWSTR Path,
     _In_ ACCESS_MASK DesiredAccess,
     _Out_ PHANDLE Key)
@@ -63,14 +64,57 @@ RdOpenKey(
     UNICODE_STRING Name;
 
     RtlInitUnicodeString(&Name, Path);
-    InitializeObjectAttributes(&ObjectAttributes, &Name, OBJ_KERNEL_HANDLE | OBJ_CASE_INSENSITIVE, NULL, NULL);
+    InitializeObjectAttributes(&ObjectAttributes, &Name, OBJ_KERNEL_HANDLE | OBJ_CASE_INSENSITIVE, Root, NULL);
 
     return ZwOpenKey(Key, DesiredAccess, &ObjectAttributes);
 }
 
+/**
+ * @brief Reads a value of any size into a pool buffer the caller frees with RD_POOL_TAG.
+ */
+NTSTATUS
+NTAPI
+RdQueryValue(
+    _In_ HANDLE Key,
+    _In_ PCWSTR ValueName,
+    _Outptr_ PKEY_VALUE_PARTIAL_INFORMATION *Information)
+{
+    PKEY_VALUE_PARTIAL_INFORMATION Buffer = NULL;
+    UNICODE_STRING Name;
+    ULONG Needed = 0;
+    ULONG Size;
+    NTSTATUS Status;
+
+    *Information = NULL;
+    RtlInitUnicodeString(&Name, ValueName);
+
+    Status = ZwQueryValueKey(Key, &Name, KeyValuePartialInformation, NULL, 0, &Needed);
+    if (Status != STATUS_BUFFER_TOO_SMALL && Status != STATUS_BUFFER_OVERFLOW)
+        return NT_SUCCESS(Status) ? STATUS_UNSUCCESSFUL : Status;
+
+    /* Room for a terminator the stored string may lack */
+    Size = Needed + 2 * sizeof(WCHAR);
+    if (Size < Needed)
+        return STATUS_INTEGER_OVERFLOW;
+
+    Buffer = (PKEY_VALUE_PARTIAL_INFORMATION)ExAllocatePool2(POOL_FLAG_PAGED, Size, RD_POOL_TAG);
+    if (Buffer == NULL)
+        return STATUS_INSUFFICIENT_RESOURCES;
+
+    Status = ZwQueryValueKey(Key, &Name, KeyValuePartialInformation, Buffer, Needed, &Needed);
+    if (!NT_SUCCESS(Status))
+    {
+        ExFreePoolWithTag(Buffer, RD_POOL_TAG);
+        return Status;
+    }
+
+    *Information = Buffer;
+    return STATUS_SUCCESS;
+}
+
 /* Builds Prefix followed by a fresh GUID in registry format without braces */
-static
 PWSTR
+NTAPI
 RdCreateUniqueName(
     _In_ PCWSTR Prefix)
 {
@@ -173,7 +217,7 @@ ReflectorDriver::ReflectorDriver(
     if (!NT_SUCCESS(Status))
         goto Exit;
 
-    Status = RdOpenKey(RD_WUDF_ROOT_KEY, KEY_READ, &RootKey);
+    Status = RdOpenKey(NULL, RD_WUDF_ROOT_KEY, KEY_READ, &RootKey);
     if (!NT_SUCCESS(Status))
     {
         DPRINT1("WUDFRd: WUDF root key missing (0x%lx)\n", Status);
@@ -272,7 +316,7 @@ ReflectorDriver::ReadGlobalSettings(VOID)
     HANDLE Key;
     ULONG Value;
 
-    if (!NT_SUCCESS(RdOpenKey(RD_WDF_CONTROL_KEY, GENERIC_READ, &Key)))
+    if (!NT_SUCCESS(RdOpenKey(NULL, RD_WDF_CONTROL_KEY, GENERIC_READ, &Key)))
         return;
 
     if (RdReadDword(Key, L"WdfGlobalLogsDisabled", &Value) && Value == 1)
@@ -362,6 +406,7 @@ ReflectorDriver::BuildControlObjectName(
                                   sizeof(*Body),
                                   sizeof(WDFPROCMGMT_MESSAGE_CONTROL_OBJECT_NAME_REPLY),
                                   NameCb,
+                                  0,
                                   TRUE,
                                   &Request);
     if (!NT_SUCCESS(Status))
