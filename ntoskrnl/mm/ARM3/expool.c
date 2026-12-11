@@ -2622,9 +2622,18 @@ ExFreePoolWithTag(IN PVOID P,
             Tag &= ~PROTECTED_POOL;
         }
 
-        /* Windows takes the free regardless of the tag, so a mismatch is only reported */
+        /* Windows takes the free regardless of the tag, so a mismatch is only reported, once per pair */
         if (TagToFree && TagToFree != Tag)
-            DPRINT1("Freeing pool - invalid tag specified: %.4s != %.4s\n", (char*)&TagToFree, (char*)&Tag);
+        {
+            static ULONG LastBigTagToFree, LastBigTag;
+
+            if (TagToFree != LastBigTagToFree || Tag != LastBigTag)
+            {
+                LastBigTagToFree = TagToFree;
+                LastBigTag = Tag;
+                DPRINT1("Freeing pool - invalid tag specified: %.4s != %.4s\n", (char*)&TagToFree, (char*)&Tag);
+            }
+        }
 
         //
         // We have our tag and our page count, so we can go ahead and remove this
