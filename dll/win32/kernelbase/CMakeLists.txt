@@ -48,6 +48,7 @@ list(APPEND SOURCE
     client/japanese.c
     client/job.c
     client/loader.c
+    client/memexhaust.c
     client/lstring.c
     client/nls.c
     client/path.c

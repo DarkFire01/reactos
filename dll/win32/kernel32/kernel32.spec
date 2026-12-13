@@ -1523,6 +1523,7 @@
 @ stdcall SystemTimeToTzSpecificLocalTime(ptr ptr ptr)
 @ stdcall TerminateJobObject(ptr long)
 @ stdcall TerminateProcess(ptr long)
+@ stdcall -version=0xA00+ TerminateProcessOnMemoryExhaustion(long) kernelbase.TerminateProcessOnMemoryExhaustion
 @ stdcall TerminateThread(ptr long)
 @ stdcall -stub TermsrvAppInstallMode()
 @ stdcall Thread32First(long ptr)

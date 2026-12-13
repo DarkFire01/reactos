@@ -1668,7 +1668,7 @@
 @ stdcall SystemTimeToTzSpecificLocalTime(ptr ptr ptr)
 @ stub SystemTimeToTzSpecificLocalTimeEx
 @ stdcall TerminateProcess(long long)
-# @ stub TerminateProcessOnMemoryExhaustion
+@ stdcall -version=0xA00+ TerminateProcessOnMemoryExhaustion(long)
 @ stdcall TerminateThread(long long)
 @ stdcall TlsAlloc()
 @ stdcall TlsFree(long)
