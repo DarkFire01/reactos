@@ -21,6 +21,9 @@ WINE_DEFAULT_DEBUG_CHANNEL(shell);
 #define VIEWFRAME_SKIPLAYOUTUPDATE      0x1
 #define VIEWFRAME_REASON_NORMAL         0x0
 
+/* uxtheme ordinal 139 */
+EXTERN_C BOOL WINAPI IsDarkModeAllowedForApp(VOID);
+
 CExplorerBrowser::CExplorerBrowser() :
     m_hwndParent(NULL),
     m_hwndHost(NULL),
@@ -1405,7 +1408,7 @@ CExplorerBrowser::_AttachToFrame(
         if (FAILED(hr))
             return hr;
 
-        hr = m_pvf->CreateFrameWindow(static_cast<IViewFrameHost *>(this), &rc, &m_hwndFrame);
+        hr = m_pvf->CreateFrameWindow(static_cast<IViewFrameHost *>(this), &rc, !IsDarkModeAllowedForApp(), &m_hwndFrame);
         if (FAILED(hr))
             return hr;
 

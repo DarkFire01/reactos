@@ -25,6 +25,7 @@ IViewFrame : public IUnknown
     STDMETHOD(CreateFrameWindow)(
         _In_ IUnknown *pvfh,
         _In_ const RECT *prc,
+        _In_ BOOL fLightMode,
         _Out_ HWND *phwnd) PURE;
     STDMETHOD(DestroyFrameWindow)() PURE;
     STDMETHOD(SetShellView)(

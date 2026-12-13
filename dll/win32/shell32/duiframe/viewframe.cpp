@@ -144,7 +144,7 @@ public:
     // *** IViewFrame ***
     STDMETHODIMP IsLayoutSupported(IFrameLayoutDefinition *pfld) override;
     STDMETHODIMP SetLayoutDefinition(IFrameLayoutDefinition *pfld) override;
-    STDMETHODIMP CreateFrameWindow(IViewFrameHost *pvfh, const RECT *prc, HWND *phwnd) override;
+    STDMETHODIMP CreateFrameWindow(IViewFrameHost *pvfh, const RECT *prc, BOOL fLightMode, HWND *phwnd) override;
     STDMETHODIMP DestroyFrameWindow() override;
     STDMETHODIMP SetShellView(IShellView *psv, HWND hwndView, IUnknown *punkSite, SETVIEWFLAGS svf) override;
     STDMETHODIMP UIActivateVF(UINT uState, VIEWREASONTOACTIVATE vra) override;
@@ -446,11 +446,21 @@ CDUIViewFrame::s_DUIHostWndProc(
     return DefWindowProcW(hwnd, uMsg, wParam, lParam);
 }
 
+/* uxtheme ordinal 133 */
+EXTERN_C
+BOOL
+WINAPI
+AllowDarkModeForWindow(
+    _In_ HWND hwnd,
+    _In_ BOOL fAllow);
+
+/** Unless the host asks for light mode, the frame window opts in to dark mode. */
 STDMETHODIMP
 CDUIViewFrame::CreateFrameWindow(
-    IViewFrameHost *pvfh,
-    const RECT *prc,
-    HWND *phwnd)
+    _In_ IViewFrameHost *pvfh,
+    _In_ const RECT *prc,
+    _In_ BOOL fLightMode,
+    _Out_ HWND *phwnd)
 {
     HWND hwndParent;
     ULONG dwDeferCookie;
@@ -478,6 +488,8 @@ CDUIViewFrame::CreateFrameWindow(
         hr = IUnknown_GetWindow(_pvfh, &hwndParent);
         if (SUCCEEDED(hr))
             hr = _CreateHostWindow(hwndParent);
+        if (SUCCEEDED(hr) && !fLightMode)
+            AllowDarkModeForWindow(_hwndHost, TRUE);
         if (SUCCEEDED(hr))
             hr = CHWNDView::Create(_hwndHost, NULL, &dwDeferCookie, &_peRoot);
     }
