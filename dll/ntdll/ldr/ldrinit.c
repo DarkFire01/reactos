@@ -1441,9 +1441,11 @@ LdrpAllocateTls(PTEB Teb)
 
         if (!OldTlsVector || ((TlsData->TlsDirectory.Characteristics + 1) > (ULONG)Teb->UserReserved[0]))
         {
+            /* The block is the raw template followed by SizeOfZeroFill zero bytes */
             TlsVector[TlsData->TlsDirectory.Characteristics] = RtlAllocateHeap(RtlGetProcessHeap(),
-                                                                               0,
-                                                                               TlsDataSize);
+                                                                               HEAP_ZERO_MEMORY,
+                                                                               TlsDataSize +
+                                                                               TlsData->TlsDirectory.SizeOfZeroFill);
             if (!TlsVector[TlsData->TlsDirectory.Characteristics])
             {
                 /* Out of memory */
@@ -2093,6 +2095,7 @@ LdrpInitializeProcess(IN PCONTEXT Context,
     NLSTABLEINFO NlsTable;
     PIMAGE_LOAD_CONFIG_DIRECTORY LoadConfig;
     PTEB Teb = NtCurrentTeb();
+    PLDRP_TEB_LIST_ENTRY TebEntry;
     PLIST_ENTRY ListHead;
     PLIST_ENTRY NextEntry;
     ULONG i;
@@ -2738,6 +2741,13 @@ LdrpInitializeProcess(IN PCONTEXT Context,
 
     /* Initialize Active TEB List */
     InitializeListHead(&LdrpActiveTebList);
+
+    /* The initial thread never runs LdrpInitializeThread, list it here so dynamic TLS reaches it */
+    TebEntry = RtlAllocateHeap(RtlGetProcessHeap(), HEAP_ZERO_MEMORY, sizeof(*TebEntry));
+    if (!TebEntry)
+        return STATUS_NO_MEMORY;
+    TebEntry->Teb = Teb;
+    InsertTailList(&LdrpActiveTebList, &TebEntry->TebLinks);
 
     /* Initialize TLS */
     Status = LdrpInitializeTls();
