@@ -652,6 +652,8 @@ Windows.System.winmd                     = 1,system32\WinMetadata,,,,,x,18,,,,1,
 Windows.UI.Xaml.winmd                    = 1,system32\WinMetadata,,,,,x,18,,,,1,18
 Windows.UI.winmd                         = 1,system32\WinMetadata,,,,,x,18,,,,1,18
 Windows.Web.winmd                        = 1,system32\WinMetadata,,,,,x,18,,,,1,18
+SegoeIcons.ttf                           = 1,Fonts,,,,,x,6,,,,1,6
+segmdl2.ttf                              = 1,Fonts,,,,,x,6,,,,1,6
 windows.ui.xaml.dll.mui                  = 1,system32\en-US,,,,,x,19,,,,1,19
 Windows.UI.Xaml.Controls.dll.mui         = 1,system32\en-US,,,,,x,19,,,,1,19
 
