@@ -351,6 +351,9 @@ extern POBJECT_TYPE NTSYSAPI PsJobType;
 #define ZwCurrentProcess()                      NtCurrentProcess()
 #define NtCurrentThread()                       ((HANDLE)(LONG_PTR)-2)
 #define ZwCurrentThread()                       NtCurrentThread()
+#define NtCurrentProcessToken()                 ((HANDLE)(LONG_PTR)-4)
+#define NtCurrentThreadToken()                  ((HANDLE)(LONG_PTR)-5)
+#define NtCurrentThreadEffectiveToken()         ((HANDLE)(LONG_PTR)-6)
 
 //
 // Process/Thread/Job Information Classes for NtQueryInformationProcess/Thread/Job

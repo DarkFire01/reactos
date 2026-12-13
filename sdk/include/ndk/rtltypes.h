@@ -2727,6 +2727,23 @@ typedef struct DECLSPEC_ALIGN(16) _ARM64_CONTEXT
 
 #endif /* NTOS_MODE_USER */
 
+//
+// Package claim of a token, the WIN://PKG security attribute
+//
+typedef struct _PS_PKG_CLAIM
+{
+    ULONG Flags;
+    ULONG Origin;
+} PS_PKG_CLAIM, *PPS_PKG_CLAIM;
+
+//
+// Security attributes RtlQueryPackageClaims found on a token
+//
+#define RTL_PKG_ATTRIBUTE_SYSAPPID          0x1
+#define RTL_PKG_ATTRIBUTE_PKG               0x2
+#define RTL_PKG_ATTRIBUTE_SKUID             0x4
+#define RTL_PKG_ATTRIBUTE_XBOX_LI           0x8
+
 #ifdef __cplusplus
 }
 #endif
