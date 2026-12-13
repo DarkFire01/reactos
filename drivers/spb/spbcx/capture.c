@@ -17,25 +17,50 @@
 #define NDEBUG
 #include <debug.h>
 
+/**
+ * @brief Unlocks and frees every MDL in a chain SpbCx built.
+ */
+static
+VOID
+NTAPI
+ScxFreeMdlChain(
+    _In_opt_ PMDL Mdl)
+{
+    PMDL Next;
+
+    while (Mdl != NULL)
+    {
+        Next = Mdl->Next;
+        MmUnlockPages(Mdl);
+        IoFreeMdl(Mdl);
+        Mdl = Next;
+    }
+}
+
+SIZE_T
+NTAPI
+ScxGetMdlChainLength(
+    _In_opt_ PMDL Mdl)
+{
+    SIZE_T Length = 0;
+
+    for (; Mdl != NULL; Mdl = Mdl->Next)
+        Length += MmGetMdlByteCount(Mdl);
+
+    return Length;
+}
+
 VOID
 NTAPI
 ScxReleaseTransfers(
     _Inout_ PSCX_REQUEST Request)
 {
     ULONG Index;
-    PMDL Mdl;
 
     if (Request->TransferMdls != NULL)
     {
         for (Index = 0; Index < Request->TransferCount; Index++)
-        {
-            Mdl = Request->TransferMdls[Index];
-            if (Mdl == NULL)
-                continue;
-
-            MmUnlockPages(Mdl);
-            IoFreeMdl(Mdl);
-        }
+            ScxFreeMdlChain(Request->TransferMdls[Index]);
 
         ExFreePoolWithTag(Request->TransferMdls, SCX_POOL_TAG);
         Request->TransferMdls = NULL;
@@ -48,6 +73,7 @@ ScxReleaseTransfers(
     }
 
     Request->TransferCount = 0;
+    Request->TransferTotal = 0;
 }
 
 /* Runs for completion and cancellation alike */
@@ -113,6 +139,70 @@ ScxLockTransferBuffer(
 }
 
 /**
+ * @brief Locks every buffer of a scatter list, one MDL each, linked through Next.
+ */
+static
+NTSTATUS
+NTAPI
+ScxLockTransferBufferList(
+    _In_reads_(Count) PSPB_TRANSFER_BUFFER_LIST_ENTRY List,
+    _In_ ULONG Count,
+    _In_ SPB_TRANSFER_DIRECTION Direction,
+    _In_ KPROCESSOR_MODE AccessMode,
+    _Outptr_result_maybenull_ PMDL *LockedChain)
+{
+    SPB_TRANSFER_BUFFER_LIST_ENTRY Element;
+    NTSTATUS Status = STATUS_SUCCESS;
+    PMDL *Link;
+    PMDL Mdl;
+    ULONG Index;
+
+    *LockedChain = NULL;
+    Link = LockedChain;
+
+    for (Index = 0; Index < Count; Index++)
+    {
+        /* A user list can change under us, so each element is read once */
+        _SEH2_TRY
+        {
+            if (AccessMode != KernelMode)
+                ProbeForRead(&List[Index], sizeof(*List), TYPE_ALIGNMENT(SPB_TRANSFER_BUFFER_LIST_ENTRY));
+
+            Element = List[Index];
+        }
+        _SEH2_EXCEPT(EXCEPTION_EXECUTE_HANDLER)
+        {
+            Status = _SEH2_GetExceptionCode();
+        }
+        _SEH2_END;
+
+        if (!NT_SUCCESS(Status))
+            break;
+
+        if (Element.Buffer == NULL || Element.BufferCb == 0)
+        {
+            Status = STATUS_INVALID_PARAMETER;
+            break;
+        }
+
+        Status = ScxLockTransferBuffer(Element.Buffer, Element.BufferCb, Direction, AccessMode, &Mdl);
+        if (!NT_SUCCESS(Status))
+            break;
+
+        *Link = Mdl;
+        Link = &Mdl->Next;
+    }
+
+    if (!NT_SUCCESS(Status))
+    {
+        ScxFreeMdlChain(*LockedChain);
+        *LockedChain = NULL;
+    }
+
+    return Status;
+}
+
+/**
  * @brief Validates one entry and locks its buffer.
  *
  * A caller supplied MDL is used as is and not recorded, since it stays the
@@ -158,8 +248,14 @@ ScxCaptureTransferEntry(
             return STATUS_SUCCESS;
 
         case SpbTransferBufferFormatList:
-            /* Scatter lists are not supported yet */
-            return STATUS_NOT_SUPPORTED;
+            if (Entry->Buffer.BufferList.List == NULL || Entry->Buffer.BufferList.ListCe == 0)
+                return STATUS_INVALID_PARAMETER;
+
+            return ScxLockTransferBufferList(Entry->Buffer.BufferList.List,
+                                             Entry->Buffer.BufferList.ListCe,
+                                             Entry->Direction,
+                                             AccessMode,
+                                             LockedMdl);
 
         default:
             return STATUS_INVALID_PARAMETER;
@@ -182,6 +278,9 @@ ScxCaptureRequestTransferList(
     size_t ListLength;
     size_t Required;
     KPROCESSOR_MODE AccessMode;
+    PSPB_TRANSFER_LIST_ENTRY Entry;
+    SIZE_T Total;
+    SIZE_T Length;
     ULONG Count;
     ULONG Index;
     NTSTATUS Status;
@@ -221,21 +320,39 @@ ScxCaptureRequestTransferList(
     }
 
     Request->TransferList = List;
+    Total = 0;
 
     for (Index = 0; Index < Count; Index++)
     {
         /* Counting as we go leaves exactly the locked entries for the unwind */
         Request->TransferCount = Index;
+        Entry = &List->Transfers[Index];
 
-        Status = ScxCaptureTransferEntry(&List->Transfers[Index], AccessMode, &Request->TransferMdls[Index]);
+        Status = ScxCaptureTransferEntry(Entry, AccessMode, &Request->TransferMdls[Index]);
         if (!NT_SUCCESS(Status))
         {
             ScxReleaseTransfers(Request);
             return Status;
         }
+
+        if (Entry->Buffer.Format == SpbTransferBufferFormatMdl)
+            Length = ScxGetMdlChainLength(Entry->Buffer.Mdl);
+        else
+            Length = ScxGetMdlChainLength(Request->TransferMdls[Index]);
+
+        if (Total + Length < Total)
+        {
+            /* The entry just locked is not yet counted */
+            Request->TransferCount = Index + 1;
+            ScxReleaseTransfers(Request);
+            return STATUS_INTEGER_OVERFLOW;
+        }
+
+        Total += Length;
     }
 
     Request->TransferCount = Count;
+    Request->TransferTotal = Total;
     return STATUS_SUCCESS;
 }
 
@@ -322,6 +439,7 @@ ScxEvtIoInCallerContext(
                 Request->Parameters.Type = SpbRequestTypeSequence;
                 Request->Parameters.Position = SpbRequestSequencePositionSingle;
                 Request->Parameters.SequenceTransferCount = Request->TransferCount;
+                Request->Parameters.Length = Request->TransferTotal;
                 break;
 
             case IOCTL_SPB_LOCK_CONTROLLER:

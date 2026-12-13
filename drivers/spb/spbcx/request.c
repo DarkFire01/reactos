@@ -116,7 +116,7 @@ ScxRequestGetTransferParameters(
         {
             TransferDescriptor->Direction = Entry->Direction;
             TransferDescriptor->DelayInUs = Entry->DelayInUs;
-            TransferDescriptor->TransferLength = (Mdl != NULL) ? MmGetMdlByteCount(Mdl) : 0;
+            TransferDescriptor->TransferLength = ScxGetMdlChainLength(Mdl);
         }
     }
     else if (Request->BufferMdl != NULL && Index == 0)
@@ -207,6 +207,7 @@ ScxRequestCaptureIoOtherTransferList(
     Request->Parameters.Type = SpbRequestTypeOther;
     Request->Parameters.Position = SpbRequestSequencePositionSingle;
     Request->Parameters.SequenceTransferCount = Request->TransferCount;
+    Request->Parameters.Length = Request->TransferTotal;
 
     return STATUS_SUCCESS;
 }

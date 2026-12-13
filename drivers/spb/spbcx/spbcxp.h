@@ -89,6 +89,7 @@ typedef struct _SCX_REQUEST
     PSPB_TRANSFER_LIST TransferList;
     ULONG TransferCount;
     PMDL *TransferMdls;
+    SIZE_T TransferTotal;
 
     /* A read or write is presented as one transfer over the request buffer */
     PMDL BufferMdl;
@@ -221,3 +222,8 @@ VOID
 NTAPI
 ScxReleaseTransfers(
     _Inout_ PSCX_REQUEST Request);
+
+SIZE_T
+NTAPI
+ScxGetMdlChainLength(
+    _In_opt_ PMDL Mdl);
