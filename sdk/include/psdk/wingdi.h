@@ -1800,6 +1800,37 @@ typedef struct _DISPLAYCONFIG_GET_ADVANCED_COLOR_INFO
     UINT32 bitsPerColorChannel;
 } DISPLAYCONFIG_GET_ADVANCED_COLOR_INFO;
 
+typedef enum _DISPLAYCONFIG_ADVANCED_COLOR_MODE
+{
+    DISPLAYCONFIG_ADVANCED_COLOR_MODE_SDR,
+    DISPLAYCONFIG_ADVANCED_COLOR_MODE_WCG,
+    DISPLAYCONFIG_ADVANCED_COLOR_MODE_HDR
+} DISPLAYCONFIG_ADVANCED_COLOR_MODE;
+
+typedef struct _DISPLAYCONFIG_GET_ADVANCED_COLOR_INFO_2
+{
+    DISPLAYCONFIG_DEVICE_INFO_HEADER header;
+    union
+    {
+        struct
+        {
+            UINT32 advancedColorSupported : 1;
+            UINT32 advancedColorActive : 1;
+            UINT32 reserved1 : 1;
+            UINT32 advancedColorLimitedByPolicy : 1;
+            UINT32 highDynamicRangeSupported : 1;
+            UINT32 highDynamicRangeUserEnabled : 1;
+            UINT32 wideColorSupported : 1;
+            UINT32 wideColorUserEnabled : 1;
+            UINT32 reserved : 24;
+        } DUMMYSTRUCTNAME;
+        UINT32 value;
+    } DUMMYUNIONNAME;
+    DISPLAYCONFIG_COLOR_ENCODING colorEncoding;
+    UINT32 bitsPerColorChannel;
+    DISPLAYCONFIG_ADVANCED_COLOR_MODE activeColorMode;
+} DISPLAYCONFIG_GET_ADVANCED_COLOR_INFO_2;
+
 typedef struct _DISPLAYCONFIG_SET_ADVANCED_COLOR_STATE
 {
     DISPLAYCONFIG_DEVICE_INFO_HEADER header;
