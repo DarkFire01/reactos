@@ -410,9 +410,9 @@
 888 stdcall -noname -version=0x601+ SHLimitInputEndSubclass(ptr)
 892 stub -noname -version=0x601+ GetSqmableFileName
 893 stdcall -noname -version=0x601+ SetWindowRelaunchProperties(ptr wstr wstr wstr wstr long)
-894 stub -noname -version=0x601+ MakeDestinationItem
+894 stdcall -noname -version=0x601+ MakeDestinationItem(ptr ptr wstr long wstr long ptr) ShellMakeDestinationItem
 895 stdcall -noname -version=0x601+ GetAppPathFromLink(ptr wstr long)
-896 stub -noname -version=0x601+ ClearDestinationsForAllApps
+896 stdcall -noname -version=0x601+ ClearDestinationsForAllApps(long)
 897 stdcall -noname -version=0x601+ SaveTopViewSettings(ptr ptr)
 899 stdcall -noname -version=0x601+ SetExplorerServerMode(long)
 900 stdcall -noname -version=0x601+ GetAppIDRoot(ptr ptr ptr ptr)

@@ -113,6 +113,7 @@ list(APPEND SOURCE
     jumplist/CDestinationList.h
     jumplist/CEnumerableObjectCollection.cpp
     jumplist/CEnumerableObjectCollection.h
+    jumplist/destexports.cpp
     jumplist/destutil.cpp
     jumplist/jumplist.h
     jumplist/recentdocs.cpp
