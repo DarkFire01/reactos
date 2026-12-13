@@ -76,6 +76,34 @@
 /* A namespace name is four characters and the NUL */
 #define UACPINT_NODE_NAME_LENGTH                5
 
+/* V2 requests carry arguments with a ULONG DataLength */
+#define UACPINT_EVAL_INPUT_SIGNATURE_V2                 'KieA'
+#define UACPINT_EVAL_INPUT_SIMPLE_INTEGER_SIGNATURE_V2  'LieA'
+#define UACPINT_EVAL_INPUT_SIMPLE_STRING_SIGNATURE_V2   'MieA'
+#define UACPINT_EVAL_INPUT_COMPLEX_SIGNATURE_V2         'NieA'
+#define UACPINT_EVAL_INPUT_SIGNATURE_V2_EX              'OieA'
+#define UACPINT_EVAL_INPUT_SIMPLE_INTEGER_SIGNATURE_V2_EX 'PieA'
+#define UACPINT_EVAL_INPUT_SIMPLE_STRING_SIGNATURE_V2_EX  'QieA'
+#define UACPINT_EVAL_INPUT_COMPLEX_SIGNATURE_V2_EX      'RieA'
+#define UACPINT_EVAL_OUTPUT_SIGNATURE_V2                'KoeA'
+
+/* Argument headers, Type and DataLength */
+#define UACPINT_ARG_HEADER_V1                   4
+#define UACPINT_ARG_HEADER_V2                   8
+
+/* Signature, Length and Count ahead of the output arguments */
+#define UACPINT_EVAL_OUTPUT_HEADER              12
+
+/*
+ * Wire format of one eval request
+ */
+typedef struct _UACPINT_EVAL_FORMAT
+{
+    BOOLEAN WideHeader;    ///< V2 argument headers
+    BOOLEAN WideInteger;   ///< _EX requests, 64 bit integers
+} UACPINT_EVAL_FORMAT, *PUACPINT_EVAL_FORMAT;
+typedef const UACPINT_EVAL_FORMAT *PCUACPINT_EVAL_FORMAT;
+
 /*
  * Pended evaluation, used when an eval IOCTL arrives above PASSIVE_LEVEL
  */
@@ -105,9 +133,10 @@ static
 NTSTATUS
 NTAPI
 UacpiNtArgumentsToObjects(
-    _In_reads_bytes_(BytesAvailable) PACPI_METHOD_ARGUMENT First,
+    _In_reads_bytes_(BytesAvailable) const UCHAR *First,
     _In_ ULONG Count,
     _In_ ULONG BytesAvailable,
+    _In_ PCUACPINT_EVAL_FORMAT Format,
     _In_ ULONG Depth,
     _Out_ uacpi_object_array *Array);
 
@@ -165,107 +194,174 @@ UacpiNtFreeObjectArray(
     Array->count = 0;
 }
 
-/* Counts the arguments packed back to back in a package argument */
+static
+ULONG
+NTAPI
+UacpiNtArgumentHeaderSize(
+    _In_ BOOLEAN WideHeader)
+{
+    return WideHeader ? UACPINT_ARG_HEADER_V2 : UACPINT_ARG_HEADER_V1;
+}
+
+/* Header plus the data, which always takes at least a ULONG */
+static
+ULONG
+NTAPI
+UacpiNtArgumentSpan(
+    _In_ ULONG HeaderSize,
+    _In_ ULONG DataLength)
+{
+    return HeaderSize + max(DataLength, (ULONG)sizeof(ULONG));
+}
+
+static
+VOID
+NTAPI
+UacpiNtReadArgumentHeader(
+    _In_reads_bytes_(UACPINT_ARG_HEADER_V2) const UCHAR *Wire,
+    _In_ BOOLEAN WideHeader,
+    _Out_ PUSHORT Type,
+    _Out_ PULONG DataLength)
+{
+    *Type = *(const USHORT UNALIGNED *)Wire;
+
+    if (WideHeader)
+        *DataLength = *(const ULONG UNALIGNED *)(Wire + 4);
+    else
+        *DataLength = *(const USHORT UNALIGNED *)(Wire + 2);
+}
+
+static
+VOID
+NTAPI
+UacpiNtWriteArgumentHeader(
+    _Out_writes_bytes_(UACPINT_ARG_HEADER_V2) PUCHAR Wire,
+    _In_ BOOLEAN WideHeader,
+    _In_ USHORT Type,
+    _In_ ULONG DataLength)
+{
+    *(USHORT UNALIGNED *)Wire = Type;
+
+    if (WideHeader)
+    {
+        *(USHORT UNALIGNED *)(Wire + 2) = 0;
+        *(ULONG UNALIGNED *)(Wire + 4) = DataLength;
+    }
+    else
+    {
+        *(USHORT UNALIGNED *)(Wire + 2) = (USHORT)DataLength;
+    }
+}
+
+/* Counts the elements of a PACKAGE_EX argument, a bad element is a type mismatch as on Windows */
 static
 NTSTATUS
 NTAPI
-UacpiNtCountArguments(
-    _In_reads_bytes_(Length) PACPI_METHOD_ARGUMENT First,
+UacpiNtCountPackageElements(
+    _In_reads_bytes_(Length) const UCHAR *Data,
     _In_ ULONG Length,
+    _In_ BOOLEAN WideHeader,
     _Out_ PULONG Count)
 {
-    PACPI_METHOD_ARGUMENT Argument = First;
-    ULONG ArgumentLength;
+    ULONG HeaderSize = UacpiNtArgumentHeaderSize(WideHeader);
+    ULONG DataLength;
+    ULONG Offset = 0;
+    ULONG Span;
+    USHORT Type;
 
-    /* Fewer bytes than one argument end the package, hidi2c passes an empty one a ULONG long */
     *Count = 0;
-    while (Length >= sizeof(ACPI_METHOD_ARGUMENT))
+    while (Offset < Length)
     {
-        ArgumentLength = ACPI_METHOD_ARGUMENT_LENGTH(Argument->DataLength);
-        if (ArgumentLength > Length)
-            return STATUS_INVALID_PARAMETER;
+        if (Length - Offset < HeaderSize)
+            return STATUS_OBJECT_TYPE_MISMATCH;
+
+        UacpiNtReadArgumentHeader(Data + Offset, WideHeader, &Type, &DataLength);
+        if (Type > ACPI_METHOD_ARGUMENT_PACKAGE_EX || DataLength > Length)
+            return STATUS_OBJECT_TYPE_MISMATCH;
+
+        Span = UacpiNtArgumentSpan(HeaderSize, DataLength);
+        if (Span > Length - Offset)
+            return STATUS_OBJECT_TYPE_MISMATCH;
 
         (*Count)++;
-        Length -= ArgumentLength;
-        Argument = ACPI_METHOD_NEXT_ARGUMENT(Argument);
+        Offset += Span;
     }
 
     return STATUS_SUCCESS;
 }
 
-/* One wire argument to one uACPI object, Consumed is its wire size */
+/*
+ * One wire argument to one uACPI object. Consumed is the span it takes.
+ * PACKAGE_EX is the only package; PACKAGE and unknown types reach AML as a
+ * Buffer of their raw bytes, which is what _DSM Arg3 buffers rely on.
+ */
 static
 NTSTATUS
 NTAPI
 UacpiNtArgumentToObject(
-    _In_reads_bytes_(BytesAvailable) PACPI_METHOD_ARGUMENT Argument,
+    _In_reads_bytes_(BytesAvailable) const UCHAR *Wire,
     _In_ ULONG BytesAvailable,
+    _In_ PCUACPINT_EVAL_FORMAT Format,
     _In_ ULONG Depth,
     _Out_ uacpi_object **Object,
     _Out_ PULONG Consumed)
 {
+    ULONG HeaderSize = UacpiNtArgumentHeaderSize(Format->WideHeader);
+    NTSTATUS Malformed = Depth ? STATUS_OBJECT_TYPE_MISMATCH : STATUS_INVALID_PARAMETER;
     uacpi_object_array Nested;
     uacpi_data_view View;
-    ULONG ArgumentLength;
-    ULONG NestedCount;
+    const UCHAR *Data;
+    ULONG ElementCount;
+    ULONG DataLength;
+    ULONG64 Value;
     NTSTATUS Status;
+    USHORT Type;
 
     *Object = NULL;
     *Consumed = 0;
 
-    if (BytesAvailable < (ULONG)FIELD_OFFSET(ACPI_METHOD_ARGUMENT, Data))
-        return STATUS_INVALID_PARAMETER;
+    if (BytesAvailable < HeaderSize)
+        return Malformed;
 
-    ArgumentLength = ACPI_METHOD_ARGUMENT_LENGTH(Argument->DataLength);
-    if (ArgumentLength > BytesAvailable)
-        return STATUS_INVALID_PARAMETER;
+    UacpiNtReadArgumentHeader(Wire, Format->WideHeader, &Type, &DataLength);
+    if (DataLength > BytesAvailable - HeaderSize)
+        return Malformed;
 
-    *Consumed = ArgumentLength;
+    Data = Wire + HeaderSize;
+    *Consumed = min(UacpiNtArgumentSpan(HeaderSize, DataLength), BytesAvailable);
 
-    switch (Argument->Type)
+    switch (Type)
     {
+        /* Only top level _EX integers carry more than a ULONG */
         case ACPI_METHOD_ARGUMENT_INTEGER:
-            if (Argument->DataLength >= sizeof(ULONG64))
-            {
-                ULONG64 Wide;
-
-                RtlCopyMemory(&Wide, Argument->Data, sizeof(Wide));
-                *Object = uacpi_object_create_integer(Wide);
-            }
+            Value = 0;
+            if (Depth == 0 && Format->WideInteger)
+                RtlCopyMemory(&Value, Data, min(DataLength, (ULONG)sizeof(Value)));
             else
-            {
-                *Object = uacpi_object_create_integer(Argument->Argument);
-            }
+                RtlCopyMemory(&Value, Data, min(BytesAvailable - HeaderSize, (ULONG)sizeof(ULONG)));
+            *Object = uacpi_object_create_integer(Value);
             break;
 
-        /* DataLength counts the NUL */
+        /* uACPI adds the NUL when the caller left it off */
         case ACPI_METHOD_ARGUMENT_STRING:
-            if (Argument->DataLength == 0 || Argument->Data[Argument->DataLength - 1] != '\0')
-                return STATUS_INVALID_PARAMETER;
-            *Object = uacpi_object_create_cstring((const uacpi_char *)Argument->Data);
+            View.const_bytes = Data;
+            View.length = DataLength;
+            *Object = uacpi_object_create_string(View);
             break;
 
-        case ACPI_METHOD_ARGUMENT_BUFFER:
-            View.bytes = (uacpi_u8 *)Argument->Data;
-            View.length = Argument->DataLength;
-            *Object = uacpi_object_create_buffer(View);
-            break;
-
-        case ACPI_METHOD_ARGUMENT_PACKAGE:
+        case ACPI_METHOD_ARGUMENT_PACKAGE_EX:
             if (Depth >= UACPINT_EVAL_MAX_DEPTH)
                 return STATUS_INVALID_PARAMETER;
 
-            Status = UacpiNtCountArguments((PACPI_METHOD_ARGUMENT)Argument->Data,
-                                           Argument->DataLength,
-                                           &NestedCount);
+            /* Empty, or room for at least one element header and its ULONG */
+            if (DataLength != 0 && DataLength < HeaderSize + sizeof(ULONG))
+                return STATUS_INVALID_PARAMETER;
+
+            Status = UacpiNtCountPackageElements(Data, DataLength, Format->WideHeader, &ElementCount);
             if (!NT_SUCCESS(Status))
                 return Status;
 
-            Status = UacpiNtArgumentsToObjects((PACPI_METHOD_ARGUMENT)Argument->Data,
-                                               NestedCount,
-                                               Argument->DataLength,
-                                               Depth + 1,
-                                               &Nested);
+            Status = UacpiNtArgumentsToObjects(Data, ElementCount, DataLength, Format, Depth + 1, &Nested);
             if (!NT_SUCCESS(Status))
                 return Status;
 
@@ -275,7 +371,13 @@ UacpiNtArgumentToObject(
             break;
 
         default:
-            return STATUS_INVALID_PARAMETER;
+            if (Depth && Type > ACPI_METHOD_ARGUMENT_PACKAGE_EX)
+                return STATUS_OBJECT_TYPE_MISMATCH;
+
+            View.const_bytes = Data;
+            View.length = DataLength;
+            *Object = uacpi_object_create_buffer(View);
+            break;
     }
 
     return *Object ? STATUS_SUCCESS : STATUS_INSUFFICIENT_RESOURCES;
@@ -285,13 +387,14 @@ static
 NTSTATUS
 NTAPI
 UacpiNtArgumentsToObjects(
-    _In_reads_bytes_(BytesAvailable) PACPI_METHOD_ARGUMENT First,
+    _In_reads_bytes_(BytesAvailable) const UCHAR *First,
     _In_ ULONG Count,
     _In_ ULONG BytesAvailable,
+    _In_ PCUACPINT_EVAL_FORMAT Format,
     _In_ ULONG Depth,
     _Out_ uacpi_object_array *Array)
 {
-    PACPI_METHOD_ARGUMENT Argument = First;
+    const UCHAR *Wire = First;
     ULONG Consumed;
     NTSTATUS Status;
     ULONG i;
@@ -302,8 +405,8 @@ UacpiNtArgumentsToObjects(
     if (Count == 0)
         return STATUS_SUCCESS;
 
-    /* Every argument takes at least a header and a ULONG */
-    if (Count > BytesAvailable / ACPI_METHOD_ARGUMENT_LENGTH(0))
+    /* Every argument takes at least its header */
+    if (Count > BytesAvailable / UacpiNtArgumentHeaderSize(Format->WideHeader))
         return STATUS_INVALID_PARAMETER;
 
     Status = UacpiNtAllocateObjectArray(Array, Count);
@@ -312,7 +415,7 @@ UacpiNtArgumentsToObjects(
 
     for (i = 0; i < Count; i++)
     {
-        Status = UacpiNtArgumentToObject(Argument, BytesAvailable, Depth, &Array->objects[i],
+        Status = UacpiNtArgumentToObject(Wire, BytesAvailable, Format, Depth, &Array->objects[i],
                                          &Consumed);
         if (!NT_SUCCESS(Status))
         {
@@ -321,23 +424,39 @@ UacpiNtArgumentsToObjects(
         }
 
         BytesAvailable -= Consumed;
-        Argument = ACPI_METHOD_NEXT_ARGUMENT(Argument);
+        Wire += Consumed;
     }
 
     return STATUS_SUCCESS;
 }
 
-/* Plain eval requests get 32 bit integers, the extended ones get 64 bit */
+/* Reply layout per request code: V2 codes use wide headers, _EX codes 64 bit integers */
+static
+VOID
+NTAPI
+UacpiNtReplyFormat(
+    _In_ ULONG IoControlCode,
+    _Out_ PUACPINT_EVAL_FORMAT Format)
+{
+    Format->WideHeader = (IoControlCode == IOCTL_ACPI_EVAL_METHOD_V2 ||
+                          IoControlCode == IOCTL_ACPI_ASYNC_EVAL_METHOD_V2 ||
+                          IoControlCode == IOCTL_ACPI_EVAL_METHOD_V2_EX ||
+                          IoControlCode == IOCTL_ACPI_ASYNC_EVAL_METHOD_V2_EX);
+
+    Format->WideInteger = (IoControlCode == IOCTL_ACPI_EVAL_METHOD_EX ||
+                           IoControlCode == IOCTL_ACPI_ASYNC_EVAL_METHOD_EX ||
+                           IoControlCode == IOCTL_ACPI_EVAL_METHOD_V2_EX ||
+                           IoControlCode == IOCTL_ACPI_ASYNC_EVAL_METHOD_V2_EX);
+}
+
+/* Smallest reply buffer a caller may pass, the header and one ULONG argument */
 static
 ULONG
 NTAPI
-UacpiNtIntegerWireLength(
-    _In_ ULONG IoControlCode)
+UacpiNtReplyMinimum(
+    _In_ PCUACPINT_EVAL_FORMAT Format)
 {
-    if (IoControlCode == IOCTL_ACPI_EVAL_METHOD || IoControlCode == IOCTL_ACPI_ASYNC_EVAL_METHOD)
-        return sizeof(ULONG);
-
-    return sizeof(ULONG64);
+    return UACPINT_EVAL_OUTPUT_HEADER + UacpiNtArgumentHeaderSize(Format->WideHeader) + sizeof(ULONG);
 }
 
 /* uACPI strings normally carry their NUL in the length, the wire string always ends in exactly one */
@@ -360,39 +479,40 @@ NTAPI
 UacpiNtObjectWireSize(
     _In_ uacpi_object *Object,
     _In_ ULONG Depth,
-    _In_ ULONG IntegerLength,
+    _In_ PCUACPINT_EVAL_FORMAT Format,
     _Out_ PULONG Size)
 {
+    ULONG HeaderSize = UacpiNtArgumentHeaderSize(Format->WideHeader);
+    ULONG Limit = Format->WideHeader ? MAXULONG - HeaderSize - sizeof(ULONG) : MAXUSHORT;
     uacpi_object_array Package;
     uacpi_data_view View;
     ULONG ElementSize;
     NTSTATUS Status;
-    ULONG Total;
+    ULONG64 Total;
     uacpi_size i;
 
     *Size = 0;
 
-    /* DataLength is a USHORT, anything bigger has no wire form */
     switch (uacpi_object_get_type(Object))
     {
         case UACPI_OBJECT_INTEGER:
-            *Size = ACPI_METHOD_ARGUMENT_LENGTH(IntegerLength);
+            *Size = UacpiNtArgumentSpan(HeaderSize, Format->WideInteger ? sizeof(ULONG64) : sizeof(ULONG));
             return STATUS_SUCCESS;
 
         case UACPI_OBJECT_STRING:
             if (uacpi_unlikely_error(uacpi_object_get_string(Object, &View)))
                 return STATUS_UNSUCCESSFUL;
-            if (UacpiNtStringWireLength(&View) > MAXUSHORT)
+            if (View.length >= Limit)
                 return STATUS_ACPI_INVALID_DATA;
-            *Size = ACPI_METHOD_ARGUMENT_LENGTH(UacpiNtStringWireLength(&View));
+            *Size = UacpiNtArgumentSpan(HeaderSize, UacpiNtStringWireLength(&View));
             return STATUS_SUCCESS;
 
         case UACPI_OBJECT_BUFFER:
             if (uacpi_unlikely_error(uacpi_object_get_buffer(Object, &View)))
                 return STATUS_UNSUCCESSFUL;
-            if (View.length > MAXUSHORT)
+            if (View.length > Limit)
                 return STATUS_ACPI_INVALID_DATA;
-            *Size = ACPI_METHOD_ARGUMENT_LENGTH((ULONG)View.length);
+            *Size = UacpiNtArgumentSpan(HeaderSize, (ULONG)View.length);
             return STATUS_SUCCESS;
 
         case UACPI_OBJECT_PACKAGE:
@@ -404,15 +524,15 @@ UacpiNtObjectWireSize(
             Total = 0;
             for (i = 0; i < Package.count; i++)
             {
-                Status = UacpiNtObjectWireSize(Package.objects[i], Depth + 1, IntegerLength, &ElementSize);
+                Status = UacpiNtObjectWireSize(Package.objects[i], Depth + 1, Format, &ElementSize);
                 if (!NT_SUCCESS(Status))
                     return Status;
                 Total += ElementSize;
             }
 
-            if (Total > MAXUSHORT)
+            if (Total > Limit)
                 return STATUS_ACPI_INVALID_DATA;
-            *Size = ACPI_METHOD_ARGUMENT_LENGTH(Total);
+            *Size = UacpiNtArgumentSpan(HeaderSize, (ULONG)Total);
             return STATUS_SUCCESS;
 
         /* Fields, mutexes and the like */
@@ -427,17 +547,19 @@ NTSTATUS
 NTAPI
 UacpiNtObjectToArgument(
     _In_ uacpi_object *Object,
-    _In_ ULONG IntegerLength,
-    _Out_ PACPI_METHOD_ARGUMENT Argument,
+    _In_ PCUACPINT_EVAL_FORMAT Format,
+    _Out_ PUCHAR Wire,
     _Out_ PULONG Written)
 {
-    PACPI_METHOD_ARGUMENT Nested;
+    ULONG HeaderSize = UacpiNtArgumentHeaderSize(Format->WideHeader);
+    PUCHAR Data = Wire + HeaderSize;
     uacpi_object_array Package;
     uacpi_data_view View;
     uacpi_u64 Value = 0;
     ULONG ElementSize;
+    ULONG DataLength;
     NTSTATUS Status;
-    ULONG Total;
+    USHORT Type;
     uacpi_size i;
 
     *Written = 0;
@@ -446,71 +568,67 @@ UacpiNtObjectToArgument(
     {
         case UACPI_OBJECT_INTEGER:
             (VOID)uacpi_object_get_integer(Object, &Value);
-            Argument->Type = ACPI_METHOD_ARGUMENT_INTEGER;
-            Argument->DataLength = (USHORT)IntegerLength;
-            if (Argument->DataLength == sizeof(ULONG64))
-                RtlCopyMemory(Argument->Data, &Value, sizeof(ULONG64));
-            else
-                Argument->Argument = (ULONG)Value;
+            Type = ACPI_METHOD_ARGUMENT_INTEGER;
+            DataLength = Format->WideInteger ? sizeof(ULONG64) : sizeof(ULONG);
+            RtlCopyMemory(Data, &Value, DataLength);
             break;
 
         case UACPI_OBJECT_STRING:
             if (uacpi_unlikely_error(uacpi_object_get_string(Object, &View)))
                 return STATUS_UNSUCCESSFUL;
-            Argument->Type = ACPI_METHOD_ARGUMENT_STRING;
-            Argument->DataLength = (USHORT)UacpiNtStringWireLength(&View);
-            RtlCopyMemory(Argument->Data, View.const_bytes, View.length);
-            Argument->Data[Argument->DataLength - 1] = '\0';
+            Type = ACPI_METHOD_ARGUMENT_STRING;
+            DataLength = UacpiNtStringWireLength(&View);
+            RtlCopyMemory(Data, View.const_bytes, View.length);
+            Data[DataLength - 1] = '\0';
             break;
 
         case UACPI_OBJECT_BUFFER:
             if (uacpi_unlikely_error(uacpi_object_get_buffer(Object, &View)))
                 return STATUS_UNSUCCESSFUL;
-            Argument->Type = ACPI_METHOD_ARGUMENT_BUFFER;
-            Argument->DataLength = (USHORT)View.length;
-            RtlCopyMemory(Argument->Data, View.const_bytes, View.length);
+            Type = ACPI_METHOD_ARGUMENT_BUFFER;
+            DataLength = (ULONG)View.length;
+            RtlCopyMemory(Data, View.const_bytes, View.length);
             break;
 
+        /* Windows tags nested result packages with the plain PACKAGE type */
         case UACPI_OBJECT_PACKAGE:
             if (uacpi_unlikely_error(uacpi_object_get_package(Object, &Package)))
                 return STATUS_UNSUCCESSFUL;
 
-            Total = 0;
-            Nested = (PACPI_METHOD_ARGUMENT)Argument->Data;
+            DataLength = 0;
             for (i = 0; i < Package.count; i++)
             {
-                Status = UacpiNtObjectToArgument(Package.objects[i], IntegerLength, Nested, &ElementSize);
+                Status = UacpiNtObjectToArgument(Package.objects[i], Format, Data + DataLength, &ElementSize);
                 if (!NT_SUCCESS(Status))
                     return Status;
-
-                Total += ElementSize;
-                Nested = (PACPI_METHOD_ARGUMENT)((PUCHAR)Nested + ElementSize);
+                DataLength += ElementSize;
             }
-
-            Argument->Type = ACPI_METHOD_ARGUMENT_PACKAGE;
-            Argument->DataLength = (USHORT)Total;
+            Type = ACPI_METHOD_ARGUMENT_PACKAGE;
             break;
 
         default:
             return STATUS_ACPI_INVALID_DATA;
     }
 
-    *Written = ACPI_METHOD_ARGUMENT_LENGTH(Argument->DataLength);
+    UacpiNtWriteArgumentHeader(Wire, Format->WideHeader, Type, DataLength);
+
+    /* Short data still occupies a ULONG */
+    if (DataLength < sizeof(ULONG))
+        RtlZeroMemory(Data + DataLength, sizeof(ULONG) - DataLength);
+
+    *Written = UacpiNtArgumentSpan(HeaderSize, DataLength);
     return STATUS_SUCCESS;
 }
 
-/* StringLength counts the NUL and must fit in what follows the header */
+/* StringLength must fit in what follows the header, the NUL is optional */
 static
 BOOLEAN
 NTAPI
 UacpiNtStringArgumentValid(
     _In_ ULONG Available,
-    _In_ ULONG StringLength,
-    _In_reads_bytes_(StringLength) const UCHAR *String)
+    _In_ ULONG StringLength)
 {
-    return StringLength != 0 &&
-           StringLength <= Available &&
-           String[StringLength - 1] == '\0';
+    return StringLength <= Available;
 }
 
 /* Wraps a single created object into Args */
@@ -535,7 +653,24 @@ UacpiNtSingleArgument(
     return Object ? STATUS_SUCCESS : STATUS_INSUFFICIENT_RESOURCES;
 }
 
-/* Decodes an eval input buffer into a method path and its arguments */
+static
+uacpi_object *
+NTAPI
+UacpiNtCreateStringArgument(
+    _In_reads_bytes_(Length) const UCHAR *Text,
+    _In_ ULONG Length)
+{
+    uacpi_data_view View;
+
+    View.const_bytes = Text;
+    View.length = Length;
+    return uacpi_object_create_string(View);
+}
+
+/*
+ * Decodes an eval input buffer into a method path and its arguments.
+ * V1 and V2 share the request layouts, only the argument headers differ.
+ */
 static
 NTSTATUS
 NTAPI
@@ -553,6 +688,7 @@ UacpiNtDecodeEvalInput(
     PACPI_EVAL_INPUT_BUFFER_COMPLEX Complex;
     PACPI_EVAL_INPUT_BUFFER_EX PlainEx;
     PACPI_EVAL_INPUT_BUFFER Plain;
+    UACPINT_EVAL_FORMAT Format;
     ULONG Offset;
 
     Path[0] = ANSI_NULL;
@@ -564,6 +700,7 @@ UacpiNtDecodeEvalInput(
     switch (*(ULONG UNALIGNED *)Input)
     {
         case ACPI_EVAL_INPUT_BUFFER_SIGNATURE:
+        case UACPINT_EVAL_INPUT_SIGNATURE_V2:
             Plain = Input;
             if (InputLength < sizeof(*Plain))
                 return STATUS_INVALID_PARAMETER;
@@ -572,6 +709,7 @@ UacpiNtDecodeEvalInput(
             return STATUS_SUCCESS;
 
         case ACPI_EVAL_INPUT_BUFFER_SIMPLE_INTEGER_SIGNATURE:
+        case UACPINT_EVAL_INPUT_SIMPLE_INTEGER_SIGNATURE_V2:
             Integer = Input;
             if (InputLength < sizeof(*Integer))
                 return STATUS_INVALID_PARAMETER;
@@ -581,32 +719,39 @@ UacpiNtDecodeEvalInput(
                                          Args);
 
         case ACPI_EVAL_INPUT_BUFFER_SIMPLE_STRING_SIGNATURE:
+        case UACPINT_EVAL_INPUT_SIMPLE_STRING_SIGNATURE_V2:
             String = Input;
             Offset = FIELD_OFFSET(ACPI_EVAL_INPUT_BUFFER_SIMPLE_STRING, String);
             if (InputLength < Offset ||
-                !UacpiNtStringArgumentValid(InputLength - Offset, String->StringLength,
-                                            String->String))
+                !UacpiNtStringArgumentValid(InputLength - Offset, String->StringLength))
             {
                 return STATUS_INVALID_PARAMETER;
             }
             RtlCopyMemory(Path, String->MethodName, sizeof(String->MethodName));
             Path[sizeof(String->MethodName)] = ANSI_NULL;
-            return UacpiNtSingleArgument(uacpi_object_create_cstring((const uacpi_char *)String->String), Args);
+            return UacpiNtSingleArgument(UacpiNtCreateStringArgument(String->String, String->StringLength),
+                                         Args);
 
+        /* Windows ignores Size, the arguments are bounded by the buffer itself */
         case ACPI_EVAL_INPUT_BUFFER_COMPLEX_SIGNATURE:
+        case UACPINT_EVAL_INPUT_COMPLEX_SIGNATURE_V2:
             Complex = Input;
             Offset = FIELD_OFFSET(ACPI_EVAL_INPUT_BUFFER_COMPLEX, Argument);
-            if (InputLength < Offset || InputLength < Complex->Size)
+            if (InputLength < Offset)
                 return STATUS_INVALID_PARAMETER;
             RtlCopyMemory(Path, Complex->MethodName, sizeof(Complex->MethodName));
             Path[sizeof(Complex->MethodName)] = ANSI_NULL;
-            return UacpiNtArgumentsToObjects((PACPI_METHOD_ARGUMENT)Complex->Argument,
+            Format.WideHeader = (Complex->Signature == UACPINT_EVAL_INPUT_COMPLEX_SIGNATURE_V2);
+            Format.WideInteger = FALSE;
+            return UacpiNtArgumentsToObjects((const UCHAR *)Complex + Offset,
                                              Complex->ArgumentCount,
                                              InputLength - Offset,
+                                             &Format,
                                              0,
                                              Args);
 
         case ACPI_EVAL_INPUT_BUFFER_SIGNATURE_EX:
+        case UACPINT_EVAL_INPUT_SIGNATURE_V2_EX:
             PlainEx = Input;
             if (InputLength < sizeof(*PlainEx))
                 return STATUS_INVALID_PARAMETER;
@@ -615,6 +760,7 @@ UacpiNtDecodeEvalInput(
             return STATUS_SUCCESS;
 
         case ACPI_EVAL_INPUT_BUFFER_SIMPLE_INTEGER_SIGNATURE_EX:
+        case UACPINT_EVAL_INPUT_SIMPLE_INTEGER_SIGNATURE_V2_EX:
             IntegerEx = Input;
             if (InputLength < sizeof(*IntegerEx))
                 return STATUS_INVALID_PARAMETER;
@@ -624,59 +770,72 @@ UacpiNtDecodeEvalInput(
                                          Args);
 
         case ACPI_EVAL_INPUT_BUFFER_SIMPLE_STRING_SIGNATURE_EX:
+        case UACPINT_EVAL_INPUT_SIMPLE_STRING_SIGNATURE_V2_EX:
             StringEx = Input;
             Offset = FIELD_OFFSET(ACPI_EVAL_INPUT_BUFFER_SIMPLE_STRING_EX, String);
             if (InputLength < Offset ||
-                !UacpiNtStringArgumentValid(InputLength - Offset, StringEx->StringLength,
-                                            StringEx->String))
+                !UacpiNtStringArgumentValid(InputLength - Offset, StringEx->StringLength))
             {
                 return STATUS_INVALID_PARAMETER;
             }
             RtlStringCbCopyNA(Path, UACPINT_EVAL_PATH_LENGTH, StringEx->MethodName,
                               sizeof(StringEx->MethodName));
-            return UacpiNtSingleArgument(uacpi_object_create_cstring((const uacpi_char *)StringEx->String), Args);
+            return UacpiNtSingleArgument(UacpiNtCreateStringArgument(StringEx->String, StringEx->StringLength),
+                                         Args);
 
         case ACPI_EVAL_INPUT_BUFFER_COMPLEX_SIGNATURE_EX:
+        case UACPINT_EVAL_INPUT_COMPLEX_SIGNATURE_V2_EX:
             ComplexEx = Input;
             Offset = FIELD_OFFSET(ACPI_EVAL_INPUT_BUFFER_COMPLEX_EX, Argument);
-            if (InputLength < Offset || InputLength < ComplexEx->Size)
+            if (InputLength < Offset)
                 return STATUS_INVALID_PARAMETER;
             RtlStringCbCopyNA(Path, UACPINT_EVAL_PATH_LENGTH, ComplexEx->MethodName,
                               sizeof(ComplexEx->MethodName));
-            return UacpiNtArgumentsToObjects((PACPI_METHOD_ARGUMENT)ComplexEx->Argument,
+            Format.WideHeader = (ComplexEx->Signature == UACPINT_EVAL_INPUT_COMPLEX_SIGNATURE_V2_EX);
+            Format.WideInteger = TRUE;
+            return UacpiNtArgumentsToObjects((const UCHAR *)ComplexEx + Offset,
                                              ComplexEx->ArgumentCount,
                                              InputLength - Offset,
+                                             &Format,
                                              0,
                                              Args);
 
         default:
-            return STATUS_INVALID_PARAMETER;
+            return STATUS_INVALID_PARAMETER_1;
     }
 }
 
-/* Serializes a method result, a top level package becomes one argument per element */
+/*
+ * Serializes a method result, a top level package becomes one argument per element.
+ * Length never drops below the reply minimum, and a short buffer still gets the header.
+ */
 static
 NTSTATUS
 NTAPI
 UacpiNtWriteEvalOutput(
     _In_ uacpi_object *Result,
-    _In_ ULONG IntegerLength,
+    _In_ PCUACPINT_EVAL_FORMAT Format,
     _Out_writes_bytes_opt_(OutputLength) PVOID Output,
     _In_ ULONG OutputLength,
     _Out_ PULONG_PTR Information)
 {
     PACPI_EVAL_OUTPUT_BUFFER OutputBuffer = Output;
-    PACPI_METHOD_ARGUMENT Argument;
+    ULONG Minimum = UacpiNtReplyMinimum(Format);
     uacpi_object_array Package;
     uacpi_object **Objects;
-    ULONG Required;
+    ULONG64 Required;
     NTSTATUS Status;
+    PUCHAR Wire;
     ULONG Depth;
     ULONG Count;
     ULONG Size;
     ULONG i;
 
     *Information = 0;
+
+    /* No reply buffer, the caller only wanted the method run */
+    if (!OutputBuffer || OutputLength == 0)
+        return STATUS_SUCCESS;
 
     if (uacpi_object_get_type(Result) == UACPI_OBJECT_PACKAGE &&
         uacpi_likely_success(uacpi_object_get_package(Result, &Package)))
@@ -692,40 +851,49 @@ UacpiNtWriteEvalOutput(
         Depth = 0;
     }
 
-    Required = FIELD_OFFSET(ACPI_EVAL_OUTPUT_BUFFER, Argument);
+    Required = UACPINT_EVAL_OUTPUT_HEADER;
     for (i = 0; i < Count; i++)
     {
-        Status = UacpiNtObjectWireSize(Objects[i], Depth, IntegerLength, &Size);
+        Status = UacpiNtObjectWireSize(Objects[i], Depth, Format, &Size);
         if (!NT_SUCCESS(Status))
             return Status;
         Required += Size;
     }
 
-    if (!OutputBuffer || OutputLength < (ULONG)FIELD_OFFSET(ACPI_EVAL_OUTPUT_BUFFER, Argument))
-        return STATUS_BUFFER_TOO_SMALL;
-
-    OutputBuffer->Signature = ACPI_EVAL_OUTPUT_BUFFER_SIGNATURE;
-    OutputBuffer->Length = Required;
+    if (Required > MAXULONG)
+        return STATUS_ACPI_INVALID_DATA;
+    if (Required < Minimum)
+        Required = Minimum;
 
     /* Two pass callers size their buffer from Length */
     if (OutputLength < Required)
     {
-        OutputBuffer->Count = 0;
-        *Information = FIELD_OFFSET(ACPI_EVAL_OUTPUT_BUFFER, Argument);
+        if (OutputLength < Minimum)
+            return STATUS_BUFFER_TOO_SMALL;
+
+        OutputBuffer->Signature = Format->WideHeader ? UACPINT_EVAL_OUTPUT_SIGNATURE_V2
+                                                     : ACPI_EVAL_OUTPUT_BUFFER_SIGNATURE;
+        OutputBuffer->Length = (ULONG)Required;
+        OutputBuffer->Count = Count;
+        *Information = Minimum;
         return STATUS_BUFFER_OVERFLOW;
     }
 
+    OutputBuffer->Signature = Format->WideHeader ? UACPINT_EVAL_OUTPUT_SIGNATURE_V2
+                                                 : ACPI_EVAL_OUTPUT_BUFFER_SIGNATURE;
+    OutputBuffer->Length = (ULONG)Required;
     OutputBuffer->Count = Count;
-    Argument = (PACPI_METHOD_ARGUMENT)OutputBuffer->Argument;
+
+    Wire = (PUCHAR)OutputBuffer + UACPINT_EVAL_OUTPUT_HEADER;
     for (i = 0; i < Count; i++)
     {
-        Status = UacpiNtObjectToArgument(Objects[i], IntegerLength, Argument, &Size);
+        Status = UacpiNtObjectToArgument(Objects[i], Format, Wire, &Size);
         if (!NT_SUCCESS(Status))
             return Status;
-        Argument = (PACPI_METHOD_ARGUMENT)((PUCHAR)Argument + Size);
+        Wire += Size;
     }
 
-    *Information = Required;
+    *Information = (ULONG)Required;
     return STATUS_SUCCESS;
 }
 
@@ -742,24 +910,38 @@ UacpiNtEvaluate(
     PVOID Buffer = Irp->AssociatedIrp.SystemBuffer;
     uacpi_object_array Args = { 0 };
     CHAR Path[UACPINT_EVAL_PATH_LENGTH];
+    ULONG InputLength = IoStack->Parameters.DeviceIoControl.InputBufferLength;
+    ULONG OutputLength = IoStack->Parameters.DeviceIoControl.OutputBufferLength;
     uacpi_object *Result = NULL;
     ULONG_PTR Information = 0;
+    UACPINT_EVAL_FORMAT Reply;
     uacpi_status UacpiStatus;
     NTSTATUS Status;
     SIZE_T Length;
+
+    UacpiNtReplyFormat(IoStack->Parameters.DeviceIoControl.IoControlCode, &Reply);
 
     if (!Node || !GlobalAcpiFdo || !GlobalAcpiFdo->InterpreterReady)
     {
         Status = STATUS_DEVICE_NOT_READY;
     }
+    else if (InputLength < sizeof(ACPI_EVAL_INPUT_BUFFER))
+    {
+        Status = STATUS_INFO_LENGTH_MISMATCH;
+    }
+    /* A reply buffer is either absent or holds at least one argument */
+    else if (OutputLength != 0 && OutputLength < UacpiNtReplyMinimum(&Reply))
+    {
+        Status = STATUS_BUFFER_TOO_SMALL;
+    }
     else
     {
-        Status = UacpiNtDecodeEvalInput(Buffer,
-                                        IoStack->Parameters.DeviceIoControl.InputBufferLength,
-                                        Path,
-                                        &Args);
+        Status = UacpiNtDecodeEvalInput(Buffer, InputLength, Path, &Args);
         if (!NT_SUCCESS(Status))
-            DPRINT1("EVAL on %s rejected, input not usable 0x%lx\n", TraceName, Status);
+        {
+            DPRINT1("EVAL on %s rejected, signature 0x%08lx, %lu bytes in, status 0x%lx\n",
+                    TraceName, *(ULONG UNALIGNED *)Buffer, InputLength, Status);
+        }
     }
 
     if (NT_SUCCESS(Status))
@@ -800,11 +982,7 @@ UacpiNtEvaluate(
         }
         else if (Result)
         {
-            Status = UacpiNtWriteEvalOutput(Result,
-                                            UacpiNtIntegerWireLength(IoStack->Parameters.DeviceIoControl.IoControlCode),
-                                            Buffer,
-                                            IoStack->Parameters.DeviceIoControl.OutputBufferLength,
-                                            &Information);
+            Status = UacpiNtWriteEvalOutput(Result, &Reply, Buffer, OutputLength, &Information);
             if (!NT_SUCCESS(Status) && Status != STATUS_BUFFER_OVERFLOW)
             {
                 DPRINT1("EVAL %s on %s: %s result not returned, 0x%08lx\n", Path, TraceName,
