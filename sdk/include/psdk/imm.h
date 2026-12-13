@@ -481,6 +481,9 @@ BOOL WINAPI ImmDestroyContext(_In_ HIMC hIMC);
 BOOL WINAPI ImmDisableIME(_In_ DWORD idThread);
 BOOL WINAPI ImmEnumInputContext(_In_ DWORD dwThreadId, _In_ IMCENUMPROC lpfn, _In_ LPARAM lParam);
 #endif
+#if (WINVER >= 0x0602)
+BOOL WINAPI ImmDisableLegacyIME(VOID);
+#endif
 
 UINT
 WINAPI

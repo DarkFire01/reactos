@@ -634,6 +634,30 @@ ImmDisableIME(_In_ DWORD dwThreadId)
     return NtUserDisableThreadIme(dwThreadId);
 }
 
+/**
+ * @brief
+ * Turns legacy IMEs off for the calling thread, leaving text services.
+ *
+ * @return
+ * FALSE when the thread already runs a text services thread input manager
+ * that no policy forced, TRUE otherwise.
+ */
+BOOL WINAPI
+ImmDisableLegacyIME(VOID)
+{
+    PCLIENTINFO ClientInfo = GetWin32ClientInfo();
+
+    if (ClientInfo->CI_flags & CI_LEGACYIMEOFF)
+        return TRUE;
+
+    /* A thread input manager that is already up keeps its IMEs */
+    if ((ClientInfo->CI_flags & CI_CTFTIM) && !(ClientInfo->CI_flags & CI_LEGACYIMEPOLICY))
+        return FALSE;
+
+    ClientInfo->CI_flags |= CI_LEGACYIMEOFF;
+    return TRUE;
+}
+
 /***********************************************************************
  *		ImmGetDescriptionA (IMM32.@)
  */

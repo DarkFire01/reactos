@@ -337,6 +337,8 @@ typedef struct _CALLBACKWND
 #define CI_CICERO_STARTED    0x00000200 /* Is Cicero started in the thread? */
 #define CI_TSFDISABLED       0x00000400 /* TSF (Text Services Framework a.k.a. Cicero) */
 #define CI_AIMMACTIVATED     0x00000800 /* Active IMM (AIMM) */
+#define CI_LEGACYIMEOFF      0x00008000 /* Legacy IMEs turned off by ImmDisableLegacyIME */
+#define CI_LEGACYIMEPOLICY   0x10000000 /* Legacy IMEs turned off by process policy */
 
 /*
  * CLIENTINFO structure.
