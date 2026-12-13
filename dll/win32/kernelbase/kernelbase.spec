@@ -717,7 +717,7 @@
 # @ stub GetStateSettingsFolder
 # @ stub GetStateVersion
 @ stdcall GetStdHandle(long)
-# @ stub GetStringScripts
+@ stdcall GetStringScripts(long wstr long ptr long)
 @ stub GetStringTableEntry
 @ stdcall GetStringTypeA(long long str long ptr)
 @ stdcall GetStringTypeExW(long long wstr long ptr)
@@ -1744,7 +1744,7 @@
 # @ stub VerifyPackageFullName
 # @ stub VerifyPackageId
 # @ stub VerifyPackageRelativeApplicationId
-# @ stub VerifyScripts
+@ stdcall VerifyScripts(long wstr long wstr long)
 @ stdcall -version=0xA00+ VirtualAlloc2(ptr ptr long long long ptr long)
 @ stdcall -version=0xA00+ VirtualAlloc2FromApp(ptr ptr long long long ptr long)
 @ stdcall VirtualAlloc(ptr long long long)

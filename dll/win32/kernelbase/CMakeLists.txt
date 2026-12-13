@@ -55,6 +55,7 @@ list(APPEND SOURCE
     client/proc.c
     client/resntfy.c
     client/synch.c
+    client/stringscripts.c
     client/sysinfo.c
     client/time.c
     client/timerqueue.c
