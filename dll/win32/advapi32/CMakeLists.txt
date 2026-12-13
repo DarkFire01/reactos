@@ -27,6 +27,7 @@ list(APPEND SOURCE
     misc/wmi.c
     sec/ac.c
     sec/audit.c
+    sec/capability.c
     sec/lsa.c
     sec/misc.c
     sec/safer.c

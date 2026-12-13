@@ -91,6 +91,7 @@
 @ stdcall BuildTrusteeWithObjectsAndSidW(ptr ptr ptr ptr ptr)
 @ stdcall BuildTrusteeWithSidA(ptr ptr)
 @ stdcall BuildTrusteeWithSidW(ptr ptr)
+@ stdcall -version=0xA00+ CapabilityCheck(ptr wstr ptr)
 # @ stub CancelOverlappedAccess
 @ stdcall -import ChangeServiceConfig2A(long long ptr)
 @ stdcall -import ChangeServiceConfig2W(long long ptr)
