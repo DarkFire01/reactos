@@ -1126,9 +1126,10 @@ FailurePath:
             /* Get the Import and Forwarder Names */
             ImportName = (LPSTR)Thunk->u1.Function;
 
-            DotPosition = strchr(ImportName, '.');
+            /* The export name follows the last dot, so the DLL part may hold dots */
+            DotPosition = strrchr(ImportName, '.');
             ASSERT(DotPosition != NULL);
-            if (!DotPosition)
+            if (!DotPosition || (DotPosition - ImportName) > MAXUSHORT)
                 goto FailurePath;
 
             ForwarderName.Buffer = ImportName;
