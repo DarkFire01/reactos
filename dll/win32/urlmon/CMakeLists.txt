@@ -14,6 +14,7 @@ utf16le_convert(${_source_file} ${_converted_file})
 set_source_files_properties(urlmon.rc PROPERTIES OBJECT_DEPENDS "${_converted_file}")
 
 list(APPEND SOURCE
+    appx.c
     axinstall.c
     bindctx.c
     binding.c

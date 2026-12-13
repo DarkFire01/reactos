@@ -74,6 +74,7 @@
 @ stdcall RegisterFormatEnumerator(ptr ptr long)
 @ stub RegisterMediaTypeClass
 @ stdcall RegisterMediaTypes(long ptr ptr)
+@ stdcall RegisterWebPlatformPermanentSecurityManager(ptr)
 @ stdcall ReleaseBindInfo(ptr)
 @ stdcall RevokeBindStatusCallback(ptr ptr)
 @ stdcall RevokeFormatEnumerator(ptr ptr)
@@ -94,6 +95,7 @@
 @ stub UrlMkBuildVersion
 @ stdcall UrlMkGetSessionOption(long ptr long ptr long)
 @ stdcall UrlMkSetSessionOption(long ptr long long)
+@ stdcall UnregisterWebPlatformPermanentSecurityManager()
 @ stub WriteHitLogging
 @ stub ZonesReInit
 
@@ -114,3 +116,6 @@
 445 stdcall -noname MapBrowserEmulationModeToUserAgent(ptr ptr)
 446 stdcall @(long) CoInternetGetBrowserProfile
 455 stdcall @() FlushUrlmonZonesCache
+505 stdcall -noname CreateAppxProtocolClassFactory(ptr long ptr ptr ptr)
+507 stdcall -noname CreateAppxUrlHelper(ptr long ptr ptr)
+517 stdcall -noname CreateAppxSecurityManager(ptr ptr)
