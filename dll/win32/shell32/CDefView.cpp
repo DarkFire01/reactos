@@ -1592,6 +1592,9 @@ INT CALLBACK CDefView::fill_list(LPVOID ptr, LPVOID arg)
 // - gets the objectlist from the shellfolder
 // - sorts the list
 // - fills the list into the view
+EXTERN_C FOLDERTYPEID FolderTypeFromItems(_In_ IShellFolder *psf, _In_ HDPA hdpaItems);
+EXTERN_C VOID FolderTypeCommitSniffed(_In_ PCIDLIST_ABSOLUTE pidlFolder, _In_ REFFOLDERTYPEID ftid);
+
 HRESULT CDefView::FillList(BOOL IsRefreshCommand)
 {
     CComPtr<IEnumIDList> pEnumIDList;
@@ -1642,6 +1645,14 @@ HRESULT CDefView::FillList(BOOL IsRefreshCommand)
         }
     }
 
+    /* File system views remember the type their items suggest, once per view */
+    FOLDERTYPEID ftidSniffed = FOLDERTYPEID_Generic;
+    if (!IsRefreshCommand && !(m_FolderSettings.fFlags & FWF_DESKTOP) && m_pidlParent &&
+        (SHGetAttributes(NULL, m_pidlParent, SFGAO_FILESYSTEM) & SFGAO_FILESYSTEM))
+    {
+        ftidSniffed = FolderTypeFromItems(m_pSFParent, hdpa);
+    }
+
     // turn listview's redrawing off
     m_ListView.SetRedraw(FALSE);
 
@@ -1690,6 +1701,9 @@ HRESULT CDefView::FillList(BOOL IsRefreshCommand)
         UpdateStatusbarLocation();
 
     _DoFolderViewCB(SFVM_LISTREFRESHED, 0, 0);
+
+    if (!IsEqualGUID(ftidSniffed, FOLDERTYPEID_Generic))
+        FolderTypeCommitSniffed(m_pidlParent, ftidSniffed);
 
     /* Frames hosting the view rebuild their panes when the list is complete */
     CDefViewDual_FireEvent(m_pShellFolderViewDual, DISPID_FILELISTENUMDONE);

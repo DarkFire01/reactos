@@ -351,7 +351,7 @@
 820 stub -version=0x600+ -noname SHCreateAutoList
 821 stub -version=0x600+ -noname SHCreateSearchIDListFromAutoList
 822 stub -version=0x600+ -noname SHCreateSearchIDList
-823 stub -version=0x600+ -noname SHGetFolderTypeDescription
+823 stdcall -version=0x600+ -noname SHGetFolderTypeDescription(ptr ptr ptr)
 824 stdcall -version=0x600+ -noname SHGetFolderTypeFromCanonicalName(wstr ptr)
 825 stub -version=0x600+ -noname SHCombineMultipleConditions
 826 stub -version=0x600+ -noname SHCreateAutoListWithID
@@ -379,6 +379,7 @@
 848 stub -version=0x600+ -noname SHGetNoAssocIconIndex
 849 stub -version=0x600+ -noname SHCreateConditionFactory
 850 stdcall -version=0x600+ -noname PathComparePaths(wstr wstr)
+851 stdcall -version=0x600+ -noname SHGetTopViewDescription(ptr ptr ptr)
 852 stub -version=0x600+ -noname SHInitializeControlPanelRegkeys
 854 stub -version=0x600+ -noname IsShellItemInSearchIndex
 856 stub -version=0x600+ -noname CPL_ExecuteTask
@@ -411,7 +412,7 @@
 894 stub -noname -version=0x601+ MakeDestinationItem
 895 stdcall -noname -version=0x601+ GetAppPathFromLink(ptr wstr long)
 896 stub -noname -version=0x601+ ClearDestinationsForAllApps
-897 stub -noname -version=0x601+ SaveTopViewSettings
+897 stdcall -noname -version=0x601+ SaveTopViewSettings(ptr ptr)
 899 stdcall -noname -version=0x601+ SetExplorerServerMode(long)
 900 stdcall -noname -version=0x601+ GetAppIDRoot(ptr ptr ptr ptr)
 902 stdcall -noname -version=0x601+ IsSearchEnabled()
@@ -423,6 +424,7 @@
 945 stdcall -noname ReportNavigationRestriction(ptr ptr)
 
 # Automatically assigned ordinals:
+@ stdcall GetFolderType(ptr ptr wstr ptr) # Windows.Storage on Win11; the first ptr is the returned FOLDERTYPEID
 @ stdcall OpenAs_RunDLLA(long long str long) # 2k3:101, Vista:125
 @ stdcall OpenAs_RunDLLW(long long wstr long) # 2k3:104, Vista:133
 @ stdcall -version=0x502 Activate_RunDLL(ptr ptr wstr long) # 2k3:105
