@@ -353,21 +353,21 @@ PrefetchVirtualMemory(
     _In_reads_(NumberOfEntries) PWIN32_MEMORY_RANGE_ENTRY VirtualAddresses,
     _In_ ULONG Flags)
 {
-    UNREFERENCED_PARAMETER(hProcess);
+    NTSTATUS Status;
 
-    if (NumberOfEntries == 0 || VirtualAddresses == NULL || Flags != 0)
+    /* The memory manager validates the ranges and the flags */
+    Status = NtSetInformationVirtualMemory(hProcess,
+                                           VmPrefetchInformation,
+                                           NumberOfEntries,
+                                           (PMEMORY_RANGE_ENTRY)VirtualAddresses,
+                                           &Flags,
+                                           sizeof(Flags));
+    if (!NT_SUCCESS(Status))
     {
-        SetLastError(ERROR_INVALID_PARAMETER);
+        BaseSetLastNTError(Status);
         return FALSE;
     }
 
-    /* This only ever asks the memory manager to bring pages in ahead of the
-       fault that would have brought them in anyway. There is nothing here to
-       ask - the information class Windows uses for it, VmPrefetchInformation,
-       is not implemented - so the ranges are left to fault in normally.
-       Saying so by failing would be worse than useless: a caller reads that
-       as an error on memory it has just described correctly, where the pages
-       are in fact perfectly reachable. */
     return TRUE;
 }
 

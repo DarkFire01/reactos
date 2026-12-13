@@ -300,3 +300,4 @@ NtMapViewOfSectionEx 9
 NtFlushBuffersFileEx 5
 NtQueryWnfStateData 6
 NtUpdateWnfStateData 7
+NtSetInformationVirtualMemory 6

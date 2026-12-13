@@ -4473,6 +4473,9 @@ MiAreMemoryRangesValid(
     return TRUE;
 }
 
+/* Ranges captured on the stack before pool is needed */
+#define MI_LOCAL_RANGE_COUNT    16
+
 /**
  * @brief
  * Applies a memory manager hint to a set of ranges in a process.
@@ -4481,7 +4484,7 @@ MiAreMemoryRangesValid(
  * The process that owns the ranges. It needs PROCESS_VM_OPERATION access.
  *
  * @param[in] VmInformationClass
- * VmPrefetchInformation, VmPagePriorityInformation or VmCfgCallTargetInformation.
+ * The kind of hint. Every class but VmCfgCallTargetInformation takes a ULONG.
  *
  * @param[in] NumberOfEntries
  * The number of entries in @p VirtualAddresses.
@@ -4496,11 +4499,13 @@ MiAreMemoryRangesValid(
  * The size of @p VmInformation, in bytes.
  *
  * @return
- * STATUS_SUCCESS if the hint was accepted, or a parameter error.
+ * STATUS_SUCCESS if the hint was accepted, STATUS_NOT_SUPPORTED for control
+ * flow guard, dirty state tracking, hot patching and physical contiguity, or a
+ * parameter error.
  *
  * @remarks
- * Prefetching and page priorities are accepted but not acted on yet, and
- * control flow guard is not supported.
+ * Prefetching, page priorities, prepopulating and trimming are accepted
+ * without acting on the pages, they fault in and out as usual.
  */
 NTSTATUS
 NTAPI
@@ -4512,30 +4517,33 @@ NtSetInformationVirtualMemory(
     _In_reads_bytes_(VmInformationLength) PVOID VmInformation,
     _In_ ULONG VmInformationLength)
 {
+    KPROCESSOR_MODE PreviousMode = ExGetPreviousMode();
+    MEMORY_RANGE_ENTRY LocalRanges[MI_LOCAL_RANGE_COUNT];
+    PMEMORY_RANGE_ENTRY Ranges = LocalRanges;
     PEPROCESS Process;
-    ULONG Value;
-    NTSTATUS Status;
+    ULONG Value = 0;
+    NTSTATUS Status = STATUS_SUCCESS;
 
     PAGED_CODE();
 
-    switch (VmInformationClass)
+    if ((ULONG)VmInformationClass >= MaxVmInfoClass)
+        return STATUS_INVALID_PARAMETER_2;
+
+    if (VmInformationClass == VmCfgCallTargetInformation)
     {
-        case VmPrefetchInformation:
-        case VmPagePriorityInformation:
-            if (VmInformation == NULL)
-                return STATUS_INVALID_PARAMETER_5;
+        if (VmInformationLength != sizeof(CFG_CALL_TARGET_LIST_INFORMATION))
+            return STATUS_INVALID_PARAMETER_6;
+    }
+    else
+    {
+        if (VmInformation == NULL)
+            return STATUS_INVALID_PARAMETER_5;
 
-            if (VmInformationLength != sizeof(ULONG))
-                return STATUS_INVALID_PARAMETER_6;
-            break;
+        if (VmInformationLength != sizeof(ULONG))
+            return STATUS_INVALID_PARAMETER_6;
 
-        case VmCfgCallTargetInformation:
-            if (VmInformationLength != (2 * sizeof(ULONG)) + (2 * sizeof(PVOID)))
-                return STATUS_INVALID_PARAMETER_6;
-            break;
-
-        default:
-            return STATUS_INVALID_PARAMETER_2;
+        if (VmInformationClass == VmImageHotPatchInformation)
+            return STATUS_NOT_SUPPORTED;
     }
 
     if ((NumberOfEntries == 0) ||
@@ -4544,10 +4552,20 @@ NtSetInformationVirtualMemory(
         return STATUS_INVALID_PARAMETER_3;
     }
 
-    if (VmInformationClass == VmCfgCallTargetInformation)
-        return STATUS_NOT_SUPPORTED;
-
-    Value = *(PULONG)VmInformation;
+    if (VmInformationClass != VmCfgCallTargetInformation)
+    {
+        _SEH2_TRY
+        {
+            if (PreviousMode != KernelMode)
+                ProbeForRead(VmInformation, sizeof(ULONG), sizeof(ULONG));
+            Value = *(PULONG)VmInformation;
+        }
+        _SEH2_EXCEPT(EXCEPTION_EXECUTE_HANDLER)
+        {
+            _SEH2_YIELD(return _SEH2_GetExceptionCode());
+        }
+        _SEH2_END;
+    }
 
     if (ProcessHandle == NtCurrentProcess())
     {
@@ -4558,47 +4576,111 @@ NtSetInformationVirtualMemory(
         Status = ObReferenceObjectByHandle(ProcessHandle,
                                            PROCESS_VM_OPERATION,
                                            PsProcessType,
-                                           KernelMode,
+                                           PreviousMode,
                                            (PVOID*)&Process,
                                            NULL);
         if (!NT_SUCCESS(Status))
             return Status;
     }
 
-    if (!MiAreMemoryRangesValid(VirtualAddresses, NumberOfEntries))
+    if (NumberOfEntries > MI_LOCAL_RANGE_COUNT)
+    {
+        Ranges = ExAllocatePoolWithTag(PagedPool, NumberOfEntries * sizeof(*Ranges), TAG_MM);
+        if (Ranges == NULL)
+        {
+            Status = STATUS_INSUFFICIENT_RESOURCES;
+            goto Quit;
+        }
+    }
+
+    _SEH2_TRY
+    {
+        if (PreviousMode != KernelMode)
+            ProbeForRead(VirtualAddresses, NumberOfEntries * sizeof(*Ranges), sizeof(ULONG));
+        RtlCopyMemory(Ranges, VirtualAddresses, NumberOfEntries * sizeof(*Ranges));
+    }
+    _SEH2_EXCEPT(EXCEPTION_EXECUTE_HANDLER)
+    {
+        Status = _SEH2_GetExceptionCode();
+    }
+    _SEH2_END;
+
+    if (!NT_SUCCESS(Status))
+        goto Quit;
+
+    /* Dirty state tracking only works on the calling process */
+    if ((VmInformationClass == VmPageDirtyStateInformation) && (Process != PsGetCurrentProcess()))
+    {
+        Status = STATUS_INVALID_PARAMETER_1;
+        goto Quit;
+    }
+
+    if (!MiAreMemoryRangesValid(Ranges, NumberOfEntries))
+    {
         Status = STATUS_INVALID_PARAMETER_4;
-    else if (VmInformationClass == VmPagePriorityInformation)
-        Status = (Value <= MI_MAXIMUM_PAGE_PRIORITY) ? STATUS_SUCCESS : STATUS_INVALID_PARAMETER_5;
-    else
-        Status = (Value == 0) ? STATUS_SUCCESS : STATUS_INVALID_PARAMETER_5;
+        goto Quit;
+    }
+
+    switch (VmInformationClass)
+    {
+        case VmPrefetchInformation:
+        case VmRemoveFromWorkingSetInformation:
+            /* Only the low priority flag is defined */
+            if (Value & ~1UL)
+                Status = STATUS_INVALID_PARAMETER_5;
+            break;
+
+        case VmPagePriorityInformation:
+            if (Value > MI_MAXIMUM_PAGE_PRIORITY)
+                Status = STATUS_INVALID_PARAMETER_5;
+            break;
+
+        case VmCfgCallTargetInformation:
+            Status = (NumberOfEntries == 1) ? STATUS_NOT_SUPPORTED : STATUS_INVALID_PARAMETER_4;
+            break;
+
+        case VmPageDirtyStateInformation:
+            Status = (Value == 0) ? STATUS_NOT_SUPPORTED : STATUS_INVALID_PARAMETER_5;
+            break;
+
+        case VmPhysicalContiguityInformation:
+            /* Only the large page sizes can be asked for */
+#ifdef _WIN64
+            if ((Value != 2 * _1MB) && (Value != _1GB))
+#else
+            if (Value != 2 * _1MB)
+#endif
+            {
+                Status = STATUS_NOT_SUPPORTED;
+            }
+            else if (!SeSinglePrivilegeCheck(SeLockMemoryPrivilege, PreviousMode))
+            {
+                Status = STATUS_PRIVILEGE_NOT_HELD;
+            }
+            else
+            {
+                Status = STATUS_NOT_SUPPORTED;
+            }
+            break;
+
+        case VmVirtualMachinePrepopulateInformation:
+            if (Value != 0)
+                Status = STATUS_INVALID_PARAMETER;
+            break;
+
+        default:
+            Status = STATUS_NOT_SUPPORTED;
+            break;
+    }
+
+Quit:
+    if (Ranges != LocalRanges && Ranges != NULL)
+        ExFreePoolWithTag(Ranges, TAG_MM);
 
     if (ProcessHandle != NtCurrentProcess())
         ObDereferenceObject(Process);
 
     return Status;
-}
-
-/**
- * @brief
- * Kernel mode entry to NtSetInformationVirtualMemory. There is no system call
- * for it yet, so both names reach the same code from kernel callers.
- */
-NTSTATUS
-NTAPI
-ZwSetInformationVirtualMemory(
-    _In_ HANDLE ProcessHandle,
-    _In_ VIRTUAL_MEMORY_INFORMATION_CLASS VmInformationClass,
-    _In_ ULONG_PTR NumberOfEntries,
-    _In_reads_(NumberOfEntries) PMEMORY_RANGE_ENTRY VirtualAddresses,
-    _In_reads_bytes_(VmInformationLength) PVOID VmInformation,
-    _In_ ULONG VmInformationLength)
-{
-    return NtSetInformationVirtualMemory(ProcessHandle,
-                                         VmInformationClass,
-                                         NumberOfEntries,
-                                         VirtualAddresses,
-                                         VmInformation,
-                                         VmInformationLength);
 }
 
 /* SYSTEM CALLS ***************************************************************/

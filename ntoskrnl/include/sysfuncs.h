@@ -726,4 +726,5 @@
     SVC_(AlpcConnectPortEx, 11)
     SVC_(QueryWnfStateData, 6)
     SVC_(UpdateWnfStateData, 7)
+    SVC_(SetInformationVirtualMemory, 6)
 #endif

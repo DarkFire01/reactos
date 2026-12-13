@@ -218,6 +218,19 @@ typedef struct _MEMORY_RANGE_ENTRY
 } MEMORY_RANGE_ENTRY, *PMEMORY_RANGE_ENTRY;
 
 //
+// Input of VmCfgCallTargetInformation for NtSetInformationVirtualMemory
+//
+typedef struct _CFG_CALL_TARGET_LIST_INFORMATION
+{
+    ULONG NumberOfEntries;
+    ULONG Reserved;
+    PULONG NumberOfEntriesProcessed;
+    struct _CFG_CALL_TARGET_INFO *CallTargetInfo;
+    PVOID Section;
+    ULONGLONG FileOffset;
+} CFG_CALL_TARGET_LIST_INFORMATION, *PCFG_CALL_TARGET_LIST_INFORMATION;
+
+//
 // Section Information Clasess for NtQuerySection
 //
 typedef enum _SECTION_INFORMATION_CLASS
