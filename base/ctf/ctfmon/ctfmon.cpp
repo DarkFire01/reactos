@@ -8,6 +8,7 @@
 #include "precomp.h"
 #include "CRegWatcher.h"
 #include "CLoaderWnd.h"
+#include "InputService.h"
 
 // kernel32!SetProcessShutdownParameters
 typedef BOOL (WINAPI *FN_SetProcessShutdownParameters)(DWORD, DWORD);
@@ -30,6 +31,8 @@ BOOL        g_fNoRunKey     = FALSE;    // Don't write registry key "Run"?
 BOOL        g_fJustRunKey   = FALSE;    // Just write registry key "Run"?
 DWORD       g_dwOsInfo      = 0;        // The OS version info. See cicGetOSInfo
 CLoaderWnd* g_pLoaderWnd    = NULL;     // Tipbar loader window
+DWORD       g_dwInputServiceFlags = 0;  // Flags handed to the input service
+HANDLE      g_hInputService = NULL;     // Thread hosting the input service
 
 static VOID
 ParseCommandLine(
@@ -216,6 +219,14 @@ InitApp(
     // Start text framework
     TF_InitSystem();
 
+    // Start the text input service if enabled
+    if (!g_bOnWow64)
+    {
+        g_dwInputServiceFlags = GetInputServiceFlags();
+        if (g_dwInputServiceFlags & CTFMON_INPUT_SERVICE_ENABLED)
+            g_hInputService = StartInputService(g_dwInputServiceFlags);
+    }
+
     // Start watching registry if x86/x64 native
     if (!g_bOnWow64)
         CRegWatcher::Init();
@@ -273,9 +284,10 @@ DoMainLoop(VOID)
         return (INT)msg.wParam;
     }
 
-    // We wait on the CRegWatcher and the WinSta0 desktop-switch events.
-    HANDLE ahEvents[WI_REGEVTS_MAX + 1];
+    // We wait on the CRegWatcher and the WinSta0 desktop-switch events, and the input service thread.
+    HANDLE ahEvents[WI_REGEVTS_MAX + 2];
     DWORD dwEventCount;
+    DWORD dwServiceIndex = _countof(ahEvents); // Out of range while there is no service thread
 
     // Get the CRegWatcher handles
     CopyMemory(ahEvents, CRegWatcher::s_ahWatchEvents, WI_REGEVTS_MAX * sizeof(HANDLE));
@@ -287,6 +299,13 @@ DoMainLoop(VOID)
     {
         ahEvents[WI_DESKTOP_SWITCH] = hSwitchEvent;
         ++dwEventCount;
+    }
+
+    // Restart the input service whenever its thread ends
+    if (g_hInputService)
+    {
+        dwServiceIndex = dwEventCount;
+        ahEvents[dwEventCount++] = g_hInputService;
     }
 
     // Run the event loop
@@ -304,6 +323,31 @@ DoMainLoop(VOID)
 
                 ::TranslateMessage(&msg);
                 ::DispatchMessage(&msg);
+            }
+        }
+        else if (dwWait == (WAIT_OBJECT_0 + dwServiceIndex)) // Input service thread ended?
+        {
+            if (InputServiceFailed(g_hInputService))
+            {
+                // It could not load; stop waiting for it
+                ::CloseHandle(g_hInputService);
+                g_hInputService = NULL;
+                dwEventCount = dwServiceIndex;
+                dwServiceIndex = _countof(ahEvents);
+            }
+            else
+            {
+                ::CloseHandle(g_hInputService);
+                g_hInputService = StartInputService(g_dwInputServiceFlags);
+                if (g_hInputService)
+                {
+                    ahEvents[dwServiceIndex] = g_hInputService;
+                }
+                else
+                {
+                    dwEventCount = dwServiceIndex;
+                    dwServiceIndex = _countof(ahEvents);
+                }
             }
         }
         else if (dwWait == (WAIT_OBJECT_0 + WI_DESKTOP_SWITCH)) // Desktop switch?
@@ -373,6 +417,10 @@ _tWinMain(
         delete g_pLoaderWnd;
         g_pLoaderWnd = NULL;
     }
+
+    // Stop the input service
+    StopInputService(g_hInputService);
+    g_hInputService = NULL;
 
     // Un-initialize app and text framework
     if (!CLoaderWnd::s_bUninitedSystem)
