@@ -4,7 +4,7 @@ HKCR
 	{
 		ForceRemove {C206F324-BB45-4765-93FF-3BCA7306FF2E} = s 'CommonLayoutDefinition'
 		{
-			InprocServer32 = s '%MODULE%'
+			InprocServer32 = e '%%SystemRoot%%\system32\shell32.dll'
 			{
 				val ThreadingModel = s 'Apartment'
 			}

@@ -4,7 +4,7 @@ HKCR
 	{
 		ForceRemove {BDE9EE7C-329F-4FCF-BA7A-F8C6E9B4579D} = s 'DUI Shell View Frame'
 		{
-			InprocServer32 = s '%MODULE%'
+			InprocServer32 = e '%%SystemRoot%%\system32\shell32.dll'
 			{
 				val ThreadingModel = s 'Apartment'
 			}
