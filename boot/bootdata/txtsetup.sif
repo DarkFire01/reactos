@@ -53,6 +53,7 @@ _1 = %cdname%,%cdtagfile%,,""
 17 = system32\DriverStore\FileRepository\rtump64x64sta.inf_amd64_64754fee868d68eb
 18 = system32\WinMetadata
 19 = system32\en-US
+20 = UwpTest\XamlHello
 
 [DiskSpaceRequirements]
 ; Required free system partition disk space in MB
@@ -656,6 +657,12 @@ SegoeIcons.ttf                           = 1,Fonts,,,,,x,6,,,,1,6
 segmdl2.ttf                              = 1,Fonts,,,,,x,6,,,,1,6
 windows.ui.xaml.dll.mui                  = 1,system32\en-US,,,,,x,19,,,,1,19
 Windows.UI.Xaml.Controls.dll.mui         = 1,system32\en-US,,,,,x,19,,,,1,19
+AppxManifest.xml                         = 1,UwpTest\XamlHello,,,,,x,20,,,,1,20
+XamlHello.exe                            = 1,UwpTest\XamlHello,,,,,x,20,,,,1,20
+XamlHelloStore.png                       = 1,UwpTest\XamlHello,,,,,x,20,,,,1,20
+XamlHelloTile.png                        = 1,UwpTest\XamlHello,,,,,x,20,,,,1,20
+XamlHelloSmall.png                       = 1,UwpTest\XamlHello,,,,,x,20,,,,1,20
+register.cmd                             = 1,UwpTest\XamlHello,,,,,x,20,,,,1,20
 
 [SourceDisksFiles.arm64]
 netadaptercx.sys = 1,,,,,,,4,,,,1,4
