@@ -38,6 +38,7 @@ add_library(shdocvw_sublib OBJECT
     mrulist.cpp
     objects.cpp
     utility.cpp
+    viewstream.cpp
     winlist.cpp)
 target_link_libraries(shdocvw_sublib PRIVATE atl_classes)
 target_compile_definitions(shdocvw_sublib PRIVATE $<TARGET_PROPERTY:shdocvw,COMPILE_DEFINITIONS>)

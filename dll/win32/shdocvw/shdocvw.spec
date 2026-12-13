@@ -97,7 +97,7 @@
 197 stub -noname IEDDE_NewWindow
 198 stub -noname IsErrorUrl
 199 stub URLQualifyW
-200 stub -noname SHGetViewStream
+200 stdcall -noname SHGetViewStream(ptr long wstr wstr wstr)
 203 stub -noname NavToUrlUsingIEA
 204 stub -noname NavToUrlUsingIEW
 208 stub -noname SearchForElementInHead
