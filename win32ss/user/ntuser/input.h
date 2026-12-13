@@ -61,6 +61,8 @@ typedef struct _HID_DEVICE_INFO
     PCHAR ReportBuffer;
     ULONG ReportLength;
     PVOID TouchContext;
+    BOOLEAN Touchpad;
+    BOOLEAN InteractiveCtrl;
 } HID_DEVICE_INFO, *PHID_DEVICE_INFO;
 
 typedef struct _INPUT_DEVICE_INFO
@@ -119,6 +121,27 @@ BOOLEAN NTAPI UserInitTouchDevice(_Inout_ struct _INPUT_DEVICE_INFO *DeviceInfo)
 VOID NTAPI UserCleanupTouchDevice(_Inout_ struct _INPUT_DEVICE_INFO *DeviceInfo);
 VOID NTAPI UserProcessTouchReport(_In_ struct _INPUT_DEVICE_INFO *DeviceInfo, _In_reads_bytes_(Length) PCHAR Report, _In_ ULONG Length);
 BOOLEAN UserDestroyTouchInput(_In_ PVOID Object);
+
+/* Touchpad */
+extern PKTIMER gTouchpadTimer;
+BOOLEAN NTAPI UserInitTouchpadSupport(VOID);
+BOOLEAN NTAPI UserInitTouchpadDevice(_Inout_ struct _INPUT_DEVICE_INFO *DeviceInfo);
+VOID NTAPI UserCleanupTouchpadDevice(_Inout_ struct _INPUT_DEVICE_INFO *DeviceInfo);
+VOID NTAPI UserProcessTouchpadReport(_In_ struct _INPUT_DEVICE_INFO *DeviceInfo, _In_reads_bytes_(Length) PCHAR Report, _In_ ULONG Length);
+VOID NTAPI UserTouchpadTimer(VOID);
+VOID NTAPI UserTouchpadConfigArrived(_In_ PUNICODE_STRING Name, _In_reads_bytes_(ModeLength) PUCHAR ModeReport, _In_ ULONG ModeLength, _In_reads_bytes_opt_(SwitchLength) PUCHAR SwitchReport, _In_ ULONG SwitchLength);
+VOID NTAPI UserTouchpadArrived(_In_ PUNICODE_STRING Name);
+ULONG NTAPI UserQueryTouchpads(_Out_ PULONG MaxContacts, _Out_ PULONG PhysicalButtons);
+
+/* Interactive controls */
+extern PKTIMER gInteractiveCtrlTimer;
+BOOLEAN NTAPI UserInitInteractiveCtrlSupport(VOID);
+BOOLEAN NTAPI UserInitInteractiveCtrlDevice(_Inout_ struct _INPUT_DEVICE_INFO *DeviceInfo);
+VOID NTAPI UserCleanupInteractiveCtrlDevice(_Inout_ struct _INPUT_DEVICE_INFO *DeviceInfo);
+VOID NTAPI UserProcessInteractiveCtrlReport(_In_ struct _INPUT_DEVICE_INFO *DeviceInfo, _In_reads_bytes_(Length) PCHAR Report, _In_ ULONG Length);
+VOID NTAPI UserInteractiveCtrlTimer(VOID);
+BOOLEAN NTAPI UserInteractiveCtrlSuppressesTouch(_In_ struct _INPUT_DEVICE_INFO *TouchDevice, _In_ USHORT LinkCollection, _In_ LONG RawX, _In_ LONG RawY);
+VOID NTAPI UserInteractiveCtrlDigitizerGone(_In_ struct _INPUT_DEVICE_INFO *DeviceInfo);
 
 /* Raw input */
 extern BOOLEAN RawInputEnabled;

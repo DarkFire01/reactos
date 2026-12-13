@@ -3323,6 +3323,8 @@ NtUserUpdateDefaultDesktopThumbnail(
     _In_ BYTE Opacity,
     _In_ DWORD Flags);
 
+BOOL
+NTAPI
 NtUserGetWindowCompositionInfo(
     _In_ HWND hWnd,
     _Out_ PWNDCOMPOSITION pInfo);
@@ -4245,6 +4247,24 @@ NtUserGetAutoRotationState(
 
 BOOL
 NTAPI
+NtUserSetWindowFeedbackSetting(
+    _In_ HWND hWnd,
+    _In_ ULONG Feedback,
+    _In_ ULONG Flags,
+    _In_ ULONG Size,
+    _In_reads_bytes_opt_(Size) PVOID Configuration);
+
+BOOL
+NTAPI
+NtUserGetWindowFeedbackSetting(
+    _In_ HWND hWnd,
+    _In_ ULONG Feedback,
+    _In_ ULONG Flags,
+    _Inout_ PULONG pSize,
+    _Out_writes_bytes_opt_(*pSize) PVOID Configuration);
+
+BOOL
+NTAPI
 NtIsOneCoreTransformMode(VOID);
 
 BOOL
@@ -4362,9 +4382,183 @@ NTAPI
 NtUserGetLatestInputMessageData(
     _Inout_ PVOID pData);
 
+USHORT
+NTAPI
+NtUserGetPointerIdForPromotion(VOID);
+
 DWORD
 NTAPI
 NtUserGetKeyboardInputThreadId(VOID);
+
+BOOL
+NTAPI
+NtUserGetPointerInfoList(
+    _In_ UINT32 PointerId,
+    _In_ DWORD PointerType,
+    _In_ UINT_PTR History,
+    _In_ UINT_PTR WholeFrame,
+    _In_ UINT32 InfoSize,
+    _Inout_ UINT32 *EntriesCount,
+    _Inout_ UINT32 *PointerCount,
+    _Out_writes_bytes_opt_(*EntriesCount * *PointerCount * InfoSize) PVOID Buffer);
+
+BOOL
+NTAPI
+NtUserGetPointerType(
+    _In_ UINT32 PointerId,
+    _Out_ DWORD *PointerType);
+
+BOOL
+NTAPI
+NtUserGetPointerCursorId(
+    _In_ UINT32 PointerId,
+    _Out_ UINT32 *CursorId);
+
+BOOL
+NTAPI
+NtUserGetPointerInputTransform(
+    _In_ UINT32 PointerId,
+    _In_ UINT32 HistoryCount,
+    _Out_writes_bytes_(HistoryCount * 64) PVOID Transform);
+
+BOOL
+NTAPI
+NtUserGetPointerFrameTimes(
+    _In_ UINT32 PointerId,
+    _In_ UINT32 Count,
+    _Out_writes_bytes_(Count * 144) PVOID Times);
+
+BOOL
+NTAPI
+NtUserGetPointerProprietaryId(
+    _In_ UINT32 PointerId,
+    _Out_writes_bytes_(16) PVOID ProprietaryId);
+
+BOOL
+NTAPI
+NtUserGetRawPointerDeviceData(
+    _In_ UINT32 PointerId,
+    _In_ UINT32 HistoryCount,
+    _In_ UINT32 PropertiesCount,
+    _In_reads_bytes_(PropertiesCount * 28) PVOID Properties,
+    _Out_writes_(HistoryCount * PropertiesCount) LONG *Values);
+
+BOOL
+NTAPI
+NtUserDiscardPointerFrameMessages(
+    _In_ UINT32 PointerId);
+
+BOOL
+NTAPI
+NtUserEnableMouseInPointer(
+    _In_ BOOL Enable);
+
+BOOL
+NTAPI
+NtUserIsMouseInPointerEnabled(VOID);
+
+BOOL
+NTAPI
+NtUserEnableMouseInPointerForThread(VOID);
+
+BOOL
+NTAPI
+NtUserEnableMouseInPointerForWindow(
+    _In_ HWND hWnd,
+    _In_ BOOL Enable);
+
+BOOL
+NTAPI
+NtUserAutoPromoteMouseInPointer(
+    _In_ UINT Message);
+
+BOOL
+NTAPI
+NtUserPromotePointer(
+    _In_ UINT32 PointerId,
+    _In_ UINT32 Flags);
+
+BOOL
+NTAPI
+NtUserGetPointerDevices(
+    _Inout_ UINT32 *DeviceCount,
+    _Out_writes_bytes_opt_(*DeviceCount * 1080) PVOID DeviceArray);
+
+BOOL
+NTAPI
+NtUserGetPointerDevice(
+    _In_ HANDLE hDevice,
+    _Out_writes_bytes_(1080) PVOID DeviceInfo);
+
+BOOL
+NTAPI
+NtUserGetPointerDeviceRects(
+    _In_ HANDLE hDevice,
+    _Out_ LPRECT PointerDeviceRect,
+    _Out_ LPRECT DisplayRect);
+
+BOOL
+NTAPI
+NtUserGetPointerDeviceCursors(
+    _In_ HANDLE hDevice,
+    _Inout_ UINT32 *CursorCount,
+    _Out_writes_bytes_opt_(*CursorCount * 8) PVOID CursorArray);
+
+BOOL
+NTAPI
+NtUserGetPointerDeviceProperties(
+    _In_ HANDLE hDevice,
+    _Inout_ UINT32 *PropertyCount,
+    _Out_writes_bytes_opt_(*PropertyCount * 28) PVOID PropertyArray);
+
+BOOL
+NTAPI
+NtUserRegisterPointerDeviceNotifications(
+    _In_ HWND hWnd,
+    _In_ BOOL NotifyRange);
+
+BOOL
+NTAPI
+NtUserInitializeTouchInjection(
+    _In_ UINT32 MaxCount,
+    _In_ DWORD FeedbackMode);
+
+BOOL
+NTAPI
+NtUserInjectTouchInput(
+    _In_ UINT32 Count,
+    _In_reads_bytes_(Count * 144) const VOID *Contacts);
+
+BOOL
+NTAPI
+NtUserCreateSyntheticPointerDevice2(
+    _In_ PVOID Parameters,
+    _Out_ HANDLE *Device);
+
+BOOL
+NTAPI
+NtUserInjectPointerInput(
+    _In_ HANDLE hDevice,
+    _In_reads_bytes_(Count * 152) const VOID *Input,
+    _In_ UINT32 Count);
+
+BOOL
+NTAPI
+NtUserRemoveInjectionDevice(
+    _In_ HANDLE hDevice);
+
+BOOL
+NTAPI
+NtUserRegisterPointerInputTarget(
+    _In_ HWND hWnd,
+    _In_ ULONG_PTR Reserved,
+    _In_ DWORD PointerType,
+    _In_ BOOL Register);
+
+BOOL
+NTAPI
+NtUserHidePointerContactVisualization(
+    _In_ UINT32 PointerId);
 
 BOOL
 NTAPI
@@ -4390,6 +4584,83 @@ NtDCompositionRegisterThumbnailVisual(
     _In_ UCHAR Opacity,
     _In_ const ULONG64 *ThumbnailId,
     _In_ HANDLE Visual);
+
+BOOL
+NTAPI
+NtUserGetPointerDeviceOrientation(
+    _In_ HANDLE hDevice,
+    _Out_ DWORD *Orientation);
+
+BOOL
+NTAPI
+NtUserGetPointerDeviceInputSpace(
+    _In_ HANDLE hDevice,
+    _Out_ PLUID InputSpace);
+
+BOOL
+NTAPI
+NtUserGetInteractiveControlInfo(
+    _In_ UINT Id,
+    _Out_writes_bytes_(28) PVOID Info);
+
+BOOL
+NTAPI
+NtUserGetInteractiveControlDeviceInfo(
+    _In_ UINT DeviceId,
+    _Out_writes_bytes_(40) PVOID Info);
+
+BOOL
+NTAPI
+NtUserSendInteractiveControlHapticsReport(
+    _In_ UINT Id,
+    _In_ UINT Size,
+    _In_reads_bytes_(Size) PVOID Report);
+
+BOOL
+NTAPI
+NtUserSetInteractiveControlFocus(
+    _In_ UINT Id,
+    _In_ UINT Promotion,
+    _In_opt_ HWND hWnd);
+
+BOOL
+NTAPI
+NtUserInteractiveControlQueryUsage(
+    _In_ UINT Id,
+    _In_ USHORT LinkCollection,
+    _In_ USHORT UsagePage,
+    _In_ USHORT Usage,
+    _Out_ PINT Value);
+
+BOOL
+NTAPI
+NtUserSetInteractiveCtrlRotationAngle(
+    _In_ UINT Id,
+    _In_ UINT Component,
+    _In_ UINT HapticsMode,
+    _In_ UINT Resolution,
+    _In_ UINT Reserved);
+
+BOOL
+NTAPI
+NtUserGetInteractiveCtrlSupportedWaveforms(
+    _In_ UINT Id,
+    _Out_writes_bytes_opt_(*Bytes) PVOID Waveforms,
+    _Inout_ PUINT Bytes);
+
+BOOL
+NTAPI
+NtUserAcquireInteractiveControlBackgroundAccess(
+    _In_ UINT Id,
+    _In_ UINT Message,
+    _In_opt_ HWND hWnd);
+
+BOOL
+NTAPI
+NtUserSetProcessInteractionFlags(
+    _In_ UCHAR ZoomType,
+    _In_ UCHAR Modifiers,
+    _In_ UCHAR WheelStep);
 
 ULONG
 RtlGetExpWinVer(_In_ PVOID BaseAddress);

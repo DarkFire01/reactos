@@ -766,6 +766,7 @@ BOOL WINAPI IsWindowRedirectedForPrint( HWND hwnd )
     return FALSE;
 }
 
+#ifndef __REACTOS__
 /**********************************************************************
  * RegisterPointerDeviceNotifications [USER32.@]
  */
@@ -791,6 +792,7 @@ BOOL WINAPI GetPointerDevices(UINT32 *device_count, POINTER_DEVICE_INFO *devices
     *device_count = 0;
     return TRUE;
 }
+#endif
 
 /**********************************************************************
  * RegisterTouchHitTestingWindow [USER32.@]
@@ -801,6 +803,7 @@ BOOL WINAPI RegisterTouchHitTestingWindow(HWND hwnd, ULONG value)
     return TRUE;
 }
 
+#ifndef __REACTOS__
 /**********************************************************************
  * EvaluateProximityToRect [USER32.@]
  */
@@ -823,7 +826,9 @@ LRESULT WINAPI PackTouchHitTestingProximityEvaluation(const TOUCH_HIT_TESTING_IN
     SetLastError(ERROR_CALL_NOT_IMPLEMENTED);
     return 0;
 }
+#endif
 
+#ifndef __REACTOS__
 /**********************************************************************
  * GetPointerType [USER32.@]
  */
@@ -848,6 +853,7 @@ BOOL WINAPI GetPointerInfo(UINT32 id, POINTER_INFO *info)
     SetLastError(ERROR_INVALID_PARAMETER);
     return FALSE;
 }
+#endif
 
 #ifndef __REACTOS__
 LRESULT WINAPI ImeWndProcA( HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam )

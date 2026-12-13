@@ -1195,6 +1195,8 @@ GotMessage:
         UserUpdatePrevRawInput(pti, Msg);
         IntSetInputMessageSource(pti, FromHardware ? Msg : NULL);
     }
+    co_UserPointerMessageRetrieved(pti, Msg, FromHardware ? pti->MessageQueue->ExtraInfo : *ExtraInfo,
+                                   FromHardware, RemoveMessages, MsgFilterMin, MsgFilterMax);
     return TRUE;
 }
 

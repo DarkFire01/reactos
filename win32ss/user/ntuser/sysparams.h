@@ -26,6 +26,45 @@
 #define SPI_SETSPEECHRECOGNITION        0x104B
 #endif
 
+#ifndef SPI_GETTOUCHPREDICTIONPARAMETERS
+#define SPI_GETTOUCHPREDICTIONPARAMETERS 0x009C
+#define SPI_SETTOUCHPREDICTIONPARAMETERS 0x009D
+#endif
+#ifndef SPI_GETTOUCHPADPARAMETERS
+#define SPI_GETTOUCHPADPARAMETERS       0x00AE
+#define SPI_SETTOUCHPADPARAMETERS       0x00AF
+#endif
+#ifndef SPI_GETCONTACTVISUALIZATION
+#define SPI_GETCONTACTVISUALIZATION     0x2018
+#define SPI_SETCONTACTVISUALIZATION     0x2019
+#endif
+#define SPI_GETCONTACTMODIFIERKEYS      0x202C
+#define SPI_SETCONTACTMODIFIERKEYS      0x202D
+
+#ifndef SPI_GETGESTUREVISUALIZATION
+#define SPI_GETGESTUREVISUALIZATION     0x201A
+#define SPI_SETGESTUREVISUALIZATION     0x201B
+#define GESTUREVISUALIZATION_PRESSANDHOLD 0x0008
+#define GESTUREVISUALIZATION_RIGHTTAP   0x0010
+#endif
+#ifndef SPI_GETPENVISUALIZATION
+#define SPI_GETPENVISUALIZATION         0x201E
+#define SPI_SETPENVISUALIZATION         0x201F
+#define PENVISUALIZATION_ON             0x0023
+#endif
+
+/* Touch and pen settings used by the touch input stack, not in the SDK */
+#define SPIP_GETTOUCHSETTINGS           0x0092
+#define SPIP_SETTOUCHSETTINGS           0x0093
+#define SPIP_GETPENSETTINGS             0x0094
+#define SPIP_SETPENSETTINGS             0x0095
+#define SPIP_GETPENMODESETTINGS         0x0096
+#define SPIP_SETPENMODESETTINGS         0x0097
+#define SPIP_GETFLICKMAP                0x0098
+#define SPIP_SETFLICKMAP                0x0099
+#define SPIP_GETCUSTOMFLICK             0x009A
+#define SPIP_SETCUSTOMFLICK             0x009B
+
 typedef enum _USERPREFMASKS
 {
     UPM_ACTIVEWINDOWTRACKING = 0x01,
@@ -170,6 +209,10 @@ typedef struct _SPIVALUES
     /* Snap */
     // BOOL bWinArranging; (g_bWindowSnapEnabled)
     BOOL bDockMoving;
+    DWORD dwGestureVisualization;
+    DWORD dwPenVisualization;
+    DWORD dwContactVisualization;
+    DWORD dwContactModifierKeys;   /* SPI 0x202C: contact visuals show the modifier keys */
     // BOOL bSnapSizing;
     // BOOL bDragFromMaximize;
 
@@ -208,4 +251,5 @@ extern SPIVALUES gspv;
 extern BOOL g_PaintDesktopVersion;
 
 BOOL InitSysParams();
+BOOLEAN NTAPI UserIsTouchInputEnabled(VOID);
 #define SPITESTPREF(x) (gspv.dwUserPrefMask & x ? 1 : 0)

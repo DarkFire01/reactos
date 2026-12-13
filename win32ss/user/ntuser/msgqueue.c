@@ -593,6 +593,7 @@ co_MsqInsertMouseMessage(MSG* Msg, DWORD flags, ULONG_PTR dwExtraInfo, BOOL Hook
    PTHREADINFO pti;
    PUSER_MESSAGE_QUEUE MessageQueue;
    PSYSTEM_CURSORINFO CurInfo;
+   ULONG ViewId = 0;
 
    Msg->time = EngGetTickCount32();
 
@@ -601,6 +602,7 @@ co_MsqInsertMouseMessage(MSG* Msg, DWORD flags, ULONG_PTR dwExtraInfo, BOOL Hook
    switch (Msg->message)
    {
       case WM_MOUSEWHEEL:
+      case WM_MOUSEHWHEEL:
          MouseHookData.mouseData = MAKELONG(0, GET_WHEEL_DELTA_WPARAM(Msg->wParam));
          break;
       case WM_XBUTTONDOWN:
@@ -641,7 +643,22 @@ co_MsqInsertMouseMessage(MSG* Msg, DWORD flags, ULONG_PTR dwExtraInfo, BOOL Hook
    else
    {
        pwnd = IntTopLevelWindowFromPoint(Msg->pt.x, Msg->pt.y);
+
+       /* Input a composition input sink sends to a window of another thread is queued for that thread */
+       if (pwnd)
+           pwnd = IntCompInputQueueWindowFromPoint(pwnd, Msg->pt, &ViewId);
        if (pwnd) Msg->hwnd = UserHMGetHandle(pwnd);
+   }
+
+   /* A button going down over a sink is an input attempt on its view */
+   switch (Msg->message)
+   {
+      case WM_LBUTTONDOWN:
+      case WM_RBUTTONDOWN:
+      case WM_MBUTTONDOWN:
+      case WM_XBUTTONDOWN:
+         IntCompInputSignalAttempt(ViewId);
+         break;
    }
 
    hdcScreen = IntGetScreenDC();
@@ -1519,6 +1536,10 @@ BOOL co_IntProcessMouseMessage(MSG* msg, BOOL* RemoveMessages, BOOL* NotForUs, L
            Start with null window. See wine win.c:test_mouse_input:WM_COMMAND tests.
         */
         pwndMsg = co_WinPosWindowFromPoint( NULL, &msg->pt, &hittest, FALSE);
+
+        /* Client area input over a composition visual goes where its input sink sends mouse input, type 1 */
+        if (pwndMsg && hittest == HTCLIENT)
+            pwndMsg = IntCompInputWindowFromPoint(pwndMsg, msg->pt, 1);
     }
 
     TRACE("Got mouse message for %p, hittest: 0x%x\n", msg->hwnd, hittest);
@@ -1561,7 +1582,7 @@ BOOL co_IntProcessMouseMessage(MSG* msg, BOOL* RemoveMessages, BOOL* NotForUs, L
     message = msg->message;
 
     /* Note: windows has no concept of a non-client wheel message */
-    if (message != WM_MOUSEWHEEL)
+    if (message != WM_MOUSEWHEEL && message != WM_MOUSEHWHEEL)
     {
         if (hittest != HTCLIENT)
         {

@@ -29,6 +29,14 @@ extern "C" {
 #define WS_EX_UISTATEFOCUSRECTHIDDEN   0x80000000
 #define WS_EX_SETANSICREATOR           0x80000000 // For WNDS_ANSICREATOR
 
+/* Horizontal wheel, win32k and user32 build for 5.2 but deliver it */
+#ifndef WM_MOUSEHWHEEL
+#define WM_MOUSEHWHEEL      0x0000020E
+#endif
+#ifndef MOUSEEVENTF_HWHEEL
+#define MOUSEEVENTF_HWHEEL  0x1000
+#endif
+
 /* Non SDK Window Message types. */
 #define WM_SETVISIBLE       0x00000009
 #define WM_ALTTABACTIVE     0x00000029

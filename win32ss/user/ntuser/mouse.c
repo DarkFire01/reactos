@@ -190,6 +190,11 @@ UserProcessMouseInput(PINPUT_DEVICE_INFO pDeviceInfo, PMOUSE_INPUT_DATA mid)
         mi.mouseData = mid->ButtonData;
         mi.dwFlags |= MOUSEEVENTF_WHEEL;
     }
+    else if (mid->ButtonFlags & MOUSE_HWHEEL)
+    {
+        mi.mouseData = mid->ButtonData;
+        mi.dwFlags |= MOUSEEVENTF_HWHEEL;
+    }
 
     /* If something has changed, send input to user */
     if (mi.dwFlags)
@@ -359,7 +364,7 @@ UserSendMouseInput(MOUSEINPUT *pmi, BOOL bInjected)
     }
 
     if((dwFlags & (MOUSEEVENTF_XDOWN | MOUSEEVENTF_XUP)) &&
-       (dwFlags & MOUSEEVENTF_WHEEL))
+       (dwFlags & (MOUSEEVENTF_WHEEL | MOUSEEVENTF_HWHEEL)))
     {
         /* Fail because both types of events use the mouseData field */
         WARN("Invalid flags!\n");
@@ -410,6 +415,12 @@ UserSendMouseInput(MOUSEINPUT *pmi, BOOL bInjected)
     if (dwFlags & MOUSEEVENTF_WHEEL)
     {
         Msg.message = WM_MOUSEWHEEL;
+        Msg.wParam = MAKEWPARAM(pCurInfo->ButtonsDown, pmi->mouseData);
+        co_MsqInsertMouseMessage(&Msg, bInjected, pmi->dwExtraInfo, TRUE);
+    }
+    else if (dwFlags & MOUSEEVENTF_HWHEEL)
+    {
+        Msg.message = WM_MOUSEHWHEEL;
         Msg.wParam = MAKEWPARAM(pCurInfo->ButtonsDown, pmi->mouseData);
         co_MsqInsertMouseMessage(&Msg, bInjected, pmi->dwExtraInfo, TRUE);
     }

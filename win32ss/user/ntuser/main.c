@@ -197,6 +197,7 @@ UserProcessDestroy(PEPROCESS Process)
     IntDcompProcessCleanup(Process);
     IntDcompFrameProcessCleanup(ppiCurrent);
     IntDwmProcessCleanup(ppiCurrent);
+    UserPointerProcessCleanup(ppiCurrent);
 
     TRACE_CH(UserProcess, "Freeing ppi 0x%p\n", ppiCurrent);
 #if DBG
@@ -781,6 +782,7 @@ ExitThreadCallback(PETHREAD Thread)
 
     IsRemoveAttachThread(ptiCurrent);
     IntIamThreadCleanup(ptiCurrent);
+    UserPointerThreadCleanup(ptiCurrent);
 
     if (gpwlList)
     {

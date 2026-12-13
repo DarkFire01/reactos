@@ -22,6 +22,9 @@ DBG_DEFAULT_CHANNEL(UserInput);
 #define DIGITIZER_DEVICE_CONFIGURATION  0x0E
 #define DIGITIZER_INPUT_MODE            0x52
 #define DIGITIZER_MODE_MULTI_INPUT      2
+#define DIGITIZER_MODE_TOUCHPAD         3
+#define DIGITIZER_SURFACE_SWITCH        0x57
+#define DIGITIZER_BUTTON_SWITCH         0x58
 
 static
 VOID NTAPI
@@ -334,7 +337,12 @@ RITReadApc(
             IntLastInputTick(TRUE);
 
             UserEnterExclusive();
-            UserProcessTouchReport(DeviceInfo, DeviceInfo->Hid.ReportBuffer, (ULONG)IoStatusBlock->Information);
+            if (DeviceInfo->Hid.Touchpad)
+                UserProcessTouchpadReport(DeviceInfo, DeviceInfo->Hid.ReportBuffer, (ULONG)IoStatusBlock->Information);
+            else if (DeviceInfo->Hid.InteractiveCtrl)
+                UserProcessInteractiveCtrlReport(DeviceInfo, DeviceInfo->Hid.ReportBuffer, (ULONG)IoStatusBlock->Information);
+            else if (UserIsTouchInputEnabled())
+                UserProcessTouchReport(DeviceInfo, DeviceInfo->Hid.ReportBuffer, (ULONG)IoStatusBlock->Information);
             UserLeave();
         }
     }
@@ -469,7 +477,13 @@ HidFreeDevice(
         ObCloseHandle(DeviceInfo->Handle, KernelMode);
 
     UserEnterExclusive();
-    UserCleanupTouchDevice(DeviceInfo);
+    UserInteractiveCtrlDigitizerGone(DeviceInfo);
+    if (DeviceInfo->Hid.Touchpad)
+        UserCleanupTouchpadDevice(DeviceInfo);
+    else if (DeviceInfo->Hid.InteractiveCtrl)
+        UserCleanupInteractiveCtrlDevice(DeviceInfo);
+    else
+        UserCleanupTouchDevice(DeviceInfo);
     UserLeave();
 
     if (DeviceInfo->Hid.PreparsedData)
@@ -478,7 +492,144 @@ HidFreeDevice(
 }
 
 /**
- * @brief Puts a digitizer into multi-input mode through its device configuration collection.
+ * @brief Tells a precision touchpad apart by the selective reporting features of its configuration collection.
+ */
+static
+BOOLEAN
+HidIsTouchpadConfiguration(
+    _In_ PHID_DEVICE_INFO Hid)
+{
+    static const USAGE Switches[] = { DIGITIZER_SURFACE_SWITCH, DIGITIZER_BUTTON_SWITCH };
+    HIDP_BUTTON_CAPS ButtonCaps;
+    HIDP_VALUE_CAPS ValueCaps;
+    USHORT CapsCount;
+    ULONG Index;
+
+    for (Index = 0; Index < RTL_NUMBER_OF(Switches); Index++)
+    {
+        /* A one bit switch parses as a button, a wider one as a value */
+        CapsCount = 1;
+        if (HidP_GetSpecificButtonCaps(HidP_Feature, DIGITIZER_USAGE_PAGE, 0, Switches[Index],
+                                       &ButtonCaps, &CapsCount, Hid->PreparsedData) == HIDP_STATUS_SUCCESS &&
+            CapsCount != 0)
+        {
+            return TRUE;
+        }
+
+        CapsCount = 1;
+        if (HidP_GetSpecificValueCaps(HidP_Feature, DIGITIZER_USAGE_PAGE, 0, Switches[Index],
+                                      &ValueCaps, &CapsCount, Hid->PreparsedData) == HIDP_STATUS_SUCCESS &&
+            CapsCount != 0)
+        {
+            return TRUE;
+        }
+    }
+
+    return FALSE;
+}
+
+/**
+ * @brief Builds a feature report that turns on the surface and button switches of a touchpad.
+ */
+static
+PCHAR
+HidBuildSwitchReport(
+    _In_ PHID_DEVICE_INFO Hid,
+    _In_opt_ PCHAR ModeReport,
+    _In_ UCHAR ModeReportId,
+    _Out_ PULONG Length)
+{
+    static const USAGE Switches[] = { DIGITIZER_SURFACE_SWITCH, DIGITIZER_BUTTON_SWITCH };
+    HIDP_BUTTON_CAPS ButtonCaps;
+    HIDP_VALUE_CAPS ValueCaps;
+    USAGE Usage;
+    USHORT CapsCount;
+    ULONG UsageCount;
+    ULONG Index;
+    PCHAR Report = NULL;
+    BOOLEAN Owned = FALSE;
+    NTSTATUS Status;
+
+    *Length = Hid->Caps.FeatureReportByteLength;
+
+    for (Index = 0; Index < RTL_NUMBER_OF(Switches); Index++)
+    {
+        UCHAR ReportId;
+        USHORT LinkCollection;
+        BOOLEAN IsButton;
+
+        CapsCount = 1;
+        if (HidP_GetSpecificButtonCaps(HidP_Feature, DIGITIZER_USAGE_PAGE, 0, Switches[Index],
+                                       &ButtonCaps, &CapsCount, Hid->PreparsedData) == HIDP_STATUS_SUCCESS &&
+            CapsCount != 0)
+        {
+            ReportId = ButtonCaps.ReportID;
+            LinkCollection = ButtonCaps.LinkCollection;
+            IsButton = TRUE;
+        }
+        else
+        {
+            CapsCount = 1;
+            if (HidP_GetSpecificValueCaps(HidP_Feature, DIGITIZER_USAGE_PAGE, 0, Switches[Index],
+                                          &ValueCaps, &CapsCount, Hid->PreparsedData) != HIDP_STATUS_SUCCESS ||
+                CapsCount == 0)
+            {
+                continue;
+            }
+
+            ReportId = ValueCaps.ReportID;
+            LinkCollection = ValueCaps.LinkCollection;
+            IsButton = FALSE;
+        }
+
+        /* Switches sharing the mode report are set in it, the touchpad then needs one request */
+        if (!Report)
+        {
+            if (ModeReport && ReportId == ModeReportId)
+            {
+                Report = ModeReport;
+            }
+            else
+            {
+                Report = ExAllocatePoolWithTag(PagedPool, *Length, USERTAG_PNP);
+                if (!Report)
+                    return NULL;
+
+                Owned = TRUE;
+                if (HidP_InitializeReportForID(HidP_Feature, ReportId, Hid->PreparsedData,
+                                               Report, *Length) != HIDP_STATUS_SUCCESS)
+                {
+                    ExFreePoolWithTag(Report, USERTAG_PNP);
+                    return NULL;
+                }
+            }
+        }
+
+        if (IsButton)
+        {
+            Usage = Switches[Index];
+            UsageCount = 1;
+            Status = HidP_SetUsages(HidP_Feature, DIGITIZER_USAGE_PAGE, LinkCollection, &Usage, &UsageCount,
+                                    Hid->PreparsedData, Report, *Length);
+        }
+        else
+        {
+            Status = HidP_SetUsageValue(HidP_Feature, DIGITIZER_USAGE_PAGE, LinkCollection, Switches[Index], 1,
+                                        Hid->PreparsedData, Report, *Length);
+        }
+
+        if (Status != HIDP_STATUS_SUCCESS)
+            ERR("Touchpad switch %x not set, 0x%08lx\n", Switches[Index], Status);
+    }
+
+    return Owned ? Report : NULL;
+}
+
+/**
+ * @brief Puts a digitizer into the input mode win32k reads it in, through its configuration collection.
+ *
+ * A touch screen is switched right away. A touchpad is only switched once its touchpad
+ * collection is accepted, until then it keeps working as a mouse.
  */
 static
 VOID
@@ -490,10 +641,13 @@ HidSetDigitizerInputMode(
     HIDP_VALUE_CAPS ValueCaps;
     IO_STATUS_BLOCK Iosb;
     USHORT CapsCount = 1;
+    PCHAR SwitchReport;
     PCHAR Report;
+    ULONG SwitchLength;
     ULONG Length;
     HANDLE Handle;
     NTSTATUS Status;
+    BOOLEAN Touchpad;
 
     if (HidP_GetSpecificValueCaps(HidP_Feature, DIGITIZER_USAGE_PAGE, 0, DIGITIZER_INPUT_MODE,
                                   &ValueCaps, &CapsCount, Hid->PreparsedData) != HIDP_STATUS_SUCCESS ||
@@ -510,12 +664,27 @@ HidSetDigitizerInputMode(
     if (!Report)
         return;
 
+    Touchpad = HidIsTouchpadConfiguration(Hid);
+
     if (HidP_InitializeReportForID(HidP_Feature, ValueCaps.ReportID, Hid->PreparsedData,
                                    Report, Length) != HIDP_STATUS_SUCCESS ||
         HidP_SetUsageValue(HidP_Feature, DIGITIZER_USAGE_PAGE, ValueCaps.LinkCollection,
-                           DIGITIZER_INPUT_MODE, DIGITIZER_MODE_MULTI_INPUT, Hid->PreparsedData,
-                           Report, Length) != HIDP_STATUS_SUCCESS)
+                           DIGITIZER_INPUT_MODE,
+                           Touchpad ? DIGITIZER_MODE_TOUCHPAD : DIGITIZER_MODE_MULTI_INPUT,
+                           Hid->PreparsedData, Report, Length) != HIDP_STATUS_SUCCESS)
     {
+        goto Exit;
+    }
+
+    if (Touchpad)
+    {
+        SwitchReport = HidBuildSwitchReport(Hid, Report, ValueCaps.ReportID, &SwitchLength);
+        UserTouchpadConfigArrived(Name, (PUCHAR)Report, Length, (PUCHAR)SwitchReport, SwitchLength);
+        ERR("Digitizer configuration %wZ is a touchpad, mode report %u waits for the touchpad\n",
+            Name, ValueCaps.ReportID);
+
+        if (SwitchReport)
+            ExFreePoolWithTag(SwitchReport, USERTAG_PNP);
         goto Exit;
     }
 
@@ -556,6 +725,7 @@ HidAddTouchDevice(
     IO_STATUS_BLOCK Iosb;
     HID_DEVICE_INFO Hid;
     BOOLEAN IsTouch;
+    BOOLEAN IsTouchpad = FALSE;
     NTSTATUS Status;
 
     /* Collections kbdhid or mouhid hold exclusively fail here and are skipped */
@@ -587,10 +757,14 @@ HidAddTouchDevice(
 
     UserEnterExclusive();
     IsTouch = UserInitTouchDevice(DeviceInfo);
+    if (!IsTouch)
+        IsTouch = IsTouchpad = UserInitTouchpadDevice(DeviceInfo);
+    if (!IsTouch)
+        IsTouch = UserInitInteractiveCtrlDevice(DeviceInfo);
     UserLeave();
 
-    ERR("HID collection %wZ, usage %x:%x, input report %u bytes, touch %d\n",
-        Name, Hid.Caps.UsagePage, Hid.Caps.Usage, Hid.Caps.InputReportByteLength, IsTouch);
+    ERR("HID collection %wZ, usage %x:%x, input report %u bytes, touch %d, touchpad %d\n",
+        Name, Hid.Caps.UsagePage, Hid.Caps.Usage, Hid.Caps.InputReportByteLength, IsTouch, IsTouchpad);
 
     if (IsTouch)
     {
@@ -601,10 +775,14 @@ HidAddTouchDevice(
                             &Iosb,
                             FILE_SHARE_READ | FILE_SHARE_WRITE,
                             0);
-        ERR("Touch screen open 0x%08lx\n", Status);
+        ERR("Touch device open 0x%08lx\n", Status);
         if (NT_SUCCESS(Status))
         {
             StartReadInputDevice(DeviceInfo);
+
+            /* Contacts only arrive once the touchpad leaves mouse mode */
+            if (IsTouchpad)
+                UserTouchpadArrived(Name);
             return;
         }
 
@@ -922,7 +1100,8 @@ RawInputThreadMain(VOID)
     PINPUT_DEVICE_INFO DeviceInfo;
     NTSTATUS Status;
     //LARGE_INTEGER WaitTimeout;
-    PVOID WaitObjects[5], pSignaledObject = NULL;
+    PVOID WaitObjects[7], pSignaledObject = NULL;
+    ULONG WaitCount;
     LARGE_INTEGER DueTime;
     KWAIT_BLOCK WaitBlockArray[RTL_NUMBER_OF(WaitObjects)];
     PVOID ShutdownEvent;
@@ -974,6 +1153,11 @@ RawInputThreadMain(VOID)
     StartTheTimers();
     UserLeave();
 
+    if (!UserInitTouchpadSupport())
+        ERR("Touchpad timer not allocated, touchpads stay in mouse mode\n");
+    if (!UserInitInteractiveCtrlSupport())
+        ERR("Interactive control timer not allocated, press and hold is off\n");
+
     /* Pick up the keyboards and mice already present, the timer catches later ones */
     ScanHidDevices();
 
@@ -992,8 +1176,13 @@ RawInputThreadMain(VOID)
         WaitObjects[2] = gDeviceListChangedEvent;
         WaitObjects[3] = gKeyboardUpdatesEvent;
         WaitObjects[4] = gHidScanTimer;
+        WaitCount = 5;
+        if (gTouchpadTimer)
+            WaitObjects[WaitCount++] = gTouchpadTimer;
+        if (gInteractiveCtrlTimer)
+            WaitObjects[WaitCount++] = gInteractiveCtrlTimer;
 
-        Status = KeWaitForMultipleObjects(RTL_NUMBER_OF(WaitObjects),
+        Status = KeWaitForMultipleObjects(WaitCount,
                                           WaitObjects,
                                           WaitAny,
                                           UserRequest,
@@ -1003,7 +1192,7 @@ RawInputThreadMain(VOID)
                                           WaitBlockArray);
 
         if ((Status >= STATUS_WAIT_0) &&
-            (Status < (STATUS_WAIT_0 + RTL_NUMBER_OF(WaitObjects))))
+            (Status < (STATUS_WAIT_0 + WaitCount)))
         {
             /* Some device has finished reading */
             pSignaledObject = WaitObjects[Status - STATUS_WAIT_0];
@@ -1023,6 +1212,18 @@ RawInputThreadMain(VOID)
             else if (pSignaledObject == gHidScanTimer)
             {
                 ScanHidDevices();
+            }
+            else if (pSignaledObject == gTouchpadTimer)
+            {
+                UserEnterExclusive();
+                UserTouchpadTimer();
+                UserLeave();
+            }
+            else if (pSignaledObject == gInteractiveCtrlTimer)
+            {
+                UserEnterExclusive();
+                UserInteractiveCtrlTimer();
+                UserLeave();
             }
             else if (pSignaledObject == ShutdownEvent)
             {
@@ -1515,6 +1716,13 @@ IntSetInputMessageSource(
 
     pti->InputSourceDevice = Device;
     pti->InputSourceOrigin = (Device != INPUT_DEVICE_UNAVAILABLE) ? INPUT_ORIGIN_HARDWARE : INPUT_ORIGIN_UNAVAILABLE;
+
+    if (pMsg)
+    {
+        pti->LatestInputMessage = *pMsg;
+        pti->LatestInputDevice = pti->InputSourceDevice;
+        pti->LatestInputOrigin = pti->InputSourceOrigin;
+    }
 }
 
 /**

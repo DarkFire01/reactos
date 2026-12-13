@@ -842,6 +842,18 @@ IntDefWindowProc(
               UserDeleteObject((HANDLE)lParam, TYPE_TOUCHINPUTINFO);
           break;
 
+      case WM_NCPOINTERUPDATE:
+      case WM_NCPOINTERDOWN:
+      case WM_NCPOINTERUP:
+      case WM_POINTERUPDATE:
+      case WM_POINTERDOWN:
+      case WM_POINTERUP:
+      case WM_POINTERACTIVATE:
+      case WM_POINTERWHEEL:
+      case WM_POINTERHWHEEL:
+          lResult = UserPointerDefWindowProc(Wnd, Msg, wParam, lParam);
+          break;
+
       case WM_CONTEXTMENU:
       {
             if (Wnd->style & WS_CHILD)
@@ -1129,12 +1141,13 @@ IntDefWindowProc(
          break;
 
       case WM_MOUSEWHEEL:
+      case WM_MOUSEHWHEEL:
          if (Wnd->style & WS_CHILD)
          {
             HWND hwndParent;
             PWND pwndParent = IntGetParent(Wnd);
             hwndParent = pwndParent ? UserHMGetHandle(pwndParent) : NULL;
-            return co_IntSendMessage( hwndParent, WM_MOUSEWHEEL, wParam, lParam);
+            return co_IntSendMessage( hwndParent, Msg, wParam, lParam);
          }
          break;
 

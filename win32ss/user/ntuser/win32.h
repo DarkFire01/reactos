@@ -316,6 +316,9 @@ typedef struct _PROCESSINFO
     BOOLEAN PerMonitorMenus;    /* EnablePerMonitorMenuScaling was called */
     ULONG AutoRotationPreference;   /* ORIENTATION_PREFERENCE set by the process */
     BOOLEAN OneCoreTransformMode;   /* EnableOneCoreTransformMode was called */
+    UCHAR InteractionZoomType;      /* how a radial controller zooms its windows */
+    UCHAR InteractionModifiers;     /* keys held while it zooms */
+    UCHAR InteractionWheelStep;     /* smallest wheel step it sends, 0 for the default */
     struct _GDI_POOL* pPoolDcAttr;
     struct _GDI_POOL* pPoolBrushAttr;
     struct _GDI_POOL* pPoolRgnAttr;

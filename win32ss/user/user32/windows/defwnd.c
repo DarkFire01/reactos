@@ -408,8 +408,9 @@ User32DefWindowProc(HWND hWnd,
             break;
 
         case WM_MOUSEWHEEL:
+        case WM_MOUSEHWHEEL:
             if (GetWindowLongPtrW(hWnd, GWL_STYLE) & WS_CHILD)
-                return SendMessageW( GetParent(hWnd), WM_MOUSEWHEEL, wParam, lParam);
+                return SendMessageW( GetParent(hWnd), Msg, wParam, lParam);
             break;
 
         case WM_ERASEBKGND:
@@ -784,6 +785,15 @@ User32DefWindowProc(HWND hWnd,
         case WM_APPCOMMAND:
         case WM_SETCURSOR:
         case WM_POPUPSYSTEMMENU:
+        case WM_NCPOINTERUPDATE:
+        case WM_NCPOINTERDOWN:
+        case WM_NCPOINTERUP:
+        case WM_POINTERUPDATE:
+        case WM_POINTERDOWN:
+        case WM_POINTERUP:
+        case WM_POINTERACTIVATE:
+        case WM_POINTERWHEEL:
+        case WM_POINTERHWHEEL:
 GoSS:
         {
             LRESULT lResult;

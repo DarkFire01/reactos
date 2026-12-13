@@ -216,7 +216,7 @@
 @ stdcall EndMenu() NtUserEndMenu
 @ stdcall EndPaint(long ptr) NtUserEndPaint
 @ stdcall EndTask(ptr long long)
-@ stdcall -version=0x602+ EnableMouseInPointer(long)
+@ stdcall -version=0x602+ EnableMouseInPointer(long) NtUserEnableMouseInPointer
 @ stdcall -version=0xA00+ EnableOneCoreTransformMode() NtEnableOneCoreTransformMode
 @ stdcall EnterReaderModeHelper(ptr)
 @ stdcall EnumChildWindows(long ptr long)
@@ -360,15 +360,15 @@
 @ stdcall GetNextDlgTabItem(long long long)
 @ stdcall GetOpenClipboardWindow() NtUserGetOpenClipboardWindow
 @ stdcall GetParent(long)
-@ stdcall -stub -version=0x602+ GetPointerCursorId(long ptr)
+@ stdcall -version=0x602+ GetPointerCursorId(long ptr) NtUserGetPointerCursorId
 @ stdcall -version=0x602+ GetPointerInfo(long ptr)
 @ stdcall -version=0x602+ GetPointerFrameInfo(long ptr ptr)
 @ stdcall -version=0x602+ GetPointerFrameInfoHistory(long ptr ptr ptr)
 @ stdcall -version=0x602+ GetPointerInfoHistory(long ptr ptr)
 @ stdcall -version=0x602+ GetPointerTouchInfo(long ptr)
 @ stdcall -version=0x602+ GetPointerTouchInfoHistory(long ptr ptr)
-@ stdcall -version=0x601+ GetPointerDevices(ptr ptr)
-@ stdcall -version=0x602+ GetPointerType(long ptr)
+@ stdcall -version=0x601+ GetPointerDevices(ptr ptr) NtUserGetPointerDevices
+@ stdcall -version=0x602+ GetPointerType(long ptr) NtUserGetPointerType
 @ stdcall GetPriorityClipboardFormat(ptr long) NtUserGetPriorityClipboardFormat
 @ stdcall GetProcessDefaultLayout(ptr)
 @ stdcall -version=0xA00+ GetProcessDpiAwarenessInternal(long ptr)
@@ -416,6 +416,7 @@
 @ stdcall GetWindowContextHelpId(long)
 @ stdcall GetWindowDC(long) NtUserGetWindowDC
 @ stdcall -version=0x601+ GetWindowDisplayAffinity(long ptr)
+@ stdcall -version=0x602+ GetWindowFeedbackSetting(ptr long long ptr ptr) NtUserGetWindowFeedbackSetting
 @ stdcall GetWindowInfo(long ptr)
 @ stdcall GetWindowLongA(long long)
 @ stdcall -arch=x86_64,arm64 GetWindowLongPtrA(ptr long)
@@ -482,15 +483,15 @@
 @ stdcall IsIconic(long)
 @ stdcall -version=0x602+ IsImmersiveProcess(ptr)
 @ stdcall IsMenu(long)
-@ stdcall -version=0x602+ IsMouseInPointerEnabled()
+@ stdcall -version=0x602+ IsMouseInPointerEnabled() NtUserIsMouseInPointerEnabled
 @ stdcall -version=0xA00+ IsOneCoreTransformMode() NtIsOneCoreTransformMode
 @ stdcall -stub IsProcess16Bit()
 @ stdcall -version=0x600+ IsProcessDPIAware()
 @ stdcall IsRectEmpty(ptr)
 @ stdcall IsSETEnabled()
 @ stdcall IsServerSideWindow(long)
-@ stdcall -version=0x602+ InitializeTouchInjection(long long)
-@ stdcall -version=0x602+ InjectTouchInput(long ptr)
+@ stdcall -version=0x602+ InitializeTouchInjection(long long) NtUserInitializeTouchInjection
+@ stdcall -version=0x602+ InjectTouchInput(long ptr) NtUserInjectTouchInput
 @ stdcall -version=0x601+ IsTouchWindow(long ptr) NtUserIsTouchWindow
 @ stdcall -version=0xA00+ IsThreadDesktopComposited()
 @ stdcall -version=0x601+ IsTopLevelWindow(ptr) NtUserIsTopLevelWindow
@@ -622,7 +623,9 @@
 @ stdcall RegisterHotKey(long long long long) NtUserRegisterHotKey
 @ stdcall RegisterLogonProcess(long long)
 @ stdcall RegisterMessagePumpHook(ptr)
-@ stdcall -version=0x602+ RegisterPointerDeviceNotifications(long long)
+@ stdcall -version=0x602+ RegisterPointerDeviceNotifications(ptr long) NtUserRegisterPointerDeviceNotifications
+@ stdcall -version=0x602+ RegisterPointerInputTarget(ptr long)
+@ stdcall -version=0xA00+ RegisterPointerInputTargetEx(ptr long long)
 @ stdcall -version=0x600+ RegisterPowerSettingNotification(long ptr long)
 @ stdcall -version=0x602+ RegisterSuspendResumeNotification(ptr long)
 @ stdcall -import RegisterRawInputDevices(ptr long long) NtUserRegisterRawInputDevices
@@ -739,6 +742,7 @@
 @ stdcall -version=0xA00+ SetWindowBand(ptr ptr long) NtUserSetWindowBand
 @ stdcall SetWindowContextHelpId(long long)
 @ stdcall -version=0x601+ SetWindowDisplayAffinity(long long)
+@ stdcall -version=0x602+ SetWindowFeedbackSetting(ptr long long long ptr) NtUserSetWindowFeedbackSetting
 @ stdcall SetWindowLongA(long long long)
 @ stdcall -arch=x86_64,arm64 SetWindowLongPtrA(ptr long ptr)
 @ stdcall -arch=x86_64,arm64 SetWindowLongPtrW(ptr long ptr)
@@ -800,6 +804,8 @@
 @ stdcall UnregisterHotKey(long long) NtUserUnregisterHotKey
 @ stdcall UnregisterMessagePumpHook()
 @ stdcall -version=0x601+ UnregisterTouchWindow(ptr)
+@ stdcall -version=0x602+ UnregisterPointerInputTarget(ptr long)
+@ stdcall -version=0xA00+ UnregisterPointerInputTargetEx(ptr long)
 @ stdcall -version=0x600+ UnregisterPowerSettingNotification(ptr)
 @ stdcall -version=0x602+ UnregisterSuspendResumeNotification(ptr)
 @ stdcall UnregisterSessionPort() NtUserUnregisterSessionPort
@@ -845,16 +851,29 @@
 
 
 ; TODO, Handle Theses
-@ stdcall -stub GetPointerFrameTouchInfo(long ptr ptr)
-@ stdcall -stub InjectSyntheticPointerInput(ptr ptr long)
-@ stdcall -stub EvaluateProximityToPolygon(long ptr ptr ptr)
-@ stdcall GetPointerDevice(ptr ptr)
-@ stdcall GetPointerPenInfo(long ptr)
-@ stdcall -version=0x602+ GetPointerDeviceRects(ptr ptr ptr)
+@ stdcall -version=0x602+ GetPointerFrameTouchInfo(long ptr ptr)
+@ stdcall -version=0xA00+ InjectSyntheticPointerInput(ptr ptr long) NtUserInjectPointerInput
+@ stdcall -version=0x602+ EvaluateProximityToPolygon(long ptr ptr ptr)
+@ stdcall -version=0x602+ GetPointerDevice(ptr ptr) NtUserGetPointerDevice
+@ stdcall -version=0x602+ GetPointerPenInfo(long ptr)
+@ stdcall -version=0x602+ GetPointerDeviceRects(ptr ptr ptr) NtUserGetPointerDeviceRects
 @ stdcall -version=0x602+ GetPointerFrameTouchInfoHistory(long ptr ptr ptr)
 @ stdcall -version=0x602+ GetPointerPenInfoHistory(long ptr ptr)
-@ stdcall -version=0x602+ GetPointerInputTransform(long long ptr)
-@ stdcall -version=0x602+ SkipPointerFrameMessages(long)
+@ stdcall -version=0x602+ GetPointerInputTransform(long long ptr) NtUserGetPointerInputTransform
+@ stdcall -version=0x602+ SkipPointerFrameMessages(long) NtUserDiscardPointerFrameMessages
+@ stdcall -version=0x602+ GetPointerDeviceCursors(ptr ptr ptr) NtUserGetPointerDeviceCursors
+@ stdcall -version=0x602+ GetPointerDeviceProperties(ptr ptr ptr) NtUserGetPointerDeviceProperties
+@ stdcall -version=0x602+ GetPointerFramePenInfo(long ptr ptr)
+@ stdcall -version=0x602+ GetPointerFramePenInfoHistory(long ptr ptr ptr)
+@ stdcall -version=0xA00+ GetPointerFrameTimes(long long ptr) NtUserGetPointerFrameTimes
+@ stdcall -version=0xA00+ GetPointerFrameArrivalTimes(long long ptr)
+@ stdcall -version=0xA00+ GetRawPointerDeviceData(long long long ptr ptr) NtUserGetRawPointerDeviceData
+@ stdcall -version=0xA00+ InjectPointerInput(ptr ptr long) NtUserInjectPointerInput
+@ stdcall -version=0xA00+ DestroySyntheticPointerDevice(ptr) NtUserRemoveInjectionDevice
+@ stdcall -version=0xA00+ GetPointerDeviceInputSpace(ptr ptr) NtUserGetPointerDeviceInputSpace
+@ stdcall -version=0xA00+ GetPointerDeviceOrientation(ptr ptr) NtUserGetPointerDeviceOrientation
+@ stdcall -version=0xA00+ InitializePointerDeviceInjection(long long ptr long ptr)
+@ stdcall -version=0xA00+ InitializePointerDeviceInjectionEx(long long ptr long ptr ptr)
 @ stdcall GetSystemMetricsForDpi(long long)
 @ stdcall GetWindowDpiAwarenessContext(ptr)
 @ stdcall GetDpiAwarenessContextForProcess(ptr)
@@ -872,11 +891,15 @@
 @ stdcall PhysicalToLogicalPoint(ptr ptr)
 @ stdcall PhysicalToLogicalPointForPerMonitorDPI(ptr ptr)
 @ stdcall SystemParametersInfoForDpi(long long ptr long long)
+2508 stdcall -noname -version=0xA00+ NtUserPromotePointer(long long)
 2509 stdcall -noname -version=0xA00+ NtUserAcquireIAMKey(ptr)
 2510 stdcall -noname -version=0xA00+ NtUserEnableIAMAccess(int64 long)
 2538 stdcall -version=0xA00+ LayoutCompleted(ptr) NtUserLayoutCompleted
+2539 stdcall -noname -version=0xA00+ NtUserHidePointerContactVisualization(long)
 2541 stdcall -noname -version=0xA00+ NtUserGetQueueStatusReadonly(long)
 2557 stub OrdinalUnknown
+2560 stdcall -noname -version=0xA00+ GetHimetricScaleFactorFromPixelLocation(ptr int64 ptr ptr)
+2561 stdcall -noname -version=0xA00+ EnableMouseInPointerForThread() NtUserEnableMouseInPointerForThread
 2563 stdcall -noname -version=0xA00+ NtUserClearForeground()
 2564 stdcall -noname -version=0xA00+ RegisterWindowArrangementCallout(ptr long)
 2566 stdcall -noname -version=0xA00+ NtUserSetWindowArrangement(ptr ptr ptr long)
@@ -890,17 +913,34 @@
 2582 stdcall -noname -version=0xA00+ ScheduleDispatchNotification(ptr) NtUserScheduleDispatchNotification
 2584 stdcall -version=0xA00+ EnableModernAppWindowKeyboardIntercept(ptr long) NtUserEnableModernAppWindowKeyboardIntercept
 2585 stdcall -noname -version=0xA00+ NtUserUpdateWindowTrackingInfo(ptr ptr ptr)
+2588 stdcall -version=0xA00+ AcquireInteractiveControlBackgroundAccess(long long ptr) NtUserAcquireInteractiveControlBackgroundAccess
+2589 stdcall -version=0xA00+ GetInteractiveControlInfo(long ptr) NtUserGetInteractiveControlInfo
+2590 stdcall -version=0xA00+ GetInteractiveControlDeviceInfo(long ptr) NtUserGetInteractiveControlDeviceInfo
+2591 stdcall -version=0xA00+ SendInteractiveControlHapticsReport(long long ptr) NtUserSendInteractiveControlHapticsReport
+2592 stdcall -version=0xA00+ SetInteractiveControlFocus(long long ptr) NtUserSetInteractiveControlFocus
+2593 stdcall -version=0xA00+ InteractiveControlQueryUsage(long long long long ptr) NtUserInteractiveControlQueryUsage
+2594 stdcall -version=0xA00+ SetInteractiveCtrlRotationAngle(long long long long long) NtUserSetInteractiveCtrlRotationAngle
+2595 stdcall -noname -version=0xA00+ NtUserSetProcessInteractionFlags(long long long)
+2609 stdcall -version=0xA00+ GetInteractiveCtrlSupportedWaveforms(long ptr ptr) NtUserGetInteractiveCtrlSupportedWaveforms
 2612 stdcall -noname -version=0xA00+ NtUserInitThreadCoreMessagingIocp(ptr)
 2613 stdcall -noname -version=0xA00+ NtUserDrainThreadCoreMessagingCompletions()
 2614 stdcall -version=0xA00+ GetResizeDCompositionSynchronizationObject(ptr ptr) NtUserGetResizeDCompositionSynchronizationObject
 2615 stdcall -version=0xA00+ EnableResizeLayoutSynchronization(ptr long) NtUserEnableResizeLayoutSynchronization
 2617 stdcall -version=0xA00+ IsResizeLayoutSynchronizationEnabled(ptr) NtUserIsResizeLayoutSynchronizationEnabled
+2653 stdcall -noname -version=0xA00+ NtUserGetPointerProprietaryId(long ptr)
+2656 stdcall -version=0xA00+ EnableMouseInPointerForWindow(ptr long) NtUserEnableMouseInPointerForWindow
 2658 stdcall -version=0xA00+ SetDesktopVisualInputSink(ptr ptr) NtUserSetDesktopVisualInputSink
 2669 stdcall -noname -version=0xA00+ NtUserInitThreadCoreMessagingIocp2(ptr ptr)
 2670 stdcall -noname -version=0xA00+ NtUserDrainThreadCoreMessagingCompletions2(ptr)
+2690 stdcall -version=0xA00+ CreateSyntheticPointerDevice2(ptr)
+2691 stdcall -version=0xA00+ GetPointerTouchpadInfo(long ptr)
+2692 stdcall -version=0xA00+ GetPointerTouchpadInfoHistory(long ptr ptr)
+2693 stdcall -version=0xA00+ GetPointerFrameTouchpadInfo(long ptr ptr)
+2694 stdcall -version=0xA00+ GetPointerFrameTouchpadInfoHistory(long ptr ptr ptr)
 2702 stdcall -noname -version=0xA00+ EnablePerMonitorMenuScaling()
 2704 stdcall -noname -version=0xA00+ NtUserEnableChildWindowDpiMessage(ptr long)
 2705 stdcall -noname -version=0xA00+ NtUserIsChildWindowDpiMessageEnabled(ptr)
 2707 stdcall -noname -version=0xA00+ GetWindowDPI(ptr)
 2809 stdcall -version=0xA00+ GetLatestInputMessageData(ptr) NtUserGetLatestInputMessageData
+2810 stdcall -version=0xA00+ GetPointerIdForPromotion() NtUserGetPointerIdForPromotion
 2813 stdcall -version=0xA00+ GetKeyboardInputThreadId() NtUserGetKeyboardInputThreadId

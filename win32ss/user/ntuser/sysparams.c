@@ -235,6 +235,14 @@ SpiFixupValues(VOID)
 
 static
 VOID
+SpiResetPointerDeviceSettings(VOID);
+
+static
+VOID
+SpiInitTouchInputStatus(VOID);
+
+static
+VOID
 SpiUpdatePerUserSystemParameters(VOID)
 {
     static LOGFONTW lf1 = {-11, 0, 0, 0, FW_NORMAL, FALSE, FALSE,
@@ -334,6 +342,7 @@ SpiUpdatePerUserSystemParameters(VOID)
     gspv.uiFontSmoothingType = SpiLoadDWord(KEY_DESKTOP, VAL_FONTSMOOTHINGTYPE, FE_FONTSMOOTHINGCLEARTYPE);
     gspv.uiFontSmoothingContrast = SpiLoadDWord(KEY_DESKTOP, VAL_FONTSMOOTHINGCONTRAST, 1400);
     gspv.uiFontSmoothingOrientation = SpiLoadDWord(KEY_DESKTOP, VAL_FONTSMOOTHINGORIENTATION, 1);
+    SpiResetPointerDeviceSettings();
     gspv.uiWheelScrollChars = SpiLoadInt(KEY_DESKTOP, VAL_SCRLLCHARS, 3);
 
     /* Some hardcoded values for now */
@@ -418,6 +427,7 @@ NtUserUpdatePerUserSystemParameters(
     /* A logon or a new setting can change the displays' resolution under windows that already exist */
     OldDpi = PDEVOBJ_usGetDisplayDpi();
     SpiUpdatePerUserSystemParameters();
+    SpiInitTouchInputStatus();
     MenuUpdateFonts();
     co_UserNotifyDpiChange(OldDpi, PDEVOBJ_usGetDisplayDpi());
     if(bEnable)
@@ -906,6 +916,1639 @@ SpiNotifyNCMetricsChanged(VOID)
     ExFreePoolWithTag(ahwnd, USERTAG_WINDOWLIST);
 
     return TRUE;
+}
+
+/** Touch, pen and touchpad settings ******************************************/
+
+/* A DWORD of the pointer device settings; dwCurrent is SPI_DEVSET_UNSET when the user never stored one */
+typedef struct _SPI_DEVSET
+{
+    PCWSTR pwszName;
+    DWORD dwDefault;
+    DWORD dwCurrent;
+} SPI_DEVSET, *PSPI_DEVSET;
+
+#define SPI_DEVSET_UNSET                0xFFFFFFFF
+#define SPI_DEVSET_TRUE                 0xFFFFFFFF
+
+/* SPIP_GETTOUCHSETTINGS slots; the settings table skips the MultiTouch slot */
+#define SPI_TOUCH_PANNINGDISABLED       0
+#define SPI_TOUCH_TOUCHGATE             6
+#define SPI_TOUCH_SETTINGS              16
+#define SPI_TOUCH_SLOT_MULTITOUCH       4
+#define SPI_TOUCH_SLOTS                 17
+
+#define SPI_PEN_FLICKMODE               6
+#define SPI_PEN_SETTINGS                10
+#define SPI_PENMODE_SETTINGS            7
+
+#define SPI_PREDICTION_LATENCY          0
+#define SPI_PREDICTION_SAMPLETIME       1
+#define SPI_PREDICTION_USEHWTIMESTAMP   2
+#define SPI_PREDICTION_SETTINGS         3
+#define SPI_PREDICTION_SLOTS            4
+#define SPI_PREDICTION_TIME_MAX         60
+
+/* Pen flick directions, counterclockwise from left */
+#define SPI_FLICK_LEFT                  0
+#define SPI_FLICK_RIGHT                 4
+#define SPI_FLICK_DIRECTIONS            8
+#define SPI_FLICK_GUID_CCH              125
+
+/* SPIP_GETFLICKMAP layout: the action of every direction */
+typedef struct _SPI_FLICK_MAP
+{
+    GUID aActions[SPI_FLICK_DIRECTIONS];
+} SPI_FLICK_MAP, *PSPI_FLICK_MAP;
+
+/* SPIP_GETCUSTOMFLICK layout; the caller names the action, the rest is read back */
+typedef struct _SPI_CUSTOM_FLICK
+{
+    GUID Action;
+    DWORD dwModifierKeys;
+    DWORD dwKeyCode;
+    DWORD cbFriendlyName;
+    WCHAR awcFriendlyName[MAX_PATH];
+} SPI_CUSTOM_FLICK, *PSPI_CUSTOM_FLICK;
+
+C_ASSERT(sizeof(SPI_FLICK_MAP) == 128);
+C_ASSERT(sizeof(SPI_CUSTOM_FLICK) == 548);
+
+typedef struct _SPI_FLICK_ACTION
+{
+    PCWSTR pwszDirection;
+    GUID guidAction;
+} SPI_FLICK_ACTION;
+
+/* PrecisionTouchPad registry values */
+#define SPI_TPV_SENSITIVITY             0
+#define SPI_TPV_CURSORSPEED             1
+#define SPI_TPV_FEEDBACKINTENSITY       2
+#define SPI_TPV_CLICKFORCE              3
+#define SPI_TPV_FIRSTOPTION             4
+#define SPI_TPV_ZONEWIDTH               14
+#define SPI_TPV_ZONEHEIGHT              15
+#define SPI_TPV_AUTOPAN                 16
+#define SPI_TPV_BOOSTEDPAN              17
+#define SPI_TPV_PANSENSITIVITY          18
+#define SPI_TPV_ZOOMSENSITIVITY         19
+#define SPI_TPV_SINGLEFINGERPAN         20
+#define SPI_TPV_SETTINGS                21
+
+/* Touchpad status bits */
+#define SPI_TP_ST_PRESENT               0x01
+#define SPI_TP_ST_LEGACY                0x02
+#define SPI_TP_ST_MOUSE                 0x04
+#define SPI_TP_ST_ENABLED               0x08
+#define SPI_TP_ST_ACTIVE                0x10
+#define SPI_TP_ST_FEEDBACK              0x20
+#define SPI_TP_ST_CLICKFORCE            0x40
+
+/* Touchpad user option bits, in PrecisionTouchPad value order */
+#define SPI_TP_OPT_ALLOWWITHMOUSE       0x001
+#define SPI_TP_OPT_FEEDBACK             0x002
+#define SPI_TP_OPT_TAP                  0x004
+#define SPI_TP_OPT_TAPANDDRAG           0x008
+#define SPI_TP_OPT_TWOFINGERTAP         0x010
+#define SPI_TP_OPT_RIGHTCLICKZONE       0x020
+#define SPI_TP_OPT_MOUSEACCEL           0x040
+#define SPI_TP_OPT_PAN                  0x080
+#define SPI_TP_OPT_ZOOM                 0x100
+#define SPI_TP_OPT_SCROLLREVERSED       0x200
+#define SPI_TP_OPT_COUNT                10
+#define SPI_TP_OPT_MASK                 0x3FF
+#define SPI_TP_OPT_SETBYREGISTRY        (SPI_TP_OPT_MOUSEACCEL | SPI_TP_OPT_SCROLLREVERSED)
+#define SPI_TP_OPT_DEFAULT              (SPI_TP_OPT_MASK & ~SPI_TP_OPT_SETBYREGISTRY)
+
+/* Touchpad gesture bits; the low two come from the device */
+#define SPI_TP_GST_DEVICE               0x01
+#define SPI_TP_GST_HARDWARE             0x03
+
+/* Touchpad buttons: clickpad, left, right */
+#define SPI_TP_BTN_MASK                 0x07
+#define SPI_TP_GST_AUTOPAN              0x04
+#define SPI_TP_GST_BOOSTEDPAN           0x08
+#define SPI_TP_GST_USER                 (SPI_TP_GST_AUTOPAN | SPI_TP_GST_BOOSTEDPAN)
+
+/* Version 0 only bits */
+#define SPI_TPL_FEEDBACK                0x40
+#define SPI_TPL_MULTICONTACT            0x20
+#define SPI_TPL_INTENSITY_SHIFT         8
+#define SPI_TPL_CLICKFORCE_SHIFT        16
+
+#define SPI_TP_PERCENT_MAX              100
+#define SPI_TP_SENSITIVITY_MAX          4
+#define SPI_TP_SENSITIVITY_LOW          3
+#define SPI_TP_SPEED_MIN                1
+#define SPI_TP_SPEED_MAX                20
+#define SPI_TP_SINGLEFINGERPAN_MAX      2
+#define SPI_TP_MULTICONTACT_MIN         4
+
+/* Touchpad parameters, version 0xFFFFFFFF; versions 1 and 2 are prefixes of it */
+typedef struct _SPI_TOUCHPAD_STATE
+{
+    DWORD dwVersion;
+    DWORD dwMaxContacts;
+    DWORD dwLegacyFeatures;
+    DWORD dwStatus;
+    DWORD dwOptions;
+    DWORD dwSensitivity;
+    DWORD dwCursorSpeed;
+    DWORD dwFeedbackIntensity;
+    DWORD dwClickForce;
+    DWORD dwZoneWidth;
+    DWORD dwZoneHeight;
+    DWORD dwButtons;
+    DWORD dwGestures;
+    DWORD dwPanSensitivity;
+    DWORD dwZoomSensitivity;
+    DWORD dwSingleFingerPan;
+} SPI_TOUCHPAD_STATE, *PSPI_TOUCHPAD_STATE;
+
+/* Touchpad parameters, version 0 */
+typedef struct _SPI_TOUCHPAD_LEGACY
+{
+    DWORD dwVersion;
+    DWORD dwLegacyFeatures;
+    DWORD dwSensitivity;
+    DWORD dwFlags;
+    DWORD dwCursorSpeed;
+    DWORD dwFlagsEx;
+} SPI_TOUCHPAD_LEGACY, *PSPI_TOUCHPAD_LEGACY;
+
+C_ASSERT(sizeof(SPI_TOUCHPAD_STATE) == 64);
+C_ASSERT(sizeof(SPI_TOUCHPAD_LEGACY) == 24);
+
+/* Where a touchpad bit lives in the version 0 layout */
+typedef struct _SPI_TP_LEGACY_BIT
+{
+    BOOL bFlagsEx;
+    DWORD dwLegacy;
+    BOOL bOption;
+    DWORD dwBit;
+} SPI_TP_LEGACY_BIT;
+
+static const SPI_TP_LEGACY_BIT gaTouchpadLegacyBits[] =
+{
+    { FALSE, 0x00000001, FALSE, SPI_TP_ST_ENABLED },
+    { FALSE, 0x00000008, TRUE,  SPI_TP_OPT_SCROLLREVERSED },
+    { FALSE, 0x00000010, FALSE, SPI_TP_ST_LEGACY },
+    { FALSE, 0x00000080, TRUE,  SPI_TP_OPT_PAN },
+    { FALSE, 0x00000100, TRUE,  SPI_TP_OPT_ZOOM },
+    { FALSE, 0x00000200, TRUE,  SPI_TP_OPT_TAP },
+    { FALSE, 0x00000400, TRUE,  SPI_TP_OPT_TWOFINGERTAP },
+    { TRUE,  0x00000001, TRUE,  SPI_TP_OPT_ALLOWWITHMOUSE },
+    { TRUE,  0x00000002, TRUE,  SPI_TP_OPT_RIGHTCLICKZONE },
+    { TRUE,  0x00000004, TRUE,  SPI_TP_OPT_TAPANDDRAG },
+    { TRUE,  0x00000008, FALSE, SPI_TP_ST_ACTIVE },
+    { TRUE,  0x00000010, FALSE, SPI_TP_ST_MOUSE },
+    { TRUE,  0x00000040, TRUE,  SPI_TP_OPT_MOUSEACCEL },
+    { TRUE,  0x00000080, FALSE, SPI_TP_ST_FEEDBACK },
+    { TRUE,  0x01000000, TRUE,  SPI_TP_OPT_FEEDBACK },
+    { TRUE,  0x02000000, FALSE, SPI_TP_ST_CLICKFORCE },
+};
+
+static const WCHAR* KEY_WISP_TOUCH = L"Software\\Microsoft\\Wisp\\Touch";
+static const WCHAR* KEY_WISP_MULTITOUCH = L"Software\\Microsoft\\Wisp\\MultiTouch";
+static const WCHAR* KEY_WISP_PEN = L"Software\\Microsoft\\Wisp\\Pen\\SysEventParameters";
+static const WCHAR* KEY_FLICKCOMMANDS = L"Software\\Microsoft\\Wisp\\Pen\\SysEventParameters\\FlickCommands";
+static const WCHAR* KEY_CUSTOMFLICKS = L"Software\\Microsoft\\Wisp\\Pen\\SysEventParameters\\CustomFlickCommands";
+static const WCHAR* KEY_TOUCHPREDICTION = L"Software\\Microsoft\\TouchPrediction";
+static const WCHAR* KEY_PRECISIONTOUCHPAD = L"Software\\Microsoft\\Windows\\CurrentVersion\\PrecisionTouchPad";
+static const WCHAR* KEY_PRECISIONTOUCHPAD_STATUS = L"Software\\Microsoft\\Windows\\CurrentVersion\\PrecisionTouchPad\\Status";
+static const WCHAR* KEY_TABLETPC_POLICY = L"Software\\Policies\\Microsoft\\TabletPC";
+static const WCHAR* KEY_CURSORS = L"Control Panel\\Cursors";
+static const WCHAR* VAL_GESTUREVIS = L"GestureVisualization";
+static const WCHAR* VAL_PENVIS = L"PenVisualization";
+static const WCHAR* VAL_CONTACTVIS = L"ContactVisualization";
+
+static SPI_DEVSET gaTouchSettings[SPI_TOUCH_SETTINGS] =
+{
+    { L"PanningDisabled", 0, 0 },
+    { L"Inertia", 1, 1 },
+    { L"Bouncing", 1, 1 },
+    { L"Friction", 50, 50 },
+    { L"TouchModeN_DtapDist", 50, 50 },
+    { L"TouchModeN_DtapTime", 50, 50 },
+    { L"TouchGate", 1, 1 },
+    { L"TouchModeN_HoldTime_Animation", 50, 50 },
+    { L"TouchModeN_HoldTime_BeforeAnimation", 50, 50 },
+    { L"TouchMode_hold", 1, 1 },
+    { L"Mobile_Inertia_Enabled", 0, 0 },
+    { L"Minimum_Velocity", 0, 0 },
+    { L"Thumb_Flick_Enabled", 1, 1 },
+    { L"Left_Edgy_Enabled", 1, 1 },
+    { L"Right_Edgy_Enabled", 1, 1 },
+    { L"DualPressAndHold_Enabled", 1, 1 },
+};
+
+static SPI_DEVSET gMultiTouchSetting = { L"MultiTouchEnabled", 1, 1 };
+
+static SPI_DEVSET gaPenSettings[SPI_PEN_SETTINGS] =
+{
+    { L"Splash", 50, 50 },
+    { L"DblDist", 50, 50 },
+    { L"DblTime", 300, 300 },
+    { L"TapTime", 100, 100 },
+    { L"WaitTime", 300, 300 },
+    { L"HoldTime", 2300, 2300 },
+    { L"FlickMode", 1, 1 },
+    { L"FlickTolerance", 50, 50 },
+    { L"LeftEdgyEnabled", 1, 1 },
+    { L"RightEdgyEnabled", 1, 1 },
+};
+
+static SPI_DEVSET gaPenModeSettings[SPI_PENMODE_SETTINGS] =
+{
+    { L"SguiMode", 0, 0 },
+    { L"HoldMode", 1, 1 },
+    { L"MouseInputResolutionX", 0, 0 },
+    { L"MouseInputResolutionY", 0, 0 },
+    { L"MouseInputFrequency", 0, 0 },
+    { L"EraseEnable", 1, 1 },
+    { L"RightMaskEnable", 1, 1 },
+};
+
+static SPI_DEVSET gaPredictionSettings[SPI_PREDICTION_SETTINGS] =
+{
+    { L"Latency", 8, 8 },
+    { L"SampleTime", 8, 8 },
+    { L"UseHWTimeStamp", 1, 1 },
+};
+
+static SPI_DEVSET gaTouchpadSettings[SPI_TPV_SETTINGS] =
+{
+    { L"AAPThreshold", 2, 2 },
+    { L"CursorSpeed", 10, 10 },
+    { L"FeedbackIntensity", 50, 50 },
+    { L"ClickForceSensitivity", 50, 50 },
+    { L"LeaveOnWithMouse", 1, 1 },
+    { L"FeedbackEnabled", 1, 1 },
+    { L"TapsEnabled", 1, 1 },
+    { L"TapAndDrag", 1, 1 },
+    { L"TwoFingerTapEnabled", 1, 1 },
+    { L"RightClickZoneEnabled", 1, 1 },
+    { L"HonorMouseAccelSetting", 0, 0 },
+    { L"PanEnabled", 1, 1 },
+    { L"ZoomEnabled", 1, 1 },
+    { L"ScrollDirection", 0, 0 },
+    { L"RightClickZoneWidth", 0, 0 },
+    { L"RightClickZoneHeight", 0, 0 },
+    { L"EdgeAutoPanningEnabled", 1, 1 },
+    { L"BoostedPanningEnabled", 1, 1 },
+    { L"PanSensitivity", 50, 50 },
+    { L"ZoomSensitivity", 50, 50 },
+    { L"SingleFingerPanMode", 0, 0 },
+};
+
+static const SPI_TOUCHPAD_STATE gTouchpadDefaults =
+{
+    0xFFFFFFFF, 0, 0, SPI_TP_ST_ACTIVE, SPI_TP_OPT_DEFAULT,
+    2, 10, 50, 50, 0, 0,
+    0, SPI_TP_GST_USER, 50, 50, 0
+};
+
+static SPI_TOUCHPAD_STATE gTouchpadState;
+
+static BOOL gbTouchLoaded;
+static BOOL gbMultiTouchLoaded;
+static BOOL gbPenLoaded;
+static BOOL gbPenModeLoaded;
+static BOOL gbPredictionReady;
+static BOOL gbTouchpadLoaded;
+
+/* Back, forward, up and down on the axes; the diagonals have no action */
+static const SPI_FLICK_ACTION gaFlickDefaults[SPI_FLICK_DIRECTIONS] =
+{
+    { L"Left",      { 0x58c33841, 0x4557, 0x4846, { 0xb8, 0x26, 0xbb, 0x88, 0xb8, 0x45, 0x71, 0x9f } } },
+    { L"UpLeft",    { 0xcefa51bc, 0x8e42, 0x47f3, { 0xac, 0xb1, 0x8c, 0x6a, 0xa5, 0xec, 0xdf, 0xeb } } },
+    { L"Up",        { 0x4653d974, 0x8512, 0x4502, { 0xa0, 0x1a, 0xd4, 0xf6, 0x3c, 0x83, 0x90, 0x80 } } },
+    { L"UpRight",   { 0xcefa51bc, 0x8e42, 0x47f3, { 0xac, 0xb1, 0x8c, 0x6a, 0xa5, 0xec, 0xdf, 0xeb } } },
+    { L"Right",     { 0xc267b8de, 0x068e, 0x4fa8, { 0xab, 0x4f, 0x32, 0x3b, 0xf9, 0x1e, 0x30, 0x4e } } },
+    { L"DownRight", { 0xcefa51bc, 0x8e42, 0x47f3, { 0xac, 0xb1, 0x8c, 0x6a, 0xa5, 0xec, 0xdf, 0xeb } } },
+    { L"Down",      { 0x441a7051, 0x76e6, 0x4357, { 0x9b, 0x3d, 0x85, 0xf0, 0x37, 0x2d, 0xc8, 0xf7 } } },
+    { L"DownLeft",  { 0xcefa51bc, 0x8e42, 0x47f3, { 0xac, 0xb1, 0x8c, 0x6a, 0xa5, 0xec, 0xdf, 0xeb } } },
+};
+
+static SPI_FLICK_ACTION gaFlickActions[SPI_FLICK_DIRECTIONS];
+static BOOL gbFlickMapLoaded;
+static BOOL gbFlickMapMirrored;
+
+/* Status\Enabled of the PrecisionTouchPad key, read at logon */
+static SPI_DEVSET gTouchpadEnabledSetting = { L"Enabled", 1, 1 };
+
+/* Touch screen input is dropped while the TouchGate setting is off */
+static BOOLEAN gbTouchInputEnabled = TRUE;
+
+static
+NTSTATUS
+SpiDevSetOpenKey(
+    _In_ BOOL bMachine,
+    _In_z_ PCWSTR pwszSubKey,
+    _In_ BOOL bCreate,
+    _In_ ACCESS_MASK DesiredAccess,
+    _Out_ PHANDLE phKey)
+{
+    NTSTATUS Status;
+    UNICODE_STRING usUser, usPath;
+    OBJECT_ATTRIBUTES ObjectAttributes;
+    WCHAR awcPath[MAX_PATH];
+
+    *phKey = NULL;
+    RtlInitEmptyUnicodeString(&usPath, awcPath, sizeof(awcPath));
+
+    if (bMachine)
+    {
+        Status = RtlAppendUnicodeToString(&usPath, L"\\Registry\\Machine");
+    }
+    else
+    {
+        Status = RtlFormatCurrentUserKeyPath(&usUser);
+        if (!NT_SUCCESS(Status))
+            return Status;
+
+        Status = RtlAppendUnicodeStringToString(&usPath, &usUser);
+        RtlFreeUnicodeString(&usUser);
+    }
+
+    if (NT_SUCCESS(Status))
+        Status = RtlAppendUnicodeToString(&usPath, L"\\");
+    if (NT_SUCCESS(Status))
+        Status = RtlAppendUnicodeToString(&usPath, pwszSubKey);
+    if (!NT_SUCCESS(Status))
+        return Status;
+
+    InitializeObjectAttributes(&ObjectAttributes,
+                               &usPath,
+                               OBJ_CASE_INSENSITIVE | OBJ_KERNEL_HANDLE,
+                               NULL,
+                               NULL);
+
+    if (bCreate)
+        return ZwCreateKey(phKey, DesiredAccess, &ObjectAttributes, 0, NULL, 0, NULL);
+
+    return ZwOpenKey(phKey, DesiredAccess, &ObjectAttributes);
+}
+
+/* Only a REG_DWORD updates the setting, but any value that fits counts as found */
+static
+NTSTATUS
+SpiDevSetQuery(
+    _In_ HANDLE hKey,
+    _Inout_ PSPI_DEVSET pSetting)
+{
+    ULONG aulInfo[(FIELD_OFFSET(KEY_VALUE_PARTIAL_INFORMATION, Data) + sizeof(DWORD)) / sizeof(ULONG)];
+    PKEY_VALUE_PARTIAL_INFORMATION pInfo = (PKEY_VALUE_PARTIAL_INFORMATION)aulInfo;
+    UNICODE_STRING usName;
+    ULONG cbResult;
+    NTSTATUS Status;
+
+    RtlInitUnicodeString(&usName, pSetting->pwszName);
+    Status = ZwQueryValueKey(hKey,
+                             &usName,
+                             KeyValuePartialInformation,
+                             pInfo,
+                             sizeof(aulInfo),
+                             &cbResult);
+    if (NT_SUCCESS(Status) && pInfo->Type == REG_DWORD)
+        RtlCopyMemory(&pSetting->dwCurrent, pInfo->Data, sizeof(pSetting->dwCurrent));
+
+    return Status;
+}
+
+static
+BOOL
+SpiDevSetLoad(
+    _In_z_ PCWSTR pwszKey,
+    _In_ BOOL bCreate,
+    _Inout_updates_(cSettings) PSPI_DEVSET pSettings,
+    _In_ ULONG cSettings,
+    _In_ BOOL bMissingIsDefault)
+{
+    HANDLE hKey;
+    ULONG i;
+
+    if (!NT_SUCCESS(SpiDevSetOpenKey(FALSE, pwszKey, bCreate, KEY_READ, &hKey)))
+        return FALSE;
+
+    for (i = 0; i < cSettings; i++)
+    {
+        if (!NT_SUCCESS(SpiDevSetQuery(hKey, &pSettings[i])))
+            pSettings[i].dwCurrent = bMissingIsDefault ? pSettings[i].dwDefault : SPI_DEVSET_UNSET;
+    }
+
+    ZwClose(hKey);
+    return TRUE;
+}
+
+static
+BOOL
+SpiDevSetStore(
+    _In_z_ PCWSTR pwszKey,
+    _In_ BOOL bCreate,
+    _In_reads_(cSettings) PSPI_DEVSET pSettings,
+    _In_ ULONG cSettings)
+{
+    UNICODE_STRING usName;
+    NTSTATUS Status;
+    HANDLE hKey;
+    ULONG i;
+
+    Status = SpiDevSetOpenKey(FALSE, pwszKey, bCreate, KEY_WRITE, &hKey);
+    if (!NT_SUCCESS(Status))
+        return FALSE;
+
+    for (i = 0; i < cSettings && NT_SUCCESS(Status); i++)
+    {
+        RtlInitUnicodeString(&usName, pSettings[i].pwszName);
+        Status = ZwSetValueKey(hKey,
+                               &usName,
+                               0,
+                               REG_DWORD,
+                               &pSettings[i].dwCurrent,
+                               sizeof(pSettings[i].dwCurrent));
+    }
+
+    ZwClose(hKey);
+    return NT_SUCCESS(Status);
+}
+
+static
+DWORD
+SpiDevSetValue(
+    _In_ const SPI_DEVSET *pSetting)
+{
+    return pSetting->dwCurrent == SPI_DEVSET_UNSET ? pSetting->dwDefault : pSetting->dwCurrent;
+}
+
+/* A machine wide value replaces the user's when it differs from the default */
+static
+VOID
+SpiDevSetMachineOverride(
+    _In_z_ PCWSTR pwszKey,
+    _Inout_ PSPI_DEVSET pSetting)
+{
+    SPI_DEVSET Machine = *pSetting;
+    HANDLE hKey;
+
+    if (!NT_SUCCESS(SpiDevSetOpenKey(TRUE, pwszKey, FALSE, KEY_READ, &hKey)))
+        return;
+
+    if (NT_SUCCESS(SpiDevSetQuery(hKey, &Machine)) && Machine.dwCurrent != Machine.dwDefault)
+        pSetting->dwCurrent = Machine.dwCurrent;
+
+    ZwClose(hKey);
+}
+
+static
+VOID
+SpiDevSetReset(
+    _Inout_updates_(cSettings) PSPI_DEVSET pSettings,
+    _In_ ULONG cSettings)
+{
+    ULONG i;
+
+    for (i = 0; i < cSettings; i++)
+        pSettings[i].dwCurrent = pSettings[i].dwDefault;
+}
+
+static
+BOOL
+SpiDevSetWrite(
+    _In_z_ PCWSTR pwszKey,
+    _Inout_updates_(cSettings) PSPI_DEVSET pSettings,
+    _In_reads_(cSettings) const DWORD *pdwValues,
+    _In_ ULONG cSettings,
+    _Inout_ PBOOL pbLoaded,
+    _In_ FLONG fl)
+{
+    BOOL bResult = TRUE;
+    ULONG i;
+
+    for (i = 0; i < cSettings; i++)
+        pSettings[i].dwCurrent = pdwValues[i];
+
+    if (fl & SPIF_UPDATEINIFILE)
+        bResult = SpiDevSetStore(pwszKey, TRUE, pSettings, cSettings);
+
+    if (bResult)
+        *pbLoaded = TRUE;
+
+    return bResult;
+}
+
+static
+VOID
+SpiResetPointerDeviceSettings(VOID)
+{
+    SpiDevSetReset(gaTouchSettings, SPI_TOUCH_SETTINGS);
+    SpiDevSetReset(&gMultiTouchSetting, 1);
+    SpiDevSetReset(gaPenSettings, SPI_PEN_SETTINGS);
+    SpiDevSetReset(gaPenModeSettings, SPI_PENMODE_SETTINGS);
+    SpiDevSetReset(gaPredictionSettings, SPI_PREDICTION_SETTINGS);
+    SpiDevSetReset(gaTouchpadSettings, SPI_TPV_SETTINGS);
+
+    gbTouchLoaded = FALSE;
+    gbMultiTouchLoaded = FALSE;
+    gbPenLoaded = FALSE;
+    gbPenModeLoaded = FALSE;
+    gbPredictionReady = FALSE;
+    gbTouchpadLoaded = FALSE;
+    gTouchpadState = gTouchpadDefaults;
+
+    RtlCopyMemory(gaFlickActions, gaFlickDefaults, sizeof(gaFlickActions));
+    gbFlickMapLoaded = FALSE;
+    gbFlickMapMirrored = FALSE;
+
+    SpiDevSetReset(&gTouchpadEnabledSetting, 1);
+    SpiDevSetLoad(KEY_PRECISIONTOUCHPAD_STATUS, FALSE, &gTouchpadEnabledSetting, 1, TRUE);
+
+    gspv.dwGestureVisualization = SpiLoadDWord(KEY_CURSORS,
+                                               VAL_GESTUREVIS,
+                                               GESTUREVISUALIZATION_PRESSANDHOLD | GESTUREVISUALIZATION_RIGHTTAP);
+    gspv.dwPenVisualization = SpiLoadDWord(KEY_CURSORS, VAL_PENVIS, PENVISUALIZATION_ON);
+    gspv.dwContactVisualization = SpiLoadDWord(KEY_CURSORS, VAL_CONTACTVIS, 1);
+}
+
+static inline
+ULONG
+SpiTouchSlot(
+    _In_ ULONG iSetting)
+{
+    return iSetting < SPI_TOUCH_SLOT_MULTITOUCH ? iSetting : iSetting + 1;
+}
+
+static
+VOID
+SpiTouchLoad(VOID)
+{
+    if (!gbTouchLoaded && !SpiDevSetLoad(KEY_WISP_TOUCH, FALSE, gaTouchSettings, SPI_TOUCH_SETTINGS, FALSE))
+        return;
+
+    if (!gbMultiTouchLoaded && !SpiDevSetLoad(KEY_WISP_MULTITOUCH, FALSE, &gMultiTouchSetting, 1, FALSE))
+        return;
+
+    gbTouchLoaded = TRUE;
+    gbMultiTouchLoaded = TRUE;
+}
+
+static
+VOID
+SpiTouchRead(
+    _Out_writes_(SPI_TOUCH_SLOTS) PDWORD pdwData)
+{
+    DWORD dwPanningDisabled;
+    ULONG i;
+
+    if (!gbTouchLoaded || !gbMultiTouchLoaded)
+        SpiTouchLoad();
+
+    /* As on Pro and Enterprise: no edition defaults, only these machine wide overrides */
+    SpiDevSetMachineOverride(KEY_WISP_TOUCH, &gaTouchSettings[SPI_TOUCH_PANNINGDISABLED]);
+    SpiDevSetMachineOverride(KEY_WISP_TOUCH, &gaTouchSettings[SPI_TOUCH_TOUCHGATE]);
+    SpiDevSetMachineOverride(KEY_WISP_MULTITOUCH, &gMultiTouchSetting);
+
+    /* Slot 0 reports panning as enabled, also when the user never stored a value */
+    dwPanningDisabled = gaTouchSettings[SPI_TOUCH_PANNINGDISABLED].dwCurrent;
+    pdwData[0] = (dwPanningDisabled == 0 || dwPanningDisabled == SPI_DEVSET_UNSET);
+
+    for (i = SPI_TOUCH_PANNINGDISABLED + 1; i < SPI_TOUCH_SETTINGS; i++)
+        pdwData[SpiTouchSlot(i)] = SpiDevSetValue(&gaTouchSettings[i]);
+
+    if (!gbMultiTouchLoaded)
+        SpiDevSetLoad(KEY_WISP_MULTITOUCH, FALSE, &gMultiTouchSetting, 1, FALSE);
+
+    pdwData[SPI_TOUCH_SLOT_MULTITOUCH] = SpiDevSetValue(&gMultiTouchSetting);
+}
+
+static
+BOOL
+SpiTouchWrite(
+    _In_reads_(SPI_TOUCH_SLOTS) const DWORD *pdwData,
+    _In_ FLONG fl)
+{
+    BOOL bResult = TRUE;
+    ULONG i;
+
+    gaTouchSettings[SPI_TOUCH_PANNINGDISABLED].dwCurrent = (pdwData[0] == 0);
+    for (i = SPI_TOUCH_PANNINGDISABLED + 1; i < SPI_TOUCH_SETTINGS; i++)
+        gaTouchSettings[i].dwCurrent = pdwData[SpiTouchSlot(i)];
+
+    /* TouchGate takes effect even when storing it fails */
+    gbTouchInputEnabled = (pdwData[SpiTouchSlot(SPI_TOUCH_TOUCHGATE)] != 0);
+
+    if ((fl & SPIF_UPDATEINIFILE) &&
+        !SpiDevSetStore(KEY_WISP_TOUCH, TRUE, gaTouchSettings, SPI_TOUCH_SETTINGS))
+    {
+        return FALSE;
+    }
+
+    gbTouchLoaded = TRUE;
+    gMultiTouchSetting.dwCurrent = pdwData[SPI_TOUCH_SLOT_MULTITOUCH];
+
+    if (fl & SPIF_UPDATEINIFILE)
+        bResult = SpiDevSetStore(KEY_WISP_MULTITOUCH, TRUE, &gMultiTouchSetting, 1);
+
+    if (bResult)
+        gbMultiTouchLoaded = TRUE;
+
+    return bResult;
+}
+
+/**
+ * @brief Tells whether touch screen reports reach the input stack.
+ */
+BOOLEAN
+NTAPI
+UserIsTouchInputEnabled(VOID)
+{
+    return gbTouchInputEnabled;
+}
+
+/* A logon only ever turns touch input off, never back on */
+static
+VOID
+SpiInitTouchInputStatus(VOID)
+{
+    DWORD adwTouch[SPI_TOUCH_SLOTS];
+
+    RtlZeroMemory(adwTouch, sizeof(adwTouch));
+    SpiTouchRead(adwTouch);
+    if (adwTouch[SpiTouchSlot(SPI_TOUCH_TOUCHGATE)] == 0)
+        gbTouchInputEnabled = FALSE;
+}
+
+static
+BOOL
+SpiFlicksBlockedByPolicy(VOID)
+{
+    SPI_DEVSET Prevent = { L"PreventFlicks", 0, 0 };
+
+    SpiDevSetMachineOverride(KEY_TABLETPC_POLICY, &Prevent);
+    if (Prevent.dwCurrent != 0)
+        return TRUE;
+
+    return SpiDevSetLoad(KEY_TABLETPC_POLICY, FALSE, &Prevent, 1, FALSE) && Prevent.dwCurrent == 1;
+}
+
+static
+VOID
+SpiPenRead(
+    _Out_writes_(SPI_PEN_SETTINGS) PDWORD pdwData)
+{
+    ULONG i;
+
+    if (!gbPenLoaded)
+        gbPenLoaded = SpiDevSetLoad(KEY_WISP_PEN, FALSE, gaPenSettings, SPI_PEN_SETTINGS, FALSE);
+
+    for (i = 0; i < SPI_PEN_SETTINGS; i++)
+        pdwData[i] = SpiDevSetValue(&gaPenSettings[i]);
+
+    if (SpiFlicksBlockedByPolicy())
+        pdwData[SPI_PEN_FLICKMODE] = 0;
+}
+
+/* Reads again on every call until a set marks the values as loaded */
+static
+VOID
+SpiPenModeRead(
+    _Out_writes_(SPI_PENMODE_SETTINGS) PDWORD pdwData)
+{
+    ULONG i;
+
+    if (!gbPenModeLoaded)
+        SpiDevSetLoad(KEY_WISP_PEN, FALSE, gaPenModeSettings, SPI_PENMODE_SETTINGS, FALSE);
+
+    for (i = 0; i < SPI_PENMODE_SETTINGS; i++)
+        pdwData[i] = SpiDevSetValue(&gaPenModeSettings[i]);
+}
+
+/* A string value cut to cchMax - 1 characters and to the end of its data */
+static
+NTSTATUS
+SpiDevSetQueryString(
+    _In_ HANDLE hKey,
+    _In_z_ PCWSTR pwszName,
+    _Out_writes_z_(cchMax) PWSTR pwszBuffer,
+    _In_ ULONG cchMax)
+{
+    PKEY_VALUE_PARTIAL_INFORMATION pInfo;
+    UNICODE_STRING usName;
+    PWCHAR pwcData;
+    ULONG cbInfo, cbResult, cchData;
+    NTSTATUS Status;
+
+    cbInfo = FIELD_OFFSET(KEY_VALUE_PARTIAL_INFORMATION, Data) + cchMax * sizeof(WCHAR);
+    pInfo = ExAllocatePoolZero(PagedPool, cbInfo, TAG_STRING);
+    if (!pInfo)
+        return STATUS_NO_MEMORY;
+
+    RtlInitUnicodeString(&usName, pwszName);
+    Status = ZwQueryValueKey(hKey, &usName, KeyValuePartialInformation, pInfo, cbInfo, &cbResult);
+    if (NT_SUCCESS(Status))
+    {
+        cchData = min(pInfo->DataLength / sizeof(WCHAR), cchMax);
+        if (cchData != 0)
+        {
+            pwcData = (PWCHAR)pInfo->Data;
+            pwcData[cchData - 1] = UNICODE_NULL;
+            Status = RtlStringCchCopyW(pwszBuffer, cchMax, pwcData);
+        }
+        else
+        {
+            Status = STATUS_INTERNAL_ERROR;
+        }
+    }
+
+    ExFreePoolWithTag(pInfo, TAG_STRING);
+    return Status;
+}
+
+static
+BOOL
+SpiIsDefaultUILanguageRtl(VOID)
+{
+    static const USHORT ausRtlPrimary[] =
+    {
+        LANG_ARABIC, LANG_HEBREW, LANG_URDU, LANG_PERSIAN, LANG_SINDHI, LANG_SYRIAC,
+        LANG_PASHTO, LANG_DIVEHI, LANG_UIGHUR, LANG_DARI, LANG_CENTRAL_KURDISH
+    };
+    static const LANGID aRtlLocales[] =
+    {
+        MAKELANGID(LANG_PUNJABI, SUBLANG_PUNJABI_PAKISTAN),
+        MAKELANGID(LANG_MONGOLIAN, SUBLANG_MONGOLIAN_PRC),
+        MAKELANGID(LANG_KASHMIRI, SUBLANG_KASHMIRI_SASIA),
+        MAKELANGID(LANG_PUNJABI, 0x1F),
+        MAKELANGID(LANG_MONGOLIAN, 0x1F)
+    };
+    LANGID LangId = 0;
+    ULONG i;
+
+    if (!NT_SUCCESS(ZwQueryDefaultUILanguage(&LangId)))
+        return FALSE;
+
+    for (i = 0; i < _countof(ausRtlPrimary); i++)
+    {
+        if (PRIMARYLANGID(LangId) == ausRtlPrimary[i])
+            return TRUE;
+    }
+
+    for (i = 0; i < _countof(aRtlLocales); i++)
+    {
+        if (LangId == aRtlLocales[i])
+            return TRUE;
+    }
+
+    return FALSE;
+}
+
+/**
+ * @brief Reads the pen flick actions; fails until all eight were read once or a set stored them.
+ */
+static
+BOOL
+SpiFlickMapRead(
+    _Inout_ PSPI_FLICK_MAP pMap)
+{
+    static const GUID guidNone = { 0 };
+    WCHAR awcGuid[SPI_FLICK_GUID_CCH];
+    UNICODE_STRING usGuid;
+    GUID guidSwap;
+    NTSTATUS Status;
+    HANDLE hKey;
+    BOOL bRtl;
+    ULONG i;
+
+    if (!gbFlickMapLoaded)
+    {
+        /* Back and forward trade places for a right to left UI */
+        bRtl = SpiIsDefaultUILanguageRtl();
+        if (bRtl != gbFlickMapMirrored)
+        {
+            guidSwap = gaFlickActions[SPI_FLICK_LEFT].guidAction;
+            gaFlickActions[SPI_FLICK_LEFT].guidAction = gaFlickActions[SPI_FLICK_RIGHT].guidAction;
+            gaFlickActions[SPI_FLICK_RIGHT].guidAction = guidSwap;
+            gbFlickMapMirrored = bRtl;
+        }
+
+        Status = SpiDevSetOpenKey(FALSE, KEY_FLICKCOMMANDS, FALSE, KEY_READ, &hKey);
+        if (NT_SUCCESS(Status))
+        {
+            /* What was parsed reaches the caller even when a later direction fails */
+            for (i = 0; i < SPI_FLICK_DIRECTIONS && NT_SUCCESS(Status); i++)
+            {
+                Status = SpiDevSetQueryString(hKey, gaFlickActions[i].pwszDirection, awcGuid, _countof(awcGuid));
+                if (!NT_SUCCESS(Status))
+                    break;
+
+                RtlInitUnicodeString(&usGuid, awcGuid);
+                Status = RtlGUIDFromString(&usGuid, &pMap->aActions[i]);
+
+                /* An all zero action keeps the current one */
+                if (NT_SUCCESS(Status) &&
+                    !RtlEqualMemory(&pMap->aActions[i], &guidNone, sizeof(guidNone)))
+                {
+                    gaFlickActions[i].guidAction = pMap->aActions[i];
+                }
+            }
+
+            if (NT_SUCCESS(Status))
+                gbFlickMapLoaded = TRUE;
+
+            ZwClose(hKey);
+        }
+    }
+
+    if (!gbFlickMapLoaded)
+        return FALSE;
+
+    for (i = 0; i < SPI_FLICK_DIRECTIONS; i++)
+        pMap->aActions[i] = gaFlickActions[i].guidAction;
+
+    return TRUE;
+}
+
+/* The key has to exist, also when nothing is stored */
+static
+BOOL
+SpiFlickMapWrite(
+    _In_ const SPI_FLICK_MAP *pMap,
+    _In_ FLONG fl)
+{
+    UNICODE_STRING usName, usGuid;
+    NTSTATUS Status;
+    HANDLE hKey;
+    ULONG i;
+
+    Status = SpiDevSetOpenKey(FALSE, KEY_FLICKCOMMANDS, FALSE, KEY_WRITE, &hKey);
+    if (!NT_SUCCESS(Status))
+        return FALSE;
+
+    for (i = 0; i < SPI_FLICK_DIRECTIONS; i++)
+    {
+        if (fl & SPIF_UPDATEINIFILE)
+        {
+            Status = RtlStringFromGUID(&pMap->aActions[i], &usGuid);
+            if (NT_SUCCESS(Status))
+            {
+                RtlInitUnicodeString(&usName, gaFlickActions[i].pwszDirection);
+                Status = ZwSetValueKey(hKey, &usName, 0, REG_SZ, usGuid.Buffer, usGuid.MaximumLength);
+                RtlFreeUnicodeString(&usGuid);
+            }
+        }
+
+        /* The direction that failed to store still takes its new action */
+        gaFlickActions[i].guidAction = pMap->aActions[i];
+        if (!NT_SUCCESS(Status))
+            break;
+    }
+
+    ZwClose(hKey);
+
+    if (!NT_SUCCESS(Status))
+        return FALSE;
+
+    gbFlickMapLoaded = TRUE;
+    return TRUE;
+}
+
+static
+NTSTATUS
+SpiCustomFlickOpenKey(
+    _In_ const GUID *pAction,
+    _In_ BOOL bCreate,
+    _In_ ACCESS_MASK DesiredAccess,
+    _Out_ PHANDLE phKey)
+{
+    WCHAR awcPath[MAX_PATH];
+    UNICODE_STRING usPath, usGuid;
+    NTSTATUS Status;
+
+    *phKey = NULL;
+    Status = RtlStringFromGUID(pAction, &usGuid);
+    if (!NT_SUCCESS(Status))
+        return Status;
+
+    RtlInitEmptyUnicodeString(&usPath, awcPath, sizeof(awcPath));
+    Status = RtlAppendUnicodeToString(&usPath, KEY_CUSTOMFLICKS);
+    if (NT_SUCCESS(Status))
+        Status = RtlAppendUnicodeToString(&usPath, L"\\");
+    if (NT_SUCCESS(Status))
+        Status = RtlAppendUnicodeStringToString(&usPath, &usGuid);
+    RtlFreeUnicodeString(&usGuid);
+
+    /* SpiDevSetOpenKey takes a terminated string */
+    if (NT_SUCCESS(Status) && usPath.Length >= usPath.MaximumLength)
+        Status = STATUS_BUFFER_TOO_SMALL;
+    if (!NT_SUCCESS(Status))
+        return Status;
+
+    awcPath[usPath.Length / sizeof(WCHAR)] = UNICODE_NULL;
+    return SpiDevSetOpenKey(FALSE, awcPath, bCreate, DesiredAccess, phKey);
+}
+
+static
+BOOL
+SpiCustomFlickRead(
+    _Inout_ PSPI_CUSTOM_FLICK pFlick)
+{
+    SPI_DEVSET Modifiers = { L"ModifierKeys", 0, 0 };
+    SPI_DEVSET KeyCode = { L"KeyCode", 0, 0 };
+    NTSTATUS Status;
+    HANDLE hKey;
+
+    Status = SpiCustomFlickOpenKey(&pFlick->Action, FALSE, KEY_READ, &hKey);
+    if (!NT_SUCCESS(Status))
+        return FALSE;
+
+    Status = SpiDevSetQuery(hKey, &Modifiers);
+    if (NT_SUCCESS(Status))
+    {
+        pFlick->dwModifierKeys = Modifiers.dwCurrent;
+        Status = SpiDevSetQuery(hKey, &KeyCode);
+    }
+    if (NT_SUCCESS(Status))
+    {
+        pFlick->dwKeyCode = KeyCode.dwCurrent;
+        Status = SpiDevSetQueryString(hKey,
+                                      L"FriendlyName",
+                                      pFlick->awcFriendlyName,
+                                      _countof(pFlick->awcFriendlyName));
+    }
+
+    ZwClose(hKey);
+    return NT_SUCCESS(Status);
+}
+
+/* Stored right away, SPIF_UPDATEINIFILE or not */
+static
+BOOL
+SpiCustomFlickWrite(
+    _In_ const SPI_CUSTOM_FLICK *pFlick)
+{
+    UNICODE_STRING usName;
+    NTSTATUS Status;
+    HANDLE hKey;
+
+    Status = SpiCustomFlickOpenKey(&pFlick->Action, TRUE, KEY_WRITE, &hKey);
+    if (!NT_SUCCESS(Status))
+        return FALSE;
+
+    RtlInitUnicodeString(&usName, L"ModifierKeys");
+    Status = ZwSetValueKey(hKey, &usName, 0, REG_DWORD, (PVOID)&pFlick->dwModifierKeys, sizeof(pFlick->dwModifierKeys));
+    if (NT_SUCCESS(Status))
+    {
+        RtlInitUnicodeString(&usName, L"KeyCode");
+        Status = ZwSetValueKey(hKey, &usName, 0, REG_DWORD, (PVOID)&pFlick->dwKeyCode, sizeof(pFlick->dwKeyCode));
+    }
+    if (NT_SUCCESS(Status))
+    {
+        RtlInitUnicodeString(&usName, L"FriendlyName");
+        Status = ZwSetValueKey(hKey, &usName, 0, REG_SZ, (PVOID)pFlick->awcFriendlyName, pFlick->cbFriendlyName);
+    }
+
+    ZwClose(hKey);
+    return NT_SUCCESS(Status);
+}
+
+static
+DWORD
+SpiPredictionTime(
+    _In_ const SPI_DEVSET *pSetting)
+{
+    if (pSetting->dwCurrent == SPI_DEVSET_UNSET)
+        return pSetting->dwDefault;
+
+    return min(pSetting->dwCurrent, SPI_PREDICTION_TIME_MAX);
+}
+
+/* The key is created once, then the values are read again on every call */
+static
+BOOL
+SpiPredictionRead(
+    _Inout_updates_(SPI_PREDICTION_SLOTS) PDWORD pdwData)
+{
+    if (!gbPredictionReady)
+    {
+        gbPredictionReady = SpiDevSetLoad(KEY_TOUCHPREDICTION,
+                                          TRUE,
+                                          gaPredictionSettings,
+                                          SPI_PREDICTION_SETTINGS,
+                                          FALSE);
+        if (!gbPredictionReady)
+            return FALSE;
+    }
+
+    SpiDevSetLoad(KEY_TOUCHPREDICTION, FALSE, gaPredictionSettings, SPI_PREDICTION_SETTINGS, FALSE);
+
+    pdwData[1] = SpiPredictionTime(&gaPredictionSettings[SPI_PREDICTION_LATENCY]);
+    pdwData[2] = SpiPredictionTime(&gaPredictionSettings[SPI_PREDICTION_SAMPLETIME]);
+    pdwData[3] = SpiDevSetValue(&gaPredictionSettings[SPI_PREDICTION_USEHWTIMESTAMP]);
+    return TRUE;
+}
+
+static
+BOOL
+SpiPredictionWrite(
+    _In_reads_(SPI_PREDICTION_SLOTS) const DWORD *pdwData,
+    _In_ FLONG fl)
+{
+    if (pdwData[1] <= SPI_PREDICTION_TIME_MAX)
+        gaPredictionSettings[SPI_PREDICTION_LATENCY].dwCurrent = pdwData[1];
+    if (pdwData[2] <= SPI_PREDICTION_TIME_MAX)
+        gaPredictionSettings[SPI_PREDICTION_SAMPLETIME].dwCurrent = pdwData[2];
+    gaPredictionSettings[SPI_PREDICTION_USEHWTIMESTAMP].dwCurrent = pdwData[3];
+
+    if (!(fl & SPIF_UPDATEINIFILE))
+        return TRUE;
+
+    return SpiDevSetStore(KEY_TOUCHPREDICTION, FALSE, gaPredictionSettings, SPI_PREDICTION_SETTINGS);
+}
+
+static
+ULONG
+SpiTouchpadParamSize(
+    _In_ DWORD dwVersion)
+{
+    switch (dwVersion)
+    {
+        case 0:
+            return sizeof(SPI_TOUCHPAD_LEGACY);
+        case 1:
+            return FIELD_OFFSET(SPI_TOUCHPAD_STATE, dwButtons);
+        case 2:
+            return FIELD_OFFSET(SPI_TOUCHPAD_STATE, dwGestures);
+        case 0xFFFFFFFF:
+            return sizeof(SPI_TOUCHPAD_STATE);
+    }
+
+    return 0;
+}
+
+static
+VOID
+SpiTouchpadUpdateActive(VOID)
+{
+    PSPI_TOUCHPAD_STATE pState = &gTouchpadState;
+
+    if (gpsi && gpsi->aiSysMet[SM_MOUSEPRESENT])
+        pState->dwStatus |= SPI_TP_ST_MOUSE;
+    else
+        pState->dwStatus &= ~SPI_TP_ST_MOUSE;
+
+    if ((pState->dwOptions & SPI_TP_OPT_ALLOWWITHMOUSE) || !(pState->dwStatus & SPI_TP_ST_MOUSE))
+        pState->dwStatus |= SPI_TP_ST_ACTIVE;
+    else
+        pState->dwStatus &= ~SPI_TP_ST_ACTIVE;
+}
+
+/* The user's PrecisionTouchPad values are applied once, over whatever is current */
+static
+VOID
+SpiTouchpadLoad(VOID)
+{
+    PSPI_TOUCHPAD_STATE pState = &gTouchpadState;
+    PSPI_DEVSET pValues = gaTouchpadSettings;
+    DWORD dwBit;
+    ULONG i;
+
+    if (gbTouchpadLoaded || !SpiDevSetLoad(KEY_PRECISIONTOUCHPAD, FALSE, pValues, SPI_TPV_SETTINGS, TRUE))
+        return;
+
+    if (pValues[SPI_TPV_SENSITIVITY].dwCurrent <= SPI_TP_SENSITIVITY_MAX)
+        pState->dwSensitivity = pValues[SPI_TPV_SENSITIVITY].dwCurrent;
+    if (pValues[SPI_TPV_CURSORSPEED].dwCurrent - SPI_TP_SPEED_MIN <= SPI_TP_SPEED_MAX - SPI_TP_SPEED_MIN)
+        pState->dwCursorSpeed = pValues[SPI_TPV_CURSORSPEED].dwCurrent;
+    if (pValues[SPI_TPV_FEEDBACKINTENSITY].dwCurrent <= SPI_TP_PERCENT_MAX)
+        pState->dwFeedbackIntensity = pValues[SPI_TPV_FEEDBACKINTENSITY].dwCurrent;
+    if (pValues[SPI_TPV_CLICKFORCE].dwCurrent <= SPI_TP_PERCENT_MAX)
+        pState->dwClickForce = pValues[SPI_TPV_CLICKFORCE].dwCurrent;
+    if (pValues[SPI_TPV_ZONEWIDTH].dwCurrent <= SPI_TP_PERCENT_MAX)
+        pState->dwZoneWidth = pValues[SPI_TPV_ZONEWIDTH].dwCurrent;
+    if (pValues[SPI_TPV_ZONEHEIGHT].dwCurrent <= SPI_TP_PERCENT_MAX)
+        pState->dwZoneHeight = pValues[SPI_TPV_ZONEHEIGHT].dwCurrent;
+    if (pValues[SPI_TPV_PANSENSITIVITY].dwCurrent <= SPI_TP_PERCENT_MAX)
+        pState->dwPanSensitivity = pValues[SPI_TPV_PANSENSITIVITY].dwCurrent;
+    if (pValues[SPI_TPV_ZOOMSENSITIVITY].dwCurrent <= SPI_TP_PERCENT_MAX)
+        pState->dwZoomSensitivity = pValues[SPI_TPV_ZOOMSENSITIVITY].dwCurrent;
+    if (pValues[SPI_TPV_SINGLEFINGERPAN].dwCurrent <= SPI_TP_SINGLEFINGERPAN_MAX)
+        pState->dwSingleFingerPan = pValues[SPI_TPV_SINGLEFINGERPAN].dwCurrent;
+
+    /* Mouse acceleration and reversed scrolling are only ever turned on here, the rest only off */
+    for (i = 0; i < SPI_TP_OPT_COUNT; i++)
+    {
+        dwBit = 1 << i;
+        if (dwBit & SPI_TP_OPT_SETBYREGISTRY)
+        {
+            if (pValues[SPI_TPV_FIRSTOPTION + i].dwCurrent)
+                pState->dwOptions |= dwBit;
+        }
+        else if (!pValues[SPI_TPV_FIRSTOPTION + i].dwCurrent)
+        {
+            pState->dwOptions &= ~dwBit;
+        }
+    }
+
+    if (!pValues[SPI_TPV_AUTOPAN].dwCurrent)
+        pState->dwGestures &= ~SPI_TP_GST_AUTOPAN;
+    if (!pValues[SPI_TPV_BOOSTEDPAN].dwCurrent)
+        pState->dwGestures &= ~SPI_TP_GST_BOOSTEDPAN;
+
+    gbTouchpadLoaded = TRUE;
+}
+
+static
+VOID
+SpiTouchpadPackLegacy(
+    _Out_ PSPI_TOUCHPAD_LEGACY pLegacy)
+{
+    const SPI_TOUCHPAD_STATE *pState = &gTouchpadState;
+    const SPI_TP_LEGACY_BIT *pMap;
+    DWORD dwSource;
+    ULONG i;
+
+    RtlZeroMemory(pLegacy, sizeof(*pLegacy));
+    pLegacy->dwLegacyFeatures = pState->dwLegacyFeatures;
+    pLegacy->dwSensitivity = pState->dwSensitivity;
+    pLegacy->dwCursorSpeed = pState->dwCursorSpeed;
+
+    for (i = 0; i < _countof(gaTouchpadLegacyBits); i++)
+    {
+        pMap = &gaTouchpadLegacyBits[i];
+        dwSource = pMap->bOption ? pState->dwOptions : pState->dwStatus;
+        if (!(dwSource & pMap->dwBit))
+            continue;
+
+        if (pMap->bFlagsEx)
+            pLegacy->dwFlagsEx |= pMap->dwLegacy;
+        else
+            pLegacy->dwFlags |= pMap->dwLegacy;
+    }
+
+    if (pState->dwOptions & SPI_TP_OPT_FEEDBACK)
+        pLegacy->dwFlags |= SPI_TPL_FEEDBACK;
+    if (pState->dwMaxContacts >= SPI_TP_MULTICONTACT_MIN)
+        pLegacy->dwFlagsEx |= SPI_TPL_MULTICONTACT;
+
+    pLegacy->dwFlagsEx |= (pState->dwFeedbackIntensity & 0xFF) << SPI_TPL_INTENSITY_SHIFT;
+    pLegacy->dwFlagsEx |= (pState->dwClickForce & 0xFF) << SPI_TPL_CLICKFORCE_SHIFT;
+}
+
+static
+VOID
+SpiTouchpadUnpackLegacy(
+    _In_ const SPI_TOUCHPAD_LEGACY *pLegacy,
+    _Inout_ PSPI_TOUCHPAD_STATE pNew)
+{
+    const SPI_TP_LEGACY_BIT *pMap;
+    DWORD dwFlags;
+    ULONG i;
+
+    pNew->dwOptions = 0;
+    pNew->dwSensitivity = pLegacy->dwSensitivity;
+    pNew->dwCursorSpeed = pLegacy->dwCursorSpeed;
+
+    /* Both bytes are signed, a negative one fails the range check */
+    pNew->dwFeedbackIntensity = (DWORD)(LONG)(CHAR)(pLegacy->dwFlagsEx >> SPI_TPL_INTENSITY_SHIFT);
+    pNew->dwClickForce = (DWORD)(LONG)(CHAR)(pLegacy->dwFlagsEx >> SPI_TPL_CLICKFORCE_SHIFT);
+    pNew->dwZoneWidth = gTouchpadState.dwZoneWidth;
+    pNew->dwZoneHeight = gTouchpadState.dwZoneHeight;
+
+    for (i = 0; i < _countof(gaTouchpadLegacyBits); i++)
+    {
+        pMap = &gaTouchpadLegacyBits[i];
+        if (!pMap->bOption)
+            continue;
+
+        dwFlags = pMap->bFlagsEx ? pLegacy->dwFlagsEx : pLegacy->dwFlags;
+        if (dwFlags & pMap->dwLegacy)
+            pNew->dwOptions |= pMap->dwBit;
+    }
+}
+
+static
+VOID
+SpiTouchpadRead(
+    _Inout_ PSPI_TOUCHPAD_STATE pData)
+{
+    PSPI_TOUCHPAD_STATE pState = &gTouchpadState;
+    DWORD dwVersion = pData->dwVersion;
+    BOOL bLowSensitivity;
+    ULONG ulMaxContacts, ulButtons;
+
+    SpiTouchpadLoad();
+
+    /* Device state is gathered again on every read. No legacy touchpad, haptics or click force is known here */
+    pState->dwStatus &= ~(SPI_TP_ST_PRESENT | SPI_TP_ST_LEGACY | SPI_TP_ST_ENABLED |
+                          SPI_TP_ST_FEEDBACK | SPI_TP_ST_CLICKFORCE);
+    if (gTouchpadEnabledSetting.dwCurrent != 0)
+        pState->dwStatus |= SPI_TP_ST_ENABLED;
+    pState->dwMaxContacts = 0;
+    pState->dwButtons &= ~SPI_TP_BTN_MASK;
+    pState->dwGestures = (pState->dwGestures & ~SPI_TP_GST_HARDWARE) | SPI_TP_GST_DEVICE;
+
+    if (UserQueryTouchpads(&ulMaxContacts, &ulButtons) != 0)
+    {
+        pState->dwStatus |= SPI_TP_ST_PRESENT;
+        pState->dwMaxContacts = ulMaxContacts;
+        pState->dwButtons |= ulButtons & SPI_TP_BTN_MASK;
+    }
+    else
+    {
+        pState->dwGestures &= ~SPI_TP_GST_DEVICE;
+    }
+
+    SpiTouchpadUpdateActive();
+
+    bLowSensitivity = pState->dwSensitivity == SPI_TP_SENSITIVITY_MAX &&
+                      (pState->dwStatus & SPI_TP_ST_LEGACY) &&
+                      !(pState->dwStatus & SPI_TP_ST_PRESENT);
+
+    RtlZeroMemory(pData, sizeof(*pData));
+
+    if (dwVersion == 0)
+    {
+        SpiTouchpadPackLegacy((PSPI_TOUCHPAD_LEGACY)pData);
+        if (bLowSensitivity)
+            ((PSPI_TOUCHPAD_LEGACY)pData)->dwSensitivity = SPI_TP_SENSITIVITY_LOW;
+        return;
+    }
+
+    RtlCopyMemory(pData, pState, SpiTouchpadParamSize(dwVersion));
+    pData->dwVersion = dwVersion;
+    if (bLowSensitivity)
+        pData->dwSensitivity = SPI_TP_SENSITIVITY_LOW;
+}
+
+static
+BOOL
+SpiTouchpadWrite(
+    _In_ const SPI_TOUCHPAD_STATE *pData,
+    _In_ FLONG fl)
+{
+    PSPI_TOUCHPAD_STATE pState = &gTouchpadState;
+    PSPI_DEVSET pValues = gaTouchpadSettings;
+    SPI_TOUCHPAD_STATE New = *pData;
+    ULONG i;
+
+    if (pData->dwVersion == 0)
+        SpiTouchpadUnpackLegacy((const SPI_TOUCHPAD_LEGACY *)pData, &New);
+
+    /* Only the full layout carries the gesture settings */
+    if (pData->dwVersion != 0xFFFFFFFF)
+    {
+        New.dwGestures = pState->dwGestures & SPI_TP_GST_USER;
+        New.dwPanSensitivity = pState->dwPanSensitivity;
+        New.dwZoomSensitivity = pState->dwZoomSensitivity;
+        New.dwSingleFingerPan = pState->dwSingleFingerPan;
+    }
+
+    if (New.dwSensitivity > SPI_TP_SENSITIVITY_MAX)
+        New.dwSensitivity = pState->dwSensitivity;
+    if (New.dwCursorSpeed - SPI_TP_SPEED_MIN > SPI_TP_SPEED_MAX - SPI_TP_SPEED_MIN)
+        New.dwCursorSpeed = pState->dwCursorSpeed;
+    if (New.dwFeedbackIntensity > SPI_TP_PERCENT_MAX)
+        New.dwFeedbackIntensity = pState->dwFeedbackIntensity;
+    if (New.dwClickForce > SPI_TP_PERCENT_MAX)
+        New.dwClickForce = pState->dwClickForce;
+    if (New.dwZoneWidth > SPI_TP_PERCENT_MAX)
+        New.dwZoneWidth = pState->dwZoneWidth;
+    if (New.dwZoneHeight > SPI_TP_PERCENT_MAX)
+        New.dwZoneHeight = pState->dwZoneHeight;
+    if (New.dwPanSensitivity > SPI_TP_PERCENT_MAX)
+        New.dwPanSensitivity = pState->dwPanSensitivity;
+    if (New.dwZoomSensitivity > SPI_TP_PERCENT_MAX)
+        New.dwZoomSensitivity = pState->dwZoomSensitivity;
+    if (New.dwSingleFingerPan > SPI_TP_SINGLEFINGERPAN_MAX)
+        New.dwSingleFingerPan = pState->dwSingleFingerPan;
+
+    pValues[SPI_TPV_SENSITIVITY].dwCurrent = New.dwSensitivity;
+    pValues[SPI_TPV_CURSORSPEED].dwCurrent = New.dwCursorSpeed;
+    pValues[SPI_TPV_FEEDBACKINTENSITY].dwCurrent = New.dwFeedbackIntensity;
+    pValues[SPI_TPV_CLICKFORCE].dwCurrent = New.dwClickForce;
+    pValues[SPI_TPV_ZONEWIDTH].dwCurrent = New.dwZoneWidth;
+    pValues[SPI_TPV_ZONEHEIGHT].dwCurrent = New.dwZoneHeight;
+    pValues[SPI_TPV_PANSENSITIVITY].dwCurrent = New.dwPanSensitivity;
+    pValues[SPI_TPV_ZOOMSENSITIVITY].dwCurrent = New.dwZoomSensitivity;
+    pValues[SPI_TPV_SINGLEFINGERPAN].dwCurrent = New.dwSingleFingerPan;
+
+    /* Switches are stored the way a one bit BOOL field reads back, as 0 or -1 */
+    for (i = 0; i < SPI_TP_OPT_COUNT; i++)
+        pValues[SPI_TPV_FIRSTOPTION + i].dwCurrent = (New.dwOptions & (1 << i)) ? SPI_DEVSET_TRUE : 0;
+    pValues[SPI_TPV_AUTOPAN].dwCurrent = (New.dwGestures & SPI_TP_GST_AUTOPAN) ? SPI_DEVSET_TRUE : 0;
+    pValues[SPI_TPV_BOOSTEDPAN].dwCurrent = (New.dwGestures & SPI_TP_GST_BOOSTEDPAN) ? SPI_DEVSET_TRUE : 0;
+
+    if ((fl & SPIF_UPDATEINIFILE) &&
+        !SpiDevSetStore(KEY_PRECISIONTOUCHPAD, TRUE, pValues, SPI_TPV_SETTINGS))
+    {
+        return FALSE;
+    }
+
+    pState->dwOptions = (pState->dwOptions & ~SPI_TP_OPT_MASK) | (New.dwOptions & SPI_TP_OPT_MASK);
+    pState->dwGestures = (pState->dwGestures & ~SPI_TP_GST_USER) | (New.dwGestures & SPI_TP_GST_USER);
+    pState->dwSensitivity = New.dwSensitivity;
+    pState->dwCursorSpeed = New.dwCursorSpeed;
+    pState->dwFeedbackIntensity = New.dwFeedbackIntensity;
+    pState->dwClickForce = New.dwClickForce;
+    pState->dwZoneWidth = New.dwZoneWidth;
+    pState->dwZoneHeight = New.dwZoneHeight;
+    pState->dwPanSensitivity = New.dwPanSensitivity;
+    pState->dwZoomSensitivity = New.dwZoomSensitivity;
+    pState->dwSingleFingerPan = New.dwSingleFingerPan;
+
+    SpiTouchpadUpdateActive();
+    return TRUE;
+}
+
+static
+BOOL
+SpiCheckWinstaAccess(
+    _In_ ACCESS_MASK DesiredAccess)
+{
+    PPROCESSINFO ppi;
+
+    if (DesiredAccess & WINSTA_WRITEATTRIBUTES)
+        return CheckWinstaAttributeAccess(DesiredAccess);
+
+    ppi = PsGetCurrentProcessWin32Process();
+    if (gpidLogon != PsGetCurrentProcessId() && !RtlAreAllAccessesGranted(ppi->amwinsta, DesiredAccess))
+    {
+        EngSetLastError(ERROR_ACCESS_DENIED);
+        return FALSE;
+    }
+
+    return TRUE;
+}
+
+static
+BOOL
+SpiProbeParam(
+    _In_ PVOID pvParam,
+    _In_ ULONG cbSize,
+    _In_ BOOL bWrite,
+    _In_ FLONG fl)
+{
+    NTSTATUS Status = STATUS_SUCCESS;
+
+    if (!(fl & SPIF_PROTECT))
+        return TRUE;
+
+    _SEH2_TRY
+    {
+        if (bWrite)
+            ProbeForWrite(pvParam, cbSize, sizeof(DWORD));
+        else
+            ProbeForRead(pvParam, cbSize, sizeof(DWORD));
+    }
+    _SEH2_EXCEPT(EXCEPTION_EXECUTE_HANDLER)
+    {
+        Status = _SEH2_GetExceptionCode();
+    }
+    _SEH2_END;
+
+    if (!NT_SUCCESS(Status))
+    {
+        SetLastNtError(Status);
+        return FALSE;
+    }
+
+    return TRUE;
+}
+
+typedef union _SPI_POINTER_DEVICE_DATA
+{
+    DWORD adwValues[SPI_TOUCH_SLOTS];
+    SPI_TOUCHPAD_STATE Touchpad;
+    SPI_FLICK_MAP FlickMap;
+    SPI_CUSTOM_FLICK CustomFlick;
+} SPI_POINTER_DEVICE_DATA;
+
+/* Get and set of the touch, pen, flick, prediction and touchpad structures */
+static
+UINT_PTR
+SpiGetSetPointerDevice(
+    _In_ UINT uiAction,
+    _In_ UINT uiParam,
+    _Inout_ PVOID pvParam,
+    _In_ FLONG fl)
+{
+    SPI_POINTER_DEVICE_DATA Data;
+    PDWORD pdwData = Data.adwValues;
+    BOOL bGet = !(uiAction & 1);
+    BOOL bChanged = FALSE;
+    BOOL bResult = TRUE;
+    PCWSTR pwszKey = NULL;
+    ULONG cbData;
+
+    RtlZeroMemory(&Data, sizeof(Data));
+
+    /* Sizes are checked before anything else */
+    switch (uiAction)
+    {
+        case SPIP_GETTOUCHSETTINGS:
+        case SPIP_SETTOUCHSETTINGS:
+            cbData = SPI_TOUCH_SLOTS * sizeof(DWORD);
+            break;
+
+        case SPIP_GETPENSETTINGS:
+        case SPIP_SETPENSETTINGS:
+            cbData = SPI_PEN_SETTINGS * sizeof(DWORD);
+            break;
+
+        case SPIP_GETPENMODESETTINGS:
+        case SPIP_SETPENMODESETTINGS:
+            cbData = SPI_PENMODE_SETTINGS * sizeof(DWORD);
+            break;
+
+        case SPIP_GETFLICKMAP:
+        case SPIP_SETFLICKMAP:
+            cbData = sizeof(Data.FlickMap);
+            break;
+
+        case SPIP_GETCUSTOMFLICK:
+        case SPIP_SETCUSTOMFLICK:
+            cbData = sizeof(Data.CustomFlick);
+            break;
+
+        case SPI_GETTOUCHPREDICTIONPARAMETERS:
+        case SPI_SETTOUCHPREDICTIONPARAMETERS:
+            cbData = SPI_PREDICTION_SLOTS * sizeof(DWORD);
+            break;
+
+        case SPI_GETTOUCHPADPARAMETERS:
+        case SPI_SETTOUCHPADPARAMETERS:
+            if (!SpiProbeParam(pvParam, sizeof(DWORD), FALSE, fl) ||
+                !SpiMemCopy(&Data.Touchpad.dwVersion, pvParam, sizeof(DWORD), fl & SPIF_PROTECT))
+            {
+                return 0;
+            }
+            cbData = SpiTouchpadParamSize(Data.Touchpad.dwVersion);
+            if (cbData == 0 || uiParam < cbData)
+            {
+                EngSetLastError(ERROR_INVALID_PARAMETER);
+                return 0;
+            }
+            break;
+
+        default:
+            EngSetLastError(ERROR_INVALID_PARAMETER);
+            return 0;
+    }
+
+    /* The prediction set and the touchpad actions take any uiParam that fits */
+    if (uiAction != SPI_SETTOUCHPREDICTIONPARAMETERS &&
+        uiAction != SPI_GETTOUCHPADPARAMETERS &&
+        uiAction != SPI_SETTOUCHPADPARAMETERS &&
+        uiParam != cbData)
+    {
+        EngSetLastError(ERROR_INVALID_PARAMETER);
+        return 0;
+    }
+
+    /* A get only reads the first DWORD, but the custom flick one reads the action it is asked about */
+    if (!SpiProbeParam(pvParam, cbData, bGet, fl) ||
+        !SpiMemCopy(&Data,
+                    pvParam,
+                    (bGet && uiAction != SPIP_GETCUSTOMFLICK) ? sizeof(DWORD) : cbData,
+                    fl & SPIF_PROTECT))
+    {
+        return 0;
+    }
+
+    if (uiAction == SPIP_SETCUSTOMFLICK && Data.CustomFlick.cbFriendlyName > MAX_PATH)
+    {
+        EngSetLastError(ERROR_INVALID_PARAMETER);
+        return 0;
+    }
+
+    /* The pen, flick and prediction actions check the window station, the touch and touchpad ones do not */
+    if (uiAction >= SPIP_GETPENSETTINGS &&
+        uiAction <= SPI_SETTOUCHPREDICTIONPARAMETERS &&
+        !SpiCheckWinstaAccess(WINSTA_READATTRIBUTES))
+    {
+        return 0;
+    }
+
+    switch (uiAction)
+    {
+        case SPIP_GETTOUCHSETTINGS:
+            SpiTouchRead(pdwData);
+            break;
+
+        case SPIP_SETTOUCHSETTINGS:
+            bResult = bChanged = SpiTouchWrite(pdwData, fl);
+            pwszKey = KEY_WISP_TOUCH;
+            break;
+
+        case SPIP_GETPENSETTINGS:
+            SpiPenRead(pdwData);
+            break;
+
+        case SPIP_SETPENSETTINGS:
+            bChanged = SpiDevSetWrite(KEY_WISP_PEN, gaPenSettings, pdwData, SPI_PEN_SETTINGS, &gbPenLoaded, fl);
+            pwszKey = KEY_WISP_PEN;
+            break;
+
+        case SPIP_GETPENMODESETTINGS:
+            SpiPenModeRead(pdwData);
+            break;
+
+        case SPIP_SETPENMODESETTINGS:
+            bChanged = SpiDevSetWrite(KEY_WISP_PEN,
+                                      gaPenModeSettings,
+                                      pdwData,
+                                      SPI_PENMODE_SETTINGS,
+                                      &gbPenModeLoaded,
+                                      fl);
+            pwszKey = KEY_WISP_PEN;
+            break;
+
+        case SPIP_GETFLICKMAP:
+            bResult = SpiFlickMapRead(&Data.FlickMap);
+            break;
+
+        case SPIP_SETFLICKMAP:
+            bChanged = SpiFlickMapWrite(&Data.FlickMap, fl);
+            pwszKey = L"";
+            break;
+
+        case SPIP_GETCUSTOMFLICK:
+            bResult = SpiCustomFlickRead(&Data.CustomFlick);
+            break;
+
+        case SPIP_SETCUSTOMFLICK:
+            bChanged = SpiCustomFlickWrite(&Data.CustomFlick);
+            pwszKey = L"";
+            break;
+
+        case SPI_GETTOUCHPREDICTIONPARAMETERS:
+            bResult = SpiPredictionRead(pdwData);
+            break;
+
+        case SPI_SETTOUCHPREDICTIONPARAMETERS:
+            bChanged = SpiPredictionWrite(pdwData, fl);
+            pwszKey = KEY_TOUCHPREDICTION;
+            break;
+
+        case SPI_GETTOUCHPADPARAMETERS:
+            SpiTouchpadRead(&Data.Touchpad);
+            break;
+
+        case SPI_SETTOUCHPADPARAMETERS:
+            bResult = bChanged = SpiTouchpadWrite(&Data.Touchpad, fl);
+            pwszKey = KEY_PRECISIONTOUCHPAD;
+            break;
+    }
+
+    /* A get hands the buffer back even when it failed */
+    if (bGet)
+        return SpiMemCopy(pvParam, &Data, cbData, fl & SPIF_PROTECT) ? bResult : 0;
+
+    return bChanged ? (UINT_PTR)pwszKey : bResult;
+}
+
+/* Get and set of the visualization values under Control Panel\Cursors */
+static
+UINT_PTR
+SpiGetSetCursorsDWord(
+    _Inout_ PDWORD pdwData,
+    _In_ UINT uiParam,
+    _Inout_ PVOID pvParam,
+    _In_z_ PCWSTR pwszValue,
+    _In_ BOOL bGet,
+    _In_ ACCESS_MASK DesiredAccess,
+    _In_ FLONG fl)
+{
+    DWORD dwValue = PtrToUlong(pvParam);
+
+    if (uiParam != 0)
+    {
+        EngSetLastError(ERROR_INVALID_PARAMETER);
+        return 0;
+    }
+
+    if (DesiredAccess && !SpiCheckWinstaAccess(DesiredAccess))
+        return 0;
+
+    if (bGet)
+    {
+        if (!SpiProbeParam(pvParam, sizeof(*pdwData), TRUE, fl))
+            return 0;
+
+        return SpiMemCopy(pvParam, pdwData, sizeof(*pdwData), fl & SPIF_PROTECT);
+    }
+
+    if (fl & SPIF_UPDATEINIFILE)
+    {
+        if (!RegWriteUserSetting(KEY_CURSORS, pwszValue, REG_DWORD, &dwValue, sizeof(dwValue)))
+            return 0;
+
+        *pdwData = dwValue;
+        return (UINT_PTR)KEY_CURSORS;
+    }
+
+    *pdwData = dwValue;
+    return 1;
 }
 
 static
@@ -1929,6 +3572,44 @@ SpiGetSet(UINT uiAction, UINT uiParam, PVOID pvParam, FLONG fl)
             return SpiGetInt(pvParam, &gspv.bDockMoving, fl);
         case SPI_SETDOCKMOVING:
             return SpiSetInt(&gspv.bDockMoving, uiParam, KEY_DESKTOP, VAL_SNAP_DOCKMOVING, fl);
+
+        case SPIP_GETTOUCHSETTINGS:
+        case SPIP_SETTOUCHSETTINGS:
+        case SPIP_GETPENSETTINGS:
+        case SPIP_SETPENSETTINGS:
+        case SPIP_GETPENMODESETTINGS:
+        case SPIP_SETPENMODESETTINGS:
+        case SPIP_GETFLICKMAP:
+        case SPIP_SETFLICKMAP:
+        case SPIP_GETCUSTOMFLICK:
+        case SPIP_SETCUSTOMFLICK:
+        case SPI_GETTOUCHPREDICTIONPARAMETERS:
+        case SPI_SETTOUCHPREDICTIONPARAMETERS:
+        case SPI_GETTOUCHPADPARAMETERS:
+        case SPI_SETTOUCHPADPARAMETERS:
+            return SpiGetSetPointerDevice(uiAction, uiParam, pvParam, fl);
+
+        case SPI_GETGESTUREVISUALIZATION:
+            return SpiGetSetCursorsDWord(&gspv.dwGestureVisualization, uiParam, pvParam, VAL_GESTUREVIS, TRUE, WINSTA_READATTRIBUTES, fl);
+        case SPI_SETGESTUREVISUALIZATION:
+            return SpiGetSetCursorsDWord(&gspv.dwGestureVisualization, uiParam, pvParam, VAL_GESTUREVIS, FALSE, WINSTA_WRITEATTRIBUTES, fl);
+
+        case SPI_GETCONTACTVISUALIZATION:
+            return SpiGetSetCursorsDWord(&gspv.dwContactVisualization, uiParam, pvParam, VAL_CONTACTVIS, TRUE, 0, fl);
+        case SPI_SETCONTACTVISUALIZATION:
+            return SpiGetSetCursorsDWord(&gspv.dwContactVisualization, uiParam, pvParam, VAL_CONTACTVIS, FALSE, 0, fl);
+
+        /* Kept for the session only */
+        case SPI_GETCONTACTMODIFIERKEYS:
+            return SpiGetInt(pvParam, &gspv.dwContactModifierKeys, fl);
+        case SPI_SETCONTACTMODIFIERKEYS:
+            gspv.dwContactModifierKeys = (PtrToUlong(pvParam) != 0);
+            return 1;
+
+        case SPI_GETPENVISUALIZATION:
+            return SpiGetSetCursorsDWord(&gspv.dwPenVisualization, uiParam, pvParam, VAL_PENVIS, TRUE, 0, fl);
+        case SPI_SETPENVISUALIZATION:
+            return SpiGetSetCursorsDWord(&gspv.dwPenVisualization, uiParam, pvParam, VAL_PENVIS, FALSE, 0, fl);
 
         /* The following are undocumented, but valid SPI values */
         case 0x1010:

@@ -14,6 +14,7 @@ DBG_DEFAULT_CHANNEL(UserInput);
 #define HID_USAGE_Y                 0x31
 #define HID_USAGE_TOUCH_SCREEN      0x04
 #define HID_USAGE_FINGER            0x22
+#define HID_USAGE_IN_RANGE          0x32
 #define HID_USAGE_TIP_SWITCH        0x42
 #define HID_USAGE_CONTACT_ID        0x51
 #define HID_USAGE_CONTACT_COUNT     0x54
@@ -37,7 +38,10 @@ typedef struct _TOUCH_SAMPLE
 {
     ULONG ContactId;
     BOOLEAN Tip;
+    BOOLEAN InRange;
     POINT Point;
+    USHORT LinkCollection;
+    PCHAR Report;
 } TOUCH_SAMPLE, *PTOUCH_SAMPLE;
 
 typedef struct _TOUCH_DEVICE
@@ -49,6 +53,10 @@ typedef struct _TOUCH_DEVICE
     ULONG Expected;
     ULONG Collected;
     TOUCH_SAMPLE Frame[TOUCH_MAX_CONTACTS];
+
+    /* Copy of the report each collected contact came in */
+    ULONG ReportLength;
+    PCHAR Reports;
 } TOUCH_DEVICE, *PTOUCH_DEVICE;
 
 typedef struct _TOUCH_CONTACT
@@ -56,12 +64,28 @@ typedef struct _TOUCH_CONTACT
     BOOLEAN Active;
     BOOLEAN Primary;
     BOOLEAN Seen;
-    PINPUT_DEVICE_INFO Device;
+    BOOLEAN Canceled;
+    BOOLEAN New;
+    BOOLEAN InRange;
+    BOOLEAN InContact;
+    BOOLEAN Enter;
+    BOOLEAN Redirected;         /* RegisterPointerInputTarget took it, hit testing no longer moves it */
+    PVOID Device;
     ULONG ContactId;
     DWORD TouchId;
-    DWORD Flags;
+    DWORD Flags;                /* TOUCHEVENTF_* of the current frame */
+    POINTER_FLAGS Change;       /* POINTER_FLAG_DOWN, POINTER_FLAG_UPDATE or POINTER_FLAG_UP */
     HWND hwndTarget;
+    HWND LeaveTarget;
+    USHORT HitTest;
+    USHORT LinkCollection;
+    PCHAR Report;
+    ULONG ReportLength;
     POINT Point;
+    TOUCH_MASK TouchMask;
+    RECT Area;
+    UINT32 Orientation;
+    UINT32 Pressure;
 } TOUCH_CONTACT, *PTOUCH_CONTACT;
 
 /* A HTOUCHINPUT, owned by the thread of the window it was posted to */
@@ -73,7 +97,6 @@ typedef struct _TOUCH_INPUT_OBJECT
 } TOUCH_INPUT_OBJECT, *PTOUCH_INPUT_OBJECT;
 
 static TOUCH_CONTACT gTouchContacts[TOUCH_MAX_CONTACTS];
-static DWORD gNextTouchId = 1;
 
 /* Where and when the last promoted finger went down, for double taps */
 static POINT gLastTapPoint;
@@ -179,8 +202,19 @@ UserInitTouchDevice(
         return FALSE;
     }
 
+    Touch->ReportLength = Hid->ReportLength;
+    Touch->Reports = ExAllocatePoolWithTag(NonPagedPool, Hid->ReportLength * TOUCH_MAX_CONTACTS, USERTAG_TOUCHINPUTINFO);
+    if (!Touch->Reports)
+    {
+        ExFreePoolWithTag(Hid->ReportBuffer, USERTAG_TOUCHINPUTINFO);
+        Hid->ReportBuffer = NULL;
+        ExFreePoolWithTag(Touch, USERTAG_TOUCHINPUTINFO);
+        return FALSE;
+    }
+
     Hid->TouchContext = Touch;
     TRACE("Touch screen '%wZ' with %lu contacts\n", &DeviceInfo->DeviceName, Touch->FingerCount);
+    UserPointerAddTouchScreen(DeviceInfo, Touch->Fingers[0].LinkCollection, Touch->FingerCount);
     return TRUE;
 }
 
@@ -189,17 +223,18 @@ NTAPI
 UserCleanupTouchDevice(
     _Inout_ PINPUT_DEVICE_INFO DeviceInfo)
 {
-    ULONG Index;
-
     /* Contacts of a vanished device cannot end on their own */
-    for (Index = 0; Index < TOUCH_MAX_CONTACTS; Index++)
-    {
-        if (gTouchContacts[Index].Device == DeviceInfo)
-            RtlZeroMemory(&gTouchContacts[Index], sizeof(gTouchContacts[Index]));
-    }
+    UserPointerRemoveDevice(DeviceInfo);
+    UserTouchForgetDevice(DeviceInfo);
 
     if (DeviceInfo->Hid.TouchContext)
-        ExFreePoolWithTag(DeviceInfo->Hid.TouchContext, USERTAG_TOUCHINPUTINFO);
+    {
+        PTOUCH_DEVICE Touch = DeviceInfo->Hid.TouchContext;
+
+        if (Touch->Reports)
+            ExFreePoolWithTag(Touch->Reports, USERTAG_TOUCHINPUTINFO);
+        ExFreePoolWithTag(Touch, USERTAG_TOUCHINPUTINFO);
+    }
     if (DeviceInfo->Hid.ReportBuffer)
         ExFreePoolWithTag(DeviceInfo->Hid.ReportBuffer, USERTAG_TOUCHINPUTINFO);
 
@@ -226,7 +261,7 @@ TouchScale(
 static
 PTOUCH_CONTACT
 TouchFindContact(
-    _In_ PINPUT_DEVICE_INFO DeviceInfo,
+    _In_ PVOID DeviceInfo,
     _In_ ULONG ContactId)
 {
     ULONG Index;
@@ -259,15 +294,45 @@ TouchAnyActive(VOID)
     return FALSE;
 }
 
+/* A hovering contact follows the window under it, a touching one stays where it landed */
+static
+VOID
+TouchRetarget(
+    _Inout_ PTOUCH_CONTACT Contact)
+{
+    USHORT HitTest = HTNOWHERE;
+    HWND Under = NULL;
+    PWND pwnd;
+
+    if (Contact->Redirected)
+        return;
+
+    pwnd = co_WinPosWindowFromPoint(NULL, &Contact->Point, &HitTest, FALSE);
+    if (pwnd && HitTest == HTCLIENT)
+        pwnd = IntCompInputWindowFromPoint(pwnd, Contact->Point, 3);
+    if (pwnd)
+        Under = UserHMGetHandle(pwnd);
+
+    Contact->HitTest = Under ? HitTest : HTNOWHERE;
+    if (Contact->hwndTarget == Under)
+        return;
+
+    if (Contact->hwndTarget)
+        Contact->LeaveTarget = Contact->hwndTarget;
+    Contact->Enter = (Under != NULL);
+    Contact->hwndTarget = Under;
+}
+
 static
 PTOUCH_CONTACT
 TouchStartContact(
-    _In_ PINPUT_DEVICE_INFO DeviceInfo,
-    _In_ PTOUCH_SAMPLE Sample)
+    _In_ PVOID DeviceInfo,
+    _In_ ULONG ContactId,
+    _In_ POINT Point,
+    _In_ BOOLEAN InContact)
 {
     PTOUCH_CONTACT Contact = NULL;
-    USHORT HitTest;
-    PWND pwnd;
+    PWND Redirect;
     ULONG Index;
 
     for (Index = 0; Index < TOUCH_MAX_CONTACTS; Index++)
@@ -285,29 +350,74 @@ TouchStartContact(
     RtlZeroMemory(Contact, sizeof(*Contact));
     Contact->Primary = !TouchAnyActive();
     Contact->Active = TRUE;
+    Contact->New = TRUE;
+    Contact->Enter = TRUE;
+    Contact->InRange = TRUE;
+    Contact->InContact = InContact;
     Contact->Device = DeviceInfo;
-    Contact->ContactId = Sample->ContactId;
-    Contact->TouchId = gNextTouchId++;
-    Contact->Point = Sample->Point;
-    Contact->Flags = TOUCHEVENTF_DOWN;
+    Contact->ContactId = ContactId;
+    Contact->TouchId = UserPointerNewId();
+    Contact->Point = Point;
+    Contact->Change = InContact ? POINTER_FLAG_DOWN : POINTER_FLAG_UPDATE;
 
-    /* The window a contact lands on keeps it until it lifts */
-    pwnd = co_WinPosWindowFromPoint(NULL, &Sample->Point, &HitTest, FALSE);
-    if (pwnd)
-        Contact->hwndTarget = UserHMGetHandle(pwnd);
+    /* A registered input target of the input desktop takes every new touch pointer */
+    Redirect = UserPointerRedirectWindow(DeviceInfo, PT_TOUCH);
+    if (Redirect)
+    {
+        Contact->Redirected = TRUE;
+        Contact->hwndTarget = UserHMGetHandle(Redirect);
+        Contact->HitTest = HTCLIENT;
+        return Contact;
+    }
 
+    TouchRetarget(Contact);
     return Contact;
+}
+
+/**
+ * @brief Moves a known contact through hover, contact, lift and range exit for one frame.
+ */
+static
+VOID
+TouchAdvance(
+    _Inout_ PTOUCH_CONTACT Contact,
+    _In_ POINT Point,
+    _In_ BOOLEAN InRange,
+    _In_ BOOLEAN InContact)
+{
+    Contact->Point = Point;
+    InRange = InRange || InContact;
+
+    if (InContact && !Contact->InContact)
+    {
+        Contact->Change = POINTER_FLAG_DOWN;
+        TouchRetarget(Contact);
+    }
+    else if (!InContact && Contact->InContact)
+    {
+        Contact->Change = POINTER_FLAG_UP;
+    }
+    else
+    {
+        Contact->Change = POINTER_FLAG_UPDATE;
+        if (!InContact && InRange)
+            TouchRetarget(Contact);
+    }
+
+    Contact->InRange = InRange;
+    Contact->InContact = InContact;
 }
 
 static
 VOID
-TouchPromotePrimary(
-    _In_ PTOUCH_CONTACT Contact)
+TouchPromotePoint(
+    _In_ POINT Point,
+    _In_ DWORD Flags)
 {
     MOUSEINPUT Input;
     LONG Width = UserGetSystemMetrics(SM_CXSCREEN);
     LONG Height = UserGetSystemMetrics(SM_CYSCREEN);
-    POINT Point = Contact->Point;
+    POINT Original = Point;
     LONG Slack;
     ULONG Now;
 
@@ -316,7 +426,7 @@ TouchPromotePrimary(
 
     /* A finger never lands twice within the mouse double click box, a second tap close to
        the first and in time goes down where the first did so it reads as a double click */
-    if (Contact->Flags & TOUCHEVENTF_DOWN)
+    if (Flags & TOUCHEVENTF_DOWN)
     {
         Now = EngGetTickCount32();
         Slack = max(UserGetSystemMetrics(SM_CXDOUBLECLK), Width / 24);
@@ -339,19 +449,46 @@ TouchPromotePrimary(
     Input.dwFlags = MOUSEEVENTF_MOVE | MOUSEEVENTF_ABSOLUTE;
     Input.dwExtraInfo = TOUCH_PROMOTED_EXTRA_INFO;
 
-    if (Contact->Flags & TOUCHEVENTF_DOWN)
+    if (Flags & TOUCHEVENTF_DOWN)
         Input.dwFlags |= MOUSEEVENTF_LEFTDOWN;
-    else if (Contact->Flags & TOUCHEVENTF_UP)
+    else if (Flags & TOUCHEVENTF_UP)
         Input.dwFlags |= MOUSEEVENTF_LEFTUP;
 
     {
         static LONG Traced;
 
         if (InterlockedIncrement(&Traced) <= 48)
-            ERR("Touch primary %ld,%ld flags 0x%lx\n", Contact->Point.x, Contact->Point.y, Input.dwFlags);
+            ERR("Touch primary %ld,%ld flags 0x%lx\n", Original.x, Original.y, Input.dwFlags);
     }
 
     UserSendMouseInput(&Input, FALSE);
+}
+
+static
+VOID
+TouchPromotePrimary(
+    _In_ PTOUCH_CONTACT Contact)
+{
+    TouchPromotePoint(Contact->Point, Contact->Flags);
+}
+
+/**
+ * @brief Promotes a primary touch pointer once DefWindowProc sees its pointer message.
+ */
+VOID
+NTAPI
+UserTouchPromotePointer(
+    _In_ POINT Point,
+    _In_ POINTER_FLAGS Change)
+{
+    DWORD Flags = TOUCHEVENTF_MOVE;
+
+    if (Change & POINTER_FLAG_DOWN)
+        Flags = TOUCHEVENTF_DOWN;
+    else if (Change & POINTER_FLAG_UP)
+        Flags = TOUCHEVENTF_UP;
+
+    TouchPromotePoint(Point, Flags);
 }
 
 static
@@ -408,10 +545,10 @@ TouchPostToWindow(
         Input = &Object->Inputs[Object->Count++];
         Input->x = Contact->Point.x * 100;
         Input->y = Contact->Point.y * 100;
-        Input->hSource = (HANDLE)Contact->Device;
+        Input->hSource = UserPointerDeviceHandle(Contact->Device);
         Input->dwID = Contact->TouchId;
         Input->dwFlags = Contact->Flags;
-        if (!(Contact->Flags & TOUCHEVENTF_UP))
+        if (Contact->InRange)
             Input->dwFlags |= TOUCHEVENTF_INRANGE;
         if (Contact->Primary)
             Input->dwFlags |= TOUCHEVENTF_PRIMARY;
@@ -433,62 +570,61 @@ TouchPostToWindow(
 }
 
 /**
- * @brief Delivers one complete frame from a touch screen.
+ * @brief Hands the contacts of one device to the pointer stack, WM_TOUCH and mouse promotion.
  */
 static
 VOID
-TouchDispatchFrame(
-    _In_ PINPUT_DEVICE_INFO DeviceInfo,
-    _In_reads_(Count) PTOUCH_SAMPLE Samples,
-    _In_ ULONG Count)
+TouchDeliver(
+    _In_ PVOID DeviceInfo)
 {
+    POINTER_CONTACT Pointers[TOUCH_MAX_CONTACTS];
+    PTOUCH_CONTACT Owners[TOUCH_MAX_CONTACTS];
+    PPOINTER_CONTACT Pointer;
     PTOUCH_CONTACT Contact;
     DWORD Time = EngGetTickCount32();
+    ULONG Count = 0;
     ULONG Index;
     ULONG Other;
     PWND pwnd;
 
     for (Index = 0; Index < TOUCH_MAX_CONTACTS; Index++)
-        gTouchContacts[Index].Seen = FALSE;
-
-    for (Index = 0; Index < Count; Index++)
-    {
-        Contact = TouchFindContact(DeviceInfo, Samples[Index].ContactId);
-
-        if (Samples[Index].Tip)
-        {
-            if (!Contact)
-            {
-                Contact = TouchStartContact(DeviceInfo, &Samples[Index]);
-                if (!Contact)
-                    continue;
-            }
-            else
-            {
-                Contact->Point = Samples[Index].Point;
-                Contact->Flags = TOUCHEVENTF_MOVE;
-            }
-        }
-        else if (Contact)
-        {
-            Contact->Point = Samples[Index].Point;
-            Contact->Flags = TOUCHEVENTF_UP;
-        }
-        else
-        {
-            continue;
-        }
-
-        Contact->Seen = TRUE;
-    }
-
-    /* A contact the frame no longer reports has lifted */
-    for (Index = 0; Index < TOUCH_MAX_CONTACTS; Index++)
     {
         Contact = &gTouchContacts[Index];
-        if (Contact->Active && Contact->Device == DeviceInfo && !Contact->Seen)
+        if (!Contact->Active || Contact->Device != DeviceInfo)
+            continue;
+
+        if (Contact->Change & POINTER_FLAG_DOWN)
+            Contact->Flags = TOUCHEVENTF_DOWN;
+        else if ((Contact->Change & POINTER_FLAG_UP) || !Contact->InRange)
             Contact->Flags = TOUCHEVENTF_UP;
+        else
+            Contact->Flags = TOUCHEVENTF_MOVE;
+
+        Pointer = &Pointers[Count];
+        RtlZeroMemory(Pointer, sizeof(*Pointer));
+        Pointer->PointerId = Contact->TouchId;
+        Pointer->Change = Contact->Change;
+        Pointer->Primary = Contact->Primary;
+        Pointer->Canceled = Contact->Canceled;
+        Pointer->New = Contact->New;
+        Pointer->InRange = Contact->InRange;
+        Pointer->InContact = Contact->InContact;
+        Pointer->Enter = Contact->Enter;
+        Pointer->HitTest = Contact->HitTest;
+        Pointer->Target = Contact->hwndTarget;
+        Pointer->LeaveTarget = Contact->LeaveTarget;
+        Pointer->Point = Contact->Point;
+        Pointer->TouchMask = Contact->TouchMask;
+        Pointer->Contact = Contact->Area;
+        Pointer->Orientation = Contact->Orientation;
+        Pointer->Pressure = Contact->Pressure;
+        Pointer->Report = Contact->Report;
+        Pointer->ReportLength = Contact->ReportLength;
+        Pointer->LinkCollection = Contact->LinkCollection;
+        Owners[Count++] = Contact;
     }
+
+    UserPointerPostTouchFrame(DeviceInfo, Pointers, Count);
 
     /* One WM_TOUCH per registered window that holds a contact */
     for (Index = 0; Index < TOUCH_MAX_CONTACTS; Index++)
@@ -515,19 +651,165 @@ TouchDispatchFrame(
             TouchPostToWindow(pwnd, Time);
     }
 
-    /* Legacy applications see the primary contact as the left button */
-    for (Index = 0; Index < TOUCH_MAX_CONTACTS; Index++)
+    /* Legacy applications see the primary contact as the left button, pointer windows promote it from DefWindowProc.
+       Hover never moves the mouse. */
+    for (Index = 0; Index < Count; Index++)
     {
-        Contact = &gTouchContacts[Index];
-        if (Contact->Active && Contact->Device == DeviceInfo && Contact->Primary)
-            TouchPromotePrimary(Contact);
+        if (!Owners[Index]->Primary || Pointers[Index].Posted)
+            continue;
+
+        if (Owners[Index]->InContact || (Owners[Index]->Change & POINTER_FLAG_UP))
+            TouchPromotePrimary(Owners[Index]);
     }
 
     for (Index = 0; Index < TOUCH_MAX_CONTACTS; Index++)
     {
         Contact = &gTouchContacts[Index];
-        if (Contact->Active && Contact->Device == DeviceInfo && (Contact->Flags & TOUCHEVENTF_UP))
+        if (!Contact->Active || Contact->Device != DeviceInfo)
+            continue;
+
+        if (!Contact->InRange)
+        {
             RtlZeroMemory(Contact, sizeof(*Contact));
+            continue;
+        }
+
+        Contact->New = FALSE;
+        Contact->Enter = FALSE;
+        Contact->LeaveTarget = NULL;
+        Contact->Report = NULL;
+        Contact->ReportLength = 0;
+    }
+}
+
+/**
+ * @brief Delivers one complete frame from a touch screen.
+ */
+static
+VOID
+TouchDispatchFrame(
+    _In_ PINPUT_DEVICE_INFO DeviceInfo,
+    _In_reads_(Count) PTOUCH_SAMPLE Samples,
+    _In_ ULONG Count)
+{
+    PTOUCH_DEVICE Touch = DeviceInfo->Hid.TouchContext;
+    PTOUCH_SAMPLE Sample;
+    PTOUCH_CONTACT Contact;
+    BOOLEAN InRange;
+    ULONG Index;
+
+    for (Index = 0; Index < TOUCH_MAX_CONTACTS; Index++)
+        gTouchContacts[Index].Seen = FALSE;
+
+    for (Index = 0; Index < Count; Index++)
+    {
+        Sample = &Samples[Index];
+        InRange = Sample->Tip || Sample->InRange;
+        Contact = TouchFindContact(DeviceInfo, Sample->ContactId);
+
+        if (!Contact)
+        {
+            if (!InRange)
+                continue;
+
+            Contact = TouchStartContact(DeviceInfo, Sample->ContactId, Sample->Point, Sample->Tip);
+            if (!Contact)
+                continue;
+        }
+        else
+        {
+            TouchAdvance(Contact, Sample->Point, InRange, Sample->Tip);
+        }
+
+        Contact->Report = Sample->Report;
+        Contact->ReportLength = Touch ? Touch->ReportLength : 0;
+        Contact->LinkCollection = Sample->LinkCollection;
+        Contact->Seen = TRUE;
+    }
+
+    /* A contact the frame no longer reports has lifted and left range */
+    for (Index = 0; Index < TOUCH_MAX_CONTACTS; Index++)
+    {
+        Contact = &gTouchContacts[Index];
+        if (Contact->Active && Contact->Device == DeviceInfo && !Contact->Seen)
+            TouchAdvance(Contact, Contact->Point, FALSE, FALSE);
+    }
+
+    TouchDeliver(DeviceInfo);
+}
+
+/**
+ * @brief Delivers a frame of injected or synthetic contacts as if a touch screen reported it.
+ */
+VOID
+NTAPI
+UserTouchInjectFrame(
+    _In_ PVOID DeviceKey,
+    _In_reads_(Count) const POINTER_TOUCH_INFO *Contacts,
+    _In_ ULONG Count)
+{
+    const POINTER_TOUCH_INFO *Input;
+    PTOUCH_CONTACT Contact;
+    POINTER_FLAGS Flags;
+    BOOLEAN InContact;
+    BOOLEAN InRange;
+    BOOLEAN Canceled;
+    BOOLEAN Changed = FALSE;
+    ULONG Index;
+
+    for (Index = 0; Index < Count; Index++)
+    {
+        Input = &Contacts[Index];
+        Flags = Input->pointerInfo.pointerFlags;
+        Canceled = (Flags & POINTER_FLAG_CANCELED) != 0;
+        Contact = TouchFindContact(DeviceKey, Input->pointerInfo.pointerId);
+
+        /* UP and CANCELED end the contact, UP with INRANGE keeps the pointer hovering */
+        InContact = !Canceled && !(Flags & POINTER_FLAG_UP) &&
+                    ((Flags & POINTER_FLAG_DOWN) || (Flags & POINTER_FLAG_INCONTACT));
+        InRange = !Canceled && (InContact || (Flags & POINTER_FLAG_INRANGE));
+
+        if (!Contact)
+        {
+            if (!InRange)
+                continue;
+
+            Contact = TouchStartContact(DeviceKey, Input->pointerInfo.pointerId,
+                                        Input->pointerInfo.ptPixelLocation, InContact);
+            if (!Contact)
+                continue;
+        }
+        else
+        {
+            TouchAdvance(Contact, Input->pointerInfo.ptPixelLocation, InRange, InContact);
+        }
+
+        Contact->Canceled = Canceled;
+        Contact->TouchMask = Input->touchMask;
+        Contact->Area = Input->rcContact;
+        Contact->Orientation = Input->orientation;
+        Contact->Pressure = Input->pressure;
+        Changed = TRUE;
+    }
+
+    if (Changed)
+        TouchDeliver(DeviceKey);
+}
+
+/**
+ * @brief Forgets every contact of a device that went away.
+ */
+VOID
+NTAPI
+UserTouchForgetDevice(
+    _In_ PVOID DeviceKey)
+{
+    ULONG Index;
+
+    for (Index = 0; Index < TOUCH_MAX_CONTACTS; Index++)
+    {
+        if (gTouchContacts[Index].Device == DeviceKey)
+            RtlZeroMemory(&gTouchContacts[Index], sizeof(gTouchContacts[Index]));
     }
 }
 
@@ -549,6 +831,7 @@ UserProcessTouchReport(
     ULONG UsageCount;
     ULONG ContactCount = 0;
     ULONG Value;
+    ULONG RawX;
     ULONG Index;
     ULONG Usage;
     LONG Width = UserGetSystemMetrics(SM_CXSCREEN);
@@ -590,6 +873,7 @@ UserProcessTouchReport(
 
         UsageCount = RTL_NUMBER_OF(Usages);
         Sample->Tip = FALSE;
+        Sample->InRange = FALSE;
         if (HidP_GetUsages(HidP_Input, HID_PAGE_DIGITIZER, Finger->LinkCollection, Usages, &UsageCount,
                            Hid->PreparsedData, Report, Length) == HIDP_STATUS_SUCCESS)
         {
@@ -597,6 +881,8 @@ UserProcessTouchReport(
             {
                 if (Usages[Usage] == HID_USAGE_TIP_SWITCH)
                     Sample->Tip = TRUE;
+                else if (Usages[Usage] == HID_USAGE_IN_RANGE)
+                    Sample->InRange = TRUE;
             }
         }
 
@@ -604,11 +890,28 @@ UserProcessTouchReport(
                                &Value, Hid->PreparsedData, Report, Length) != HIDP_STATUS_SUCCESS)
             continue;
         Sample->Point.x = TouchScale((LONG)Value, Finger->MinX, Finger->MaxX, Width);
+        RawX = Value;
 
         if (HidP_GetUsageValue(HidP_Input, HID_PAGE_GENERIC, Finger->LinkCollection, HID_USAGE_Y,
                                &Value, Hid->PreparsedData, Report, Length) != HIDP_STATUS_SUCCESS)
             continue;
         Sample->Point.y = TouchScale((LONG)Value, Finger->MinY, Finger->MaxY, Height);
+
+        /* The hand resting by a radial controller does not touch */
+        if (Sample->Tip && UserInteractiveCtrlSuppressesTouch(DeviceInfo, Finger->LinkCollection, (LONG)RawX, (LONG)Value))
+        {
+            Sample->Tip = FALSE;
+            Sample->InRange = FALSE;
+        }
+
+        Sample->LinkCollection = Finger->LinkCollection;
+        Sample->Report = NULL;
+        if (Touch->Reports && Length <= Touch->ReportLength)
+        {
+            Sample->Report = Touch->Reports + Touch->Collected * Touch->ReportLength;
+            RtlZeroMemory(Sample->Report, Touch->ReportLength);
+            RtlCopyMemory(Sample->Report, Report, Length);
+        }
 
         Touch->Collected++;
     }

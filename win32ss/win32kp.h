@@ -77,6 +77,7 @@ typedef struct _DC *PDC;
 #include "user/ntuser/focus.h"
 #include "user/ntuser/hotkey.h"
 #include "user/ntuser/input.h"
+#include "user/ntuser/pointer.h"
 #include "user/ntuser/job.h"
 #include "user/ntuser/menu.h"
 #include "user/ntuser/monitor.h"

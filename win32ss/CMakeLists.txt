@@ -134,6 +134,7 @@ list(APPEND SOURCE
     user/ntuser/display.c
     user/ntuser/draw.c
     user/ntuser/event.c
+    user/ntuser/feedback.c
     user/ntuser/focus.c
     user/ntuser/ghost.c
     user/ntuser/guicheck.c
@@ -158,11 +159,14 @@ list(APPEND SOURCE
     user/ntuser/ntstubs.c
     user/ntuser/ntuser.c
     user/ntuser/painting.c
+    user/ntuser/pointer.c
     user/ntuser/power.c
     user/ntuser/prop.c
     user/ntuser/rotation.c
     user/ntuser/rawinput.c
     user/ntuser/touch.c
+    user/ntuser/touchpad.c
+    user/ntuser/interactivectrl.c
     user/ntuser/visualinput.c
     user/ntuser/scrollbar.c
     user/ntuser/scrollex.c
