@@ -217,6 +217,7 @@
 @ stdcall EndPaint(long ptr) NtUserEndPaint
 @ stdcall EndTask(ptr long long)
 @ stdcall -version=0x602+ EnableMouseInPointer(long)
+@ stdcall -version=0xA00+ EnableOneCoreTransformMode() NtEnableOneCoreTransformMode
 @ stdcall EnterReaderModeHelper(ptr)
 @ stdcall EnumChildWindows(long ptr long)
 @ stdcall EnumClipboardFormats(long)
@@ -482,6 +483,7 @@
 @ stdcall -version=0x602+ IsImmersiveProcess(ptr)
 @ stdcall IsMenu(long)
 @ stdcall -version=0x602+ IsMouseInPointerEnabled()
+@ stdcall -version=0xA00+ IsOneCoreTransformMode() NtIsOneCoreTransformMode
 @ stdcall -stub IsProcess16Bit()
 @ stdcall -version=0x600+ IsProcessDPIAware()
 @ stdcall IsRectEmpty(ptr)
@@ -539,6 +541,7 @@
 @ stdcall MBToWCSEx(long str long wstr long long)
 @ stdcall MB_GetString(ptr)
 @ stdcall MapDialogRect(long ptr)
+@ stdcall -version=0xA00+ MapPointsByVisualIdentifier(ptr ptr long ptr ptr) NtUserMapPointsByVisualIdentifier
 @ stdcall MapVirtualKeyA(long long)
 @ stdcall MapVirtualKeyExA(long long long)
 @ stdcall MapVirtualKeyExW(long long long)
@@ -611,6 +614,7 @@
 @ stdcall RegisterClassExA(ptr)
 @ stdcall RegisterClassExW(ptr)
 @ stdcall RegisterClassW(ptr)
+@ stdcall -version=0xA00+ RegisterCloakedNotification(ptr long) NtUserRegisterCloakedNotification
 @ stdcall RegisterClipboardFormatA(str)
 @ stdcall RegisterClipboardFormatW(wstr)
 @ stdcall RegisterDeviceNotificationA(long ptr long) RegisterDeviceNotificationW
@@ -731,6 +735,7 @@
 @ stdcall SetUserObjectSecurity(long ptr ptr)
 @ stdcall SetWinEventHook(long long long ptr long long long)
 @ stdcall -version=0x601+ SetWindowCompositionAttribute(ptr ptr) NtUserSetWindowCompositionAttribute
+@ stdcall -version=0xA00+ SetWindowCompositionTransition(ptr long ptr ptr ptr ptr ptr) NtUserSetWindowCompositionTransition
 @ stdcall -version=0xA00+ SetWindowBand(ptr ptr long) NtUserSetWindowBand
 @ stdcall SetWindowContextHelpId(long long)
 @ stdcall -version=0x601+ SetWindowDisplayAffinity(long long)
@@ -799,6 +804,7 @@
 @ stdcall -version=0x602+ UnregisterSuspendResumeNotification(ptr)
 @ stdcall UnregisterSessionPort() NtUserUnregisterSessionPort
 @ stdcall UnregisterUserApiHook() NtUserUnregisterUserApiHook
+@ stdcall -version=0xA00+ UpdateDefaultDesktopThumbnail(ptr ptr ptr long long) NtUserUpdateDefaultDesktopThumbnail
 @ stdcall UpdateLayeredWindow(long long ptr ptr long ptr long ptr long)
 @ stdcall UpdateLayeredWindowIndirect(long ptr)
 @ stdcall UpdatePerUserSystemParameters(long long)
@@ -868,6 +874,7 @@
 @ stdcall SystemParametersInfoForDpi(long long ptr long long)
 2509 stdcall -noname -version=0xA00+ NtUserAcquireIAMKey(ptr)
 2510 stdcall -noname -version=0xA00+ NtUserEnableIAMAccess(int64 long)
+2538 stdcall -version=0xA00+ LayoutCompleted(ptr) NtUserLayoutCompleted
 2541 stdcall -noname -version=0xA00+ NtUserGetQueueStatusReadonly(long)
 2557 stub OrdinalUnknown
 2563 stdcall -noname -version=0xA00+ NtUserClearForeground()
@@ -881,12 +888,19 @@
 2579 stdcall -noname -version=0xA00+ NtUserSetWindowShowState(ptr long long ptr)
 2581 stdcall -noname -version=0xA00+ GetWindowTrackInfoAsync(ptr)
 2582 stdcall -noname -version=0xA00+ ScheduleDispatchNotification(ptr) NtUserScheduleDispatchNotification
+2584 stdcall -version=0xA00+ EnableModernAppWindowKeyboardIntercept(ptr long) NtUserEnableModernAppWindowKeyboardIntercept
 2585 stdcall -noname -version=0xA00+ NtUserUpdateWindowTrackingInfo(ptr ptr ptr)
 2612 stdcall -noname -version=0xA00+ NtUserInitThreadCoreMessagingIocp(ptr)
 2613 stdcall -noname -version=0xA00+ NtUserDrainThreadCoreMessagingCompletions()
+2614 stdcall -version=0xA00+ GetResizeDCompositionSynchronizationObject(ptr ptr) NtUserGetResizeDCompositionSynchronizationObject
+2615 stdcall -version=0xA00+ EnableResizeLayoutSynchronization(ptr long) NtUserEnableResizeLayoutSynchronization
+2617 stdcall -version=0xA00+ IsResizeLayoutSynchronizationEnabled(ptr) NtUserIsResizeLayoutSynchronizationEnabled
+2658 stdcall -version=0xA00+ SetDesktopVisualInputSink(ptr ptr) NtUserSetDesktopVisualInputSink
 2669 stdcall -noname -version=0xA00+ NtUserInitThreadCoreMessagingIocp2(ptr ptr)
 2670 stdcall -noname -version=0xA00+ NtUserDrainThreadCoreMessagingCompletions2(ptr)
 2702 stdcall -noname -version=0xA00+ EnablePerMonitorMenuScaling()
 2704 stdcall -noname -version=0xA00+ NtUserEnableChildWindowDpiMessage(ptr long)
 2705 stdcall -noname -version=0xA00+ NtUserIsChildWindowDpiMessageEnabled(ptr)
 2707 stdcall -noname -version=0xA00+ GetWindowDPI(ptr)
+2809 stdcall -version=0xA00+ GetLatestInputMessageData(ptr) NtUserGetLatestInputMessageData
+2813 stdcall -version=0xA00+ GetKeyboardInputThreadId() NtUserGetKeyboardInputThreadId

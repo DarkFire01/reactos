@@ -7,6 +7,7 @@
 
 #include <win32k.h>
 #include <reactos/dcompprotocol.h>
+#include <reactos/dwmport.h>
 #include "../../gdi/ntgdi/dxgkfwd.h"
 
 DBG_DEFAULT_CHANNEL(UserMisc);
@@ -22,17 +23,54 @@ DBG_DEFAULT_CHANNEL(UserMisc);
 /* The compositor connection's handle; client connections get their process id */
 #define DCOMP_COMPOSITOR_CONNECTION ((HANDLE)(ULONG_PTR)1)
 
+/* Access to shared resource objects: reading lets a channel use one, all lets it change it */
+#define DCOMP_SHARED_ACCESS_READ    0x0001
+#define DCOMP_SHARED_ACCESS_ALL     0x0003
+
+#ifndef DWM_TNP_RECTDESTINATION
+#define DWM_TNP_RECTDESTINATION     0x00000001
+#define DWM_TNP_RECTSOURCE          0x00000002
+#define DWM_TNP_VISIBLE             0x00000008
+#endif
+
+/* Where a visual sits in its channel's tree, and what input hit testing reads of it */
+typedef struct _DCOMP_NODE
+{
+    ULONG Parent;
+    ULONG Bottom;           /* lowest child */
+    ULONG Top;              /* highest child */
+    ULONG Below;            /* sibling right under it */
+    ULONG Above;            /* sibling right over it */
+    BOOLEAN Hidden;
+    BOOLEAN Transformed;
+    DCOMP_MATRIX Transform;
+    PVOID InputSink;        /* referenced composition input sink */
+} DCOMP_NODE, *PDCOMP_NODE;
+
 /* What a resource keeps so its commands to the compositor carry whole values */
 typedef struct _DCOMP_RESOURCE
 {
     ULONG Type;
+    BOOLEAN ReadOnly;       /* opened from a shared handle without write access */
+    PVOID SharedObject;     /* referenced shared resource object it stands for */
+    DCOMP_NODE Node;
     union
     {
         struct
         {
             FLOAT Offset[3];
             FLOAT Size[2];
+            FLOAT RelativeOffset[3];    /* parts of the parent's size added to the offset */
+            FLOAT RelativeSize[2];      /* parts of the parent's size added to the size */
+            DCOMP_RECT ClipRect;
+            BOOLEAN ClipRectSet;
+            ULONG Clip;                 /* clip resource */
         } Visual;
+        struct
+        {
+            FLOAT Inset[4];             /* left, top, right, bottom */
+            BOOLEAN Absolute;           /* the four are a rectangle instead of insets */
+        } Clip;
         struct
         {
             ULONG Section;
@@ -47,6 +85,12 @@ typedef struct _DCOMP_RESOURCE
             ULONG Size;
         } Shared;
         DCOMP_CACHED_IMAGE_UPDATE CachedImage;
+        struct
+        {
+            ULONG64 Window;
+            ULONG Root;
+            BOOLEAN Topmost;
+        } Target;
     };
 } DCOMP_RESOURCE, *PDCOMP_RESOURCE;
 
@@ -75,6 +119,7 @@ typedef struct _DCOMP_CHANNEL
     ULONG PendingCapacity;
     ULONG BatchId;
     ULONG64 ConnectionId[2];
+    ULONG SinkCount;
 } DCOMP_CHANNEL, *PDCOMP_CHANNEL;
 
 /* A node waiting for the compositor; Data holds a channel's commands */
@@ -88,11 +133,35 @@ typedef struct _DCOMP_QUEUED
     UCHAR Data[ANYSIZE_ARRAY];
 } DCOMP_QUEUED, *PDCOMP_QUEUED;
 
+/* Body of a composition object of the shared resource kind */
+typedef struct _DCOMP_SHARED_OBJECT
+{
+    ULONG Kind;             /* COMPOSITION_KIND_SHARED_RESOURCE */
+    ULONG SessionId;
+    LUID Id;
+    ULONG Type;
+    ULONG SystemHandle;     /* its resource in the system channel, 0 once gone */
+    ULONG Generation;       /* the compositor connection it was made under */
+} DCOMP_SHARED_OBJECT, *PDCOMP_SHARED_OBJECT;
+
 static LIST_ENTRY gDcompChannels = { &gDcompChannels, &gDcompChannels };
 static LIST_ENTRY gDcompQueue = { &gDcompQueue, &gDcompQueue };
 static PEPROCESS gDcompCompositor = NULL;
 static PKEVENT gDcompWorkEvent = NULL;
 static PVOID gDcompUserList = NULL;
+
+/* Visuals with an input sink, over all channels; none means hit testing has nothing to find */
+static ULONG gDcompSinkCount = 0;
+
+/* The compositor's system channel, where resources shared by NT handle live */
+static DCOMP_CHANNEL gDcompSystem;
+
+/* Moves on when the compositor goes and takes the system channel with it */
+static ULONG gDcompGeneration = 1;
+
+/* Where the batch being parsed came from, so commands with results can write them back */
+static const UCHAR* gDcompParseCopy;
+static PUCHAR gDcompParseUser;
 
 static
 BOOLEAN
@@ -487,34 +556,579 @@ DcompEmitCachedImage(
                      sizeof(Resource->CachedImage), NULL, 0);
 }
 
+/* Drops the input sink a visual holds */
 static
 VOID
-DcompReleaseResourceState(
+DcompDropSink(
+    _In_ PDCOMP_CHANNEL Channel,
     _Inout_ PDCOMP_RESOURCE Resource)
 {
-    if (Resource->Type == DCOMP_RESOURCE_SHARED_SECTION && Resource->Shared.Section)
-        ObDereferenceObject(Resource->Shared.Section);
-    RtlZeroMemory(Resource, sizeof(*Resource));
+    if (!Resource->Node.InputSink)
+        return;
+
+    IntCompInputDetachVisual(&Resource->Node.InputSink);
+    Channel->SinkCount--;
+    gDcompSinkCount--;
 }
 
 static
-NTSTATUS
-DcompCreateResource(
+VOID
+DcompReleaseResourceState(
     _In_ PDCOMP_CHANNEL Channel,
-    _In_ const DCOMP_CMD_CREATE* Command)
+    _Inout_ PDCOMP_RESOURCE Resource)
+{
+    PVOID SharedObject = Resource->SharedObject;
+
+    DcompDropSink(Channel, Resource);
+    if (Resource->Type == DCOMP_RESOURCE_SHARED_SECTION && Resource->Shared.Section)
+        ObDereferenceObject(Resource->Shared.Section);
+    RtlZeroMemory(Resource, sizeof(*Resource));
+
+    /* Last, as letting go of the object may release its system resource */
+    if (SharedObject)
+        ObDereferenceObject(SharedObject);
+}
+
+/* Takes a visual out of its parent's children */
+static
+VOID
+DcompUnlinkNode(
+    _In_ PDCOMP_CHANNEL Channel,
+    _In_ ULONG Handle)
+{
+    PDCOMP_NODE Node = &Channel->Resources[Handle - 1].Node;
+    PDCOMP_NODE Parent;
+
+    if (!Node->Parent)
+        return;
+
+    Parent = &Channel->Resources[Node->Parent - 1].Node;
+    if (Node->Below)
+        Channel->Resources[Node->Below - 1].Node.Above = Node->Above;
+    else
+        Parent->Bottom = Node->Above;
+
+    if (Node->Above)
+        Channel->Resources[Node->Above - 1].Node.Below = Node->Below;
+    else
+        Parent->Top = Node->Below;
+
+    Node->Parent = 0;
+    Node->Below = 0;
+    Node->Above = 0;
+}
+
+/* Puts a visual with no parent between two neighboring children of Parent, either may be 0 */
+static
+VOID
+DcompLinkNode(
+    _In_ PDCOMP_CHANNEL Channel,
+    _In_ ULONG ParentHandle,
+    _In_ ULONG Handle,
+    _In_ ULONG Below,
+    _In_ ULONG Above)
+{
+    PDCOMP_NODE Parent = &Channel->Resources[ParentHandle - 1].Node;
+    PDCOMP_NODE Node = &Channel->Resources[Handle - 1].Node;
+
+    Node->Parent = ParentHandle;
+    Node->Below = Below;
+    Node->Above = Above;
+
+    if (Below)
+        Channel->Resources[Below - 1].Node.Above = Handle;
+    else
+        Parent->Bottom = Handle;
+
+    if (Above)
+        Channel->Resources[Above - 1].Node.Below = Handle;
+    else
+        Parent->Top = Handle;
+}
+
+/* Mirrors the compositor's insert, so the kernel knows the order visuals are stacked in */
+static
+VOID
+DcompInsertNode(
+    _In_ PDCOMP_CHANNEL Channel,
+    _In_ const DCOMP_CMD_ADD_CHILD* Command)
+{
+    ULONG Ancestor;
+    ULONG Steps = 0;
+    ULONG Reference = Command->Reference;
+    PDCOMP_NODE Parent = &Channel->Resources[Command->Parent - 1].Node;
+
+    /* The compositor refuses a visual under its own descendant; so does the tree here */
+    for (Ancestor = Parent->Parent; Ancestor; Ancestor = Channel->Resources[Ancestor - 1].Node.Parent)
+    {
+        if (Ancestor == Command->Child || ++Steps > Channel->ResourceCount)
+            return;
+    }
+
+    if (Reference && (Reference == Command->Child ||
+                      Channel->Resources[Reference - 1].Node.Parent != Command->Parent))
+    {
+        return;
+    }
+
+    DcompUnlinkNode(Channel, Command->Child);
+
+    /* With no reference, inserting above puts the child at the bottom, as AddVisual does */
+    if (Reference)
+    {
+        PDCOMP_NODE Sibling = &Channel->Resources[Reference - 1].Node;
+
+        if (Command->InsertAbove)
+            DcompLinkNode(Channel, Command->Parent, Command->Child, Reference, Sibling->Above);
+        else
+            DcompLinkNode(Channel, Command->Parent, Command->Child, Sibling->Below, Reference);
+    }
+    else if (Command->InsertAbove)
+    {
+        DcompLinkNode(Channel, Command->Parent, Command->Child, 0, Parent->Bottom);
+    }
+    else
+    {
+        DcompLinkNode(Channel, Command->Parent, Command->Child, Parent->Top, 0);
+    }
+}
+
+/* A released visual leaves its parent and its children lose theirs; targets stop showing it */
+static
+VOID
+DcompForgetNode(
+    _In_ PDCOMP_CHANNEL Channel,
+    _In_ ULONG Handle)
+{
+    PDCOMP_NODE Node = &Channel->Resources[Handle - 1].Node;
+    ULONG Index;
+
+    if (!DcompIsVisualType(Channel->Resources[Handle - 1].Type))
+        return;
+
+    DcompUnlinkNode(Channel, Handle);
+    while (Node->Bottom)
+        DcompUnlinkNode(Channel, Node->Bottom);
+
+    for (Index = 0; Index < Channel->ResourceCount; Index++)
+    {
+        if (Channel->Resources[Index].Type == DCOMP_RESOURCE_HWND_TARGET &&
+            Channel->Resources[Index].Target.Root == Handle)
+        {
+            Channel->Resources[Index].Target.Root = 0;
+        }
+    }
+}
+
+/* Composition command 22: the visual delivers input over it to a composition input sink */
+static
+NTSTATUS
+DcompSetVisualSink(
+    _In_ PDCOMP_CHANNEL Channel,
+    _In_ const DCOMP_CMD_SET_INPUT_SINK* Command)
+{
+    PDCOMP_RESOURCE Resource = DcompLookupResource(Channel, Command->Visual);
+    BOOLEAN Had;
+    NTSTATUS Status;
+
+    if (!Resource)
+        return STATUS_ACCESS_DENIED;
+    if (!DcompIsVisualType(Resource->Type))
+        return STATUS_INVALID_PARAMETER;
+
+    Had = (Resource->Node.InputSink != NULL);
+    Status = IntCompInputAttachVisual((HANDLE)(ULONG_PTR)Command->Sink,
+                                      ((ULONG64)Channel->Id << 32) | Command->Visual,
+                                      &Resource->Node.InputSink);
+    if (!NT_SUCCESS(Status))
+        return Status;
+
+    if (Had && !Resource->Node.InputSink)
+    {
+        Channel->SinkCount--;
+        gDcompSinkCount--;
+    }
+    else if (!Had && Resource->Node.InputSink)
+    {
+        Channel->SinkCount++;
+        gDcompSinkCount++;
+    }
+    return STATUS_SUCCESS;
+}
+
+/* A then B, for points as rows */
+static
+DCOMP_MATRIX
+DcompMultiply(
+    _In_ const DCOMP_MATRIX* A,
+    _In_ const DCOMP_MATRIX* B)
+{
+    DCOMP_MATRIX Result;
+
+    Result.M11 = A->M11 * B->M11 + A->M12 * B->M21;
+    Result.M12 = A->M11 * B->M12 + A->M12 * B->M22;
+    Result.M21 = A->M21 * B->M11 + A->M22 * B->M21;
+    Result.M22 = A->M21 * B->M12 + A->M22 * B->M22;
+    Result.Dx = A->Dx * B->M11 + A->Dy * B->M21 + B->Dx;
+    Result.Dy = A->Dx * B->M12 + A->Dy * B->M22 + B->Dy;
+    return Result;
+}
+
+/*
+ * A visual's size: its own plus the part of its parent's that its relative size takes, up to Root,
+ * whose parent is Space.
+ */
+static
+VOID
+DcompNodeSize(
+    _In_ PDCOMP_CHANNEL Channel,
+    _In_ ULONG Handle,
+    _In_ ULONG Root,
+    _In_reads_(2) const FLOAT* Space,
+    _Out_writes_(2) PFLOAT Size)
+{
+    FLOAT Share[2] = { 1.0f, 1.0f };
+    ULONG Steps = 0;
+    ULONG Each;
+    ULONG Axis;
+
+    Size[0] = 0.0f;
+    Size[1] = 0.0f;
+    for (Each = Handle; Each && ++Steps <= Channel->ResourceCount; Each = Channel->Resources[Each - 1].Node.Parent)
+    {
+        PDCOMP_RESOURCE Resource = &Channel->Resources[Each - 1];
+
+        for (Axis = 0; Axis < 2; Axis++)
+        {
+            Size[Axis] += Share[Axis] * Resource->Visual.Size[Axis];
+            Share[Axis] *= Resource->Visual.RelativeSize[Axis];
+        }
+        if (Each == Root)
+            break;
+    }
+
+    for (Axis = 0; Axis < 2; Axis++)
+        Size[Axis] += Share[Axis] * Space[Axis];
+}
+
+/*
+ * The transform from a visual's space to the space of Root, the transform then the offset of each
+ * visual on the way. FALSE when the visual is not under Root or something on the way is hidden.
+ */
+static
+BOOLEAN
+DcompNodeToRoot(
+    _In_ PDCOMP_CHANNEL Channel,
+    _In_ ULONG Handle,
+    _In_ ULONG Root,
+    _In_reads_(2) const FLOAT* Space,
+    _Out_ PDCOMP_MATRIX ToRoot)
+{
+    static const DCOMP_MATRIX Identity = { 1.0f, 0.0f, 0.0f, 1.0f, 0.0f, 0.0f };
+    ULONG Steps = 0;
+    ULONG Each;
+
+    *ToRoot = Identity;
+    for (Each = Handle; Each; Each = Channel->Resources[Each - 1].Node.Parent)
+    {
+        PDCOMP_RESOURCE Resource = &Channel->Resources[Each - 1];
+        DCOMP_MATRIX Local = Resource->Node.Transformed ? Resource->Node.Transform : Identity;
+
+        if (Resource->Node.Hidden || ++Steps > Channel->ResourceCount)
+            return FALSE;
+
+        Local.Dx += Resource->Visual.Offset[0];
+        Local.Dy += Resource->Visual.Offset[1];
+        if (Resource->Visual.RelativeOffset[0] != 0.0f || Resource->Visual.RelativeOffset[1] != 0.0f)
+        {
+            FLOAT Parent[2] = { Space[0], Space[1] };
+
+            if (Each != Root && Resource->Node.Parent)
+                DcompNodeSize(Channel, Resource->Node.Parent, Root, Space, Parent);
+            Local.Dx += Resource->Visual.RelativeOffset[0] * Parent[0];
+            Local.Dy += Resource->Visual.RelativeOffset[1] * Parent[1];
+        }
+        *ToRoot = DcompMultiply(ToRoot, &Local);
+
+        if (Each == Root)
+            return TRUE;
+    }
+    return FALSE;
+}
+
+/* A point of Root's space in the space of a visual under it */
+static
+BOOLEAN
+DcompNodeLocal(
+    _In_ PDCOMP_CHANNEL Channel,
+    _In_ ULONG Handle,
+    _In_ ULONG Root,
+    _In_reads_(2) const FLOAT* Space,
+    _In_ FLOAT X,
+    _In_ FLOAT Y,
+    _Out_ PFLOAT LocalX,
+    _Out_ PFLOAT LocalY)
+{
+    DCOMP_MATRIX ToRoot;
+    FLOAT Determinant;
+
+    *LocalX = 0.0f;
+    *LocalY = 0.0f;
+    if (!DcompNodeToRoot(Channel, Handle, Root, Space, &ToRoot))
+        return FALSE;
+
+    Determinant = ToRoot.M11 * ToRoot.M22 - ToRoot.M12 * ToRoot.M21;
+    if (Determinant == 0.0f)
+        return FALSE;
+
+    X -= ToRoot.Dx;
+    Y -= ToRoot.Dy;
+    *LocalX = (X * ToRoot.M22 - Y * ToRoot.M21) / Determinant;
+    *LocalY = (Y * ToRoot.M11 - X * ToRoot.M12) / Determinant;
+    return TRUE;
+}
+
+static
+BOOLEAN
+DcompInRect(
+    _In_ const DCOMP_RECT* Rect,
+    _In_ FLOAT X,
+    _In_ FLOAT Y)
+{
+    return X >= Rect->Left && Y >= Rect->Top && X < Rect->Right && Y < Rect->Bottom;
+}
+
+/* Whether the clip rectangle and the inset clip of a visual let a point of Root's space through */
+static
+BOOLEAN
+DcompClipHolds(
+    _In_ PDCOMP_CHANNEL Channel,
+    _In_ ULONG Handle,
+    _In_ ULONG Root,
+    _In_reads_(2) const FLOAT* Space,
+    _In_ FLOAT X,
+    _In_ FLOAT Y)
+{
+    PDCOMP_RESOURCE Resource = &Channel->Resources[Handle - 1];
+    PDCOMP_RESOURCE Clip = NULL;
+    DCOMP_RECT Bounds;
+    FLOAT Size[2];
+    FLOAT LocalX;
+    FLOAT LocalY;
+
+    if (Resource->Visual.Clip)
+    {
+        Clip = DcompLookupResource(Channel, Resource->Visual.Clip);
+        if (Clip && Clip->Type != DCOMP_RESOURCE_INSET_CLIP)
+            Clip = NULL;
+    }
+    if (!Clip && !Resource->Visual.ClipRectSet)
+        return TRUE;
+
+    if (!DcompNodeLocal(Channel, Handle, Root, Space, X, Y, &LocalX, &LocalY))
+        return FALSE;
+    if (Resource->Visual.ClipRectSet && !DcompInRect(&Resource->Visual.ClipRect, LocalX, LocalY))
+        return FALSE;
+    if (!Clip)
+        return TRUE;
+
+    Bounds.Left = Clip->Clip.Inset[0];
+    Bounds.Top = Clip->Clip.Inset[1];
+    Bounds.Right = Clip->Clip.Inset[2];
+    Bounds.Bottom = Clip->Clip.Inset[3];
+    if (!Clip->Clip.Absolute)
+    {
+        DcompNodeSize(Channel, Handle, Root, Space, Size);
+        Bounds.Right = Size[0] - Clip->Clip.Inset[2];
+        Bounds.Bottom = Size[1] - Clip->Clip.Inset[3];
+    }
+    return DcompInRect(&Bounds, LocalX, LocalY);
+}
+
+/* Whether a point of Root's space is on a visual, within its size and the clips on the way */
+static
+BOOLEAN
+DcompNodeHit(
+    _In_ PDCOMP_CHANNEL Channel,
+    _In_ ULONG Handle,
+    _In_ ULONG Root,
+    _In_reads_(2) const FLOAT* Space,
+    _In_ FLOAT X,
+    _In_ FLOAT Y)
+{
+    FLOAT Size[2];
+    FLOAT LocalX;
+    FLOAT LocalY;
+    ULONG Steps = 0;
+    ULONG Each;
+
+    if (!DcompNodeLocal(Channel, Handle, Root, Space, X, Y, &LocalX, &LocalY))
+        return FALSE;
+
+    DcompNodeSize(Channel, Handle, Root, Space, Size);
+    if (LocalX < 0.0f || LocalY < 0.0f || LocalX >= Size[0] || LocalY >= Size[1])
+        return FALSE;
+
+    for (Each = Handle; Each && ++Steps <= Channel->ResourceCount; Each = Channel->Resources[Each - 1].Node.Parent)
+    {
+        if (!DcompClipHolds(Channel, Each, Root, Space, X, Y))
+            return FALSE;
+        if (Each == Root)
+            break;
+    }
+    return TRUE;
+}
+
+/* The sink of the highest visual under Root with one over the point, walking the tree bottom up */
+static
+PVOID
+DcompTreeSinkAt(
+    _In_ PDCOMP_CHANNEL Channel,
+    _In_ ULONG Root,
+    _In_reads_(2) const FLOAT* Space,
+    _In_ FLOAT X,
+    _In_ FLOAT Y)
+{
+    PVOID Found = NULL;
+    ULONG Steps = 0;
+    ULONG Each = Root;
+
+    while (Each && ++Steps <= Channel->ResourceCount)
+    {
+        PDCOMP_NODE Node = &Channel->Resources[Each - 1].Node;
+
+        if (Node->InputSink && DcompNodeHit(Channel, Each, Root, Space, X, Y))
+            Found = Node->InputSink;
+
+        if (Node->Bottom)
+        {
+            Each = Node->Bottom;
+            continue;
+        }
+
+        while (Each && Each != Root && !Channel->Resources[Each - 1].Node.Above)
+            Each = Channel->Resources[Each - 1].Node.Parent;
+
+        Each = (!Each || Each == Root) ? 0 : Channel->Resources[Each - 1].Node.Above;
+    }
+    return Found;
+}
+
+/* The sink a target of Window's has over a point of the window's client area */
+static
+PVOID
+DcompWindowSinkAt(
+    _In_ PWND Window,
+    _In_ POINT Point,
+    _In_ BOOLEAN TopmostOnly)
+{
+    ULONG64 Handle = (ULONG64)(ULONG_PTR)UserHMGetHandle(Window);
+    FLOAT Space[2];
+    PLIST_ENTRY Entry;
+    ULONG Pass;
+
+    /* A root's relative size and offset take parts of the client area */
+    Space[0] = (FLOAT)(Window->rcClient.right - Window->rcClient.left);
+    Space[1] = (FLOAT)(Window->rcClient.bottom - Window->rcClient.top);
+
+    /* Topmost targets are composed over the others */
+    for (Pass = 0; Pass < 2; Pass++)
+    {
+        BOOLEAN Topmost = (Pass == 0);
+
+        if (!Topmost && TopmostOnly)
+            break;
+
+        for (Entry = gDcompChannels.Flink; Entry != &gDcompChannels; Entry = Entry->Flink)
+        {
+            PDCOMP_CHANNEL Channel = CONTAINING_RECORD(Entry, DCOMP_CHANNEL, Link);
+            ULONG Index;
+
+            if (!Channel->SinkCount)
+                continue;
+
+            for (Index = 0; Index < Channel->ResourceCount; Index++)
+            {
+                PDCOMP_RESOURCE Target = &Channel->Resources[Index];
+                PDCOMP_RESOURCE Root;
+                PVOID Sink;
+
+                if (Target->Type != DCOMP_RESOURCE_HWND_TARGET || Target->Target.Window != Handle ||
+                    Target->Target.Topmost != Topmost)
+                {
+                    continue;
+                }
+
+                Root = DcompLookupResource(Channel, Target->Target.Root);
+                if (!Root || !DcompIsVisualType(Root->Type))
+                    continue;
+
+                Sink = DcompTreeSinkAt(Channel, Target->Target.Root, Space, (FLOAT)Point.x, (FLOAT)Point.y);
+                if (Sink)
+                    return Sink;
+            }
+        }
+    }
+    return NULL;
+}
+
+/**
+ * @brief
+ * The composition input sink over a screen point of the window hit testing
+ * found. Content of the window's own targets counts, and topmost content of
+ * the targets of its parents. The sink is not referenced; the user lock must
+ * be held for as long as it is used.
+ */
+PVOID
+FASTCALL
+IntDcompSinkFromPoint(
+    _In_ PWND Window,
+    _In_ POINT Point)
+{
+    PWND Desktop = UserGetDesktopWindow();
+    BOOLEAN TopmostOnly = FALSE;
+    PWND Each;
+
+    if (!gDcompSinkCount || !Window)
+        return NULL;
+
+    for (Each = Window; Each && Each != Desktop; Each = Each->spwndParent)
+    {
+        POINT Client = UserDpiScreenPointToWindow(Each, Point);
+        PVOID Sink;
+
+        Client.x -= Each->rcClient.left;
+        Client.y -= Each->rcClient.top;
+
+        Sink = DcompWindowSinkAt(Each, Client, TopmostOnly);
+        if (Sink)
+            return Sink;
+
+        if (!(Each->style & WS_CHILD))
+            break;
+        TopmostOnly = TRUE;
+    }
+    return NULL;
+}
+
+/* Takes the slot of Handle in the channel for a resource of Type */
+static
+NTSTATUS
+DcompClaimResource(
+    _In_ PDCOMP_CHANNEL Channel,
+    _In_ ULONG Handle,
+    _In_ ULONG Type,
+    _Out_ PDCOMP_RESOURCE *Claimed)
 {
     PDCOMP_RESOURCE Resource;
 
-    if (Command->External || !DcompIsKnownType(Command->Type))
-        return STATUS_NOT_SUPPORTED;
-    if (DcompIsDwmOnlyType(Command->Type) && !IntDwmIsCurrentProcess())
-        return STATUS_ACCESS_DENIED;
-    if (Command->Resource == 0 || Command->Resource > DCOMP_MAX_RESOURCES)
+    *Claimed = NULL;
+    if (Handle == 0 || Handle > DCOMP_MAX_RESOURCES)
         return STATUS_INVALID_PARAMETER;
 
-    if (Command->Resource > Channel->ResourceCount)
+    if (Handle > Channel->ResourceCount)
     {
-        ULONG Count = max(Command->Resource, Channel->ResourceCount * 2);
+        ULONG Count = max(Handle, Channel->ResourceCount * 2);
         PDCOMP_RESOURCE Grown = ExAllocatePoolWithTag(PagedPool, Count * sizeof(DCOMP_RESOURCE), TAG_DCOMP);
         if (!Grown)
             return STATUS_NO_MEMORY;
@@ -528,13 +1142,309 @@ DcompCreateResource(
         Channel->ResourceCount = Count;
     }
 
-    Resource = &Channel->Resources[Command->Resource - 1];
+    Resource = &Channel->Resources[Handle - 1];
     if (Resource->Type)
         return STATUS_OBJECT_NAME_COLLISION;
 
-    Resource->Type = Command->Type;
+    Resource->Type = Type;
+    *Claimed = Resource;
+    return STATUS_SUCCESS;
+}
+
+/* The system channel's commands go to the compositor as soon as they are made */
+static
+NTSTATUS
+DcompFlushSystem(VOID)
+{
+    NTSTATUS Status;
+
+    if (!gDcompSystem.PendingSize)
+        return STATUS_SUCCESS;
+
+    Status = DcompQueueNode(DCOMP_BATCH_RESOURCE_COMMANDS, DCOMP_SYSTEM_CHANNEL, gDcompSystem.PendingSize,
+                            gDcompSystem.Pending, gDcompSystem.PendingSize);
+    gDcompSystem.PendingSize = 0;
+    return Status;
+}
+
+/* A new shared resource object with its resource in the system channel; the caller owns the reference */
+static
+NTSTATUS
+DcompCreateSharedObject(
+    _In_ ULONG Type,
+    _Out_ PDCOMP_SHARED_OBJECT *Created)
+{
+    PDCOMP_SHARED_OBJECT Shared;
+    PDCOMP_RESOURCE Resource;
+    ULONG Handle;
+    NTSTATUS Status;
+
+    *Created = NULL;
+    if (!gDcompCompositor)
+        return STATUS_ACCESS_DENIED;
+
+    Status = IntCompositionCreateObject(COMPOSITION_KIND_SHARED_RESOURCE, sizeof(*Shared), (PVOID *)&Shared);
+    if (!NT_SUCCESS(Status))
+        return Status;
+
+    Shared->SessionId = PsGetCurrentProcessSessionId();
+    Shared->Type = Type;
+    Status = ZwAllocateLocallyUniqueId(&Shared->Id);
+
+    for (Handle = 1; Handle <= gDcompSystem.ResourceCount; Handle++)
+    {
+        if (!gDcompSystem.Resources[Handle - 1].Type)
+            break;
+    }
+    if (NT_SUCCESS(Status))
+        Status = DcompClaimResource(&gDcompSystem, Handle, Type, &Resource);
+    if (NT_SUCCESS(Status))
+    {
+        Shared->SystemHandle = Handle;
+        Shared->Generation = gDcompGeneration;
+        Status = DcompEmit(&gDcompSystem, DCOMP_MILCMD_CHANNEL_CREATE_RESOURCE, Handle, &Type, sizeof(Type), NULL, 0);
+        if (NT_SUCCESS(Status))
+            Status = DcompFlushSystem();
+    }
+
+    if (!NT_SUCCESS(Status))
+    {
+        ObDereferenceObject(Shared);
+        return Status;
+    }
+
+    *Created = Shared;
+    return STATUS_SUCCESS;
+}
+
+/**
+ * @brief
+ * Delete procedure of shared resource objects; their system resource goes
+ * with them. Runs with or without the user lock held.
+ */
+VOID
+FASTCALL
+IntDcompDeleteSharedObject(
+    _In_ PVOID Object)
+{
+    PDCOMP_SHARED_OBJECT Shared = Object;
+    PDCOMP_RESOURCE Resource;
+    BOOLEAN Enter;
+
+    if (Shared->Kind != COMPOSITION_KIND_SHARED_RESOURCE || !Shared->SystemHandle)
+        return;
+
+    Enter = !UserIsEnteredExclusive();
+    if (Enter)
+        UserEnterExclusive();
+
+    Resource = NULL;
+    if (Shared->Generation == gDcompGeneration)
+        Resource = DcompLookupResource(&gDcompSystem, Shared->SystemHandle);
+    if (Resource)
+    {
+        DcompReleaseResourceState(&gDcompSystem, Resource);
+        if (NT_SUCCESS(DcompEmit(&gDcompSystem, DCOMP_MILCMD_CHANNEL_RELEASE_RESOURCE, Shared->SystemHandle,
+                                 NULL, 0, NULL, 0)))
+        {
+            DcompFlushSystem();
+        }
+    }
+    Shared->SystemHandle = 0;
+
+    if (Enter)
+        UserLeave();
+}
+
+/* A referenced live shared resource object of the caller's session */
+static
+NTSTATUS
+DcompReferenceShared(
+    _In_ HANDLE Handle,
+    _In_ ACCESS_MASK Access,
+    _Out_ PDCOMP_SHARED_OBJECT *Referenced)
+{
+    POBJECT_TYPE Type = IntCompositionObjectType();
+    PDCOMP_SHARED_OBJECT Shared;
+    NTSTATUS Status;
+
+    *Referenced = NULL;
+    if (!Type)
+        return STATUS_INVALID_HANDLE;
+
+    Status = ObReferenceObjectByHandle(Handle, Access, Type, UserMode, (PVOID *)&Shared, NULL);
+    if (!NT_SUCCESS(Status))
+        return Status;
+
+    if (Shared->Kind != COMPOSITION_KIND_SHARED_RESOURCE || !Shared->SystemHandle ||
+        Shared->Generation != gDcompGeneration)
+    {
+        Status = STATUS_INVALID_HANDLE;
+    }
+    else if (Shared->SessionId != PsGetCurrentProcessSessionId())
+    {
+        Status = STATUS_ACCESS_DENIED;
+    }
+
+    if (!NT_SUCCESS(Status))
+    {
+        ObDereferenceObject(Shared);
+        return Status;
+    }
+
+    *Referenced = Shared;
+    return STATUS_SUCCESS;
+}
+
+/* Puts the shared object's resource under Handle in the channel, which takes over the reference */
+static
+NTSTATUS
+DcompBindShared(
+    _In_ PDCOMP_CHANNEL Channel,
+    _In_ ULONG Handle,
+    _In_ PDCOMP_SHARED_OBJECT Shared,
+    _In_ BOOLEAN Write)
+{
+    PDCOMP_RESOURCE Resource;
+    ULONG Payload[2];
+    NTSTATUS Status;
+
+    Status = DcompClaimResource(Channel, Handle, Shared->Type, &Resource);
+    if (!NT_SUCCESS(Status))
+    {
+        ObDereferenceObject(Shared);
+        return Status;
+    }
+
+    Resource->SharedObject = Shared;
+    Resource->ReadOnly = !Write;
+
+    Payload[0] = DCOMP_SYSTEM_CHANNEL;
+    Payload[1] = Shared->SystemHandle;
+    Status = DcompEmit(Channel, DCOMP_MILCMD_CHANNEL_DUPLICATE_HANDLE, Handle, Payload, sizeof(Payload), NULL, 0);
+    if (!NT_SUCCESS(Status))
+        DcompReleaseResourceState(Channel, Resource);
+    return Status;
+}
+
+/* The system channel's resources went with the compositor; objects made under it stay dead */
+static
+VOID
+DcompResetSystemChannel(VOID)
+{
+    ULONG Index;
+
+    if (gDcompSystem.Resources)
+    {
+        for (Index = 0; Index < gDcompSystem.ResourceCount; Index++)
+            DcompReleaseResourceState(&gDcompSystem, &gDcompSystem.Resources[Index]);
+        ExFreePoolWithTag(gDcompSystem.Resources, TAG_DCOMP);
+    }
+    if (gDcompSystem.Pending)
+        ExFreePoolWithTag(gDcompSystem.Pending, TAG_DCOMP);
+    RtlZeroMemory(&gDcompSystem, sizeof(gDcompSystem));
+    gDcompGeneration++;
+}
+
+static
+NTSTATUS
+DcompCreateResource(
+    _In_ PDCOMP_CHANNEL Channel,
+    _In_ const DCOMP_CMD_CREATE* Command)
+{
+    PDCOMP_SHARED_OBJECT Shared;
+    PDCOMP_RESOURCE Resource;
+    NTSTATUS Status;
+
+    if (!DcompIsKnownType(Command->Type))
+        return STATUS_NOT_SUPPORTED;
+    if (DcompIsDwmOnlyType(Command->Type) && !IntDwmIsCurrentProcess())
+        return STATUS_ACCESS_DENIED;
+
+    /* An external resource is shareable from the start: the channel holds a shared one */
+    if (Command->External)
+    {
+        if (Command->Resource == 0 || Command->Resource > DCOMP_MAX_RESOURCES)
+            return STATUS_INVALID_PARAMETER;
+        Status = DcompCreateSharedObject(Command->Type, &Shared);
+        if (!NT_SUCCESS(Status))
+            return Status;
+        return DcompBindShared(Channel, Command->Resource, Shared, TRUE);
+    }
+
+    Status = DcompClaimResource(Channel, Command->Resource, Command->Type, &Resource);
+    if (!NT_SUCCESS(Status))
+        return Status;
+
     return DcompEmit(Channel, DCOMP_MILCMD_CHANNEL_CREATE_RESOURCE, Command->Resource,
                      &Command->Type, sizeof(Command->Type), NULL, 0);
+}
+
+/* Opens a resource shared by NT handle into the channel */
+static
+NTSTATUS
+DcompOpenShared(
+    _In_ PDCOMP_CHANNEL Channel,
+    _In_ const DCOMP_CMD_OPEN_SHARED* Command)
+{
+    PDCOMP_SHARED_OBJECT Shared;
+    NTSTATUS Status;
+
+    Status = DcompReferenceShared((HANDLE)(ULONG_PTR)Command->Handle,
+                                  Command->Write ? DCOMP_SHARED_ACCESS_ALL : DCOMP_SHARED_ACCESS_READ,
+                                  &Shared);
+    if (!NT_SUCCESS(Status))
+        return Status;
+
+    if (Shared->Type != Command->Type)
+    {
+        ObDereferenceObject(Shared);
+        return STATUS_OBJECT_TYPE_MISMATCH;
+    }
+
+    return DcompBindShared(Channel, Command->Resource, Shared, Command->Write != 0);
+}
+
+/* An NT handle to the shared resource a channel resource stands for, written back into the caller's command */
+static
+NTSTATUS
+DcompOpenSharedHandle(
+    _In_ PDCOMP_CHANNEL Channel,
+    _In_ const DCOMP_CMD_OPEN_SHARED_HANDLE* Command)
+{
+    PDCOMP_RESOURCE Resource = DcompLookupResource(Channel, Command->Resource);
+    HANDLE Handle = NULL;
+    PULONG64 Result;
+    NTSTATUS Status;
+
+    if (!Resource)
+        return STATUS_INVALID_HANDLE;
+    if (!Resource->SharedObject)
+        return STATUS_NOT_SUPPORTED;
+    if (!gDcompParseUser)
+        return STATUS_INVALID_PARAMETER;
+
+    Status = ObOpenObjectByPointer(Resource->SharedObject, 0, NULL, DCOMP_SHARED_ACCESS_ALL,
+                                   IntCompositionObjectType(), KernelMode, &Handle);
+    if (!NT_SUCCESS(Status))
+        return Status;
+
+    Result = (PULONG64)(gDcompParseUser + ((const UCHAR*)Command - gDcompParseCopy) +
+                        FIELD_OFFSET(DCOMP_CMD_OPEN_SHARED_HANDLE, Handle));
+    _SEH2_TRY
+    {
+        ProbeForWrite(Result, sizeof(*Result), sizeof(ULONG));
+        *Result = (ULONG64)(ULONG_PTR)Handle;
+    }
+    _SEH2_EXCEPT(EXCEPTION_EXECUTE_HANDLER)
+    {
+        Status = _SEH2_GetExceptionCode();
+    }
+    _SEH2_END;
+
+    if (!NT_SUCCESS(Status))
+        ObCloseHandle(Handle, UserMode);
+    return Status;
 }
 
 static
@@ -571,6 +1481,13 @@ DcompSetFloat(
                 return DcompEmit(Channel, DCOMP_MILCMD_VISUAL_SET_OPACITY, Command->Resource,
                                  &Value, sizeof(Value), NULL, 0);
         }
+    }
+
+    /* Input hit testing honors inset clips */
+    if (Resource->Type == DCOMP_RESOURCE_INSET_CLIP &&
+        Command->Property >= DCOMP_INSET_CLIP_LEFT && Command->Property <= DCOMP_INSET_CLIP_BOTTOM)
+    {
+        Resource->Clip.Inset[Command->Property - DCOMP_INSET_CLIP_LEFT] = Value;
     }
 
     Payload[0] = Command->Property;
@@ -628,10 +1545,24 @@ DcompSetInteger(
             if (Command->Property == DCOMP_CACHED_IMAGE_FREEZE)
                 return DcompEmit(Channel, DCOMP_MILCMD_CACHED_VISUAL_IMAGE_FREEZE, Command->Resource, NULL, 0, NULL, 0);
             break;
+
+        case DCOMP_RESOURCE_INSET_CLIP:
+            if (Command->Property == DCOMP_INSET_CLIP_ABSOLUTE)
+                Resource->Clip.Absolute = (Command->Value != 0);
+            break;
+
+        /* Input hit testing needs the window a target shows its root in */
+        case DCOMP_RESOURCE_HWND_TARGET:
+            if (Command->Property == DCOMP_TARGET_WINDOW)
+                Resource->Target.Window = Command->Value;
+            else if (Command->Property == DCOMP_TARGET_TOPMOST)
+                Resource->Target.Topmost = (Command->Value != 0);
+            break;
     }
 
     if (DcompIsVisualType(Resource->Type) && Command->Property == DCOMP_VISUAL_VISIBLE)
     {
+        Resource->Node.Hidden = (Command->Value == 0);
         Payload[0] = Command->Value ? TRUE : FALSE;
         return DcompEmit(Channel, DCOMP_MILCMD_VISUAL_SET_VISIBLE, Command->Resource, Payload, sizeof(ULONG), NULL, 0);
     }
@@ -743,6 +1674,7 @@ DcompSetReference(
                 MilCommand = DCOMP_MILCMD_VISUAL_SET_TRANSFORM;
                 break;
             case DCOMP_VISUAL_CLIP:
+                Resource->Visual.Clip = Command->Value;
                 MilCommand = DCOMP_MILCMD_VISUAL_SET_CLIP;
                 break;
             case DCOMP_VISUAL_CONTENT:
@@ -764,6 +1696,10 @@ DcompSetReference(
     else if (Resource->Type == DCOMP_RESOURCE_SURFACE_BRUSH && Command->Property == DCOMP_SURFACE_BRUSH_SURFACE)
     {
         MilCommand = DCOMP_MILCMD_SURFACE_BRUSH_SET_SURFACE;
+    }
+    else if (Resource->Type == DCOMP_RESOURCE_HWND_TARGET && Command->Property == DCOMP_TARGET_ROOT)
+    {
+        Resource->Target.Root = Command->Value;
     }
     else if (Resource->Type == DCOMP_RESOURCE_ANIMATION && Command->Property == DCOMP_ANIMATION_SECTION)
     {
@@ -811,6 +1747,34 @@ DcompSetBuffer(
         {
             RtlCopyMemory(Resource->Visual.Size, Data, sizeof(Resource->Visual.Size));
             return DcompEmitSize(Channel, Command->Resource, Resource);
+        }
+
+        /* Hit testing keeps the 2D part of the matrix */
+        if (Command->Property == DCOMP_VISUAL_TRANSFORM_MATRIX && Command->Size == sizeof(DCOMP_MATRIX4X4))
+        {
+            const DCOMP_MATRIX4X4* Matrix = Data;
+
+            Resource->Node.Transform.M11 = Matrix->M[0][0];
+            Resource->Node.Transform.M12 = Matrix->M[0][1];
+            Resource->Node.Transform.M21 = Matrix->M[1][0];
+            Resource->Node.Transform.M22 = Matrix->M[1][1];
+            Resource->Node.Transform.Dx = Matrix->M[3][0];
+            Resource->Node.Transform.Dy = Matrix->M[3][1];
+            Resource->Node.Transformed = TRUE;
+        }
+        else if (Command->Property == DCOMP_VISUAL_RELATIVE_OFFSET && Command->Size == sizeof(Resource->Visual.RelativeOffset))
+        {
+            RtlCopyMemory(Resource->Visual.RelativeOffset, Data, sizeof(Resource->Visual.RelativeOffset));
+        }
+        else if (Command->Property == DCOMP_VISUAL_RELATIVE_SIZE && Command->Size == sizeof(Resource->Visual.RelativeSize))
+        {
+            RtlCopyMemory(Resource->Visual.RelativeSize, Data, sizeof(Resource->Visual.RelativeSize));
+        }
+        else if (Command->Property == DCOMP_VISUAL_CLIP_RECT && Command->Size == sizeof(Resource->Visual.ClipRect))
+        {
+            /* Right below left is no clip */
+            RtlCopyMemory(&Resource->Visual.ClipRect, Data, sizeof(Resource->Visual.ClipRect));
+            Resource->Visual.ClipRectSet = (Resource->Visual.ClipRect.Right >= Resource->Visual.ClipRect.Left);
         }
     }
 
@@ -901,6 +1865,7 @@ DcompAddChild(
     Payload[0] = Command->Child;
     Payload[1] = Command->Reference;
     Payload[2] = Command->InsertAbove ? TRUE : FALSE;
+    DcompInsertNode(Channel, Command);
     return DcompEmit(Channel, DCOMP_MILCMD_VISUAL_INSERT_CHILD, Command->Parent, Payload, sizeof(Payload), NULL, 0);
 }
 
@@ -915,9 +1880,15 @@ DcompRemoveChild(
     if (!Parent || !DcompIsVisualType(Parent->Type))
         return STATUS_INVALID_PARAMETER;
     if (!Command->Child)
+    {
+        while (Parent->Node.Bottom)
+            DcompUnlinkNode(Channel, Parent->Node.Bottom);
         return DcompEmit(Channel, DCOMP_MILCMD_VISUAL_REMOVE_ALL_CHILDREN, Command->Parent, NULL, 0, NULL, 0);
+    }
     if (!DcompLookupResource(Channel, Command->Child))
         return STATUS_INVALID_PARAMETER;
+    if (Channel->Resources[Command->Child - 1].Node.Parent == Command->Parent)
+        DcompUnlinkNode(Channel, Command->Child);
     return DcompEmit(Channel, DCOMP_MILCMD_VISUAL_REMOVE_CHILD, Command->Parent,
                      &Command->Child, sizeof(ULONG), NULL, 0);
 }
@@ -1042,6 +2013,8 @@ DcompProcessCommand(
         Resource = DcompLookupResource(Channel, ((const ULONG*)Record)[1]);
         if (!Resource)
             return STATUS_INVALID_HANDLE;
+        if (Resource->ReadOnly)
+            return STATUS_ACCESS_DENIED;
     }
 
     switch (Tag)
@@ -1067,13 +2040,30 @@ DcompProcessCommand(
             }
             _SEH2_END;
             if (NT_SUCCESS(Status))
+            {
+                const UCHAR* OuterCopy = gDcompParseCopy;
+                PUCHAR OuterUser = gDcompParseUser;
+
+                gDcompParseCopy = Copy;
+                gDcompParseUser = (PUCHAR)(ULONG_PTR)Command->Buffer;
                 Status = DcompProcessBuffer(Channel, Copy, Command->Size, FALSE, Count);
+                gDcompParseCopy = OuterCopy;
+                gDcompParseUser = OuterUser;
+            }
             ExFreePoolWithTag(Copy, TAG_DCOMP);
             return Status;
         }
 
         case DCOMP_CMD_CREATE_RESOURCE:
             Status = DcompCreateResource(Channel, (const DCOMP_CMD_CREATE*)Record);
+            break;
+
+        case DCOMP_CMD_OPEN_SHARED_RESOURCE:
+            Status = DcompOpenShared(Channel, (const DCOMP_CMD_OPEN_SHARED*)Record);
+            break;
+
+        case DCOMP_CMD_OPEN_SHARED_RESOURCE_HANDLE:
+            Status = DcompOpenSharedHandle(Channel, (const DCOMP_CMD_OPEN_SHARED_HANDLE*)Record);
             break;
 
         case DCOMP_CMD_RELEASE_RESOURCE:
@@ -1084,7 +2074,8 @@ DcompProcessCommand(
                 return STATUS_INVALID_HANDLE;
             Status = DcompEmit(Channel, DCOMP_MILCMD_CHANNEL_RELEASE_RESOURCE, Handle, NULL, 0, NULL, 0);
             DcompForgetBindings(Channel, Handle);
-            DcompReleaseResourceState(Resource);
+            DcompForgetNode(Channel, Handle);
+            DcompReleaseResourceState(Channel, Resource);
             break;
         }
 
@@ -1124,16 +2115,19 @@ DcompProcessCommand(
             Status = DcompRemoveChild(Channel, (const DCOMP_CMD_REMOVE_CHILD*)Record);
             break;
 
+        case DCOMP_CMD_SET_VISUAL_INPUT_SINK:
+            Status = DcompSetVisualSink(Channel, (const DCOMP_CMD_SET_INPUT_SINK*)Record);
+            break;
+
         /* Accepted so Windows clients carry on; nothing acts on these yet */
         case DCOMP_CMD_ACTIVATE_CHANNEL_TRIGGER:
         case DCOMP_CMD_SET_CHANNEL_INTEGER_PROPERTY:
         case DCOMP_CMD_ACTIVATE_RESOURCE_TRIGGER:
         case DCOMP_CMD_SET_RESOURCE_CALLBACK_ID:
         case DCOMP_CMD_SET_DELETED_NOTIFICATION_TAG:
-        case DCOMP_CMD_SET_VISUAL_INPUT_SINK:
             break;
 
-        /* Shared resources, animation time queries, pointer capture and handle arrays come later */
+        /* Animation time queries, pointer capture and handle arrays come later */
         default:
             Status = STATUS_NOT_SUPPORTED;
             break;
@@ -1191,7 +2185,7 @@ DcompDestroyChannel(
     if (Channel->Resources)
     {
         for (Index = 0; Index < Channel->ResourceCount; Index++)
-            DcompReleaseResourceState(&Channel->Resources[Index]);
+            DcompReleaseResourceState(Channel, &Channel->Resources[Index]);
         ExFreePoolWithTag(Channel->Resources, TAG_DCOMP);
     }
     if (Channel->Bindings)
@@ -1215,6 +2209,7 @@ DcompResetCompositor(VOID)
     gDcompWorkEvent = NULL;
     gDcompCompositor = NULL;
     gDcompUserList = NULL;
+    DcompResetSystemChannel();
 
     IntDcompFrameCompositorGone();
 }
@@ -1312,6 +2307,9 @@ NtDCompositionCreateConnection(
         gDcompCompositor = PsGetCurrentProcess();
         gDcompWorkEvent = Event;
         Result = DCOMP_COMPOSITOR_CONNECTION;
+
+        /* No process owns the system channel, so nothing in it passes for the compositor's own */
+        DcompQueueNode(DCOMP_BATCH_OPEN_CHANNEL, DCOMP_SYSTEM_CHANNEL, 0, NULL, 0);
     }
 
     _SEH2_TRY
@@ -1484,7 +2482,11 @@ NtDCompositionProcessChannelBatchBuffer(
         if (!NT_SUCCESS(Status))
             goto Exit;
 
+        gDcompParseCopy = Copy;
+        gDcompParseUser = Channel->UserBuffer;
         Status = DcompProcessBuffer(Channel, Copy, Length, TRUE, &Count);
+        gDcompParseCopy = NULL;
+        gDcompParseUser = NULL;
     }
 
     /* The count is what was processed, which Windows' dcomp checks against what it wrote */
@@ -1784,6 +2786,171 @@ NtDCompositionGetConnectionBatch(
     _SEH2_END;
 
 Exit:
+    UserLeave();
+    return Status;
+}
+
+/* The types Windows makes shareable by handle: capture controllers, region geometries, visuals and visual groups */
+static
+BOOLEAN
+DcompIsShareableType(
+    _In_ ULONG Type)
+{
+    return Type == 19 || Type == 128 || Type == DCOMP_RESOURCE_VISUAL || Type == 183;
+}
+
+/**
+ * @brief
+ * Makes a resource the compositor keeps in its system channel and returns an
+ * NT handle to it, which channels open with DCOMP_CMD_OPEN_SHARED_RESOURCE.
+ */
+NTSTATUS
+APIENTRY
+NtDCompositionCreateSharedResourceHandle(
+    _In_ ULONG Type,
+    _Out_ PHANDLE SharedHandle)
+{
+    PDCOMP_SHARED_OBJECT Shared;
+    HANDLE Handle = NULL;
+    NTSTATUS Status;
+
+    if (!DcompIsShareableType(Type))
+        return STATUS_INVALID_PARAMETER;
+
+    UserEnterExclusive();
+    Status = DcompCreateSharedObject(Type, &Shared);
+    if (NT_SUCCESS(Status))
+    {
+        Status = ObOpenObjectByPointer(Shared, 0, NULL, DCOMP_SHARED_ACCESS_ALL,
+                                       IntCompositionObjectType(), KernelMode, &Handle);
+        ObDereferenceObject(Shared);
+    }
+    UserLeave();
+    if (!NT_SUCCESS(Status))
+        return Status;
+
+    _SEH2_TRY
+    {
+        ProbeForWrite(SharedHandle, sizeof(*SharedHandle), sizeof(ULONG));
+        *SharedHandle = Handle;
+    }
+    _SEH2_EXCEPT(EXCEPTION_EXECUTE_HANDLER)
+    {
+        Status = _SEH2_GetExceptionCode();
+    }
+    _SEH2_END;
+
+    if (!NT_SUCCESS(Status))
+        ObCloseHandle(Handle, UserMode);
+    return Status;
+}
+
+static
+BOOLEAN
+DcompIsOrderedRect(
+    _In_ const RECT* Rect)
+{
+    return Rect->right >= Rect->left && Rect->bottom >= Rect->top;
+}
+
+/**
+ * @brief
+ * Asks the DWM to draw a thumbnail of Source into a shared visual of the
+ * caller's. The DWM gets its own handle to the visual and closes it.
+ */
+NTSTATUS
+APIENTRY
+NtDCompositionRegisterThumbnailVisual(
+    _In_ HWND Destination,
+    _In_opt_ HWND Source,
+    _In_ ULONG Flags,
+    _In_ ULONG PropertyFlags,
+    _In_ const RECT* DestinationRect,
+    _In_ const RECT* SourceRect,
+    _In_ UCHAR Opacity,
+    _In_ const ULONG64* ThumbnailId,
+    _In_ HANDLE Visual)
+{
+    DWM_REGISTER_SHARED_THUMBNAIL Message;
+    PDWM_SHARED_THUMBNAIL_PROPERTIES Properties = &Message.Properties;
+    PDCOMP_SHARED_OBJECT Shared = NULL;
+    PEPROCESS Dwm = NULL;
+    KAPC_STATE ApcState;
+    HANDLE DwmHandle = NULL;
+    NTSTATUS Status = STATUS_SUCCESS;
+
+    RtlZeroMemory(&Message, sizeof(Message));
+    _SEH2_TRY
+    {
+        ProbeForRead(ThumbnailId, sizeof(*ThumbnailId), 1);
+        ProbeForRead(DestinationRect, sizeof(*DestinationRect), 1);
+        ProbeForRead(SourceRect, sizeof(*SourceRect), 1);
+        Message.ThumbnailId = *ThumbnailId;
+        Properties->Destination = *DestinationRect;
+        Properties->Source = *SourceRect;
+    }
+    _SEH2_EXCEPT(EXCEPTION_EXECUTE_HANDLER)
+    {
+        Status = _SEH2_GetExceptionCode();
+    }
+    _SEH2_END;
+    if (!NT_SUCCESS(Status))
+        return Status;
+
+    Properties->Flags = PropertyFlags;
+    Properties->Opacity = Opacity;
+    Properties->Visible = (Flags >> 2) & 1;
+    Properties->SourceClientAreaOnly = (Flags >> 3) & 1;
+
+    /* The thumbnail is placed from the visual's origin and needs a destination and visibility */
+    if ((PropertyFlags & (DWM_TNP_RECTDESTINATION | DWM_TNP_VISIBLE)) != (DWM_TNP_RECTDESTINATION | DWM_TNP_VISIBLE))
+        return STATUS_INVALID_PARAMETER;
+    if ((PropertyFlags & DWM_TNP_RECTSOURCE) && !DcompIsOrderedRect(&Properties->Source))
+        return STATUS_INVALID_PARAMETER;
+    if (!DcompIsOrderedRect(&Properties->Destination) || Properties->Destination.left || Properties->Destination.top)
+        return STATUS_INVALID_PARAMETER;
+    if (LOWORD(HandleToUlong(Destination)) == LOWORD(HandleToUlong(Source)))
+        return STATUS_INVALID_PARAMETER;
+
+    UserEnterExclusive();
+
+    Status = DcompReferenceShared(Visual, DCOMP_SHARED_ACCESS_READ, &Shared);
+    if (NT_SUCCESS(Status) && Shared->Type != DCOMP_RESOURCE_VISUAL)
+        Status = STATUS_INVALID_PARAMETER;
+    if (NT_SUCCESS(Status))
+    {
+        Dwm = IntDwmReferenceProcess();
+        if (!Dwm)
+            Status = STATUS_DEVICE_NOT_READY;
+    }
+    if (NT_SUCCESS(Status))
+    {
+        KeStackAttachProcess((PKPROCESS)Dwm, &ApcState);
+        Status = ObOpenObjectByPointer(Shared, 0, NULL, DCOMP_SHARED_ACCESS_ALL,
+                                       IntCompositionObjectType(), KernelMode, &DwmHandle);
+        KeUnstackDetachProcess(&ApcState);
+    }
+    if (NT_SUCCESS(Status))
+    {
+        Message.Command = DWM_PORT_REGISTER_SHARED_THUMBNAIL;
+        Message.Destination = (ULONG64)(ULONG_PTR)Destination;
+        Message.Source = (ULONG64)(ULONG_PTR)Source;
+        Message.SourceIsDesktop = Flags & 1;
+        Message.Mode = (Flags >> 1) & 1;
+        Message.Visual = (ULONG64)(ULONG_PTR)DwmHandle;
+        Status = IntDwmSendMessage(&Message.Header, sizeof(Message));
+        if (!NT_SUCCESS(Status))
+        {
+            KeStackAttachProcess((PKPROCESS)Dwm, &ApcState);
+            ObCloseHandle(DwmHandle, KernelMode);
+            KeUnstackDetachProcess(&ApcState);
+        }
+    }
+
+    if (Dwm)
+        ObDereferenceObject(Dwm);
+    if (Shared)
+        ObDereferenceObject(Shared);
     UserLeave();
     return Status;
 }

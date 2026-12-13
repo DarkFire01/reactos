@@ -17,6 +17,36 @@ DBG_DEFAULT_CHANNEL(UserWnd);
 #define EVENT_OBJECT_UNCLOAKED  0x00008018
 #endif
 
+#ifndef ERROR_INVALID_STATE
+#define ERROR_INVALID_STATE 5023
+#endif
+
+#ifndef WM_CLOAKED_STATE_CHANGED
+#define WM_CLOAKED_STATE_CHANGED 0x0347
+#endif
+
+/* How often a window asked for WM_CLOAKED_STATE_CHANGED, kept in a system property */
+static ATOM gCloakNotifyAtom;
+
+static
+ATOM
+IntCloakNotifyAtom(VOID)
+{
+    if (!gCloakNotifyAtom)
+        gCloakNotifyAtom = IntAddGlobalAtom(L"SysCloakNotify", TRUE);
+    return gCloakNotifyAtom;
+}
+
+static
+ULONG
+IntCloakNotifyCount(
+    _In_ PWND Window)
+{
+    ATOM Atom = IntCloakNotifyAtom();
+
+    return Atom ? HandleToUlong(UserGetProp(Window, Atom, TRUE)) : 0;
+}
+
 /* What WCA_EVER_UNCLOAKED reads back when set */
 #define EVER_UNCLOAKED_VALUE    0x00000020
 
@@ -339,9 +369,50 @@ IntSetCompositionFlag(
 
 /**
  * @brief
- * Cloaks or uncloaks a window on behalf of the application or of the shell. The window keeps
- * its place and visibility: a cloaked window is only left out by the compositor.
+ * Gives the window exactly the cloak sources in State and the windows it owns the same. The
+ * window keeps its place and visibility: a cloaked window is only left out by the compositor
+ * and passed over by hit testing and activation.
  */
+static
+VOID
+IntApplyCloakState(
+    _In_ PWND Window,
+    _In_ ULONG State)
+{
+    ULONG Before = IntCloakSources(Window);
+    PWND Sibling;
+
+    if (Before == State)
+        return;
+
+    IntSetCompositionFlag(Window, WNDCF_CLOAKEDBYAPP, State & CLOAK_SOURCE_APP);
+    IntSetCompositionFlag(Window, WNDCF_CLOAKEDBYSHELL, State & CLOAK_SOURCE_SHELL);
+    if (!(State & CLOAK_SOURCE_SHELL))
+        Window->ShellFlags |= WNDSF_EVERUNCLOAKED;
+
+    if ((Before != 0) != (State != 0))
+    {
+        IntNotifyWinEvent(State ? EVENT_OBJECT_CLOAKED : EVENT_OBJECT_UNCLOAKED,
+                          Window,
+                          OBJID_WINDOW,
+                          CHILDID_SELF,
+                          0);
+    }
+    IntDwmNotifyCompositionAttribute(Window, WCA_CLOAKED, &State, sizeof(State));
+
+    if (IntIsTopLevelWindow(Window) && IntCloakNotifyCount(Window))
+        UserSendNotifyMessage(UserHMGetHandle(Window), WM_CLOAKED_STATE_CHANGED, State, 0);
+
+    if (!Window->spwndParent)
+        return;
+    for (Sibling = Window->spwndParent->spwndChild; Sibling; Sibling = Sibling->spwndNext)
+    {
+        if (Sibling != Window && Sibling->spwndOwner == Window)
+            IntApplyCloakState(Sibling, State);
+    }
+}
+
+/* Cloaks or uncloaks a window on behalf of the application or of the shell */
 static
 NTSTATUS
 IntSetWindowCloak(
@@ -349,31 +420,32 @@ IntSetWindowCloak(
     _In_ ULONG Cloak,
     _In_ ULONG Source)
 {
-    ULONG Before = IntCloakSources(Window);
-    BOOLEAN WasCloaked, IsCloaked;
+    ULONG State = IntCloakSources(Window);
 
-    if (Cloak && Before == Source)
-        return STATUS_SUCCESS;
+    IntApplyCloakState(Window, Cloak ? (State | Source) : (State & ~Source));
+    return STATUS_SUCCESS;
+}
 
-    if (Source & CLOAK_SOURCE_APP)
-        IntSetCompositionFlag(Window, WNDCF_CLOAKEDBYAPP, Cloak);
-    if (Source & CLOAK_SOURCE_SHELL)
-        IntSetCompositionFlag(Window, WNDCF_CLOAKEDBYSHELL, Cloak);
+/**
+ * @brief
+ * A window takes its owner's cloak when it is created and when its owner changes. A window
+ * given an uncloaked owner loses the shell's cloak.
+ */
+VOID
+FASTCALL
+IntCloakLikeOwner(
+    _In_ PWND Window,
+    _In_ BOOLEAN Created)
+{
+    ULONG State = Window->spwndOwner ? IntCloakSources(Window->spwndOwner) : 0;
 
-    if (!(Window->Composition.Flags & WNDCF_CLOAKEDBYSHELL))
+    if (Created && !(State & CLOAK_SOURCE_SHELL))
         Window->ShellFlags |= WNDSF_EVERUNCLOAKED;
 
-    WasCloaked = (Before != 0);
-    IsCloaked = (IntCloakSources(Window) != 0);
-    if (WasCloaked != IsCloaked)
-    {
-        IntNotifyWinEvent(IsCloaked ? EVENT_OBJECT_CLOAKED : EVENT_OBJECT_UNCLOAKED,
-                          Window,
-                          OBJID_WINDOW,
-                          CHILDID_SELF,
-                          0);
-    }
-    return STATUS_SUCCESS;
+    if (State)
+        IntApplyCloakState(Window, State);
+    else if (!Created && (IntCloakSources(Window) & CLOAK_SOURCE_SHELL))
+        IntApplyCloakState(Window, IntCloakSources(Window) & ~CLOAK_SOURCE_SHELL);
 }
 
 /* Stores one attribute the caller may change, the window being top level */
@@ -540,6 +612,13 @@ NtUserSetWindowCompositionAttribute(
              (Data.Attrib == WCA_FREEZE_REPRESENTATION && IntIsTopLevelOrLayeredChild(Window)))
     {
         Status = IntSetCompositionAttribute(Window, Data.Attrib, Value);
+
+        /* The DWM draws the accent and decides on transitions itself */
+        if (NT_SUCCESS(Status) &&
+            (Data.Attrib == WCA_ACCENT_POLICY || Data.Attrib == WCA_TRANSITIONS_FORCEDISABLED))
+        {
+            IntDwmNotifyCompositionAttribute(Window, Data.Attrib, Value, Size);
+        }
     }
     else
     {
@@ -608,5 +687,72 @@ NtUserGetWindowCompositionInfo(
     }
     _SEH2_END;
 
+    return Ret;
+}
+
+/**
+ * @brief
+ * Starts or stops WM_CLOAKED_STATE_CHANGED for a top level window of the calling thread. Calls
+ * nest: the messages stop when every registration was undone.
+ */
+BOOL
+APIENTRY
+NtUserRegisterCloakedNotification(
+    _In_ HWND hWnd,
+    _In_ BOOL Register)
+{
+    PWND Window;
+    ATOM Atom;
+    ULONG Count;
+    BOOL Ret = FALSE;
+
+    UserEnterExclusive();
+
+    Window = UserGetWindowObject(hWnd);
+    if (!Window)
+        goto Leave;
+
+    if (Window->head.pti != PsGetCurrentThreadWin32Thread() || !IntIsTopLevelWindow(Window))
+    {
+        EngSetLastError(ERROR_INVALID_STATE);
+        goto Leave;
+    }
+
+    Atom = IntCloakNotifyAtom();
+    if (!Atom)
+        goto Leave;
+
+    Count = IntCloakNotifyCount(Window);
+    if (Register)
+    {
+        if (Count == 0xFFFF)
+        {
+            EngSetLastError(ERROR_BUSY);
+            goto Leave;
+        }
+        Count++;
+    }
+    else if (Count)
+    {
+        Count--;
+    }
+    else
+    {
+        Ret = TRUE;
+        goto Leave;
+    }
+
+    if (Count)
+    {
+        Ret = UserSetProp(Window, Atom, UlongToHandle(Count), TRUE);
+    }
+    else
+    {
+        UserRemoveProp(Window, Atom, TRUE);
+        Ret = TRUE;
+    }
+
+Leave:
+    UserLeave();
     return Ret;
 }

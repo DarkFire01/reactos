@@ -235,6 +235,16 @@ BOOLEAN
 FASTCALL
 IntDwmIsKernelStarted(VOID);
 
+/************************* comptrans.c *************************/
+
+VOID
+FASTCALL
+IntDwmNotifyCompositionAttribute(
+    _In_ PWND Window,
+    _In_ ULONG Attribute,
+    _In_reads_bytes_(Size) const VOID *Data,
+    _In_ ULONG Size);
+
 VOID
 FASTCALL
 IntDwmSetSoftwareCursor(
@@ -481,6 +491,84 @@ BOOLEAN
 FASTCALL
 IntDcompHasCompositor(VOID);
 
+PVOID
+FASTCALL
+IntDcompSinkFromPoint(
+    _In_ PWND Window,
+    _In_ POINT Point);
+
+VOID
+FASTCALL
+IntDcompDeleteSharedObject(
+    _In_ PVOID Object);
+
+/************************* compinput.c *************************/
+
+/* What a composition object is, its body's first ULONG */
+#define COMPOSITION_KIND_INPUT_SINK         1
+#define COMPOSITION_KIND_SHARED_RESOURCE    2
+
+NTSTATUS
+FASTCALL
+IntCompositionCreateObject(
+    _In_ ULONG Kind,
+    _In_ ULONG Size,
+    _Out_ PVOID *Object);
+
+POBJECT_TYPE
+FASTCALL
+IntCompositionObjectType(VOID);
+
+NTSTATUS
+FASTCALL
+IntCompInputWindowForType(
+    _In_ PVOID SinkObject,
+    _In_ ULONG InputType,
+    _Out_ HWND *Window,
+    _Out_opt_ PBOOLEAN Routed);
+
+HWND
+FASTCALL
+IntCompInputDesktopWindow(
+    _In_ ULONG InputType);
+
+BOOL
+FASTCALL
+IntCompInputSetDesktopSink(
+    _In_opt_ HANDLE SinkHandle,
+    _In_ PLUID SinkId);
+
+NTSTATUS
+FASTCALL
+IntCompInputAttachVisual(
+    _In_opt_ HANDLE SinkHandle,
+    _In_ ULONG64 Visual,
+    _Inout_ PVOID *Current);
+
+VOID
+FASTCALL
+IntCompInputDetachVisual(
+    _Inout_ PVOID *Current);
+
+PWND
+FASTCALL
+IntCompInputWindowFromPoint(
+    _In_ PWND Hit,
+    _In_ POINT Point,
+    _In_ ULONG InputType);
+
+PWND
+FASTCALL
+IntCompInputQueueWindowFromPoint(
+    _In_ PWND TopLevel,
+    _In_ POINT Point,
+    _Out_opt_ PULONG ViewId);
+
+VOID
+FASTCALL
+IntCompInputSignalAttempt(
+    _In_ ULONG ViewId);
+
 /************************* dcompframe.c *************************/
 
 NTSTATUS
@@ -601,5 +689,11 @@ BOOLEAN
 FASTCALL
 IntIsWindowCloaked(
     _In_ PWND Window);
+
+VOID
+FASTCALL
+IntCloakLikeOwner(
+    _In_ PWND Window,
+    _In_ BOOLEAN Created);
 
 /* EOF */

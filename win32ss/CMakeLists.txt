@@ -118,6 +118,7 @@ list(APPEND SOURCE
     user/ntuser/caret.c
     user/ntuser/class.c
     user/ntuser/clipboard.c
+    user/ntuser/compinput.c
     user/ntuser/coremsg.c
     user/ntuser/console.c
     user/ntuser/csr.c
@@ -149,6 +150,7 @@ list(APPEND SOURCE
     user/ntuser/metric.c
     user/ntuser/misc.c
     user/ntuser/monitor.c
+    user/ntuser/modernwnd.c
     user/ntuser/monitordpi.c
     user/ntuser/mouse.c
     user/ntuser/msgqueue.c
@@ -161,6 +163,7 @@ list(APPEND SOURCE
     user/ntuser/rotation.c
     user/ntuser/rawinput.c
     user/ntuser/touch.c
+    user/ntuser/visualinput.c
     user/ntuser/scrollbar.c
     user/ntuser/scrollex.c
     user/ntuser/security.c
@@ -177,6 +180,7 @@ list(APPEND SOURCE
     user/ntuser/windc.c
     user/ntuser/window.c
     user/ntuser/wndcomp.c
+    user/ntuser/comptrans.c
     user/ntuser/zband.c
     user/ntuser/winpos.c
     user/ntuser/winsta.c

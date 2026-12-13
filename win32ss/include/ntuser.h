@@ -3305,6 +3305,24 @@ NtUserSetWindowCompositionAttribute(
 
 BOOL
 NTAPI
+NtUserSetWindowCompositionTransition(
+    _In_ HWND hWnd,
+    _In_ DWORD Transition,
+    _In_opt_ const RECT *From,
+    _In_opt_ const RECT *FromClient,
+    _In_opt_ const RECT *To,
+    _In_opt_ const RECT *ToClient,
+    _In_opt_ const RECT *Bounds);
+
+BOOL
+NTAPI
+NtUserUpdateDefaultDesktopThumbnail(
+    _In_opt_ HWND hWnd,
+    _In_ const RECT *Destination,
+    _In_ const RECT *Monitor,
+    _In_ BYTE Opacity,
+    _In_ DWORD Flags);
+
 NtUserGetWindowCompositionInfo(
     _In_ HWND hWnd,
     _Out_ PWNDCOMPOSITION pInfo);
@@ -4224,6 +4242,154 @@ BOOL
 NTAPI
 NtUserGetAutoRotationState(
     _Out_ PULONG pState);
+
+BOOL
+NTAPI
+NtIsOneCoreTransformMode(VOID);
+
+BOOL
+NTAPI
+NtEnableOneCoreTransformMode(VOID);
+
+BOOL
+NTAPI
+NtUserSetDesktopVisualInputSink(
+    _In_opt_ HANDLE CompositionObject,
+    _In_opt_ PLUID VisualId);
+
+NTSTATUS
+NTAPI
+NtCreateCompositionInputSink(
+    _In_opt_ PVOID Description,
+    _Out_opt_ PHANDLE SinkHandle);
+
+NTSTATUS
+NTAPI
+NtCreateImplicitCompositionInputSink(
+    _In_opt_ PVOID Description,
+    _Out_opt_ PHANDLE SinkHandle);
+
+NTSTATUS
+NTAPI
+NtCloseCompositionInputSink(
+    _In_ HANDLE SinkHandle);
+
+NTSTATUS
+NTAPI
+NtDuplicateCompositionInputSink(
+    _In_ HANDLE SinkHandle,
+    _In_ HANDLE TargetProcess,
+    _Out_opt_ PHANDLE NewSinkHandle);
+
+NTSTATUS
+NTAPI
+NtCompositionSetDropTarget(
+    _In_ HANDLE SinkHandle,
+    _In_opt_ PVOID Target,
+    _Out_opt_ PLUID SinkId);
+
+NTSTATUS
+NTAPI
+NtQueryCompositionInputSinkLuid(
+    _In_ HANDLE SinkHandle,
+    _Out_ PLUID SinkId);
+
+NTSTATUS
+NTAPI
+NtQueryCompositionInputSinkViewId(
+    _In_ HANDLE SinkHandle,
+    _Out_ PULONG ViewId);
+
+NTSTATUS
+NTAPI
+NtQueryCompositionInputIsImplicit(
+    _In_ HANDLE SinkHandle,
+    _Out_ PBOOL Implicit);
+
+NTSTATUS
+NTAPI
+NtQueryCompositionInputSink(
+    _In_ HANDLE SinkHandle,
+    _Inout_ PVOID Query);
+
+NTSTATUS
+NTAPI
+NtQueryCompositionInputQueueAndTransform(
+    _In_ HANDLE SinkHandle,
+    _In_ ULONG InputType,
+    _Out_ PVOID Target,
+    _Out_ PVOID Transform);
+
+BOOL
+NTAPI
+NtUserMapPointsByVisualIdentifier(
+    _In_opt_ PLUID FromVisual,
+    _In_opt_ PLUID ToVisual,
+    _In_ ULONG Count,
+    _In_reads_(Count) PVOID Points,
+    _Out_writes_(Count) PVOID MappedPoints);
+
+BOOL
+NTAPI
+NtUserEnableResizeLayoutSynchronization(
+    _In_ HWND hWnd,
+    _In_ BOOL Enable);
+
+BOOL
+NTAPI
+NtUserIsResizeLayoutSynchronizationEnabled(
+    _In_ HWND hWnd);
+
+BOOL
+NTAPI
+NtUserGetResizeDCompositionSynchronizationObject(
+    _In_ HWND hWnd,
+    _Out_ PHANDLE pHandle);
+
+BOOL
+NTAPI
+NtUserLayoutCompleted(
+    _In_ HWND hWnd);
+
+BOOL
+NTAPI
+NtUserEnableModernAppWindowKeyboardIntercept(
+    _In_ HWND hWnd,
+    _In_ BOOL Enable);
+
+BOOL
+NTAPI
+NtUserGetLatestInputMessageData(
+    _Inout_ PVOID pData);
+
+DWORD
+NTAPI
+NtUserGetKeyboardInputThreadId(VOID);
+
+BOOL
+NTAPI
+NtUserRegisterCloakedNotification(
+    _In_ HWND hWnd,
+    _In_ BOOL Register);
+
+NTSTATUS
+NTAPI
+NtDCompositionCreateSharedResourceHandle(
+    _In_ ULONG Type,
+    _Out_ PHANDLE Handle);
+
+NTSTATUS
+NTAPI
+NtDCompositionRegisterThumbnailVisual(
+    _In_ HWND Destination,
+    _In_opt_ HWND Source,
+    _In_ ULONG Flags,
+    _In_ ULONG PropertyFlags,
+    _In_ const RECT *DestinationRect,
+    _In_ const RECT *SourceRect,
+    _In_ UCHAR Opacity,
+    _In_ const ULONG64 *ThumbnailId,
+    _In_ HANDLE Visual);
 
 ULONG
 RtlGetExpWinVer(_In_ PVOID BaseAddress);

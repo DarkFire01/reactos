@@ -2340,6 +2340,7 @@ co_UserCreateWindowEx(CREATESTRUCTW* Cs,
    hWnd = UserHMGetHandle(Window);
    hwndInsertAfter = HWND_TOP;
    Window->ZBand = Band;
+   IntCloakLikeOwner(Window, TRUE);
 
    UserRefObjectCo(Window, &Ref);
    UserDereferenceObject(Window);
@@ -4042,7 +4043,11 @@ co_IntSetWindowLongPtr(HWND hWnd, DWORD Index, LONG_PTR NewValue, BOOL Ansi, ULO
          case GWLP_HWNDPARENT: // LONG_PTR
             Parent = Window->spwndParent;
             if (Parent && (UserHMGetHandle(Parent) == IntGetDesktopWindow()))
+            {
                OldValue = (LONG_PTR)IntSetOwner(UserHMGetHandle(Window), (HWND)NewValue);
+               if ((Window->spwndOwner ? UserHMGetHandle(Window->spwndOwner) : NULL) == (HWND)NewValue)
+                  IntCloakLikeOwner(Window, FALSE);
+            }
             else
                OldValue = (LONG_PTR)co_UserSetParent(UserHMGetHandle(Window), (HWND)NewValue);
             break;

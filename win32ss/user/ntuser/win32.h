@@ -163,6 +163,10 @@ typedef struct _THREADINFO
     ULONG DpiMetricsScope;      /* a USER_DPI_SCOPE_ value: whose resolution metrics are read at */
     ULONG InputSourceDevice;    /* the IMDT_ value of the input message being processed */
     ULONG InputSourceOrigin;    /* and its IMO_ value */
+    MSG LatestInputMessage;     /* the last input message taken from the hardware queue */
+    ULONG LatestInputDevice;    /* and its IMDT_ and IMO_ values */
+    ULONG LatestInputOrigin;
+    BOOLEAN KeyboardIntercept;  /* EnableModernAppWindowKeyboardIntercept was called for it */
     struct _DESKTOP *IamDesktop; /* compared only: the desktop whose shell let this thread manage windows */
     ULONG IamGeneration;        /* that desktop's IamGeneration at the time */
     struct _USER_CM_PORT *CmPort; /* CoreMessaging completion port, created by the first Init */
@@ -311,6 +315,7 @@ typedef struct _PROCESSINFO
     BOOLEAN UIAccess;           /* its token carries UI access */
     BOOLEAN PerMonitorMenus;    /* EnablePerMonitorMenuScaling was called */
     ULONG AutoRotationPreference;   /* ORIENTATION_PREFERENCE set by the process */
+    BOOLEAN OneCoreTransformMode;   /* EnableOneCoreTransformMode was called */
     struct _GDI_POOL* pPoolDcAttr;
     struct _GDI_POOL* pPoolBrushAttr;
     struct _GDI_POOL* pPoolRgnAttr;
