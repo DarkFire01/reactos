@@ -310,6 +310,7 @@ typedef struct _PROCESSINFO
     UCHAR ImmersiveType;        /* an IMMERSIVE_PROCESS_ value, decided when the process connects */
     BOOLEAN UIAccess;           /* its token carries UI access */
     BOOLEAN PerMonitorMenus;    /* EnablePerMonitorMenuScaling was called */
+    ULONG AutoRotationPreference;   /* ORIENTATION_PREFERENCE set by the process */
     struct _GDI_POOL* pPoolDcAttr;
     struct _GDI_POOL* pPoolBrushAttr;
     struct _GDI_POOL* pPoolRgnAttr;

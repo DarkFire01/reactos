@@ -1022,3 +1022,7 @@
 @ stdcall NtUserDrainThreadCoreMessagingCompletions2(ptr)
 @ stdcall NtUserGetQueueIocp()
 @ stdcall NtUserGetQueueStatus(long)
+@ stdcall NtUserGetDpiForMonitor(ptr long ptr ptr)
+@ stdcall NtUserGetDisplayAutoRotationPreferences(ptr)
+@ stdcall NtUserSetDisplayAutoRotationPreferences(long)
+@ stdcall NtUserGetAutoRotationState(ptr)

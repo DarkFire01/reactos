@@ -149,6 +149,7 @@ list(APPEND SOURCE
     user/ntuser/metric.c
     user/ntuser/misc.c
     user/ntuser/monitor.c
+    user/ntuser/monitordpi.c
     user/ntuser/mouse.c
     user/ntuser/msgqueue.c
     user/ntuser/nonclient.c
@@ -157,6 +158,7 @@ list(APPEND SOURCE
     user/ntuser/painting.c
     user/ntuser/power.c
     user/ntuser/prop.c
+    user/ntuser/rotation.c
     user/ntuser/rawinput.c
     user/ntuser/touch.c
     user/ntuser/scrollbar.c

@@ -35,6 +35,14 @@ NtUserQueryWindow(
     HWND hWnd,
     DWORD Index);
 
+BOOL
+NTAPI
+NtUserGetDpiForMonitor(
+    _In_ HMONITOR hMonitor,
+    _In_ UINT DpiType,
+    _Out_ PUINT pDpiX,
+    _Out_ PUINT pDpiY);
+
 #define NDEBUG
 #include <debug.h>
 
@@ -578,7 +586,7 @@ GetWindowDpiHostingBehavior(
 /*
  * @implemented
  *
- * One resolution covers every monitor.
+ * win32k works out effective, angular and raw DPI for the caller's awareness.
  */
 BOOL
 WINAPI
@@ -588,15 +596,14 @@ GetDpiForMonitorInternal(
     _Out_ UINT *x,
     _Out_ UINT *y)
 {
-    MONITORINFO Info = { sizeof(Info) };
-
-    if (!GetMonitorInfoW(monitor, &Info))
+    /* MDT_EFFECTIVE_DPI, MDT_ANGULAR_DPI and MDT_RAW_DPI */
+    if (type > 2)
     {
-        SetLastError(ERROR_INVALID_PARAMETER);
+        SetLastError(ERROR_BAD_ARGUMENTS);
         return FALSE;
     }
-    *x = *y = DpiGetDisplayDpi();
-    return TRUE;
+
+    return NtUserGetDpiForMonitor(monitor, type, x, y) != FALSE;
 }
 
 /*

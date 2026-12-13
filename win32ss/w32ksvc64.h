@@ -1041,3 +1041,7 @@
     SVC_(UserDrainThreadCoreMessagingCompletions2, 1)
     SVC_(UserGetQueueIocp, 0)
     SVC_(UserGetQueueStatus, 1)
+    SVC_(UserGetDpiForMonitor, 4)
+    SVC_(UserGetDisplayAutoRotationPreferences, 1)
+    SVC_(UserSetDisplayAutoRotationPreferences, 1)
+    SVC_(UserGetAutoRotationState, 1)

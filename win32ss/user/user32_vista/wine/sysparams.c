@@ -304,6 +304,7 @@ LONG WINAPI DisplayConfigSetDeviceInfo( DISPLAYCONFIG_DEVICE_INFO_HEADER *packet
     return 1;
 }
 
+#ifndef __REACTOS__
 /**********************************************************************
  *              GetDisplayAutoRotationPreferences (USER32.@)
  */
@@ -313,6 +314,7 @@ BOOL WINAPI GetDisplayAutoRotationPreferences( ORIENTATION_PREFERENCE *orientati
     *orientation = ORIENTATION_PREFERENCE_NONE;
     return TRUE;
 }
+#endif
 
 /***********************************************************************
  *              SetDisplayConfig (USER32.@)
@@ -354,6 +356,7 @@ LONG WINAPI SetDisplayConfig(UINT32 path_info_count, DISPLAYCONFIG_PATH_INFO *pa
 }
 #endif
 
+#ifndef __REACTOS__
 /**********************************************************************
  *              GetAutoRotationState [USER32.@]
  */
@@ -370,7 +373,9 @@ BOOL WINAPI GetAutoRotationState( AR_STATE *state )
     *state = AR_NOSENSOR;
     return TRUE;
 }
+#endif
 
+#ifndef __REACTOS__
 /**********************************************************************
  *              SetDisplayAutoRotationPreferences (USER32.@)
  */
@@ -379,3 +384,4 @@ BOOL WINAPI SetDisplayAutoRotationPreferences( ORIENTATION_PREFERENCE orientatio
     FIXME("(%d): stub\n", orientation);
     return TRUE;
 }
+#endif

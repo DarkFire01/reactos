@@ -4202,6 +4202,29 @@ NtUserSetScrollBarInfo(
     LONG idObject,
     SETSCROLLBARINFO *info);
 
+BOOL
+NTAPI
+NtUserGetDpiForMonitor(
+    _In_ HMONITOR hMonitor,
+    _In_ UINT DpiType,
+    _Out_ PUINT pDpiX,
+    _Out_ PUINT pDpiY);
+
+BOOL
+NTAPI
+NtUserGetDisplayAutoRotationPreferences(
+    _Out_ PULONG pOrientation);
+
+BOOL
+NTAPI
+NtUserSetDisplayAutoRotationPreferences(
+    _In_ ULONG Orientation);
+
+BOOL
+NTAPI
+NtUserGetAutoRotationState(
+    _Out_ PULONG pState);
+
 ULONG
 RtlGetExpWinVer(_In_ PVOID BaseAddress);
 
