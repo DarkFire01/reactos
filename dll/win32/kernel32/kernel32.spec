@@ -945,6 +945,7 @@
 @ stub -version=0x600+ NlsWriteEtwEvent
 @ stdcall -version=0x600+ NormalizeString(long wstr long ptr long)
 @ stdcall -stub -version=0x600+ NotifyUILanguageChange(long wstr wstr long ptr)
+@ stdcall -version=0xA00+ OOBEComplete(ptr)
 @ stdcall OpenConsoleW(wstr long long long)
 @ stdcall -version=0x500-0x502 OpenDataFile(long long)
 @ stdcall OpenEventA(long long str)
@@ -1206,6 +1207,7 @@
 @ stdcall RegisterWaitForInputIdle(ptr)
 @ stdcall RegisterWaitForSingleObject(ptr long ptr ptr long long)
 @ stdcall RegisterWaitForSingleObjectEx(long ptr ptr long long)
+@ stdcall -version=0xA00+ RegisterWaitUntilOOBECompleted(ptr ptr ptr)
 @ stdcall RegisterWowBaseHandlers(long)
 @ stdcall RegisterWowExec(long)
 @ stdcall ReleaseActCtx(ptr)
@@ -1556,6 +1558,7 @@
 @ stdcall UnregisterConsoleIME()
 @ stdcall UnregisterWait(long)
 @ stdcall UnregisterWaitEx(long long)
+@ stdcall -version=0xA00+ UnregisterWaitUntilOOBECompleted(ptr)
 @ stub -version=0x600+ UpdateCalendarDayOfWeek
 @ stdcall -version=0x600+ UpdateProcThreadAttribute(ptr long ptr ptr ptr ptr ptr)
 @ stdcall UpdateResourceA(long str str long ptr long)
