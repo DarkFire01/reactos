@@ -243,6 +243,72 @@ static DWORD CS_DoPrivate(HIMC hIMC, const COMPOSITIONSTRING *pCS, PVOID pBuffer
     return ret;
 }
 
+/**
+ * @brief
+ * Attributes of an ANSI composition string as a Unicode caller sees them, one byte
+ * per character. A double byte character keeps the attribute of its lead byte.
+ *
+ * @return
+ * Bytes stored, or the character count of the string when cbBuf is zero.
+ */
+static
+LONG
+NTAPI
+Imm32GetAttrWideFromAnsi(
+    _In_reads_bytes_(cbAttr) const BYTE *pbAttr,
+    _In_ DWORD cbAttr,
+    _In_reads_bytes_(cbText) LPCSTR pchText,
+    _In_ DWORD cbText,
+    _Out_writes_bytes_opt_(cbBuf) LPBYTE pbBuf,
+    _In_ DWORD cbBuf,
+    _In_ UINT uCodePage)
+{
+    DWORD cbUsed = 0, iAttr = 0, cbStored = 0;
+    INT cchWide = 0;
+
+    if (cbAttr == 0)
+        return 0;
+
+    /* The text stops at its first null */
+    while (cbUsed < cbText && pchText[cbUsed] != ANSI_NULL)
+        ++cbUsed;
+
+    if (cbUsed)
+        cchWide = MultiByteToWideChar(uCodePage, MB_PRECOMPOSED, pchText, cbUsed, NULL, 0);
+    if (cbBuf == 0 || cchWide <= 0)
+        return max(cchWide, 0);
+
+    while (iAttr < cbUsed && iAttr < cbAttr && cbStored < cbBuf)
+    {
+        BOOL bPair = IsDBCSLeadByteEx(uCodePage, (BYTE)pchText[iAttr]) &&
+                     iAttr + 1 < cbUsed && iAttr + 1 < cbAttr;
+
+        pbBuf[cbStored++] = pbAttr[iAttr];
+        iAttr += (bPair ? 2 : 1);
+    }
+
+    return (LONG)cbStored;
+}
+
+/**
+ * @brief
+ * A cursor or delta position of an ANSI composition string in characters.
+ * Zero and values with the high bit set are passed back unchanged.
+ */
+static
+LONG
+NTAPI
+Imm32GetPosWideFromAnsi(
+    _In_ DWORD dwPos,
+    _In_ LPCSTR pchText,
+    _In_ UINT uCodePage)
+{
+    if ((LONG)dwPos <= 0)
+        return (LONG)dwPos;
+
+    return IchWideFromAnsi((LONG)dwPos, pchText, uCodePage);
+}
+
 static LONG
 Imm32GetCompStrA(HIMC hIMC, const COMPOSITIONSTRING *pCS, DWORD dwIndex,
                  LPVOID lpBuf, DWORD dwBufLen, BOOL bAnsiClient, UINT uCodePage)
@@ -414,11 +480,11 @@ Imm32GetCompStrW(HIMC hIMC, const COMPOSITIONSTRING *pCS, DWORD dwIndex,
                 break;
 
             case GCS_COMPREADATTR:
-                dwBufLen = Imm32CompAttrAnsiToWide(CS_Attr(pCS, CompReadAttr),
-                                                   CS_Size(pCS, CompReadAttr),
-                                                   CS_StrA(pCS, CompReadStr),
-                                                   CS_SizeA(pCS, CompReadStr),
-                                                   lpBuf, dwBufLen, uCodePage);
+                dwBufLen = Imm32GetAttrWideFromAnsi(CS_Attr(pCS, CompReadAttr),
+                                                    CS_Size(pCS, CompReadAttr),
+                                                    CS_StrA(pCS, CompReadStr),
+                                                    CS_SizeA(pCS, CompReadStr),
+                                                    lpBuf, dwBufLen, uCodePage);
                 break;
 
             case GCS_COMPREADCLAUSE:
@@ -435,10 +501,10 @@ Imm32GetCompStrW(HIMC hIMC, const COMPOSITIONSTRING *pCS, DWORD dwIndex,
                 break;
 
             case GCS_COMPATTR:
-                dwBufLen = Imm32CompAttrAnsiToWide(CS_Attr(pCS, CompAttr),
-                                                   CS_Size(pCS, CompAttr),
-                                                   CS_StrA(pCS, CompStr), CS_SizeA(pCS, CompStr),
-                                                   lpBuf, dwBufLen, uCodePage);
+                dwBufLen = Imm32GetAttrWideFromAnsi(CS_Attr(pCS, CompAttr),
+                                                    CS_Size(pCS, CompAttr),
+                                                    CS_StrA(pCS, CompStr), CS_SizeA(pCS, CompStr),
+                                                    lpBuf, dwBufLen, uCodePage);
                 break;
 
             case GCS_COMPCLAUSE:
@@ -449,11 +515,11 @@ Imm32GetCompStrW(HIMC hIMC, const COMPOSITIONSTRING *pCS, DWORD dwIndex,
                 break;
 
             case GCS_CURSORPOS:
-                dwBufLen = IchWideFromAnsi(pCS->dwCursorPos, CS_StrA(pCS, CompStr), uCodePage);
+                dwBufLen = Imm32GetPosWideFromAnsi(pCS->dwCursorPos, CS_StrA(pCS, CompStr), uCodePage);
                 break;
 
             case GCS_DELTASTART:
-                dwBufLen = IchWideFromAnsi(pCS->dwDeltaStart, CS_StrA(pCS, CompStr), uCodePage);
+                dwBufLen = Imm32GetPosWideFromAnsi(pCS->dwDeltaStart, CS_StrA(pCS, CompStr), uCodePage);
                 break;
 
             case GCS_RESULTREADSTR:
