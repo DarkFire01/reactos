@@ -44,6 +44,7 @@ list(APPEND SOURCE
     CRecycleBinCleaner.cpp
     folders.cpp
     iconcache.cpp
+    openfolder.cpp
     propsheet.cpp
     shell32.cpp
     utils.cpp

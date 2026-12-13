@@ -589,6 +589,7 @@
 @ stdcall SHLoadInProc(long) # 2k3:327, Vista:396
 @ stdcall SHLoadNonloadedIconOverlayIdentifiers() # 2k3:328, Vista:397
 @ stdcall SHOpenFolderAndSelectItems(ptr long ptr long) # 2k3:329, Vista:398
+@ stdcall -version=0x600+ SHOpenOrGetFolderView(long ptr ptr ptr)
 @ stdcall -version=0x600+ SHOpenWithDialog(ptr ptr) # Vista:399
 @ stdcall SHParseDisplayName(wstr ptr ptr long ptr) # 2k3:330, Vista:400
 @ stdcall SHPathPrepareForWriteA(long ptr str long) # 2k3:331, Vista:401
