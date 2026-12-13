@@ -714,6 +714,9 @@ HandleLogon(
     /* Composition runs before the shell starts */
     NotifyDwmLogon(Session);
 
+    /* The shell infrastructure host starts before the user shell */
+    StartShellInfrastructure(Session);
+
     /* Connect remote resources */
     RestoreAllConnections(Session);
 
@@ -754,6 +757,8 @@ cleanup:
 
     if (!ret)
     {
+        EndShellInfrastructure();
+
         RtlFreeHeap(RtlGetProcessHeap(), 0, Session->UserName);
         RtlFreeHeap(RtlGetProcessHeap(), 0, Session->Domain);
         Session->UserName = Session->Domain = NULL;
@@ -1079,6 +1084,9 @@ HandleLogoff(
         return Status;
     }
 
+    /* No restarts while the user processes are being closed */
+    AllowShellInfrastructureRestart(FALSE);
+
     /* Run the Logoff thread. Log off as well if we are
      * invoked as part of a shutdown operation. */
     Status = RunLogoffShutdownThread(Session, psa,
@@ -1088,6 +1096,7 @@ HandleLogoff(
     if (!NT_SUCCESS(Status))
     {
         ERR("Failed to start the Logoff thread, Status 0x%08lx\n", Status);
+        AllowShellInfrastructureRestart(TRUE);
         DestroyLogoffSecurityAttributes(psa);
         return Status;
     }
@@ -1109,6 +1118,8 @@ HandleLogoff(
     CloseAllConnections(Session);
     // TODO: Do any other user-specific network-related cleaning:
     // user-added NetAPI message aliases; user cached credentials (remote login)...
+
+    EndShellInfrastructure();
 
     SetWindowStationUser(Session->InteractiveWindowStation,
                          &LuidNone, NULL, 0);

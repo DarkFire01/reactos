@@ -392,6 +392,18 @@ GetSetupType(VOID);
 BOOL
 RunSetup(VOID);
 
+/* sihost.c */
+VOID
+StartShellInfrastructure(
+    _In_ PWLSESSION Session);
+
+VOID
+AllowShellInfrastructureRestart(
+    _In_ BOOL Allow);
+
+VOID
+EndShellInfrastructure(VOID);
+
 /* shutdown.h */
 DWORD
 TerminateSystemShutdown(VOID);
