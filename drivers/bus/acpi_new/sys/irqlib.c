@@ -1332,8 +1332,7 @@ UacpiNtWriteMessageConnectionData(
     if (!NT_SUCCESS(Status))
         return Status;
 
-    /* The resolve picked the target, flat mode lets the hardware choose among it */
-    Target = Processors;
+    /* Flat mode lets the hardware choose among the targets */
     DestinationMode = UacpiNtApicLogicalFlat() ? ApicDestinationModeLogicalFlat :
                                                  ApicDestinationModePhysical;
 
@@ -1376,6 +1375,9 @@ UacpiNtWriteMessageConnectionData(
 
         Emitted[Next - UacpiNtMessageRuns] = TRUE;
 
+        /* Each run is aimed where its translated descriptor says, not where the run just resolved is */
+        Target = UacpiNtSelectApicTargets(KeQueryActiveProcessors(), Next->Base);
+
         for (Message = 0; Message < Next->Count && Written < Total; Message++, Written++)
         {
             Element = &Data->Vectors[Written];
@@ -1401,7 +1403,7 @@ UacpiNtWriteMessageConnectionData(
            Data->Vectors[0].Vector,
            Data->Vectors[Data->Count - 1].Vector,
            BaseIrql,
-           (PVOID)Target,
+           (PVOID)Processors,
            Status);
     ExFreePoolWithTag(Data, UACPINT_POOL_TAG);
 
