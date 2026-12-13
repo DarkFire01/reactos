@@ -19,10 +19,12 @@ list(APPEND SOURCE
     kernelbase.c
     msgbox.c
     ordinal.c
+    ordinalex.c
     path.c
     reg.c
     regstream.c
     rosordinal.c
+    sharedfwd.c
     shlwapi_main.c
     stopwatch.c
     string.c

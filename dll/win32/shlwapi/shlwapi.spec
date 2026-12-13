@@ -4,11 +4,11 @@
 4   stdcall -noname PathFileExistsDefExtW(wstr long)
 5   stdcall -noname PathFindOnPathExA(str ptr long)
 6   stdcall -noname PathFindOnPathExW(wstr ptr long)
-7   stdcall -ordinal SHAllocShared(ptr long long)
-8   stdcall -ordinal SHLockShared(ptr long)
-9   stdcall -ordinal SHUnlockShared(ptr)
-10  stdcall -ordinal SHFreeShared(ptr long)
-11  stdcall -noname SHMapHandle(ptr long long long long)
+7   stdcall -ordinal SHAllocShared(ptr long long) ShlwapiAllocShared
+8   stdcall -ordinal SHLockShared(ptr long) ShlwapiLockShared
+9   stdcall -ordinal SHUnlockShared(ptr) ShlwapiUnlockShared
+10  stdcall -ordinal SHFreeShared(ptr long) ShlwapiFreeShared
+11  stdcall -noname SHMapHandle(ptr long long long long) ShlwapiMapHandle
 12  stdcall -ordinal SHCreateMemStream(ptr long) shcore.SHCreateMemStream
 13  stdcall -noname RegisterDefaultAcceptHeaders(ptr ptr)
 14  stdcall -ordinal GetAcceptLanguagesA(ptr ptr)
@@ -285,7 +285,7 @@
 285 stdcall -noname IConnectionPoint_OnChanged(ptr long)
 286 varargs -noname IUnknown_CPContainerInvokeParam(ptr ptr long ptr long)
 287 stdcall -noname IUnknown_CPContainerOnChanged(ptr long)
-288 stub -noname IUnknown_CPContainerInvokeIndirect
+288 stdcall -noname IUnknown_CPContainerInvokeIndirect(ptr ptr ptr)
 289 stdcall -noname PlaySoundWrapW(wstr long long)
 290 stub -noname SHMirrorIcon
 291 stdcall -noname SHMessageBoxCheckExA(ptr ptr ptr ptr ptr long str)
@@ -503,7 +503,7 @@
 507 stdcall -noname SHPropertyBag_ReadDWORD(ptr wstr ptr)
 508 stdcall -noname SHPropertyBag_WriteDWORD(ptr wstr long)
 509 stdcall -noname IUnknown_OnFocusChangeIS(ptr ptr long)
-510 stdcall -noname SHLockSharedEx(ptr long long)
+510 stdcall -noname SHLockSharedEx(ptr long long) ShlwapiLockSharedEx
 511 stdcall -noname PathFileExistsDefExtAndAttributesW(wstr long ptr)
 512 stdcall -noname IStream_ReadPidl(ptr ptr)
 513 stdcall -noname IStream_WritePidl(ptr ptr)
@@ -562,6 +562,10 @@
 566 stub -noname SHGetPrivateProfileStruct
 
 571 stdcall -noname -version=0x600+ SHInvokeCommandWithFlagsAndSite(ptr ptr ptr ptr long str)
+581 stdcall -noname CalculateAspectRatio(ptr long ptr)
+616 stdcall -noname SHClearViewStatePropertyBag(ptr wstr long)
+635 stdcall -noname SHGetShellKeyEx(long wstr long long)
+638 stdcall -noname IUnknown_TranslateAcceleratorGlobal(ptr ptr)
 
 639 stdcall -noname -version=0x600+ SHInvokeCommandOnContextMenuEx(ptr ptr ptr long long str wstr)
 

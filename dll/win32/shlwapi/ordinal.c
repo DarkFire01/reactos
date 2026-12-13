@@ -76,6 +76,7 @@ BOOL    WINAPI SHAboutInfoW(LPWSTR,DWORD);
  and recommend the builtin rather than reimplementing the calls here!
 */
 
+#ifndef __REACTOS__ /* Shared memory comes from shcore, see sharedfwd.c */
 /*************************************************************************
  * @   [SHLWAPI.11]
  *
@@ -325,6 +326,8 @@ BOOL WINAPI SHFreeShared(HANDLE hShared, DWORD dwProcId)
   /* Close local copy */
   return CloseHandle(hClose);
 }
+
+#endif /* !__REACTOS__ */
 
 /*************************************************************************
  *      @	[SHLWAPI.13]
