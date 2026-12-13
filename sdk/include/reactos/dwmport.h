@@ -281,9 +281,17 @@ typedef struct _DWM_HIT_TEST_QUERY
 #define DWM_API_MOUSE_LEAVE         0x4000001B
 #define DWM_API_ENABLE_BLUR_BEHIND  0x40000022
 
-/* Ours: the shared surface a GPU presenter draws a window's client area into, and word of a new frame in it */
-#define DWM_API_GET_SHARED_SURFACE      0x40000080
-#define DWM_API_UPDATE_SHARED_SURFACE   0x40000081
+/*
+ * Ours: the shared surface a GPU presenter draws a window's client area into, and word of a new
+ * frame in it. Windows uses every value up to 0x400000A1, so ours start at 0x40000180.
+ */
+#define DWM_API_GET_SHARED_SURFACE      0x40000180
+#define DWM_API_UPDATE_SHARED_SURFACE   0x40000181
+
+/* The shell's transition requests and the clip of a window's accent blur */
+#define DWM_API_BEGIN_TRANSITION        0x40000049
+#define DWM_API_END_TRANSITION          0x4000004A  /* one way, sent as a datagram */
+#define DWM_API_UPDATE_ACCENT_BLUR_RECT 0x40000081
 
 /* Thumbnails, iconic bitmaps and live preview */
 #define DWM_API_REGISTER_THUMBNAIL      0x4000001F
@@ -297,7 +305,7 @@ typedef struct _DWM_HIT_TEST_QUERY
 #define DWM_API_INVALIDATE_ICONIC       0x4000003E
 
 /* Ours: DwmSetWindowAttribute's attributes the DWM acts on */
-#define DWM_API_SET_WINDOW_ATTRIBUTE    0x40000082
+#define DWM_API_SET_WINDOW_ATTRIBUTE    0x40000182
 
 /* As many of a blur region's rectangles as a port message holds; a region with more sends its bounds */
 #define DWM_BLUR_BEHIND_MAX_RECTS   12
@@ -419,16 +427,70 @@ typedef struct _DWM_THUMBNAIL_REQUEST
 #define DWM_THUMBNAIL_TYPE_ICONIC_WAIT  3   /* asked the window for its iconic bitmap */
 #define DWM_THUMBNAIL_TYPE_ICONIC       4
 
+/*
+ * Aero Peek: the windows the shell shows over the desktop, behind InsertBehind. A window of 0
+ * shows the desktop. Windows holds Count window handles, then Count RECTs when HasRects is set,
+ * each giving where its window is shown; an empty one keeps the window's own place.
+ */
+#ifdef _WIN64
+#define DWM_LIVE_PREVIEW_MAX_WINDOWS    16
+#else
+#define DWM_LIVE_PREVIEW_MAX_WINDOWS    8
+#endif
+
 typedef struct _DWM_LIVE_PREVIEW_REQUEST
 {
     PORT_MESSAGE Header;
     ULONG Command;
     LONG Result;
     ULONG Activate;
-    ULONG Trigger;
-    ULONG64 Window;             /* none shows the desktop */
+    ULONG Count;
     ULONG64 InsertBehind;
+    ULONG Trigger;              /* LIVEPREVIEW_TRIGGER, 1 to 6 */
+    ULONG Sequence;             /* how many peeks the caller started */
+    ULONG HasRects;
+    ULONG Reserved;
+    ULONG64 Windows[ANYSIZE_ARRAY];
 } DWM_LIVE_PREVIEW_REQUEST, *PDWM_LIVE_PREVIEW_REQUEST;
+
+#define DWM_LIVE_PREVIEW_REQUEST_SIZE(Count, HasRects) \
+    ((ULONG)(FIELD_OFFSET(DWM_LIVE_PREVIEW_REQUEST, Windows) + (Count) * sizeof(ULONG64) + \
+             ((HasRects) ? (Count) * sizeof(RECT) : 0)))
+
+/* The rectangles that follow a live preview request's window handles */
+#define DWM_LIVE_PREVIEW_RECTS(Request) ((RECT*)&(Request)->Windows[(Request)->Count])
+
+/*
+ * A system transition the shell is about to start. Target picks one of several of the same kind,
+ * and Clock is the animation clock the DWM runs it on.
+ */
+typedef struct _DWM_BEGIN_TRANSITION_REQUEST
+{
+    PORT_MESSAGE Header;
+    ULONG Command;
+    LONG Result;
+    LONG Transition;
+    GUID Target;                /* GUID_NULL for any */
+    GUID Clock;                 /* out */
+    LARGE_INTEGER Time;         /* QueryPerformanceCounter when the shell asked */
+} DWM_BEGIN_TRANSITION_REQUEST, *PDWM_BEGIN_TRANSITION_REQUEST;
+
+typedef struct _DWM_END_TRANSITION_NOTIFICATION
+{
+    PORT_MESSAGE Header;
+    ULONG Command;
+    LONG Transition;            /* -1 ends nothing */
+} DWM_END_TRANSITION_NOTIFICATION, *PDWM_END_TRANSITION_NOTIFICATION;
+
+/* Where a window's accent blur shows, in window coordinates; an empty rectangle lifts the clip */
+typedef struct _DWM_ACCENT_BLUR_REQUEST
+{
+    PORT_MESSAGE Header;
+    ULONG Command;
+    LONG Result;
+    ULONG64 Window;
+    RECT Rect;
+} DWM_ACCENT_BLUR_REQUEST, *PDWM_ACCENT_BLUR_REQUEST;
 
 /*
  * An iconic bitmap's premultiplied 32bpp top down pixels, in a section the sender made. Section is
@@ -462,9 +524,9 @@ typedef struct _DWM_WINDOW_ATTRIBUTE_REQUEST
  * Ours: Windows.Graphics.Capture. A capture is kept per connection; when the connection closes the
  * DWM stops it. Frames go into the buffers DWM_CAPTURE_SHARED names, and Event is set after each.
  */
-#define DWM_API_START_CAPTURE       0x40000083
-#define DWM_API_STOP_CAPTURE        0x40000084
-#define DWM_API_CAPTURE_DISCONNECT  0x40000085  /* dwmredir to udwm: Connection closed */
+#define DWM_API_START_CAPTURE       0x40000183
+#define DWM_API_STOP_CAPTURE        0x40000184
+#define DWM_API_CAPTURE_DISCONNECT  0x40000185  /* dwmredir to udwm: Connection closed */
 
 typedef struct _DWM_CAPTURE_REQUEST
 {
@@ -551,6 +613,8 @@ C_ASSERT(sizeof(DWM_VIS_RGN_UPDATE) <= PORT_MAXIMUM_MESSAGE_LENGTH);
 C_ASSERT(sizeof(DWM_UPDATE_THUMBNAIL_REQUEST) <= PORT_MAXIMUM_MESSAGE_LENGTH);
 C_ASSERT(sizeof(DWM_ICONIC_BITMAP_REQUEST) <= PORT_MAXIMUM_MESSAGE_LENGTH);
 C_ASSERT(sizeof(DWM_CAPTURE_REQUEST) <= PORT_MAXIMUM_MESSAGE_LENGTH);
+C_ASSERT(DWM_LIVE_PREVIEW_REQUEST_SIZE(DWM_LIVE_PREVIEW_MAX_WINDOWS, TRUE) <= PORT_MAXIMUM_MESSAGE_LENGTH);
+C_ASSERT(sizeof(DWM_BEGIN_TRANSITION_REQUEST) <= PORT_MAXIMUM_MESSAGE_LENGTH);
 
 /* NtGdiHLSurfGetInformation classes */
 #define HLSURF_INFO_SURFACE_DATA    3
@@ -586,6 +650,335 @@ typedef struct _DWM_SURFACE_DIRTY
 } DWM_SURFACE_DIRTY, *PDWM_SURFACE_DIRTY;
 
 C_ASSERT(sizeof(DWM_SURFACE_DIRTY) == 56);
+
+/* DwmShowContact: whether the DWM draws its visual for a pointer contact */
+#define DWM_API_SHOW_CONTACT        0x40000043
+
+typedef struct _DWM_SHOW_CONTACT_REQUEST
+{
+    PORT_MESSAGE Header;
+    ULONG Command;
+    LONG Result;
+    ULONG PointerId;
+    ULONG ShowContact;          /* DWMSC_* flags */
+} DWM_SHOW_CONTACT_REQUEST, *PDWM_SHOW_CONTACT_REQUEST;
+
+/*
+ * dwmapi ordinal 180: the shared projected shadow casters for a window's two shadow scenes, or
+ * none to stop it casting. The DWM opens both handles in its own process and closes them.
+ */
+#define DWM_API_ADD_PROJECTED_SHADOW_CASTER 0x40000083
+
+typedef struct _DWM_SHADOW_CASTER_REQUEST
+{
+    PORT_MESSAGE Header;
+    ULONG Command;
+    LONG Result;
+    ULONG64 Window;
+    ULONG64 Caster;             /* zero together with SecondCaster, or both set */
+    ULONG64 SecondCaster;
+} DWM_SHADOW_CASTER_REQUEST, *PDWM_SHADOW_CASTER_REQUEST;
+
+/*
+ * Animation clocks the shell and the DWM's storyboards share. Value is the timeout for a create,
+ * the duration for a begin and the time kind for a get or set; Time is a QueryPerformanceCounter
+ * time, or the clock's trigger handle for a token.
+ */
+#define DWM_API_CREATE_ANIMATION_CLOCK      0x40000065
+#define DWM_API_BEGIN_ANIMATION_CLOCK       0x40000066
+#define DWM_API_END_ANIMATION_CLOCK         0x40000067
+#define DWM_API_GET_ANIMATION_CLOCK_TIME    0x40000068
+#define DWM_API_SET_ANIMATION_CLOCK_TIME    0x40000069
+#define DWM_API_GET_ANIMATION_CLOCK_TOKEN   0x4000006A
+
+/* Clock time kinds */
+#define DWM_ANIMATION_CLOCK_START           0
+#define DWM_ANIMATION_CLOCK_CANCEL          1
+
+typedef struct _DWM_ANIMATION_CLOCK_REQUEST
+{
+    PORT_MESSAGE Header;
+    ULONG Command;
+    LONG Result;
+    GUID Clock;
+    ULONG Value;
+    ULONG Reserved;
+    ULONG64 Time;               /* in for a set, out for a get or a token */
+} DWM_ANIMATION_CLOCK_REQUEST, *PDWM_ANIMATION_CLOCK_REQUEST;
+
+/* DwmpSetColorizationParameters, in the order Windows sends them */
+#define DWM_API_SET_COLORIZATION    0x40000029
+#define DWM_API_GET_COLORIZATION    0x4000002A
+
+typedef struct _DWM_COLORIZATION_REQUEST
+{
+    PORT_MESSAGE Header;
+    ULONG Command;
+    LONG Result;
+    ULONG Color;                /* 0xAARRGGBB */
+    ULONG Afterglow;
+    ULONG ColorBalance;
+    ULONG AfterglowBalance;
+    ULONG BlurBalance;
+    ULONG EnableWindowColorization;
+    ULONG GlassAttribute;
+    ULONG Reserved;
+} DWM_COLORIZATION_REQUEST, *PDWM_COLORIZATION_REQUEST;
+
+/*
+ * DwmpTransitionBitmap: a bitmap shown in a window's place while it plays Transition from From to
+ * To. The pixels are premultiplied 32bpp top down in a section, as an iconic bitmap's.
+ */
+#define DWM_API_TRANSITION_BITMAP   0x4000007F
+
+typedef struct _DWM_TRANSITION_BITMAP_REQUEST
+{
+    PORT_MESSAGE Header;
+    ULONG Command;
+    LONG Result;
+    ULONG64 Window;
+    ULONG Transition;
+    RECT From;
+    RECT To;
+    ULONG64 Section;
+    ULONG Width;
+    ULONG Height;
+} DWM_TRANSITION_BITMAP_REQUEST, *PDWM_TRANSITION_BITMAP_REQUEST;
+
+/* DwmpQueryWindowThumbnailSourceSize: the size a thumbnail of the window shows */
+#define DWM_API_QUERY_WINDOW_SOURCE_SIZE    0x40000024
+
+typedef struct _DWM_WINDOW_SOURCE_SIZE_REQUEST
+{
+    PORT_MESSAGE Header;
+    ULONG Command;
+    LONG Result;
+    ULONG64 Window;
+    ULONG ClientOnly;
+    SIZE Size;                  /* out */
+} DWM_WINDOW_SOURCE_SIZE_REQUEST, *PDWM_WINDOW_SOURCE_SIZE_REQUEST;
+
+/* The shell's immersive iconic thumbnails: the window it hears about them through, and a plain color */
+#define DWM_API_SET_IMMERSIVE_NOTIFY_WINDOW 0x40000055  /* DWM_WINDOW_REQUEST, one way */
+#define DWM_API_SET_IMMERSIVE_ICONIC_COLOR  0x40000056
+
+typedef struct _DWM_IMMERSIVE_COLOR_REQUEST
+{
+    PORT_MESSAGE Header;
+    ULONG Command;
+    LONG Result;
+    ULONG64 Window;
+    ULONG Color;                /* COLORREF */
+} DWM_IMMERSIVE_COLOR_REQUEST, *PDWM_IMMERSIVE_COLOR_REQUEST;
+
+/* Touch feedback the shell draws through the DWM: a gesture, a flick and a tethered contact */
+#define DWM_API_RENDER_GESTURE      0x40000041
+#define DWM_API_RENDER_FLICK        0x40000042
+#define DWM_API_TETHER_CONTACT      0x40000044  /* one way */
+
+#define DWM_GESTURE_MAX_CONTACTS    2
+
+typedef struct _DWM_GESTURE_REQUEST
+{
+    PORT_MESSAGE Header;
+    ULONG Command;
+    LONG Result;
+    ULONG Gesture;              /* GESTURE_TYPE */
+    ULONG Count;
+    ULONG Ids[DWM_GESTURE_MAX_CONTACTS];
+    POINT Points[DWM_GESTURE_MAX_CONTACTS];
+} DWM_GESTURE_REQUEST, *PDWM_GESTURE_REQUEST;
+
+typedef struct _DWM_FLICK_REQUEST
+{
+    PORT_MESSAGE Header;
+    ULONG Command;
+    LONG Result;
+    ULONG Action;
+    POINT Point;
+} DWM_FLICK_REQUEST, *PDWM_FLICK_REQUEST;
+
+typedef struct _DWM_TETHER_REQUEST
+{
+    PORT_MESSAGE Header;
+    ULONG Command;
+    LONG Result;
+    ULONG PointerId;
+    ULONG Enable;
+    POINT Point;
+} DWM_TETHER_REQUEST, *PDWM_TETHER_REQUEST;
+
+/*
+ * win32k to the DWM, one way, for every touch and pen pointer frame while the desktop is composed:
+ * the contacts whose visualization is on, at most DWM_CONTACTS_PER_MESSAGE a message.
+ */
+#define DWM_PORT_NATURAL_INPUT_CONTACTS 0x40000040
+
+#define DWM_CONTACTS_PER_MESSAGE    11
+
+/* DWM_INPUT_CONTACT Kind */
+#define DWM_CONTACT_TOUCH           1
+#define DWM_CONTACT_PEN             2
+
+/* DWM_INPUT_CONTACT State */
+#define DWM_CONTACT_HOVER           1   /* in range, not touching */
+#define DWM_CONTACT_DOWN            2   /* touching */
+#define DWM_CONTACT_UP              3   /* lifted, out of range or its visual hidden */
+
+/* DWM_INPUT_CONTACT Flags */
+#define DWM_CONTACT_SHIFT           0x01    /* modifiers, only with the key state feedback setting */
+#define DWM_CONTACT_CONTROL         0x02
+#define DWM_CONTACT_LEFT_ALT        0x04
+#define DWM_CONTACT_WIN             0x08
+#define DWM_CONTACT_RIGHT_ALT       0x10
+#define DWM_CONTACT_BARREL          0x20    /* pen barrel button, when barrel visualization is allowed */
+#define DWM_CONTACT_ERASER          0x40
+#define DWM_CONTACT_INDIRECT        0x80    /* an indirect device: a touchpad shown on the screen */
+
+typedef struct _DWM_INPUT_CONTACT
+{
+    ULONG PointerId;
+    POINT Location;             /* physical screen pixels */
+    RECT Contact;               /* touch only, the contact area when the digitizer gives one */
+    ULONG Kind;
+    ULONG State;
+    ULONG Flags;
+} DWM_INPUT_CONTACT, *PDWM_INPUT_CONTACT;
+
+C_ASSERT(sizeof(DWM_INPUT_CONTACT) == 40);
+
+/* As long as its contacts: Bytes is Count of them */
+#include <pshpack4.h>
+typedef struct _DWM_NATURAL_INPUT_CONTACTS
+{
+    PORT_MESSAGE Header;
+    ULONG Command;
+    ULONG Count;
+    ULONG Bytes;
+    ULONG64 Desktop;            /* the input desktop the contacts are on */
+    DWM_INPUT_CONTACT Contacts[DWM_CONTACTS_PER_MESSAGE];
+} DWM_NATURAL_INPUT_CONTACTS, *PDWM_NATURAL_INPUT_CONTACTS;
+#include <poppack.h>
+
+C_ASSERT(FIELD_OFFSET(DWM_NATURAL_INPUT_CONTACTS, Contacts) - sizeof(PORT_MESSAGE) == 20);
+C_ASSERT(sizeof(DWM_NATURAL_INPUT_CONTACTS) <= PORT_MAXIMUM_MESSAGE_LENGTH);
+
+/*
+ * A live preview of more windows than a port message holds: the windows and rectangles go in a
+ * section of the sender's, laid out as a request's Windows. dwmredir maps it and passes the request
+ * on whole, so the request udwm sees never names a section.
+ */
+typedef struct _DWM_LIVE_PREVIEW_SECTION_REQUEST
+{
+    PORT_MESSAGE Header;
+    ULONG Command;
+    LONG Result;
+    ULONG Activate;
+    ULONG Count;
+    ULONG64 InsertBehind;
+    ULONG Trigger;
+    ULONG Sequence;
+    ULONG HasRects;
+    ULONG Reserved;
+    ULONG64 Section;
+} DWM_LIVE_PREVIEW_SECTION_REQUEST, *PDWM_LIVE_PREVIEW_SECTION_REQUEST;
+
+#define DWM_API_ACTIVATE_LIVE_PREVIEW_SECTION   0x40000186
+
+/*
+ * Kernel messages: a transition win32k passes on from SetWindowCompositionTransition, a
+ * composition attribute that changed and the default desktop thumbnail of a window. The layouts
+ * are the ones Windows sends.
+ */
+#define DWM_PORT_SET_COMPOSITION_ATTRIBUTE  0x4000002B
+#define DWM_PORT_SET_TRANSITION             0x4000002C
+#define DWM_PORT_UPDATE_DESKTOP_THUMBNAIL   0x4000004B
+#define DWM_PORT_REGISTER_SHARED_THUMBNAIL  0x40000050
+
+#include <pshpack4.h>
+typedef struct _DWM_SET_TRANSITION
+{
+    PORT_MESSAGE Header;
+    ULONG Command;
+    ULONG64 Window;
+    ULONG Transition;           /* DWMTRANSITION_TARGET */
+    RECT From;
+    RECT FromClient;
+    RECT To;
+    RECT ToClient;
+    RECT Bounds;
+} DWM_SET_TRANSITION, *PDWM_SET_TRANSITION;
+#include <poppack.h>
+
+/* DataLength is the attribute data's size past Data's offset */
+#define DWM_COMPOSITION_ATTRIBUTE_MAX_DATA  24
+
+typedef struct _DWM_SET_COMPOSITION_ATTRIBUTE
+{
+    PORT_MESSAGE Header;
+    ULONG Command;
+    ULONG Reserved;
+    ULONG64 Window;
+    ULONG Attribute;            /* WINDOWCOMPOSITIONATTRIB */
+    ULONG Size;
+    UCHAR Data[DWM_COMPOSITION_ATTRIBUTE_MAX_DATA];
+} DWM_SET_COMPOSITION_ATTRIBUTE, *PDWM_SET_COMPOSITION_ATTRIBUTE;
+
+/* The flag in Flags that takes the window's desktop thumbnail away */
+#define DWM_DESKTOP_THUMBNAIL_REMOVE        0x00200000
+
+#include <pshpack1.h>
+typedef struct _DWM_UPDATE_DESKTOP_THUMBNAIL
+{
+    PORT_MESSAGE Header;
+    ULONG Command;
+    ULONG64 Window;
+    RECT Destination;           /* in the window */
+    RECT Monitor;               /* the part of the desktop shown */
+    UCHAR Opacity;
+    ULONG Flags;
+} DWM_UPDATE_DESKTOP_THUMBNAIL, *PDWM_UPDATE_DESKTOP_THUMBNAIL;
+#include <poppack.h>
+
+C_ASSERT(DWM_PORT_DATA_SIZE(DWM_SHADOW_CASTER_REQUEST) - sizeof(LONG) == 28);
+C_ASSERT(DWM_PORT_DATA_SIZE(DWM_COLORIZATION_REQUEST) - sizeof(LONG) == 36);
+C_ASSERT(DWM_PORT_DATA_SIZE(DWM_SET_TRANSITION) == 0x60);
+C_ASSERT(FIELD_OFFSET(DWM_SET_COMPOSITION_ATTRIBUTE, Data) - sizeof(PORT_MESSAGE) == 24);
+C_ASSERT(DWM_PORT_DATA_SIZE(DWM_UPDATE_DESKTOP_THUMBNAIL) == 0x31);
+
+/*
+ * A thumbnail drawn into a visual the application shared through DirectComposition. Visual is the
+ * shared resource's handle in the DWM's process, which closes it.
+ */
+#include <pshpack1.h>
+typedef struct _DWM_SHARED_THUMBNAIL_PROPERTIES
+{
+    ULONG Flags;                /* DWM_TNP_* */
+    RECT Destination;
+    RECT Source;
+    UCHAR Opacity;
+    ULONG Visible;
+    ULONG SourceClientAreaOnly;
+} DWM_SHARED_THUMBNAIL_PROPERTIES, *PDWM_SHARED_THUMBNAIL_PROPERTIES;
+
+typedef struct _DWM_REGISTER_SHARED_THUMBNAIL
+{
+    PORT_MESSAGE Header;
+    ULONG Command;
+    ULONG64 Destination;
+    ULONG64 Source;
+    ULONG SourceIsDesktop;      /* no source window */
+    ULONG Mode;
+    DWM_SHARED_THUMBNAIL_PROPERTIES Properties;
+    ULONG64 ThumbnailId;        /* process id over the caller's counter */
+    ULONG64 Visual;
+} DWM_REGISTER_SHARED_THUMBNAIL, *PDWM_REGISTER_SHARED_THUMBNAIL;
+#include <poppack.h>
+
+C_ASSERT(sizeof(DWM_SHARED_THUMBNAIL_PROPERTIES) == 45);
+C_ASSERT(DWM_PORT_DATA_SIZE(DWM_REGISTER_SHARED_THUMBNAIL) == 89);
+C_ASSERT(sizeof(DWM_TRANSITION_BITMAP_REQUEST) <= PORT_MAXIMUM_MESSAGE_LENGTH);
+C_ASSERT(sizeof(DWM_GESTURE_REQUEST) <= PORT_MAXIMUM_MESSAGE_LENGTH);
 
 #ifdef __cplusplus
 }

@@ -704,6 +704,14 @@ typedef struct _DCOMP_SURFACE_DESC
 #define DCOMP_BACKDROP_BRUSH_BLUR       1000    /* float: standard deviation in pixels */
 #define DCOMP_BACKDROP_BRUSH_TINT       1001    /* buffer: four floats, premultiplied red, green, blue, alpha */
 
+/*
+ * Acrylic, when any of these is set: the blurred backdrop takes a color blend of the luminosity
+ * color, then a luminosity blend of the tint color, then the noise tile; TINT is then not drawn.
+ */
+#define DCOMP_BACKDROP_BRUSH_LUMINOSITY 1002    /* buffer: four floats, straight red, green, blue, alpha */
+#define DCOMP_BACKDROP_BRUSH_TINT_BLEND 1003    /* buffer: four floats, straight red, green, blue, alpha */
+#define DCOMP_BACKDROP_BRUSH_NOISE      1004    /* float: opacity of the noise tile */
+
 /* Ours, mask brush properties: the source shown through the mask's alpha */
 #define DCOMP_MASK_BRUSH_SOURCE         1000    /* reference: brush */
 #define DCOMP_MASK_BRUSH_MASK           1001    /* reference: brush */
@@ -827,6 +835,10 @@ typedef struct _DCOMP_ANIMATION_SEGMENT
 #define DCOMP_MILCMD_CACHED_VISUAL_IMAGE_UPDATE     23  /* DCOMP_CACHED_IMAGE_UPDATE */
 #define DCOMP_MILCMD_CHANNEL_CREATE_RESOURCE        40  /* type */
 #define DCOMP_MILCMD_CHANNEL_RELEASE_RESOURCE       41
+#define DCOMP_MILCMD_CHANNEL_DUPLICATE_HANDLE       42  /* channel, resource: the same resource under this handle */
+
+/* The compositor's channel for resources shared by NT handle */
+#define DCOMP_SYSTEM_CHANNEL            0
 #define DCOMP_MILCMD_COLOR_BRUSH_SET_COLOR          51  /* four floats */
 #define DCOMP_MILCMD_COMPOSITION_SURFACE_UPDATE     116 /* ULONG64 handle, two BOOLEANs */
 #define DCOMP_MILCMD_RESOURCE_SET_FLOAT             344 /* property, float */
