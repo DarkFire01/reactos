@@ -155,6 +155,17 @@ ZwUpdateWnfStateData(
 
 NTSTATUS
 NTAPI
+ZwQueryWnfStateData(
+    _In_ const VOID *StateName,
+    _In_opt_ LPCGUID TypeId,
+    _In_opt_ const VOID *ExplicitScope,
+    _Out_ PULONG ChangeStamp,
+    _Out_writes_bytes_to_opt_(*BufferSize, *BufferSize) PVOID Buffer,
+    _Inout_ PULONG BufferSize
+);
+
+NTSTATUS
+NTAPI
 ExSubscribeWnfStateChange(
     _Out_ PVOID *Subscription,
     _In_ const VOID *StateName,
@@ -1365,6 +1376,31 @@ NtGetCompleteWnfStateSubscription(
     _In_opt_ ULONG OldDescriptorStatus,
     _Out_writes_bytes_(DescriptorSize) PWNF_DELIVERY_DESCRIPTOR NewDeliveryDescriptor,
     _In_ ULONG DescriptorSize
+);
+
+NTSYSCALLAPI
+NTSTATUS
+NTAPI
+NtUpdateWnfStateData(
+    _In_ PCWNF_STATE_NAME StateName,
+    _In_reads_bytes_opt_(Length) const VOID *Buffer,
+    _In_opt_ ULONG Length,
+    _In_opt_ PCWNF_TYPE_ID TypeId,
+    _In_opt_ const VOID *ExplicitScope,
+    _In_ WNF_CHANGE_STAMP MatchingChangeStamp,
+    _In_ LOGICAL CheckStamp
+);
+
+NTSYSCALLAPI
+NTSTATUS
+NTAPI
+NtQueryWnfStateData(
+    _In_ PCWNF_STATE_NAME StateName,
+    _In_opt_ PCWNF_TYPE_ID TypeId,
+    _In_opt_ const VOID *ExplicitScope,
+    _Out_ PWNF_CHANGE_STAMP ChangeStamp,
+    _Out_writes_bytes_to_opt_(*BufferSize, *BufferSize) PVOID Buffer,
+    _Inout_ PULONG BufferSize
 );
 
 #ifdef __cplusplus

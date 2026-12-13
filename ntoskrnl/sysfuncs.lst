@@ -298,3 +298,5 @@ NtRemoveIoCompletionEx 6
 NtUnmapViewOfSectionEx 3
 NtMapViewOfSectionEx 9
 NtFlushBuffersFileEx 5
+NtQueryWnfStateData 6
+NtUpdateWnfStateData 7

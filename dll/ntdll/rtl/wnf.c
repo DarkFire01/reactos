@@ -38,6 +38,8 @@ typedef struct _RTLP_WNF_SUBSCRIPTION
     WNF_CHANGE_STAMP ChangeStamp;
     ULONG References;
     BOOLEAN Unsubscribed;
+    HANDLE CallbackThread;
+    volatile LONG *Released;
 } RTLP_WNF_SUBSCRIPTION, *PRTLP_WNF_SUBSCRIPTION;
 
 #define RTLP_WNF_DESCRIPTOR_SIZE \
@@ -102,6 +104,14 @@ RtlpWnfDereferenceSubscription(
 
     RemoveEntryList(&Subscription->Link);
     RtlpWnfDereferenceName(Subscription->Name);
+
+    /* Tell a caller waiting in RtlUnsubscribeWnfNotificationWaitForCompletion */
+    if (Subscription->Released)
+    {
+        InterlockedExchange((PLONG)Subscription->Released, TRUE);
+        RtlWakeAddressAll((PVOID)Subscription->Released);
+    }
+
     RtlFreeHeap(RtlGetProcessHeap(), 0, Subscription);
 }
 
@@ -147,6 +157,7 @@ RtlpWnfDeliver(
 
         Subscription->ChangeStamp = Descriptor->ChangeStamp;
         Subscription->References++;
+        Subscription->CallbackThread = NtCurrentTeb()->ClientId.UniqueThread;
         RtlReleaseSRWLockExclusive(&RtlpWnfLock);
 
         Subscription->Callback(Name->StateName,
@@ -157,6 +168,7 @@ RtlpWnfDeliver(
                                Descriptor->StateDataSize);
 
         RtlAcquireSRWLockExclusive(&RtlpWnfLock);
+        Subscription->CallbackThread = NULL;
         Next = Link->Flink;
         RtlpWnfDereferenceSubscription(Subscription);
     }
@@ -379,6 +391,91 @@ RtlUnsubscribeWnfStateChangeNotification(
     RtlReleaseSRWLockExclusive(&RtlpWnfLock);
 
     return Status;
+}
+
+/**
+ * @brief
+ * Ends a subscription and waits until a callback running for it has returned
+ * and the subscription is gone.
+ *
+ * @remarks
+ * Calling it from a callback of the same subscription is a fatal error. The
+ * wait is skipped once the process shuts down.
+ */
+NTSTATUS
+NTAPI
+RtlUnsubscribeWnfNotificationWaitForCompletion(
+    _In_ PVOID Subscription)
+{
+    PRTLP_WNF_SUBSCRIPTION UserSubscription = Subscription;
+    volatile LONG Released = FALSE;
+    LONG Pending = FALSE;
+
+    if (UserSubscription->CallbackThread == NtCurrentTeb()->ClientId.UniqueThread)
+        RtlFailFast(FAST_FAIL_INVALID_ARG);
+
+    RtlAcquireSRWLockExclusive(&RtlpWnfLock);
+    UserSubscription->Released = &Released;
+    RtlReleaseSRWLockExclusive(&RtlpWnfLock);
+
+    RtlUnsubscribeWnfStateChangeNotification(Subscription);
+
+    while (!Released && !LdrpShutdownInProgress)
+        RtlWaitOnAddress(&Released, &Pending, sizeof(Released), NULL);
+
+    return STATUS_SUCCESS;
+}
+
+/**
+ * @brief
+ * Publishes new data under a state name.
+ *
+ * @param[in] ExplicitScope
+ * The scope instance to publish to, NULL for the caller's own.
+ */
+NTSTATUS
+NTAPI
+RtlPublishWnfStateData(
+    _In_ WNF_STATE_NAME StateName,
+    _In_opt_ PCWNF_TYPE_ID TypeId,
+    _In_reads_bytes_opt_(Length) const VOID *Buffer,
+    _In_opt_ ULONG Length,
+    _In_opt_ const VOID *ExplicitScope)
+{
+    return NtUpdateWnfStateData(&StateName, Buffer, Length, TypeId, ExplicitScope, 0, FALSE);
+}
+
+/**
+ * @brief
+ * Reads the current data of a state name and hands it to a callback on the
+ * calling thread.
+ *
+ * @param[out] ChangeStamp
+ * Receives the change stamp of the data.
+ *
+ * @return
+ * The status of the query when it fails, otherwise what the callback returns.
+ */
+NTSTATUS
+NTAPI
+RtlQueryWnfStateData(
+    _Out_ PWNF_CHANGE_STAMP ChangeStamp,
+    _In_ WNF_STATE_NAME StateName,
+    _In_ PWNF_USER_CALLBACK Callback,
+    _In_opt_ PVOID CallbackContext,
+    _In_opt_ PWNF_TYPE_ID TypeId)
+{
+    UCHAR Data[WNF_MAXIMUM_DATA_SIZE];
+    ULONG Size = sizeof(Data);
+    WNF_CHANGE_STAMP Stamp = 0;
+    NTSTATUS Status;
+
+    Status = NtQueryWnfStateData(&StateName, TypeId, NULL, &Stamp, Data, &Size);
+    if (!NT_SUCCESS(Status))
+        return Status;
+
+    *ChangeStamp = Stamp;
+    return Callback(StateName, Stamp, TypeId, CallbackContext, Data, Size);
 }
 
 /* EOF */

@@ -25,6 +25,13 @@
 #define EXP_WNF_VALID_DELIVERY      0x1F
 #define EXP_WNF_EVENT_DATA_CHANGED  1
 
+/* Fields of a decoded state name */
+#define EXP_WNF_VERSION_MASK        0xF
+#define EXP_WNF_NAME_VERSION        1
+#define EXP_WNF_SCOPE_SHIFT         6
+#define EXP_WNF_SCOPE_MASK          0xF
+#define EXP_WNF_PERSIST_DATA        0x400
+
 typedef NTSTATUS
 (NTAPI *PEXP_WNF_CALLBACK)(
     _In_ PVOID Subscription,
@@ -196,52 +203,59 @@ ExpWnfCopyData(
     return STATUS_SUCCESS;
 }
 
-/* PUBLIC FUNCTIONS ***********************************************************/
+/* Caller holds the lock. Hands back a copy of the data, the caller frees it */
+static
+NTSTATUS
+ExpWnfSnapshotData(
+    _In_ ULONGLONG Name,
+    _Out_ PULONG ChangeStamp,
+    _Outptr_result_maybenull_ PVOID *Data,
+    _Out_ PULONG DataSize)
+{
+    PEXP_WNF_NAME Entry = ExpWnfFindName(Name, FALSE);
+
+    *Data = NULL;
+    *ChangeStamp = Entry ? Entry->ChangeStamp : 0;
+    *DataSize = Entry ? Entry->DataSize : 0;
+    if (!*DataSize)
+        return STATUS_SUCCESS;
+
+    *Data = ExAllocatePoolWithTag(PagedPool, *DataSize, TAG_WNF);
+    if (!*Data)
+        return STATUS_INSUFFICIENT_RESOURCES;
+
+    RtlCopyMemory(*Data, Entry->Data, *DataSize);
+    return STATUS_SUCCESS;
+}
 
 /**
  * @brief
- * Publishes new data for a notification state and tells its subscribers.
+ * Stores new data under a state name and queues it for the subscribers.
  *
- * @param[in] MatchingChangeStamp
- * The change stamp the state must have when @p CheckStamp is set.
+ * @param[in] Data
+ * Pool memory the name takes over on success, NULL for empty data.
  *
  * @return
  * STATUS_UNSUCCESSFUL when @p CheckStamp is set and the state moved on.
+ * On failure the caller still owns @p Data.
  */
+static
 NTSTATUS
-NTAPI
-ZwUpdateWnfStateData(
-    _In_ const VOID *StateName,
-    _In_reads_bytes_opt_(Length) const VOID *Buffer,
-    _In_opt_ ULONG Length,
-    _In_opt_ LPCGUID TypeId,
-    _In_opt_ const VOID *ExplicitScope,
+ExpWnfStoreData(
+    _In_ ULONGLONG Name,
+    _In_opt_ PVOID Data,
+    _In_ ULONG Length,
     _In_ ULONG MatchingChangeStamp,
     _In_ LOGICAL CheckStamp)
 {
     PEXP_WNF_SUBSCRIBER Subscriber;
     PEXP_WNF_NAME Entry;
-    PVOID Data = NULL;
     PLIST_ENTRY Link;
     NTSTATUS Status = STATUS_SUCCESS;
 
-    UNREFERENCED_PARAMETER(TypeId);
-    UNREFERENCED_PARAMETER(ExplicitScope);
-
-    if (!StateName || Length > EXP_WNF_MAX_DATA_SIZE || (Length && !Buffer))
-        return STATUS_INVALID_PARAMETER;
-
-    if (Length)
-    {
-        Data = ExAllocatePoolWithTag(NonPagedPool, Length, TAG_WNF);
-        if (!Data)
-            return STATUS_INSUFFICIENT_RESOURCES;
-        RtlCopyMemory(Data, Buffer, Length);
-    }
-
     ExpWnfLockExclusive();
 
-    Entry = ExpWnfFindName(*(const ULONGLONG *)StateName, TRUE);
+    Entry = ExpWnfFindName(Name, TRUE);
     if (!Entry)
     {
         Status = STATUS_INSUFFICIENT_RESOURCES;
@@ -257,7 +271,6 @@ ZwUpdateWnfStateData(
         Entry->Data = Data;
         Entry->DataSize = Length;
         Entry->ChangeStamp++;
-        Data = NULL;
 
         for (Link = Entry->Subscribers.Flink; Link != &Entry->Subscribers; Link = Link->Flink)
         {
@@ -267,40 +280,35 @@ ZwUpdateWnfStateData(
     }
 
     ExpWnfUnlock();
-
-    if (Data)
-        ExFreePoolWithTag(Data, TAG_WNF);
     return Status;
 }
 
 /**
- * @brief Reads the data last published under a state name.
- *
- * @remarks A name nothing has published to reads as empty, with change stamp 0.
+ * @brief
+ * Checks the encoded fields of a state name. Only version 1 names are known,
+ * and data that persists needs the system, user or machine scope.
  */
-NTSTATUS
-NTAPI
-ZwQueryWnfStateData(
-    _In_ const VOID *StateName,
-    _In_opt_ LPCGUID TypeId,
-    _In_opt_ const VOID *ExplicitScope,
-    _Out_ PULONG ChangeStamp,
-    _Out_writes_bytes_to_opt_(*BufferSize, *BufferSize) PVOID Buffer,
-    _Inout_ PULONG BufferSize)
+static
+BOOLEAN
+ExpWnfIsValidName(
+    _In_ ULONGLONG Name)
 {
-    NTSTATUS Status;
+    ULONGLONG Fields = Name ^ WNF_STATE_KEY;
+    ULONG Scope = (ULONG)(Fields >> EXP_WNF_SCOPE_SHIFT) & EXP_WNF_SCOPE_MASK;
 
-    UNREFERENCED_PARAMETER(TypeId);
-    UNREFERENCED_PARAMETER(ExplicitScope);
+    if ((Fields & EXP_WNF_VERSION_MASK) != EXP_WNF_NAME_VERSION)
+        return FALSE;
 
-    if ((StateName == NULL) || (ChangeStamp == NULL) || (BufferSize == NULL))
-        return STATUS_INVALID_PARAMETER;
+    if (Scope > WnfDataScopePhysicalMachine)
+        return FALSE;
 
-    ExpWnfLockExclusive();
-    Status = ExpWnfCopyData(ExpWnfFindName(*(const ULONGLONG *)StateName, FALSE), ChangeStamp, Buffer, BufferSize);
-    ExpWnfUnlock();
-    return Status;
+    if (!(Fields & EXP_WNF_PERSIST_DATA))
+        return TRUE;
+
+    return (Scope == WnfDataScopeSystem) || (Scope == WnfDataScopeUser) || (Scope == WnfDataScopeMachine);
 }
+
+/* PUBLIC FUNCTIONS ***********************************************************/
 
 /**
  * @brief
@@ -1003,6 +1011,171 @@ NtGetCompleteWnfStateSubscription(
     }
 
     ExFreePoolWithTag(Data, TAG_WNF);
+    return Status;
+}
+
+/* STATE DATA SYSTEM CALLS ****************************************************/
+
+/**
+ * @brief
+ * Publishes new data under a state name and tells its subscribers.
+ *
+ * @param[in] TypeId
+ * Not checked, names carry no type.
+ *
+ * @param[in] ExplicitScope
+ * Not used, scopes are not told apart.
+ *
+ * @param[in] MatchingChangeStamp
+ * The change stamp the state must have when @p CheckStamp is set.
+ *
+ * @return
+ * STATUS_INVALID_PARAMETER for a malformed name or more data than a name holds,
+ * STATUS_UNSUCCESSFUL when @p CheckStamp is set and the state moved on.
+ */
+NTSTATUS
+NTAPI
+NtUpdateWnfStateData(
+    _In_ PCWNF_STATE_NAME StateName,
+    _In_reads_bytes_opt_(Length) const VOID *Buffer,
+    _In_opt_ ULONG Length,
+    _In_opt_ PCWNF_TYPE_ID TypeId,
+    _In_opt_ const VOID *ExplicitScope,
+    _In_ WNF_CHANGE_STAMP MatchingChangeStamp,
+    _In_ LOGICAL CheckStamp)
+{
+    KPROCESSOR_MODE PreviousMode = ExGetPreviousMode();
+    PVOID Data = NULL;
+    ULONGLONG Name;
+    NTSTATUS Status;
+
+    PAGED_CODE();
+
+    UNREFERENCED_PARAMETER(TypeId);
+    UNREFERENCED_PARAMETER(ExplicitScope);
+
+    Status = ExpWnfCaptureName(StateName, PreviousMode, &Name);
+    if (!NT_SUCCESS(Status))
+        return Status;
+
+    if (!ExpWnfIsValidName(Name) || (Length > EXP_WNF_MAX_DATA_SIZE))
+        return STATUS_INVALID_PARAMETER;
+
+    if (Length)
+    {
+        Data = ExAllocatePoolWithTag(NonPagedPool, Length, TAG_WNF);
+        if (!Data)
+            return STATUS_INSUFFICIENT_RESOURCES;
+
+        _SEH2_TRY
+        {
+            if (PreviousMode != KernelMode)
+                ProbeForRead((PVOID)Buffer, Length, sizeof(UCHAR));
+            RtlCopyMemory(Data, Buffer, Length);
+        }
+        _SEH2_EXCEPT(EXCEPTION_EXECUTE_HANDLER)
+        {
+            Status = _SEH2_GetExceptionCode();
+        }
+        _SEH2_END;
+
+        if (!NT_SUCCESS(Status))
+        {
+            ExFreePoolWithTag(Data, TAG_WNF);
+            return Status;
+        }
+    }
+
+    Status = ExpWnfStoreData(Name, Data, Length, MatchingChangeStamp, CheckStamp);
+    if (!NT_SUCCESS(Status) && Data)
+        ExFreePoolWithTag(Data, TAG_WNF);
+
+    return Status;
+}
+
+/**
+ * @brief
+ * Reads the data last published under a state name.
+ *
+ * @param[in,out] BufferSize
+ * The size of @p Buffer on input, the size of the data on output.
+ *
+ * @return
+ * STATUS_BUFFER_TOO_SMALL with the change stamp and the needed size filled in.
+ *
+ * @remarks A name nothing has published to reads as empty, with change stamp 0.
+ */
+NTSTATUS
+NTAPI
+NtQueryWnfStateData(
+    _In_ PCWNF_STATE_NAME StateName,
+    _In_opt_ PCWNF_TYPE_ID TypeId,
+    _In_opt_ const VOID *ExplicitScope,
+    _Out_ PWNF_CHANGE_STAMP ChangeStamp,
+    _Out_writes_bytes_to_opt_(*BufferSize, *BufferSize) PVOID Buffer,
+    _Inout_ PULONG BufferSize)
+{
+    KPROCESSOR_MODE PreviousMode = ExGetPreviousMode();
+    ULONG Available, Stamp, Size;
+    PVOID Data;
+    ULONGLONG Name;
+    NTSTATUS Status;
+
+    PAGED_CODE();
+
+    UNREFERENCED_PARAMETER(TypeId);
+    UNREFERENCED_PARAMETER(ExplicitScope);
+
+    Status = ExpWnfCaptureName(StateName, PreviousMode, &Name);
+    if (!NT_SUCCESS(Status))
+        return Status;
+
+    if (!ExpWnfIsValidName(Name))
+        return STATUS_INVALID_PARAMETER;
+
+    _SEH2_TRY
+    {
+        if (PreviousMode != KernelMode)
+        {
+            ProbeForWrite(ChangeStamp, sizeof(*ChangeStamp), sizeof(ULONG));
+            ProbeForWrite(BufferSize, sizeof(*BufferSize), sizeof(ULONG));
+        }
+
+        Available = *BufferSize;
+        if (PreviousMode != KernelMode && Available)
+            ProbeForWrite(Buffer, Available, sizeof(UCHAR));
+    }
+    _SEH2_EXCEPT(EXCEPTION_EXECUTE_HANDLER)
+    {
+        _SEH2_YIELD(return _SEH2_GetExceptionCode());
+    }
+    _SEH2_END;
+
+    /* The data is copied out of the store first, so no user memory is touched under the lock */
+    ExpWnfLockExclusive();
+    Status = ExpWnfSnapshotData(Name, &Stamp, &Data, &Size);
+    ExpWnfUnlock();
+    if (!NT_SUCCESS(Status))
+        return Status;
+
+    _SEH2_TRY
+    {
+        *ChangeStamp = Stamp;
+        *BufferSize = Size;
+        if (Size > Available)
+            Status = STATUS_BUFFER_TOO_SMALL;
+        else if (Size)
+            RtlCopyMemory(Buffer, Data, Size);
+    }
+    _SEH2_EXCEPT(EXCEPTION_EXECUTE_HANDLER)
+    {
+        Status = _SEH2_GetExceptionCode();
+    }
+    _SEH2_END;
+
+    if (Data)
+        ExFreePoolWithTag(Data, TAG_WNF);
+
     return Status;
 }
 

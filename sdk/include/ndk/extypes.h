@@ -2194,7 +2194,8 @@ typedef enum _WNF_DATA_SCOPE
     WnfDataScopeSession,
     WnfDataScopeUser,
     WnfDataScopeProcess,
-    WnfDataScopeMachine
+    WnfDataScopeMachine,
+    WnfDataScopePhysicalMachine
 } WNF_DATA_SCOPE;
 
 #ifdef __cplusplus

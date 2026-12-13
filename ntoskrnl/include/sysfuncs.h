@@ -724,4 +724,6 @@
     SVC_(MapViewOfSectionEx, 9)
     SVC_(FlushBuffersFileEx, 5)
     SVC_(AlpcConnectPortEx, 11)
+    SVC_(QueryWnfStateData, 6)
+    SVC_(UpdateWnfStateData, 7)
 #endif
