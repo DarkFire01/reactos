@@ -1650,3 +1650,39 @@ AppContainerUnregisterSid(
     NtClose(Mappings);
     return hr;
 }
+
+/**
+ * @brief Tells whether a token holds a capability SID.
+ *
+ * @return TRUE when the check ran, the answer is in HasCapability.
+ */
+BOOL
+WINAPI
+CheckTokenCapability(
+    _In_opt_ HANDLE TokenHandle,
+    _In_ PSID CapabilitySidToCheck,
+    _Out_ PBOOL HasCapability)
+{
+    BOOLEAN Present = FALSE;
+    NTSTATUS Status;
+
+    if (!CapabilitySidToCheck || !HasCapability)
+    {
+        BaseSetLastNTError(STATUS_INVALID_PARAMETER);
+        return FALSE;
+    }
+
+    *HasCapability = FALSE;
+
+    Status = RtlCheckTokenCapability(TokenHandle, CapabilitySidToCheck, &Present);
+    if (!NT_SUCCESS(Status))
+    {
+        BaseSetLastNTError(Status);
+        return FALSE;
+    }
+
+    if (Present)
+        *HasCapability = TRUE;
+
+    return TRUE;
+}

@@ -130,7 +130,7 @@
 @ stub CheckGroupPolicyEnabled
 # @ stub CheckIfStateChangeNotificationExists
 @ stdcall CheckRemoteDebuggerPresent(long ptr)
-# @ stub CheckTokenCapability
+@ stdcall -version=0x602+ CheckTokenCapability(ptr ptr ptr)
 @ stdcall CheckTokenMembership(long ptr ptr)
 # @ stub CheckTokenMembershipEx
 @ stdcall ChrCmpIA(long long)
