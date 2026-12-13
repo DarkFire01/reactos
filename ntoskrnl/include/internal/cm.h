@@ -1406,6 +1406,75 @@ CmShutdownSystem(
     VOID
 );
 
+//
+// Feature Configuration Store
+//
+struct _RTL_FEATURE_BUFFER;
+
+VOID
+NTAPI
+CmInitializeFeatureConfiguration(VOID);
+
+PVOID
+NTAPI
+CmReferenceFeatureStore(
+    _Out_ PRTL_FEATURE_CHANGE_STAMP ChangeStamp,
+    _Out_ const struct _RTL_FEATURE_BUFFER **Buffers);
+
+VOID
+NTAPI
+CmDereferenceFeatureStore(
+    _In_opt_ PVOID Store);
+
+RTL_FEATURE_CHANGE_STAMP
+NTAPI
+CmQueryFeatureChangeStamp(VOID);
+
+NTSTATUS
+NTAPI
+CmUpdateFeatureConfiguration(
+    _In_reads_bytes_(Length) PVOID Buffer,
+    _In_ ULONG Length,
+    _In_ KPROCESSOR_MODE PreviousMode);
+
+NTSTATUS
+NTAPI
+CmUpdateFeatureUsageSubscription(
+    _In_reads_bytes_(Length) PVOID Buffer,
+    _In_ ULONG Length,
+    _In_ KPROCESSOR_MODE PreviousMode);
+
+NTSTATUS
+NTAPI
+CmQueryFeatureConfigurationSections(
+    _In_ PSYSTEM_FEATURE_CONFIGURATION_SECTIONS_REQUEST Request,
+    _Out_ PSYSTEM_FEATURE_CONFIGURATION_SECTIONS_INFORMATION Information,
+    _In_ KPROCESSOR_MODE PreviousMode);
+
+NTSTATUS
+NTAPI
+CmQuerySingleFeatureConfiguration(
+    _In_ PSYSTEM_FEATURE_CONFIGURATION_QUERY Query,
+    _Out_ PSYSTEM_FEATURE_CONFIGURATION_INFORMATION Information);
+
+NTSTATUS
+NTAPI
+CmNotifyFeatureUsage(
+    _In_ const RTL_FEATURE_USAGE_REPORT *Report);
+
+NTSTATUS
+NTAPI
+CmRegisterFeatureChangeCallback(
+    _In_ PRTL_FEATURE_CONFIGURATION_CHANGE_CALLBACK Callback,
+    _In_opt_ PVOID Context,
+    _In_opt_ PRTL_FEATURE_CHANGE_STAMP ChangeStamp,
+    _Out_ PVOID *Handle);
+
+VOID
+NTAPI
+CmUnregisterFeatureChangeCallback(
+    _In_ PVOID Handle);
+
 VOID
 NTAPI
 CmSetLazyFlushState(

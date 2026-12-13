@@ -59,6 +59,7 @@ list(APPEND SOURCE
     env.c
     error.c
     exception.c
+    featcfg.c
     fls.c
     generictable.c
     handle.c

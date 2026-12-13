@@ -3373,6 +3373,18 @@ SSI_DEF(SystemDynamicTimeZoneInformation)
     return ExpSetTimeZoneInformation(Buffer, Size);
 }
 
+/* Class 210 - Feature configuration update, set only */
+SSI_DEF(SystemFeatureConfigurationInformation)
+{
+    return CmUpdateFeatureConfiguration(Buffer, Size, ExGetPreviousMode());
+}
+
+/* Class 212 - Feature usage subscription update, set only */
+SSI_DEF(SystemFeatureUsageSubscriptionInformation)
+{
+    return CmUpdateFeatureUsageSubscription(Buffer, Size, ExGetPreviousMode());
+}
+
 /* Query/Set Calls Table */
 typedef
 struct _QSSI_CALLS
@@ -3609,6 +3621,15 @@ NtSetSystemInformation(
                 Status = CallQS[SystemInformationClass].Set(SystemInformation,
                                                             SystemInformationLength);
             }
+        }
+        else if (SystemInformationClass == SystemFeatureConfigurationInformation)
+        {
+            /* Kept out of the table so queries of the classes before them still fail as invalid */
+            Status = SSI_USE(SystemFeatureConfigurationInformation)(SystemInformation, SystemInformationLength);
+        }
+        else if (SystemInformationClass == SystemFeatureUsageSubscriptionInformation)
+        {
+            Status = SSI_USE(SystemFeatureUsageSubscriptionInformation)(SystemInformation, SystemInformationLength);
         }
     }
     _SEH2_EXCEPT(EXCEPTION_EXECUTE_HANDLER)

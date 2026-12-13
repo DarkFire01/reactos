@@ -1403,6 +1403,22 @@ NtQueryWnfStateData(
     _Inout_ PULONG BufferSize
 );
 
+#ifdef NTOS_MODE_USER
+//
+// Licensing System Calls
+//
+NTSYSCALLAPI
+NTSTATUS
+NTAPI
+NtQueryLicenseValue(
+    _In_ PUNICODE_STRING ValueName,
+    _Out_opt_ PULONG Type,
+    _Out_writes_bytes_to_opt_(DataSize, *ResultDataSize) PVOID Data,
+    _In_ ULONG DataSize,
+    _Out_ PULONG ResultDataSize
+);
+#endif
+
 #ifdef __cplusplus
 }
 #endif

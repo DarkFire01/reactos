@@ -835,6 +835,10 @@ typedef struct _KUSER_SHARED_DATA
 #if (SHARED_USER_DATA_VERSION < NTDDI_WIN7) && defined(__REACTOS__)
     XSTATE_CONFIGURATION XState;
 #endif
+
+#if (SHARED_USER_DATA_VERSION < NTDDI_WIN10_VB) && defined(__REACTOS__)
+    KSYSTEM_TIME FeatureConfigurationChangeStamp;
+#endif
 } KUSER_SHARED_DATA, *PKUSER_SHARED_DATA;
 
 //

@@ -542,6 +542,8 @@
 @ stdcall GetExitCodeProcess(long ptr)
 @ stdcall GetExitCodeThread(long ptr)
 @ stub GetFallbackDisplayName
+@ stdcall -version=0xA00+ GetFeatureToggleConfiguration(long int64) ntdll.RtlGetFeatureToggleConfiguration
+@ stdcall -version=0xA00+ GetFeatureTogglesChangeToken() ntdll.RtlGetFeatureTogglesChangeToken
 @ stdcall GetFileAttributesA(str)
 @ stdcall GetFileAttributesExA(str long ptr)
 @ stdcall GetFileAttributesExW(wstr long ptr)
@@ -1032,6 +1034,7 @@
 @ stub NlsIsUserDefaultLocale
 @ stdcall NlsValidateLocale(ptr long) # TODO kernelbase_win7  -version=0x601+
 @ stdcall -version=0x600+ NormalizeString(long wstr long ptr long)
+@ stdcall -version=0xA00+ NotifyFeatureToggleUsage(long int64 long) ntdll.RtlNotifyFeatureToggleUsage
 @ stub NotifyMountMgr
 @ stub NotifyRedirectedStringChange
 @ stdcall ObjectCloseAuditAlarmW(wstr ptr long)

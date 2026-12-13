@@ -1748,6 +1748,10 @@ typedef struct _KUSER_SHARED_DATA
 #if (NTDDI_VERSION >= NTDDI_WIN11_NI)
     ULONG64 UserPointerAuthMask;                            // 0x730
 #endif // NTDDI_VERSION >= NTDDI_WIN11_NI
+
+#if (NTDDI_VERSION < NTDDI_WIN10_VB) && defined(__REACTOS__)
+    KSYSTEM_TIME FeatureConfigurationChangeStamp;
+#endif
 } KUSER_SHARED_DATA, *PKUSER_SHARED_DATA;
 
 #if (NTDDI_VERSION >= NTDDI_VISTA)

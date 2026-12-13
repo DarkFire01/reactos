@@ -1781,6 +1781,9 @@ Phase1InitializationDiscard(IN PVOID Context)
     /* Initialize the Registry */
     if (!CmInitSystem1()) KeBugCheck(CONFIG_INITIALIZATION_FAILED);
 
+    /* Load the feature configuration overrides now that the registry is up */
+    CmInitializeFeatureConfiguration();
+
     /* Components such as dxgkrnl pick their defaults by whether the SKU runs several sessions */
     if (ExpIsMultiSessionSku())
         SharedUserData->SharedDataFlags |= SHARED_GLOBAL_FLAGS_MULTI_SESSION_SKU;

@@ -2067,9 +2067,45 @@ ExpQueryExtendedSystemFeatureConfigurationInformation( // 210
     _In_ ULONG SystemInformationLength,
     _Out_opt_ PULONG ReturnLength)
 {
-    //SYSTEM_FEATURE_CONFIGURATION_QUERY FeatureQuery = { 0 };
+    SYSTEM_FEATURE_CONFIGURATION_QUERY Query;
+    SYSTEM_FEATURE_CONFIGURATION_INFORMATION Information;
+    NTSTATUS Status;
+    NTSTATUS CopyStatus;
 
-    return STATUS_NOT_IMPLEMENTED;
+    if (InputBufferLength != sizeof(Query))
+        return STATUS_INFO_LENGTH_MISMATCH;
+
+    Status = ProbeAndCaptureInputBuffer(InputBuffer, InputBufferLength, &Query, sizeof(Query), sizeof(ULONG));
+    if (!NT_SUCCESS(Status))
+        return Status;
+
+    if (SystemInformationLength != sizeof(Information))
+        return ReturnRequiredLength(ReturnLength, sizeof(Information));
+
+    Status = ProbeOutputBuffer(SystemInformation, SystemInformationLength, sizeof(ULONG));
+    if (!NT_SUCCESS(Status))
+        return Status;
+
+    Status = CmQuerySingleFeatureConfiguration(&Query, &Information);
+    if (!NT_SUCCESS(Status) && (Status != STATUS_NOT_FOUND) && (Status != STATUS_NO_DATA_DETECTED))
+        return Status;
+
+    /* A missing feature still reports the stamp it was looked up at */
+    _SEH2_TRY
+    {
+        RtlCopyMemory(SystemInformation, &Information, sizeof(Information));
+    }
+    _SEH2_EXCEPT(EXCEPTION_EXECUTE_HANDLER)
+    {
+        _SEH2_YIELD(return _SEH2_GetExceptionCode());
+    }
+    _SEH2_END;
+
+    CopyStatus = ReturnRequiredLength(ReturnLength, sizeof(Information));
+    if ((CopyStatus == STATUS_ACCESS_VIOLATION) || (CopyStatus == STATUS_DATATYPE_MISALIGNMENT))
+        return CopyStatus;
+
+    return Status;
 }
 
 static
@@ -2081,7 +2117,56 @@ ExpQueryExtendedSystemFeatureConfigurationSectionInformation( // 211
     _In_ ULONG SystemInformationLength,
     _Out_opt_ PULONG ReturnLength)
 {
-    return STATUS_NOT_IMPLEMENTED;
+    SYSTEM_FEATURE_CONFIGURATION_SECTIONS_REQUEST Request;
+    SYSTEM_FEATURE_CONFIGURATION_SECTIONS_INFORMATION Information;
+    KPROCESSOR_MODE PreviousMode = ExGetPreviousMode();
+    NTSTATUS Status;
+    ULONG Index;
+
+    if (InputBufferLength != sizeof(Request))
+        return STATUS_INFO_LENGTH_MISMATCH;
+
+    Status = ProbeAndCaptureInputBuffer(InputBuffer, InputBufferLength, &Request, sizeof(Request), sizeof(ULONG));
+    if (!NT_SUCCESS(Status))
+        return Status;
+
+    if (SystemInformationLength != sizeof(Information))
+        return ReturnRequiredLength(ReturnLength, sizeof(Information));
+
+    Status = ProbeOutputBuffer(SystemInformation, SystemInformationLength, sizeof(ULONG));
+    if (!NT_SUCCESS(Status))
+        return Status;
+
+    Status = CmQueryFeatureConfigurationSections(&Request, &Information, PreviousMode);
+    if (!NT_SUCCESS(Status))
+        return Status;
+
+    _SEH2_TRY
+    {
+        RtlCopyMemory(SystemInformation, &Information, sizeof(Information));
+    }
+    _SEH2_EXCEPT(EXCEPTION_EXECUTE_HANDLER)
+    {
+        Status = _SEH2_GetExceptionCode();
+    }
+    _SEH2_END;
+
+    /* The caller never saw the handles, so they must not leak */
+    if (!NT_SUCCESS(Status))
+    {
+        for (Index = 0; Index < SystemFeatureConfigurationSectionTypeCount; Index++)
+        {
+            if (Information.Descriptors[Index].Section)
+                ObCloseHandle(Information.Descriptors[Index].Section, PreviousMode);
+        }
+        return Status;
+    }
+
+    Status = ReturnRequiredLength(ReturnLength, sizeof(Information));
+    if ((Status == STATUS_ACCESS_VIOLATION) || (Status == STATUS_DATATYPE_MISALIGNMENT))
+        return Status;
+
+    return STATUS_SUCCESS;
 }
 
 __kernel_entry

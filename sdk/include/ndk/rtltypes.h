@@ -2035,6 +2035,145 @@ typedef struct _SYSTEM_FEATURE_CONFIGURATION_SECTIONS_REQUEST
     RTL_FEATURE_CHANGE_STAMP PreviousChangeStamps[SystemFeatureConfigurationSectionTypeCount];
 } SYSTEM_FEATURE_CONFIGURATION_SECTIONS_REQUEST, *PSYSTEM_FEATURE_CONFIGURATION_SECTIONS_REQUEST;
 
+typedef struct _SYSTEM_FEATURE_CONFIGURATION_SECTION_DESCRIPTOR
+{
+    RTL_FEATURE_CHANGE_STAMP ChangeStamp;
+    HANDLE Section;
+    SIZE_T Size;
+} SYSTEM_FEATURE_CONFIGURATION_SECTION_DESCRIPTOR, *PSYSTEM_FEATURE_CONFIGURATION_SECTION_DESCRIPTOR;
+
+typedef struct _SYSTEM_FEATURE_CONFIGURATION_SECTIONS_INFORMATION
+{
+    RTL_FEATURE_CHANGE_STAMP OverallChangeStamp;
+    SYSTEM_FEATURE_CONFIGURATION_SECTION_DESCRIPTOR Descriptors[SystemFeatureConfigurationSectionTypeCount];
+} SYSTEM_FEATURE_CONFIGURATION_SECTIONS_INFORMATION, *PSYSTEM_FEATURE_CONFIGURATION_SECTIONS_INFORMATION;
+
+typedef enum _RTL_FEATURE_CONFIGURATION_PRIORITY
+{
+    FeatureConfigurationPriorityImageDefault = 0,
+    FeatureConfigurationPriorityEKB = 1,
+    FeatureConfigurationPrioritySafeguard = 2,
+    FeatureConfigurationPriorityPersistent = FeatureConfigurationPrioritySafeguard,
+    FeatureConfigurationPriorityReserved3 = 3,
+    FeatureConfigurationPriorityService = 4,
+    FeatureConfigurationPriorityReserved5 = 5,
+    FeatureConfigurationPriorityDynamic = 6,
+    FeatureConfigurationPriorityReserved7 = 7,
+    FeatureConfigurationPriorityUser = 8,
+    FeatureConfigurationPrioritySecurity = 9,
+    FeatureConfigurationPriorityUserPolicy = 10,
+    FeatureConfigurationPriorityReserved11 = 11,
+    FeatureConfigurationPriorityTest = 12,
+    FeatureConfigurationPriorityReserved13 = 13,
+    FeatureConfigurationPriorityReserved14 = 14,
+    FeatureConfigurationPriorityImageOverride = 15,
+    FeatureConfigurationPriorityMax = FeatureConfigurationPriorityImageOverride
+} RTL_FEATURE_CONFIGURATION_PRIORITY;
+
+typedef enum _RTL_FEATURE_ENABLED_STATE
+{
+    FeatureEnabledStateDefault,
+    FeatureEnabledStateDisabled,
+    FeatureEnabledStateEnabled
+} RTL_FEATURE_ENABLED_STATE;
+
+typedef enum _RTL_FEATURE_ENABLED_STATE_OPTIONS
+{
+    FeatureEnabledStateOptionsNone,
+    FeatureEnabledStateOptionsWexpConfig
+} RTL_FEATURE_ENABLED_STATE_OPTIONS;
+
+typedef UCHAR RTL_FEATURE_VARIANT;
+typedef ULONG RTL_FEATURE_VARIANT_PAYLOAD;
+
+typedef enum _RTL_FEATURE_VARIANT_PAYLOAD_KIND
+{
+    FeatureVariantPayloadKindNone,
+    FeatureVariantPayloadKindResident,
+    FeatureVariantPayloadKindExternal
+} RTL_FEATURE_VARIANT_PAYLOAD_KIND;
+
+typedef enum _RTL_FEATURE_CONFIGURATION_OPERATION
+{
+    FeatureConfigurationOperationNone = 0,
+    FeatureConfigurationOperationFeatureState = 1,
+    FeatureConfigurationOperationVariantState = 2,
+    FeatureConfigurationOperationResetState = 4
+} RTL_FEATURE_CONFIGURATION_OPERATION;
+
+typedef struct _RTL_FEATURE_CONFIGURATION_UPDATE
+{
+    RTL_FEATURE_ID FeatureId;
+    RTL_FEATURE_CONFIGURATION_PRIORITY Priority;
+    RTL_FEATURE_ENABLED_STATE EnabledState;
+    RTL_FEATURE_ENABLED_STATE_OPTIONS EnabledStateOptions;
+    RTL_FEATURE_VARIANT Variant;
+    UCHAR Reserved[3];
+    RTL_FEATURE_VARIANT_PAYLOAD_KIND VariantPayloadKind;
+    RTL_FEATURE_VARIANT_PAYLOAD VariantPayload;
+    RTL_FEATURE_CONFIGURATION_OPERATION Operation;
+} RTL_FEATURE_CONFIGURATION_UPDATE, *PRTL_FEATURE_CONFIGURATION_UPDATE;
+
+typedef enum _SYSTEM_FEATURE_CONFIGURATION_UPDATE_TYPE
+{
+    SystemFeatureConfigurationUpdateTypeUpdate = 0,
+    SystemFeatureConfigurationUpdateTypeOverwrite = 1,
+    SystemFeatureConfigurationUpdateTypeCount
+} SYSTEM_FEATURE_CONFIGURATION_UPDATE_TYPE;
+
+typedef struct _SYSTEM_FEATURE_CONFIGURATION_UPDATE
+{
+    SYSTEM_FEATURE_CONFIGURATION_UPDATE_TYPE UpdateType;
+    RTL_FEATURE_CHANGE_STAMP PreviousChangeStamp;
+    RTL_FEATURE_CONFIGURATION_TYPE ConfigurationType;
+    ULONG UpdateCount;
+    union
+    {
+        RTL_FEATURE_CONFIGURATION_UPDATE Updates[ANYSIZE_ARRAY];
+        struct
+        {
+            SIZE_T BufferSize;
+            PVOID Buffer;
+        } Overwrite;
+    };
+} SYSTEM_FEATURE_CONFIGURATION_UPDATE, *PSYSTEM_FEATURE_CONFIGURATION_UPDATE;
+
+typedef struct _RTL_FEATURE_USAGE_REPORT
+{
+    RTL_FEATURE_ID FeatureId;
+    USHORT ReportingKind;
+    USHORT ReportingOptions;
+} RTL_FEATURE_USAGE_REPORT, *PRTL_FEATURE_USAGE_REPORT;
+
+typedef struct _RTL_FEATURE_USAGE_SUBSCRIPTION_TARGET
+{
+    ULONG Data[2];
+} RTL_FEATURE_USAGE_SUBSCRIPTION_TARGET, *PRTL_FEATURE_USAGE_SUBSCRIPTION_TARGET;
+
+typedef struct _RTL_FEATURE_USAGE_SUBSCRIPTION_DETAILS
+{
+    RTL_FEATURE_ID FeatureId;
+    USHORT ReportingKind;
+    USHORT ReportingOptions;
+    RTL_FEATURE_USAGE_SUBSCRIPTION_TARGET ReportingTarget;
+} RTL_FEATURE_USAGE_SUBSCRIPTION_DETAILS, *PRTL_FEATURE_USAGE_SUBSCRIPTION_DETAILS;
+
+typedef struct _RTL_FEATURE_USAGE_SUBSCRIPTION_UPDATE
+{
+    ULONG Remove;
+    RTL_FEATURE_USAGE_SUBSCRIPTION_DETAILS Details;
+} RTL_FEATURE_USAGE_SUBSCRIPTION_UPDATE, *PRTL_FEATURE_USAGE_SUBSCRIPTION_UPDATE;
+
+typedef struct _SYSTEM_FEATURE_USAGE_SUBSCRIPTION_UPDATE
+{
+    ULONG SubscriptionCount;
+    RTL_FEATURE_USAGE_SUBSCRIPTION_UPDATE Subscriptions[ANYSIZE_ARRAY];
+} SYSTEM_FEATURE_USAGE_SUBSCRIPTION_UPDATE, *PSYSTEM_FEATURE_USAGE_SUBSCRIPTION_UPDATE;
+
+typedef VOID
+(NTAPI *PRTL_FEATURE_CONFIGURATION_CHANGE_CALLBACK)(
+    _In_opt_ PVOID Context);
+
 #ifndef NTOS_MODE_USER
 
 #ifndef MAKEINTRESOURCE

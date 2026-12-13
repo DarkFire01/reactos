@@ -33,6 +33,7 @@ list(APPEND SOURCE
     ${REACTOS_SOURCE_DIR}/ntoskrnl/config/cmcontrl.c
     ${REACTOS_SOURCE_DIR}/ntoskrnl/config/cmdata.c
     ${REACTOS_SOURCE_DIR}/ntoskrnl/config/cmdelay.c
+    ${REACTOS_SOURCE_DIR}/ntoskrnl/config/cmfeature.c
     ${REACTOS_SOURCE_DIR}/ntoskrnl/config/cmhook.c
     ${REACTOS_SOURCE_DIR}/ntoskrnl/config/cmhvlist.c
     ${REACTOS_SOURCE_DIR}/ntoskrnl/config/cminit.c
