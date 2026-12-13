@@ -169,6 +169,7 @@ DWORD CDesktopThread::DesktopThreadProc()
     }
 
     _SHDesktopMessageLoop(hDesktop);
+    _SHCloseDesktopHandle(hDesktop);
     dwResult = 0;
 
 Cleanup:

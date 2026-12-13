@@ -72,13 +72,13 @@ VariantClearLazy(_Inout_ LPVARIANTARG pvarg)
 /*************************************************************************
  *    WinList_Init (SHDOCVW.110)
  *
- * Retired in NT 6.1.
+ * Retired in NT 6.1. The desktop serves CLSID_ShellWindows through SHCreateLocalServer.
  */
 EXTERN_C
 BOOL WINAPI
 WinList_Init(VOID)
 {
-    FIXME("()\n");
+    TRACE("()\n");
     return FALSE;
 }
 
@@ -91,7 +91,7 @@ EXTERN_C
 VOID WINAPI
 WinList_Terminate(VOID)
 {
-    FIXME("()\n");
+    TRACE("()\n");
 }
 
 /*************************************************************************
@@ -105,8 +105,17 @@ IShellWindows* WINAPI
 WinList_GetShellWindows(
     _In_ BOOL bCreate)
 {
-    FIXME("(%d)\n", bCreate);
-    return NULL;
+    IShellWindows *pShellWindows = NULL;
+
+    TRACE("(%d)\n", bCreate);
+
+    /* The list always lives in the desktop process, so every caller gets the server's object */
+    if (FAILED(CoCreateInstance(CLSID_ShellWindows, NULL, CLSCTX_INPROC_SERVER | CLSCTX_LOCAL_SERVER,
+                                IID_PPV_ARG(IShellWindows, &pShellWindows))))
+    {
+        return NULL;
+    }
+    return pShellWindows;
 }
 
 /*************************************************************************
@@ -185,8 +194,8 @@ WinList_FindFolderWindow(
     CComPtr<IDispatch> pDispatch;
     const INT options = SWFO_INCLUDEPENDING | (ppWebBrowserApp ? SWFO_NEEDDISPATCH : 0);
     hr = pShellWindows->FindWindowSW(&varg, &s_vaEmpty, SWC_BROWSER, phwnd, options, &pDispatch);
-    if (pDispatch && ppWebBrowserApp)
-        hr = pDispatch->QueryInterface(IID_PPV_ARG(IWebBrowserApp, ppWebBrowserApp));
+    if (hr == S_OK && ppWebBrowserApp)
+        hr = pDispatch ? pDispatch->QueryInterface(IID_PPV_ARG(IWebBrowserApp, ppWebBrowserApp)) : E_FAIL;
 
     VariantClearLazy(&varg);
     return hr;

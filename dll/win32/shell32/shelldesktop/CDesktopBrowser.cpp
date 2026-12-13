@@ -27,8 +27,17 @@
 #endif
 
 #include <dbt.h>
+#include <exdisp.h>
+#include <shdeprecated.h>
+#include "localserver.h"
 
 WINE_DEFAULT_DEBUG_CHANNEL(desktop);
+
+/* The automation object the desktop registers in the window list */
+static const CLSID CLSID_DesktopFrameAuto =
+    {0x13a4bbe8, 0x6527, 0x40cb, {0xa9, 0x96, 0x16, 0x02, 0x82, 0x95, 0x41, 0xef}};
+static const IID IID_DesktopShellService =
+    {0x5836fb00, 0x8187, 0x11cf, {0xa1, 0x2b, 0x00, 0xaa, 0x00, 0x4a, 0xe8, 0x37}};
 
 static const WCHAR szProgmanClassName[]  = L"Progman";
 static const WCHAR szProgmanWindowName[] = L"Program Manager";
@@ -59,8 +68,14 @@ private:
     HWND                       m_hwndChangeNotifyServer;
     DWORD m_dwDrives;
 
+    CComPtr<IUnknown>          m_FrameAuto;
+    LONG                       m_WinListCookie;
+    BOOL                       m_WinListRegistered;
+
     LRESULT _NotifyTray(UINT uMsg, WPARAM wParam, LPARAM lParam);
     HRESULT _Resize();
+    HRESULT _RegisterWindow(BOOL fRevokeOnly, int swc);
+    VOID _CreateFrameAuto();
 
 public:
     CDesktopBrowser();
@@ -87,7 +102,25 @@ public:
     STDMETHOD(SetToolbarItems)(LPTBBUTTON lpButtons, UINT nButtons, UINT uFlags) override;
 
     // *** IShellBrowserService methods ***
-    STDMETHOD(GetPropertyBag)(long flags, REFIID riid, void **ppv) override;
+    STDMETHOD(GetTitle)(IShellView *psv, LPWSTR pszName, DWORD cchName) override;
+    STDMETHOD(GetTravelLog)(ITravelLog **pptl) override;
+    STDMETHOD(ShowControlWindow)(UINT id, BOOL fShow) override;
+    STDMETHOD(IsControlWindowShown)(UINT id, BOOL *pfShown) override;
+    STDMETHOD(DisplayParseError)(HRESULT hres, LPCWSTR pwszPath) override;
+    STDMETHOD(SetNavigateState)(BNSTATE bnstate) override;
+    STDMETHOD(GetNavigateState)(BNSTATE *pbnstate) override;
+    STDMETHOD(UpdateWindowList)() override;
+    STDMETHOD(UpdateBackForwardState)() override;
+    STDMETHOD(SetFlags)(DWORD dwFlags, DWORD dwFlagMask) override;
+    STDMETHOD(GetFlags)(DWORD *pdwFlags) override;
+    STDMETHOD(GetPidl)(PIDLIST_ABSOLUTE *ppidl) override;
+    STDMETHOD_(DWORD, GetBrowserIndex)() override;
+    STDMETHOD(GetHistoryObject)(IOleObject **ppole, IStream **pstm, IBindCtx **ppbc) override;
+    STDMETHOD(GetPalette)(HPALETTE *hpal) override;
+    STDMETHOD(RegisterWindow)(BOOL fForceRegister, int swc) override;
+    STDMETHOD(GetPropertyBag)(DWORD dwFlags, REFIID riid, void **ppv) override;
+    STDMETHOD(SetAsDefFolderSettings)() override;
+    STDMETHOD(CreateViewWindow)(IShellItem *psiNew, IShellView *psvNew, IShellView *psvOld, RECT *prcView, HWND *phwnd) override;
 
     // *** IBrowserService2 methods (fake for now) ***
     inline void SetTopBrowser() const {}
@@ -107,6 +140,8 @@ public:
     LRESULT OnDeviceChange(UINT uMsg, WPARAM wParam, LPARAM lParam, BOOL &bHandled);
     LRESULT OnShowOptionsDlg(UINT uMsg, WPARAM wParam, LPARAM lParam, BOOL &bHandled);
     LRESULT OnSaveState(UINT uMsg, WPARAM wParam, LPARAM lParam, BOOL &bHandled);
+    LRESULT OnLocalServer(UINT uMsg, WPARAM wParam, LPARAM lParam, BOOL &bHandled);
+    LRESULT OnDestroy(UINT uMsg, WPARAM wParam, LPARAM lParam, BOOL &bHandled);
 
 DECLARE_WND_CLASS_EX(szProgmanClassName, CS_DBLCLKS, COLOR_DESKTOP)
 
@@ -123,6 +158,8 @@ BEGIN_MSG_MAP(CBaseBar)
     MESSAGE_HANDLER(WM_DEVICECHANGE, OnDeviceChange)
     MESSAGE_HANDLER(WM_PROGMAN_OPENSHELLSETTINGS, OnShowOptionsDlg)
     MESSAGE_HANDLER(WM_PROGMAN_SAVESTATE, OnSaveState)
+    MESSAGE_HANDLER(WM_DESKTOP_LOCAL_SERVER, OnLocalServer)
+    MESSAGE_HANDLER(WM_DESTROY, OnDestroy)
 END_MSG_MAP()
 
 BEGIN_COM_MAP(CDesktopBrowser)
@@ -137,7 +174,9 @@ CDesktopBrowser::CDesktopBrowser():
     m_hAccel(NULL),
     m_hWndShellView(NULL),
     m_hwndChangeNotifyServer(NULL),
-    m_dwDrives(::GetLogicalDrives())
+    m_dwDrives(::GetLogicalDrives()),
+    m_WinListCookie(0),
+    m_WinListRegistered(FALSE)
 {
     SetTopBrowser();
 }
@@ -267,7 +306,82 @@ HRESULT CDesktopBrowser::Initialize(IShellDesktopTray *ShellDesk)
     ShowWindow(SW_SHOW);
     UpdateWindow();
 
+    /* Other processes find the desktop and the folder windows through the window list */
+    _CreateFrameAuto();
+    _RegisterWindow(FALSE, SWC_DESKTOP);
+
     return hRet;
+}
+
+/** Automation object for the window list entry; its site is this browser. */
+VOID
+CDesktopBrowser::_CreateFrameAuto(VOID)
+{
+    CComPtr<IShellService> pShellService;
+
+    if (FAILED(CoCreateInstance(CLSID_DesktopFrameAuto, NULL, CLSCTX_INPROC_SERVER,
+                                IID_PPV_ARG(IUnknown, &m_FrameAuto))))
+    {
+        return;
+    }
+
+    if (SUCCEEDED(m_FrameAuto->QueryInterface(IID_DesktopShellService, (void **)&pShellService)))
+        pShellService->SetOwner(static_cast<IShellBrowser *>(this));
+    else
+        IUnknown_SetSite(m_FrameAuto, static_cast<IShellBrowser *>(this));
+}
+
+/**
+ * Revokes the window list entry, then registers it again with the given class
+ * unless fRevokeOnly is set. The first registration starts the list server.
+ */
+HRESULT
+CDesktopBrowser::_RegisterWindow(
+    _In_ BOOL fRevokeOnly,
+    _In_ int swc)
+{
+    CComPtr<IShellWindows> pShellWindows;
+    CComPtr<IDispatch> pDispatch;
+    VARIANT varDesktop;
+    SAFEARRAY *psa;
+    HRESULT hr = S_OK;
+
+    if (m_WinListRegistered)
+    {
+        hr = CoCreateInstance(CLSID_ShellWindows, NULL, CLSCTX_INPROC_SERVER | CLSCTX_LOCAL_SERVER,
+                              IID_PPV_ARG(IShellWindows, &pShellWindows));
+        if (SUCCEEDED(hr))
+            pShellWindows->Revoke(m_WinListCookie);
+        m_WinListRegistered = FALSE;
+    }
+
+    if (fRevokeOnly)
+        return hr;
+
+    if (!pShellWindows)
+        hr = SHCreateLocalServer(CLSID_ShellWindows, CLSCTX_INPROC_SERVER, IID_PPV_ARG(IShellWindows, &pShellWindows));
+    if (FAILED(hr))
+        return hr;
+
+    if (m_FrameAuto)
+        m_FrameAuto->QueryInterface(IID_PPV_ARG(IDispatch, &pDispatch));
+
+    hr = pShellWindows->Register(pDispatch, HandleToLong(m_hWnd), swc, &m_WinListCookie);
+    if (FAILED(hr))
+        return hr;
+    m_WinListRegistered = TRUE;
+
+    /* The desktop ID list is just its terminator */
+    psa = SafeArrayCreateVector(VT_UI1, 0, sizeof(USHORT));
+    if (!psa)
+        return E_OUTOFMEMORY;
+    ZeroMemory(psa->pvData, sizeof(USHORT));
+
+    V_VT(&varDesktop) = VT_ARRAY | VT_UI1;
+    V_ARRAY(&varDesktop) = psa;
+    hr = pShellWindows->OnNavigate(m_WinListCookie, &varDesktop);
+    VariantClear(&varDesktop);
+    return hr;
 }
 
 HRESULT STDMETHODCALLTYPE CDesktopBrowser::GetWindow(HWND *lphwnd)
@@ -366,10 +480,169 @@ HRESULT STDMETHODCALLTYPE CDesktopBrowser::SetToolbarItems(LPTBBUTTON lpButtons,
     return E_NOTIMPL;
 }
 
-HRESULT STDMETHODCALLTYPE CDesktopBrowser::GetPropertyBag(long flags, REFIID riid, void **ppv)
+/* The desktop implements only RegisterWindow and GetPropertyBag of this interface. */
+HRESULT
+STDMETHODCALLTYPE
+CDesktopBrowser::GetTitle(
+    _In_opt_ IShellView *psv,
+    _Out_writes_(cchName) LPWSTR pszName,
+    _In_ DWORD cchName)
+{
+    return E_NOTIMPL;
+}
+
+HRESULT
+STDMETHODCALLTYPE
+CDesktopBrowser::GetTravelLog(
+    _Outptr_ ITravelLog **pptl)
+{
+    *pptl = NULL;
+    return E_NOTIMPL;
+}
+
+HRESULT
+STDMETHODCALLTYPE
+CDesktopBrowser::ShowControlWindow(
+    _In_ UINT id,
+    _In_ BOOL fShow)
+{
+    return E_NOTIMPL;
+}
+
+HRESULT
+STDMETHODCALLTYPE
+CDesktopBrowser::IsControlWindowShown(
+    _In_ UINT id,
+    _Out_opt_ BOOL *pfShown)
+{
+    return E_NOTIMPL;
+}
+
+HRESULT
+STDMETHODCALLTYPE
+CDesktopBrowser::DisplayParseError(
+    _In_ HRESULT hres,
+    _In_opt_ LPCWSTR pwszPath)
+{
+    return E_NOTIMPL;
+}
+
+HRESULT
+STDMETHODCALLTYPE
+CDesktopBrowser::SetNavigateState(
+    _In_ BNSTATE bnstate)
+{
+    return E_NOTIMPL;
+}
+
+HRESULT
+STDMETHODCALLTYPE
+CDesktopBrowser::GetNavigateState(
+    _Out_ BNSTATE *pbnstate)
+{
+    return E_NOTIMPL;
+}
+
+HRESULT STDMETHODCALLTYPE CDesktopBrowser::UpdateWindowList()
+{
+    return E_NOTIMPL;
+}
+
+HRESULT STDMETHODCALLTYPE CDesktopBrowser::UpdateBackForwardState()
+{
+    return E_NOTIMPL;
+}
+
+HRESULT
+STDMETHODCALLTYPE
+CDesktopBrowser::SetFlags(
+    _In_ DWORD dwFlags,
+    _In_ DWORD dwFlagMask)
+{
+    return E_NOTIMPL;
+}
+
+HRESULT
+STDMETHODCALLTYPE
+CDesktopBrowser::GetFlags(
+    _Out_ DWORD *pdwFlags)
+{
+    return E_NOTIMPL;
+}
+
+HRESULT
+STDMETHODCALLTYPE
+CDesktopBrowser::GetPidl(
+    _Outptr_ PIDLIST_ABSOLUTE *ppidl)
+{
+    *ppidl = NULL;
+    return E_NOTIMPL;
+}
+
+DWORD STDMETHODCALLTYPE CDesktopBrowser::GetBrowserIndex()
+{
+    return 0;
+}
+
+HRESULT
+STDMETHODCALLTYPE
+CDesktopBrowser::GetHistoryObject(
+    _Outptr_ IOleObject **ppole,
+    _Outptr_ IStream **pstm,
+    _Outptr_ IBindCtx **ppbc)
+{
+    *ppole = NULL;
+    *pstm = NULL;
+    *ppbc = NULL;
+    return E_NOTIMPL;
+}
+
+HRESULT
+STDMETHODCALLTYPE
+CDesktopBrowser::GetPalette(
+    _Out_ HPALETTE *hpal)
+{
+    return E_NOTIMPL;
+}
+
+HRESULT
+STDMETHODCALLTYPE
+CDesktopBrowser::RegisterWindow(
+    _In_ BOOL fForceRegister,
+    _In_ int swc)
+{
+    return _RegisterWindow(fForceRegister, swc);
+}
+
+HRESULT
+STDMETHODCALLTYPE
+CDesktopBrowser::GetPropertyBag(
+    _In_ DWORD dwFlags,
+    _In_ REFIID riid,
+    _Outptr_ void **ppv)
 {
     ITEMIDLIST deskpidl = {};
-    return SHGetViewStatePropertyBag(&deskpidl, L"Desktop", flags | SHGVSPB_ROAM, riid, ppv);
+
+    *ppv = NULL;
+    return SHGetViewStatePropertyBag(&deskpidl, L"Desktop", dwFlags | SHGVSPB_ROAM, riid, ppv);
+}
+
+HRESULT STDMETHODCALLTYPE CDesktopBrowser::SetAsDefFolderSettings()
+{
+    return E_NOTIMPL;
+}
+
+HRESULT
+STDMETHODCALLTYPE
+CDesktopBrowser::CreateViewWindow(
+    _In_opt_ IShellItem *psiNew,
+    _In_ IShellView *psvNew,
+    _In_opt_ IShellView *psvOld,
+    _In_ RECT *prcView,
+    _Out_ HWND *phwnd)
+{
+    *phwnd = NULL;
+    return E_NOTIMPL;
 }
 
 HRESULT STDMETHODCALLTYPE CDesktopBrowser::QueryService(REFGUID guidService, REFIID riid, PVOID *ppv)
@@ -551,6 +824,42 @@ LRESULT CDesktopBrowser::OnSaveState(UINT uMsg, WPARAM wParam, LPARAM lParam, BO
     return 0;
 }
 
+// Message WM_DESKTOP_LOCAL_SERVER: Start or stop serving a shell class to other processes.
+LRESULT
+CDesktopBrowser::OnLocalServer(
+    _In_ UINT uMsg,
+    _In_ WPARAM wParam,
+    _In_ LPARAM lParam,
+    _Inout_ BOOL &bHandled)
+{
+    return SHELL32_DesktopLocalServer((BOOL)wParam, lParam);
+}
+
+LRESULT
+CDesktopBrowser::OnDestroy(
+    _In_ UINT uMsg,
+    _In_ WPARAM wParam,
+    _In_ LPARAM lParam,
+    _Inout_ BOOL &bHandled)
+{
+    CComPtr<IShellService> pShellService;
+
+    _RegisterWindow(TRUE, -1);
+
+    if (m_FrameAuto)
+    {
+        if (SUCCEEDED(m_FrameAuto->QueryInterface(IID_DesktopShellService, (void **)&pShellService)))
+            pShellService->SetOwner(NULL);
+        else
+            IUnknown_SetSite(m_FrameAuto, NULL);
+        m_FrameAuto.Release();
+    }
+
+    SHELL32_DesktopRevokeLocalServers();
+    bHandled = FALSE;
+    return 0;
+}
+
 HRESULT CDesktopBrowser_CreateInstance(IShellDesktopTray *Tray, REFIID riid, void **ppv)
 {
     return ShellObjectCreatorInit<CDesktopBrowser, IShellDesktopTray*>(Tray, riid, ppv);
@@ -576,6 +885,8 @@ HANDLE WINAPI SHCreateDesktop(IShellDesktopTray *Tray)
     return static_cast<HANDLE>(Browser.Detach());
 }
 
+EXTERN_C VOID WINAPI SHChangeNotifyRegisterThread(_In_ DWORD Status);
+
 /*************************************************************************
  * SHCreateDesktop            [SHELL32.201]
  *
@@ -594,10 +905,14 @@ BOOL WINAPI SHDesktopMessageLoop(HANDLE hDesktop)
     CComPtr<IShellBrowser> browser;
     CComPtr<IShellView> shellView;
 
-    browser.Attach(static_cast<IShellBrowser*>(hDesktop));
+    /* The creator keeps its reference until SHCloseDesktopHandle */
+    browser = static_cast<IShellBrowser*>(hDesktop);
     HRESULT hr = browser->QueryActiveShellView(&shellView);
     if (FAILED_UNEXPECTEDLY(hr))
         return FALSE;
+
+    /* Keep the thread change proxy alive while the desktop pumps messages */
+    SHChangeNotifyRegisterThread(0);
 
     while ((bRet = ::GetMessageW(&Msg, NULL, 0, 0)) != 0)
     {
@@ -611,6 +926,7 @@ BOOL WINAPI SHDesktopMessageLoop(HANDLE hDesktop)
         }
     }
 
+    SHChangeNotifyRegisterThread(1);
     return TRUE;
 }
 

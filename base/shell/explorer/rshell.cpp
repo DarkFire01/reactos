@@ -105,6 +105,30 @@ BOOL WINAPI _SHDesktopMessageLoop(HANDLE hDesktop)
     return FALSE;
 }
 
+typedef ULONG (WINAPI *PSHCLOSEDESKTOPHANDLE)(HANDLE hDesktop);
+
+/* Drops the reference SHCreateDesktop gave the caller */
+ULONG
+WINAPI
+_SHCloseDesktopHandle(
+    _In_ HANDLE hDesktop)
+{
+    PSHCLOSEDESKTOPHANDLE pfnClose = NULL;
+    HINSTANCE hShell32;
+
+    if (ghRShell)
+        pfnClose = (PSHCLOSEDESKTOPHANDLE)GetProcAddress(ghRShell, "SHCloseDesktopHandle");
+
+    if (!pfnClose)
+    {
+        hShell32 = GetModuleHandleW(L"shell32.dll");
+        if (hShell32)
+            pfnClose = (PSHCLOSEDESKTOPHANDLE)GetProcAddress(hShell32, (LPCSTR)206);
+    }
+
+    return pfnClose ? pfnClose(hDesktop) : 0;
+}
+
 typedef BOOL (WINAPI *PWINLIST_INIT)(void);
 
 BOOL WINAPI _WinList_Init(void)
