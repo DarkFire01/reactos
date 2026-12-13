@@ -1882,12 +1882,77 @@ PiIsDeviceStillPresent(
     return TRUE;
 }
 
+/**
+ * @brief Takes a reference on every device object in the stack above and including the PDO.
+ *
+ * A driver deleting its device during IRP_MN_REMOVE_DEVICE then only marks it delete pending,
+ * so the driver is not unloaded while it is still running its remove handling.
+ */
+static
+PDEVICE_OBJECT*
+NTAPI
+PiReferenceDeviceStack(
+    _In_ PDEVICE_OBJECT Pdo,
+    _Out_ PULONG Count)
+{
+    PDEVICE_OBJECT *Stack;
+    PDEVICE_OBJECT Device;
+    ULONG Capacity = 0;
+    KIRQL OldIrql;
+
+    *Count = 0;
+
+    OldIrql = KeAcquireQueuedSpinLock(LockQueueIoDatabaseLock);
+    for (Device = Pdo; Device; Device = Device->AttachedDevice)
+        Capacity++;
+    KeReleaseQueuedSpinLock(LockQueueIoDatabaseLock, OldIrql);
+
+    /* Room for filters that attach in between */
+    Capacity += 4;
+    Stack = ExAllocatePoolWithTag(NonPagedPool, Capacity * sizeof(*Stack), TAG_IO);
+    if (!Stack)
+        return NULL;
+
+    OldIrql = KeAcquireQueuedSpinLock(LockQueueIoDatabaseLock);
+    for (Device = Pdo; Device && *Count < Capacity; Device = Device->AttachedDevice)
+    {
+        InterlockedIncrement(&Device->ReferenceCount);
+        Stack[(*Count)++] = Device;
+    }
+    KeReleaseQueuedSpinLock(LockQueueIoDatabaseLock, OldIrql);
+
+    return Stack;
+}
+
+/**
+ * @brief Drops the references of PiReferenceDeviceStack, top first.
+ *
+ * Devices deleted meanwhile go away here, and a PnP driver left without devices is unloaded.
+ */
+static
+VOID
+NTAPI
+PiDereferenceDeviceStack(
+    _In_reads_opt_(Count) PDEVICE_OBJECT *Stack,
+    _In_ ULONG Count)
+{
+    if (!Stack)
+        return;
+
+    while (Count--)
+        IopDereferenceDeviceObject(Stack[Count], FALSE);
+
+    ExFreePoolWithTag(Stack, TAG_IO);
+}
+
 static
 VOID
 NTAPI
 IopSendRemoveDevice(IN PDEVICE_OBJECT DeviceObject)
 {
     PDEVICE_NODE DeviceNode = IopGetDeviceNode(DeviceObject);
+    PDEVICE_OBJECT *Stack;
+    ULONG StackCount;
     BOOLEAN StillPresent;
 
     ASSERT(DeviceNode->State == DeviceNodeAwaitingQueuedRemoval);
@@ -1896,6 +1961,7 @@ IopSendRemoveDevice(IN PDEVICE_OBJECT DeviceObject)
     IopUncacheResourceHandlers(DeviceNode);
 
     /* Drivers should never fail a IRP_MN_REMOVE_DEVICE request */
+    Stack = PiReferenceDeviceStack(DeviceObject, &StackCount);
     PiIrpSendRemoveCheckVpb(DeviceObject, IRP_MN_REMOVE_DEVICE);
 
     /* Every driver above the PDO leaves on remove, a restart stacks new devices on any that stay */
@@ -1906,6 +1972,9 @@ IopSendRemoveDevice(IN PDEVICE_OBJECT DeviceObject)
                 &DeviceObject->AttachedDevice->DriverObject->DriverName,
                 DeviceObject->AttachedDevice);
     }
+
+    /* Like Windows, drivers left without devices are unloaded only once the remove is back */
+    PiDereferenceDeviceStack(Stack, StackCount);
 
     /* Give the resources of the device back to the arbiters */
     StillPresent = PiIsDeviceStillPresent(DeviceNode);
