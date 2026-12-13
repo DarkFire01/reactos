@@ -52,6 +52,10 @@ typedef struct _CORE_WDF_WORK
 /* Guards every adapter's OpenList and the state of every open */
 static KSPIN_LOCK CoreWdfOpenLock;
 
+/* Every class extension adapter, also those not yet offered to protocols */
+static LIST_ENTRY CoreWdfKnownAdapters = { &CoreWdfKnownAdapters, &CoreWdfKnownAdapters };
+static KSPIN_LOCK CoreWdfKnownLock;
+
 /* Keywords of legacy hardware setup that a class extension's miniport never reads */
 static const PCWSTR CoreWdfRetiredKeywords[] =
 {
@@ -639,12 +643,41 @@ NdisWdfPnPAddDevice(
 
     CxChars->EvtCxMiniportCompleteAdd(Adapter->Wdf.CxAdapter, &Params);
 
+    /* The class extension reads its configuration through this handle before the adapter starts */
+    ExInterlockedInsertTailList(&CoreWdfKnownAdapters, &Adapter->Wdf.KnownEntry, &CoreWdfKnownLock);
+
     *NdisAdapterHandle = Adapter;
     return STATUS_SUCCESS;
 
 Fail:
     CoreWdfFreeNames(Adapter);
     return Status;
+}
+
+/**
+ * @brief Tells whether a handle is a class extension adapter, started or not.
+ */
+BOOLEAN
+NTAPI
+CoreWdfIsKnownAdapter(
+    _In_ NDIS_HANDLE NdisHandle)
+{
+    BOOLEAN Found = FALSE;
+    PLIST_ENTRY Entry;
+    KIRQL OldIrql;
+
+    KeAcquireSpinLock(&CoreWdfKnownLock, &OldIrql);
+    for (Entry = CoreWdfKnownAdapters.Flink; Entry != &CoreWdfKnownAdapters; Entry = Entry->Flink)
+    {
+        if (CONTAINING_RECORD(Entry, LOGICAL_ADAPTER, Wdf.KnownEntry) == (PLOGICAL_ADAPTER)NdisHandle)
+        {
+            Found = TRUE;
+            break;
+        }
+    }
+    KeReleaseSpinLock(&CoreWdfKnownLock, OldIrql);
+
+    return Found;
 }
 
 /* Binding and the data path */
@@ -1219,6 +1252,8 @@ CoreWdfRemove(
 
     /* Every reference, and any queued state work, has to drain before the block goes */
     ExWaitForRundownProtectionRelease(&Adapter->Wdf.Rundown);
+
+    ExInterlockedRemoveEntryList(&Adapter->Wdf.KnownEntry, &CoreWdfKnownLock);
 
     if (Driver->PnpCharacteristics.MiniportRemoveDeviceHandler != NULL)
         Driver->PnpCharacteristics.MiniportRemoveDeviceHandler(Adapter->Core.AddDeviceContext);

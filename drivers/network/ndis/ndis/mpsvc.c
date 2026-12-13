@@ -30,6 +30,10 @@ CoreAdapterFromHandle(
     }
     KeReleaseSpinLock(&AdapterListLock, OldIrql);
 
+    /* A class extension adapter only joins the list above once protocols may bind to it */
+    if (!Found && NdisHandle && CoreWdfIsKnownAdapter(NdisHandle))
+        Found = (PLOGICAL_ADAPTER)NdisHandle;
+
     return Found;
 }
 

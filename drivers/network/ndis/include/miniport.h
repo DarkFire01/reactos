@@ -296,6 +296,9 @@ typedef struct _CORE_WDF_ADAPTER
     /* NdisWdfMiniportTryReference, run down by removal */
     EX_RUNDOWN_REF Rundown;
 
+    /* On the list of class extension adapters from add until removal */
+    LIST_ENTRY KnownEntry;
+
     /* Serializes start, stop, removal and the data path */
     KEVENT StateLock;
 
@@ -320,6 +323,11 @@ typedef struct _CORE_WDF_ADAPTER
     UNICODE_STRING InterfaceLink;
     CORE_WDF_EC_KNOBS Knobs;
 } CORE_WDF_ADAPTER, *PCORE_WDF_ADAPTER;
+
+BOOLEAN
+NTAPI
+CoreWdfIsKnownAdapter(
+    _In_ NDIS_HANDLE NdisHandle);
 
 /* Information about a logical adapter */
 typedef struct _LOGICAL_ADAPTER
