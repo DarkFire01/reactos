@@ -87,6 +87,7 @@ list(APPEND SOURCE
     CShellTaskScheduler.h
     CBrowserProgressAggregator.cpp
     hiddenid.cpp
+    comcatcache.cpp
     foldertypedesc.cpp
     foldertypedetect.cpp
     iconexp.cpp

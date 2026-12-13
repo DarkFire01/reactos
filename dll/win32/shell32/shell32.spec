@@ -402,8 +402,8 @@
 872 stub -version=0x600+ -noname SHCreateKindFilter
 873 stdcall -version=0x600+ -noname SHIconIndexFromPIDL(ptr ptr long ptr)
 874 stub -version=0x600+ -noname SHLaunchSearch # Vista:874, Win7:886
-881 stub -noname -version=0x601+ SHEnumClassesOfCategories
-882 stub -noname -version=0x601+ SHWriteClassesOfCategories
+881 stdcall -noname -version=0x601+ SHEnumClassesOfCategories(long ptr long ptr ptr)
+882 stdcall -noname -version=0x601+ SHWriteClassesOfCategories(long ptr long ptr long long ptr) ShellWriteClassesOfCategories
 884 stdcall -noname -version=0x601+ SHDoDragDropWithPreferredEffect(ptr ptr ptr long ptr)
 885 stdcall -noname -version=0x601+ RunInstallUninstallStubs(long)
 887 stub -noname -version=0x601+ SHExtCoCreateInstanceCheckCategory
