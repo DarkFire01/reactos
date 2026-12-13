@@ -1409,6 +1409,349 @@ GetModuleHandleExA(IN DWORD dwFlags,
     return Ret;
 }
 
+#ifdef _WIN64
+
+/* Replacement entry for one export of a module that could not be delay loaded */
+typedef struct _KBP_FALLBACK_PROC
+{
+    PCSTR Name;
+    USHORT Ordinal;
+    FARPROC Routine;
+} KBP_FALLBACK_PROC, *PKBP_FALLBACK_PROC;
+
+typedef struct _KBP_FALLBACK_MODULE
+{
+    PCSTR DllName;
+    const KBP_FALLBACK_PROC *Procs;
+    ULONG ProcCount;
+} KBP_FALLBACK_MODULE, *PKBP_FALLBACK_MODULE;
+
+/* The callers clean their own stack on 64 bit, so one replacement can stand in for any signature */
+
+static
+LONG
+WINAPI
+KbpFallbackNotImplemented(VOID)
+{
+    SetLastError(ERROR_PROC_NOT_FOUND);
+    return E_NOTIMPL;
+}
+
+static
+LONG
+WINAPI
+KbpFallbackFailed(VOID)
+{
+    SetLastError(ERROR_PROC_NOT_FOUND);
+    return E_FAIL;
+}
+
+static
+LONG
+WINAPI
+KbpFallbackNotSupported(VOID)
+{
+    SetLastError(ERROR_PROC_NOT_FOUND);
+    return STATUS_NOT_SUPPORTED;
+}
+
+static
+LONG_PTR
+WINAPI
+KbpFallbackZero(VOID)
+{
+    SetLastError(ERROR_PROC_NOT_FOUND);
+    return 0;
+}
+
+static
+VOID
+WINAPI
+KbpFallbackVoid(VOID)
+{
+    SetLastError(ERROR_PROC_NOT_FOUND);
+}
+
+static
+LONG
+WINAPI
+KbpFallbackProcNotFound(VOID)
+{
+    return HRESULT_FROM_WIN32(ERROR_PROC_NOT_FOUND);
+}
+
+static
+LONG
+WINAPI
+KbpFallbackDelayLoadFailed(VOID)
+{
+    SetLastError(ERROR_PROC_NOT_FOUND);
+    return HRESULT_FROM_WIN32(ERROR_DELAY_LOAD_FAILED);
+}
+
+static
+LONG
+WINAPI
+KbpFallbackPreferredFont(
+    _In_ ULONG Category,
+    _In_opt_ PCWSTR LanguageTag,
+    _Out_opt_ PVOID PreferredFont)
+{
+    UNREFERENCED_PARAMETER(Category);
+    UNREFERENCED_PARAMETER(LanguageTag);
+
+    if (!PreferredFont)
+        return E_INVALIDARG;
+
+    return HRESULT_FROM_WIN32(ERROR_NOT_FOUND);
+}
+
+static const KBP_FALLBACK_PROC KbpExtMsWinXamlPalL110Procs[] =
+{
+    { "ConfigureStatusBarDefaults", 0, (FARPROC)KbpFallbackNotImplemented },
+    { "CreatePhoneAppBarProxy", 0, (FARPROC)KbpFallbackNotImplemented },
+    { "GetGlyphRunBounds", 0, (FARPROC)KbpFallbackNotImplemented },
+    { "GetSessionNameFromNavigationClient", 0, (FARPROC)KbpFallbackNotImplemented },
+    { "GetStatusBarVisibility", 0, (FARPROC)KbpFallbackNotImplemented },
+    { "GetThemeServices", 0, (FARPROC)KbpFallbackNotImplemented },
+    { "OnXamlSetCoreWindow", 0, (FARPROC)KbpFallbackNotImplemented },
+    { "RasterizeGlyphRun", 0, (FARPROC)KbpFallbackNotImplemented },
+    { "SetStatusBarOpacity", 0, (FARPROC)KbpFallbackNotImplemented },
+    { "SetStatusBarVisibility", 0, (FARPROC)KbpFallbackNotImplemented },
+    { "ShowCustomSelectionUI", 0, (FARPROC)KbpFallbackNotImplemented },
+    { "XamlBehaviorEnabled", 0, (FARPROC)KbpFallbackZero },
+    { "XamlPalUninitialize", 0, (FARPROC)KbpFallbackNotImplemented },
+};
+
+static const KBP_FALLBACK_PROC KbpApiMsWinRtcoreNavigationL110Procs[] =
+{
+    { "GetNavigationWindowVisual", 0, (FARPROC)KbpFallbackNotSupported },
+    { "RegisterNavigationWindowHandle", 0, (FARPROC)KbpFallbackNotSupported },
+    { "UnregisterNavigationWindowHandle", 0, (FARPROC)KbpFallbackNotSupported },
+};
+
+static const KBP_FALLBACK_PROC KbpExtMsWinAudioSpatialSystemsoundL110Procs[] =
+{
+    { "PlaySystemSound", 0, (FARPROC)KbpFallbackNotImplemented },
+    { "PlaySystemSoundAtPosition", 0, (FARPROC)KbpFallbackNotImplemented },
+};
+
+static const KBP_FALLBACK_PROC KbpExtMsWinRtcoreMinuserPrivateExtL110Procs[] =
+{
+    { "ActivateHost", 0, (FARPROC)KbpFallbackVoid },
+    { "ActivateHostEx", 0, (FARPROC)KbpFallbackVoid },
+    { "ConfigureDesktop", 0, (FARPROC)KbpFallbackZero },
+    { "RequestViewHitTest", 0, (FARPROC)KbpFallbackZero },
+    { "SetClassScope", 0, (FARPROC)KbpFallbackZero },
+};
+
+static const KBP_FALLBACK_PROC KbpExtMsWinSysmainPfsapiL110Procs[] =
+{
+    { "PfsForceCrash", 0, (FARPROC)KbpFallbackVoid },
+    { "PfsGetPageCount", 0, (FARPROC)KbpFallbackZero },
+    { "PfsOfferMemory", 0, (FARPROC)KbpFallbackVoid },
+    { "PfsOfferableHeapAlloc", 0, (FARPROC)KbpFallbackZero },
+    { "PfsOfferableHeapCleanup", 0, (FARPROC)KbpFallbackVoid },
+    { "PfsOfferableHeapFree", 0, (FARPROC)KbpFallbackVoid },
+    { "PfsOfferableHeapInitialize", 0, (FARPROC)KbpFallbackVoid },
+    { "PfsOfferableHeapOffer", 0, (FARPROC)KbpFallbackVoid },
+    { "PfsOfferableHeapReclaim", 0, (FARPROC)KbpFallbackZero },
+    { "PfsOfferableHeapStart", 0, (FARPROC)KbpFallbackZero },
+    { "PfsSwCtxCleanup", 0, (FARPROC)KbpFallbackVoid },
+    { "PfsSwCtxCommitSnapshot", 0, (FARPROC)KbpFallbackVoid },
+    { "PfsSwCtxInitialize", 0, (FARPROC)KbpFallbackVoid },
+    { "PfsSwCtxStart", 0, (FARPROC)KbpFallbackZero },
+    { "PfsSwCtxUpdateSnapshot", 0, (FARPROC)KbpFallbackZero },
+    { "PfsSwGetAverageValue", 0, (FARPROC)KbpFallbackZero },
+    { "PfsSwGetDeltaValue", 0, (FARPROC)KbpFallbackZero },
+    { "PfsVaMgrAlloc", 0, (FARPROC)KbpFallbackZero },
+    { "PfsVaMgrCleanup", 0, (FARPROC)KbpFallbackVoid },
+    { "PfsVaMgrFree", 0, (FARPROC)KbpFallbackVoid },
+    { "PfsVaMgrInitialize", 0, (FARPROC)KbpFallbackVoid },
+    { "PfsVaMgrVerify", 0, (FARPROC)KbpFallbackZero },
+    { "SmuCacheHitsControl", 0, (FARPROC)KbpFallbackNotSupported },
+    { "SmuGetControlDeviceHandle", 0, (FARPROC)KbpFallbackNotSupported },
+};
+
+static const KBP_FALLBACK_PROC KbpExtMsWinElsElscoreL110Procs[] =
+{
+    { "MappingFreePropertyBag", 0, (FARPROC)KbpFallbackNotImplemented },
+    { "MappingFreeServices", 0, (FARPROC)KbpFallbackNotImplemented },
+    { "MappingGetServices", 0, (FARPROC)KbpFallbackNotImplemented },
+    { "MappingRecognizeText", 0, (FARPROC)KbpFallbackNotImplemented },
+};
+
+static const KBP_FALLBACK_PROC KbpElscoreProcs[] =
+{
+    { "MappingDoAction", 0, (FARPROC)KbpFallbackDelayLoadFailed },
+    { "MappingFreePropertyBag", 0, (FARPROC)KbpFallbackDelayLoadFailed },
+    { "MappingFreeServices", 0, (FARPROC)KbpFallbackDelayLoadFailed },
+    { "MappingGetServices", 0, (FARPROC)KbpFallbackDelayLoadFailed },
+    { "MappingRecognizeText", 0, (FARPROC)KbpFallbackDelayLoadFailed },
+};
+
+static const KBP_FALLBACK_PROC KbpExtMsWinRtcoreNtuserControllernavigationL110Ordinals[] =
+{
+    { NULL, 2601, (FARPROC)KbpFallbackNotImplemented },
+    { NULL, 2602, (FARPROC)KbpFallbackNotImplemented },
+    { NULL, 2603, (FARPROC)KbpFallbackNotImplemented },
+    { NULL, 2604, (FARPROC)KbpFallbackNotImplemented },
+    { NULL, 2605, (FARPROC)KbpFallbackNotImplemented },
+};
+
+static const KBP_FALLBACK_PROC KbpExtMsWinRtcoreNtuserControllernavigationL111Ordinals[] =
+{
+    { NULL, 2601, (FARPROC)KbpFallbackNotImplemented },
+    { NULL, 2602, (FARPROC)KbpFallbackNotImplemented },
+    { NULL, 2603, (FARPROC)KbpFallbackNotImplemented },
+    { NULL, 2604, (FARPROC)KbpFallbackNotImplemented },
+    { NULL, 2605, (FARPROC)KbpFallbackNotImplemented },
+    { NULL, 2606, (FARPROC)KbpFallbackNotImplemented },
+    { NULL, 2607, (FARPROC)KbpFallbackNotImplemented },
+};
+
+static const KBP_FALLBACK_PROC KbpExtMsWinRtcoreNtuserControllernavigationL112Ordinals[] =
+{
+    { NULL, 2601, (FARPROC)KbpFallbackNotImplemented },
+    { NULL, 2602, (FARPROC)KbpFallbackNotImplemented },
+    { NULL, 2603, (FARPROC)KbpFallbackNotImplemented },
+    { NULL, 2604, (FARPROC)KbpFallbackNotImplemented },
+    { NULL, 2605, (FARPROC)KbpFallbackNotImplemented },
+    { NULL, 2606, (FARPROC)KbpFallbackNotImplemented },
+    { NULL, 2607, (FARPROC)KbpFallbackNotImplemented },
+    { NULL, 2608, (FARPROC)KbpFallbackNotImplemented },
+    { NULL, 2609, (FARPROC)KbpFallbackNotImplemented },
+    { NULL, 2610, (FARPROC)KbpFallbackNotImplemented },
+};
+
+static const KBP_FALLBACK_PROC KbpExtMsWinSessionUsermgrL110Procs[] =
+{
+    { "UMgrChangeSessionActiveShellUser", 0, (FARPROC)KbpFallbackFailed },
+    { "UMgrChangeSessionUserToken", 0, (FARPROC)KbpFallbackFailed },
+    { "UMgrClearDefaultSignInAccount", 0, (FARPROC)KbpFallbackFailed },
+    { "UMgrConnectLocalUser", 0, (FARPROC)KbpFallbackFailed },
+    { "UMgrDisconnectLocalUser", 0, (FARPROC)KbpFallbackFailed },
+    { "UMgrEnumerateSessionUsers", 0, (FARPROC)KbpFallbackFailed },
+    { "UMgrFreeSessionUsers", 0, (FARPROC)KbpFallbackVoid },
+    { "UMgrFreeUserCredentials", 0, (FARPROC)KbpFallbackFailed },
+    { "UMgrGetCachedCredentials", 0, (FARPROC)KbpFallbackFailed },
+    { "UMgrGetConstrainedUserToken", 0, (FARPROC)KbpFallbackFailed },
+    { "UMgrGetDefaultSignInAccount", 0, (FARPROC)KbpFallbackFailed },
+    { "UMgrGetImpersonationTokenForContext", 0, (FARPROC)KbpFallbackFailed },
+    { "UMgrGetSessionActiveShellUserToken", 0, (FARPROC)KbpFallbackFailed },
+    { "UMgrInformFlags", 0, (FARPROC)KbpFallbackFailed },
+    { "UMgrInformSecondaryUserLogoff", 0, (FARPROC)KbpFallbackFailed },
+    { "UMgrInformSecondaryUserLogon", 0, (FARPROC)KbpFallbackFailed },
+    { "UMgrInformUserLogoff", 0, (FARPROC)KbpFallbackFailed },
+    { "UMgrInformUserLogon", 0, (FARPROC)KbpFallbackFailed },
+    { "UMgrIsAllowedToActivateAsUser", 0, (FARPROC)KbpFallbackFailed },
+    { "UMgrLaunchShell", 0, (FARPROC)KbpFallbackFailed },
+    { "UMgrLaunchShellInfrastructureHost", 0, (FARPROC)KbpFallbackFailed },
+    { "UMgrLogonUser", 0, (FARPROC)KbpFallbackFailed },
+    { "UMgrOpenProcessHandleForAccess", 0, (FARPROC)KbpFallbackFailed },
+    { "UMgrOpenProcessTokenForQuery", 0, (FARPROC)KbpFallbackFailed },
+    { "UMgrQueryDefaultAccountToken", 0, (FARPROC)KbpFallbackFailed },
+    { "UMgrQuerySessionUserToken", 0, (FARPROC)KbpFallbackFailed },
+    { "UMgrQuerySessionVirtualAccountToken", 0, (FARPROC)KbpFallbackFailed },
+    { "UMgrQueryUserContext", 0, (FARPROC)KbpFallbackFailed },
+    { "UMgrQueryUserContextFromName", 0, (FARPROC)KbpFallbackFailed },
+    { "UMgrQueryUserContextFromSid", 0, (FARPROC)KbpFallbackFailed },
+    { "UMgrQueryUserToken", 0, (FARPROC)KbpFallbackFailed },
+    { "UMgrQueryUserTokenFromName", 0, (FARPROC)KbpFallbackFailed },
+    { "UMgrQueryUserTokenFromSid", 0, (FARPROC)KbpFallbackFailed },
+    { "UMgrSetCachedCredentials", 0, (FARPROC)KbpFallbackFailed },
+    { "UMgrSetShellInformation", 0, (FARPROC)KbpFallbackFailed },
+    { "UMgrpGetRegistryLocation", 0, (FARPROC)KbpFallbackFailed },
+};
+
+static const KBP_FALLBACK_PROC KbpExtMsWinXamlControlsL110Procs[] =
+{
+    { "CreateApplicationBarProxy", 0, (FARPROC)KbpFallbackNotImplemented },
+    { "XamlControlsCalculateFlyoutPlacement", 0, (FARPROC)KbpFallbackNotImplemented },
+    { "XamlControlsGetDatePickerSelection", 0, (FARPROC)KbpFallbackNotImplemented },
+    { "XamlControlsGetListPickerSelection", 0, (FARPROC)KbpFallbackNotImplemented },
+    { "XamlControlsGetPlatformMetadataProvider", 0, (FARPROC)KbpFallbackNotImplemented },
+    { "XamlControlsGetPlatformResourcesModuleHandle", 0, (FARPROC)KbpFallbackNotImplemented },
+    { "XamlControlsGetTimePickerSelection", 0, (FARPROC)KbpFallbackNotImplemented },
+    { "XamlControlsTestHookCreateLoopingSelector", 0, (FARPROC)KbpFallbackNotImplemented },
+};
+
+static const KBP_FALLBACK_PROC KbpWindowmanagementapiProcs[] =
+{
+    { "CreateAndSetCoreAppModel", 0, (FARPROC)KbpFallbackProcNotFound },
+    { "CreateWindowInformation", 0, (FARPROC)KbpFallbackProcNotFound },
+    { "CreateWindowLayout", 0, (FARPROC)KbpFallbackProcNotFound },
+};
+
+static const KBP_FALLBACK_PROC KbpWindowsGlobalizationFontgroupsProcs[] =
+{
+    { "GetPreferredFont", 0, (FARPROC)KbpFallbackPreferredFont },
+};
+
+static const KBP_FALLBACK_MODULE KbpFallbackModules[] =
+{
+    { "ext-ms-win-xaml-pal-l1-1-0.dll", KbpExtMsWinXamlPalL110Procs, ARRAYSIZE(KbpExtMsWinXamlPalL110Procs) },
+    { "api-ms-win-rtcore-navigation-l1-1-0.dll", KbpApiMsWinRtcoreNavigationL110Procs, ARRAYSIZE(KbpApiMsWinRtcoreNavigationL110Procs) },
+    { "ext-ms-win-audio-spatial-systemsound-l1-1-0.dll", KbpExtMsWinAudioSpatialSystemsoundL110Procs, ARRAYSIZE(KbpExtMsWinAudioSpatialSystemsoundL110Procs) },
+    { "ext-ms-win-rtcore-minuser-private-ext-l1-1-0.dll", KbpExtMsWinRtcoreMinuserPrivateExtL110Procs, ARRAYSIZE(KbpExtMsWinRtcoreMinuserPrivateExtL110Procs) },
+    { "ext-ms-win-sysmain-pfsapi-l1-1-0.dll", KbpExtMsWinSysmainPfsapiL110Procs, ARRAYSIZE(KbpExtMsWinSysmainPfsapiL110Procs) },
+    { "ext-ms-win-els-elscore-l1-1-0.dll", KbpExtMsWinElsElscoreL110Procs, ARRAYSIZE(KbpExtMsWinElsElscoreL110Procs) },
+    { "elscore.dll", KbpElscoreProcs, ARRAYSIZE(KbpElscoreProcs) },
+    { "ext-ms-win-rtcore-ntuser-controllernavigation-l1-1-0.dll", KbpExtMsWinRtcoreNtuserControllernavigationL110Ordinals, ARRAYSIZE(KbpExtMsWinRtcoreNtuserControllernavigationL110Ordinals) },
+    { "ext-ms-win-rtcore-ntuser-controllernavigation-l1-1-1.dll", KbpExtMsWinRtcoreNtuserControllernavigationL111Ordinals, ARRAYSIZE(KbpExtMsWinRtcoreNtuserControllernavigationL111Ordinals) },
+    { "ext-ms-win-rtcore-ntuser-controllernavigation-l1-1-2.dll", KbpExtMsWinRtcoreNtuserControllernavigationL112Ordinals, ARRAYSIZE(KbpExtMsWinRtcoreNtuserControllernavigationL112Ordinals) },
+    { "ext-ms-win-session-usermgr-l1-1-0.dll", KbpExtMsWinSessionUsermgrL110Procs, ARRAYSIZE(KbpExtMsWinSessionUsermgrL110Procs) },
+    { "ext-ms-win-xaml-controls-l1-1-0.dll", KbpExtMsWinXamlControlsL110Procs, ARRAYSIZE(KbpExtMsWinXamlControlsL110Procs) },
+    { "windowmanagementapi.dll", KbpWindowmanagementapiProcs, ARRAYSIZE(KbpWindowmanagementapiProcs) },
+    { "windows.globalization.fontgroups.dll", KbpWindowsGlobalizationFontgroupsProcs, ARRAYSIZE(KbpWindowsGlobalizationFontgroupsProcs) },
+};
+
+/* Finds the replacement Windows hands out for a failed delay load, NULL when there is none */
+static
+FARPROC
+KbpFindFallback(
+    _In_ LPCSTR DllName,
+    _In_ LPCSTR ProcName)
+{
+    const KBP_FALLBACK_MODULE *Module = NULL;
+    const KBP_FALLBACK_PROC *Proc;
+    BOOLEAN ByName = ((ULONG_PTR)ProcName > MAXUSHORT);
+    ULONG i;
+
+    if (!DllName || strlen(DllName) > MAX_PATH)
+        return NULL;
+
+    for (i = 0; i < ARRAYSIZE(KbpFallbackModules); i++)
+    {
+        if (!_stricmp(DllName, KbpFallbackModules[i].DllName))
+        {
+            Module = &KbpFallbackModules[i];
+            break;
+        }
+    }
+
+    if (!Module)
+        return NULL;
+
+    for (i = 0; i < Module->ProcCount; i++)
+    {
+        Proc = &Module->Procs[i];
+        if (ByName && Proc->Name)
+        {
+            if (!strcmp(ProcName, Proc->Name))
+                return Proc->Routine;
+        }
+        else if (!ByName && !Proc->Name && Proc->Ordinal == (ULONG_PTR)ProcName)
+        {
+            return Proc->Routine;
+        }
+    }
+
+    return NULL;
+}
+
+#endif /* _WIN64 */
+
 /*
  * @implemented
  */
@@ -1419,8 +1762,15 @@ DelayLoadFailureHook(
     _In_ LPCSTR pszProcName)
 {
     ULONG_PTR Arguments[2];
+#ifdef _WIN64
+    FARPROC Fallback;
 
-    /* There are no fallback stubs, so every failure is reported to the caller */
+    Fallback = KbpFindFallback(pszDllName, pszProcName);
+    if (Fallback)
+        return Fallback;
+#endif
+
+    /* Without a replacement the failure is reported to the caller */
     Arguments[0] = (ULONG_PTR)pszDllName;
     Arguments[1] = (ULONG_PTR)pszProcName;
     RaiseException(ERROR_DELAY_LOAD_FAILED, EXCEPTION_NONCONTINUABLE, 2, Arguments);
