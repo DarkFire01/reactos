@@ -1,10 +1,10 @@
-1 stub -noname SHCreateReadOnlySharedMemoryStream
+1 stdcall -noname SHCreateReadOnlySharedMemoryStream(ptr long ptr ptr)
 @ stdcall CommandLineToArgvW(wstr ptr)
-@ stub CreateRandomAccessStreamOnFile
+@ stdcall CreateRandomAccessStreamOnFile(wstr long ptr ptr)
 @ stdcall CreateRandomAccessStreamOverStream(ptr long ptr ptr)
-@ stub CreateStreamOverRandomAccessStream
+@ stdcall CreateStreamOverRandomAccessStream(ptr ptr ptr)
 @ stdcall -private DllCanUnloadNow()
-@ stub DllGetActivationFactory
+@ stdcall DllGetActivationFactory(ptr ptr)
 @ stub -private DllGetClassObject
 @ stdcall GetCurrentProcessExplicitAppUserModelID(ptr)
 @ stdcall GetDpiForMonitor(long long ptr ptr)
@@ -85,7 +85,7 @@
 # @ stub SHTaskPoolDoNotWaitForMoreTasks
 # @ stub SHTaskPoolGetCurrentThreadLifetime
 # @ stub SHTaskPoolGetUniqueContext
-# @ stub SHTaskPoolQueueTask
+@ stdcall SHTaskPoolQueueTask(long long long long ptr ptr)
 # @ stub SHTaskPoolSetThreadReuseAllowed
 @ stdcall SHUnicodeToAnsi(wstr ptr ptr)
 @ stdcall SHUnicodeToUnicode(wstr ptr long)
@@ -98,64 +98,68 @@
 
 100 stub -noname SHManagedCreateStreamOnFile
 101 stub -noname SHManagedCreateFile
-102 stub -noname SHIsEmptyStream
+102 stdcall -noname SHIsEmptyStream(ptr)
 103 stub -noname MapWin32ErrorToSTG
 104 stub -noname ModeToCreateFileFlags
 105 stub -noname CreateTempStreamName
 106 stub -noname StreamCopyTo
 107 stub -noname IStream_ReadStrLong
 108 stub -noname IStream_WriteStrLong
-109 stub -noname SHCreateStreamOnModuleResourceW
+109 stdcall -noname SHCreateStreamOnModuleResourceW(ptr wstr wstr ptr)
 110 stub -noname SHCreateStreamOnDllResourceW
 111 stub -noname CreateWritableSharedMemoryStream
 115 stub -noname CreateRandomAccessStreamOnFileWithOptions
 116 stub -noname RandomAccessStreamCopyAsync
 117 stub -noname CreateRandomAccessStreamOnPlaceholderFile
-120 stub -noname SHRegGetCLSIDKey
-121 stub -noname SHRegSetValue
-122 stub SHRegGetValueFromHKCUHKLM
-123 stub -noname SHRegGetBoolValueFromHKCUHKLM
-124 stub -noname SHGetValueGoodBootA
-125 stub -noname SHGetValueGoodBootW
-126 stub -noname SHLoadRegUIStringW
+120 stdcall -noname SHRegGetCLSIDKey(ptr wstr long long long ptr)
+121 stdcall -noname SHRegSetValue(ptr wstr wstr long long ptr long)
+122 stdcall SHRegGetValueFromHKCUHKLM(wstr wstr long ptr ptr ptr)
+123 stdcall -noname SHRegGetBoolValueFromHKCUHKLM(wstr wstr long)
+124 stdcall -noname SHGetValueGoodBootA(ptr str str ptr ptr ptr)
+125 stdcall -noname SHGetValueGoodBootW(ptr wstr wstr ptr ptr ptr)
+126 stdcall -noname SHLoadRegUIStringW(ptr wstr ptr long)
 127 stub -noname QuerySourceCreateFromKeyEx
-130 stub -noname SHGlobalCounterGetValue
-131 stub -noname SHGlobalCounterIncrement
-132 stub -noname SHGlobalCounterDecrement
-133 stub -noname SHGlobalCounterSetValue
-140 stub -noname IUnknown_ProfferService
-141 stub -noname IUnknown_RemoveBackReferences
-142 stub -noname IUnknown_GetClassID
-143 stub -noname StrRetToStrW
+130 stdcall -noname SHGlobalCounterGetValue(long)
+131 stdcall -noname SHGlobalCounterIncrement(long)
+132 stdcall -noname SHGlobalCounterDecrement(long)
+133 stdcall -noname SHGlobalCounterSetValue(long long)
+140 stdcall -noname IUnknown_ProfferService(ptr ptr ptr ptr)
+141 stdcall -noname IUnknown_RemoveBackReferences(ptr)
+142 stdcall -noname IUnknown_GetClassID(ptr ptr)
+143 stdcall -noname StrRetToStrW(ptr ptr ptr)
 144 stub -noname StrRetToBSTR
-145 stub -noname StrRetToBufW
+145 stdcall -noname StrRetToBufW(ptr ptr ptr long)
 150 stub -noname SHAnsiToUnicodeCP
 151 stub -noname SHUnicodeToAnsiCP
 152 stub -noname SHUnicodeToAnsiCPAlloc
 153 stub -noname SHAnsiToUnicodeCPAlloc
 160 stub -noname SHWaitForSendMessageThread
 161 stub -noname SHWaitForThreadWithWakeMask
-162 stub -noname SHQueueUserWorkItem
-170 stub -noname PathIsNetworkPathW
+162 stdcall -noname SHQueueUserWorkItem(ptr ptr long ptr ptr str long)
+170 stdcall -noname PathIsNetworkPathW(wstr)
 171 stub -noname PathIsNetworkPathA
-172 stub -noname PathBuildRootW
+172 stdcall -noname PathBuildRootW(ptr long)
 173 stub -noname PathBuildRootA
-174 stub -noname DriveType
-175 stub -noname IsNetDrive
-181 stub -noname SHMapHandle
-182 stub -noname SHAllocShared
-183 stub -noname SHLockSharedEx
-184 stub -noname SHLockShared
-185 stub -noname SHGetSizeShared
-186 stub -noname SHUnlockShared
-187 stub -noname SHFreeShared
-188 stub -noname SHCreateWorkerWindowW
+174 stdcall -noname DriveType(long)
+175 stdcall -noname IsNetDrive(long)
+181 stdcall -noname SHMapHandle(ptr long long long long)
+182 stdcall -noname SHAllocShared(ptr long long)
+183 stdcall -noname SHLockSharedEx(ptr long long)
+184 stdcall -noname SHLockShared(ptr long)
+185 stdcall -noname SHGetSizeShared(ptr)
+186 stdcall -noname SHUnlockShared(ptr)
+187 stdcall -noname SHFreeShared(ptr long)
+188 stdcall -noname SHCreateWorkerWindowW(ptr ptr long long ptr long)
 189 stub -noname SHCreateOplockProvider
-190 stub -noname SHWindowsPolicy
-191 stub -noname SHWindowsPolicyGetValue
-192 stub -noname IsAppCompatModeEnabled
-193 stub -noname SHGetObjectCompatFlags
-200 stub -noname GUIDFromStringW
+190 stdcall -noname SHWindowsPolicy(ptr)
+191 stdcall -noname SHWindowsPolicyGetValue(ptr ptr ptr)
+192 stdcall -noname IsAppCompatModeEnabled(long)
+193 stdcall -noname SHGetObjectCompatFlags(ptr ptr)
+200 stdcall -noname GUIDFromStringW(wstr ptr)
+210 stdcall -noname ualstrcpynW(ptr wstr long)
+211 stdcall -noname ualstrcmpiW(wstr wstr)
+212 stdcall -noname ualstrcmpW(wstr wstr)
+213 stdcall -noname ualstrlenW(wstr)
 220 stub -noname GetPhysicalDpiForDevice
 222 stub -noname ScaleRelativePixelsForDevice
 223 stub -noname PhysicalRectFromScaledRect
@@ -170,12 +174,12 @@
 232 stub -noname SHRemoveWindowSubclass
 233 stub -noname SHDefSubclassProc
 234 stub -noname SHRegisterClassW
-240 stub -noname RegisterScaleChangeSinkForWindow
+240 stdcall -noname RegisterScaleChangeSinkForWindow(ptr ptr ptr)
 241 stub -noname ScaleAndMapRelativeRect
 242 stub -noname RelativeRectFromPhysicalRectWithScale
-244 stub -noname GetScaleFactorForWindow
+244 stdcall -noname GetScaleFactorForWindow(ptr ptr)
 245 stub -noname RegisterScaleChangeNotificationsForWindow
-246 stub -noname RevokeScaleChangeNotificationsForWindow
+246 stdcall -noname RevokeScaleChangeNotificationsForWindow(ptr long)
 247 stub -noname GetOverrideScaleFactorForWindow
 248 stub -noname GetSystemScaleFactorForWindow
 249 stub -noname UpdateScalingInfoCache
@@ -185,14 +189,18 @@
 253 stub -noname UnregisterWindowMonitorChangeListener
 254 stub -noname AddCurrentWindowCandidate
 255 stub -noname GetCurrentWindow
-260 stub -noname PhysicalRectFromRelativeRectWithScales
-261 stub -noname RelativeRectFromPhysicalRectWithScales
+260 stdcall -noname PhysicalRectFromRelativeRectWithScales(long long ptr ptr)
+261 stdcall -noname RelativeRectFromPhysicalRectWithScales(long long ptr ptr)
+262 stdcall -noname GetMonitorSizeOverride(ptr)
+263 stdcall -noname GetLegacyModernScaleFactor(long)
+264 stdcall -noname GetScaleFactorForMonitor_Uncached(ptr ptr)
+265 stdcall -noname GetScaleFactorForCoreWindow(ptr ptr)
 270 stub -noname SHCreateMemoryStreamOnSharedBuffer
 280 stub -noname _CreateDirectoryHelper
 281 stub -noname Win32CreateDirectory
-282 stub -noname SuspendSHNotify
-283 stub -noname ResumeSHNotify
-284 stub -noname IsNotifySuspended
-290 stub -noname SHCreateDirectoryExW
+282 stdcall -noname SuspendSHNotify()
+283 stdcall -noname ResumeSHNotify()
+284 stdcall -noname IsNotifySuspended()
+290 stdcall -noname SHCreateDirectoryExW(ptr wstr ptr)
 291 stub -noname SHCreateDirectoryExA
-292 stub -noname SHCreateDirectory
+292 stdcall -noname SHCreateDirectory(ptr wstr)

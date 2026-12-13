@@ -2796,6 +2796,7 @@ HRESULT WINAPI RegisterScaleChangeNotifications(DISPLAY_DEVICE_TYPE display_devi
     return E_NOTIMPL;
 }
 
+#ifndef __REACTOS__
 /*************************************************************************
  * CreateRandomAccessStreamOverStream        [SHCORE.@]
  */
@@ -2804,3 +2805,4 @@ HRESULT WINAPI CreateRandomAccessStreamOverStream(IStream *stream, BSOS_OPTIONS 
     FIXME("(%p, %d, %s, %p) stub\n", stream, options, debugstr_guid(riid), ppv);
     return E_NOTIMPL;
 }
+#endif /* __REACTOS__ */

@@ -8,6 +8,13 @@ add_definitions(-DCONST_VTABLE)
 
 list(APPEND SOURCE
     main.c
+    notifyscale.c
+    policy.c
+    scaling.c
+    sharedmem.c
+    shellutil.c
+    streams.c
+    taskpool.c
     ${CMAKE_CURRENT_BINARY_DIR}/shcore.def
     ${CMAKE_CURRENT_BINARY_DIR}/shcore_stubs.c
 )
@@ -18,6 +25,7 @@ if(MSVC)
     target_compile_options(shcore PRIVATE /wd4267) # warning C4267: '=': conversion from 'size_t' to 'ULONG', possible loss of data
 endif()
 target_link_libraries(shcore crtheap wine wine_dll_canunload)
+add_delay_importlibs(shcore mpr version)
 add_importlibs(shcore combase user32 gdi32 advapi32 advapi32_vista kernel32 ntdll)
 add_dependencies(shcore psdk)
 add_cd_file(TARGET shcore DESTINATION reactos/system32 FOR all)
