@@ -51,6 +51,8 @@ _1 = %cdname%,%cdtagfile%,,""
 15 = system32\DriverStore\FileRepository\netwtw6e.inf_amd64_a3d5c268c5c663ad
 16 = system32\DriverStore\FileRepository\hdxrt.inf_amd64_701b45f3070926d1
 17 = system32\DriverStore\FileRepository\rtump64x64sta.inf_amd64_64754fee868d68eb
+18 = system32\WinMetadata
+19 = system32\en-US
 
 [DiskSpaceRequirements]
 ; Required free system partition disk space in MB
@@ -617,6 +619,41 @@ metaZones.res     = 1,Globalization\ICU,,,,,x,8,,,,1,8
 timezoneTypes.res = 1,Globalization\ICU,,,,,x,8,,,,1,8
 windowsZones.res  = 1,Globalization\ICU,,,,,x,8,,,,1,8
 zoneinfo64.res    = 1,Globalization\ICU,,,,,x,8,,,,1,8
+Windows.UI.Xaml.dll                      = 1,,,,,,x,2,,,,1,2
+Windows.UI.Xaml.Controls.dll             = 1,,,,,,x,2,,,,1,2
+Windows.UI.Xaml.Resources.19h1.dll       = 1,,,,,,x,2,,,,1,2
+Windows.UI.Xaml.Resources.21h1.dll       = 1,,,,,,x,2,,,,1,2
+Windows.UI.Xaml.Resources.Common.dll     = 1,,,,,,x,2,,,,1,2
+Windows.UI.Xaml.Resources.rs1.dll        = 1,,,,,,x,2,,,,1,2
+Windows.UI.Xaml.Resources.rs2.dll        = 1,,,,,,x,2,,,,1,2
+Windows.UI.Xaml.Resources.rs3.dll        = 1,,,,,,x,2,,,,1,2
+Windows.UI.Xaml.Resources.rs4.dll        = 1,,,,,,x,2,,,,1,2
+Windows.UI.Xaml.Resources.rs5.dll        = 1,,,,,,x,2,,,,1,2
+Windows.UI.Xaml.Resources.th.dll         = 1,,,,,,x,2,,,,1,2
+Windows.UI.Xaml.Resources.win81.dll      = 1,,,,,,x,2,,,,1,2
+Windows.UI.Xaml.Resources.win8rtm.dll    = 1,,,,,,x,2,,,,1,2
+Windows.AI.winmd                         = 1,system32\WinMetadata,,,,,x,18,,,,1,18
+Windows.ApplicationModel.winmd           = 1,system32\WinMetadata,,,,,x,18,,,,1,18
+Windows.Data.winmd                       = 1,system32\WinMetadata,,,,,x,18,,,,1,18
+Windows.Devices.winmd                    = 1,system32\WinMetadata,,,,,x,18,,,,1,18
+Windows.Foundation.winmd                 = 1,system32\WinMetadata,,,,,x,18,,,,1,18
+Windows.Gaming.winmd                     = 1,system32\WinMetadata,,,,,x,18,,,,1,18
+Windows.Globalization.winmd              = 1,system32\WinMetadata,,,,,x,18,,,,1,18
+Windows.Graphics.winmd                   = 1,system32\WinMetadata,,,,,x,18,,,,1,18
+Windows.Management.Setup.winmd           = 1,system32\WinMetadata,,,,,x,18,,,,1,18
+Windows.Management.winmd                 = 1,system32\WinMetadata,,,,,x,18,,,,1,18
+Windows.Media.winmd                      = 1,system32\WinMetadata,,,,,x,18,,,,1,18
+Windows.Networking.winmd                 = 1,system32\WinMetadata,,,,,x,18,,,,1,18
+Windows.Perception.winmd                 = 1,system32\WinMetadata,,,,,x,18,,,,1,18
+Windows.Security.winmd                   = 1,system32\WinMetadata,,,,,x,18,,,,1,18
+Windows.Services.winmd                   = 1,system32\WinMetadata,,,,,x,18,,,,1,18
+Windows.Storage.winmd                    = 1,system32\WinMetadata,,,,,x,18,,,,1,18
+Windows.System.winmd                     = 1,system32\WinMetadata,,,,,x,18,,,,1,18
+Windows.UI.Xaml.winmd                    = 1,system32\WinMetadata,,,,,x,18,,,,1,18
+Windows.UI.winmd                         = 1,system32\WinMetadata,,,,,x,18,,,,1,18
+Windows.Web.winmd                        = 1,system32\WinMetadata,,,,,x,18,,,,1,18
+windows.ui.xaml.dll.mui                  = 1,system32\en-US,,,,,x,19,,,,1,19
+Windows.UI.Xaml.Controls.dll.mui         = 1,system32\en-US,,,,,x,19,,,,1,19
 
 [SourceDisksFiles.arm64]
 netadaptercx.sys = 1,,,,,,,4,,,,1,4
