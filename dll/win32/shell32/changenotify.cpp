@@ -714,6 +714,16 @@ RemovePendingRegistration(
     return nRegID;
 }
 
+EXTERN_C VOID ShellCnProxyAddClient(_In_ ULONG nRegID);
+EXTERN_C VOID ShellCnProxyRemoveClient(_In_ ULONG nRegID);
+
+// Server window the thread change proxy flushes before the thread exits
+EXTERN_C HWND
+ShellCnGetServerWindow(VOID)
+{
+    return GetNotificationServer(FALSE);
+}
+
 /*************************************************************************
  * SHChangeNotifyRegister           [SHELL32.2]
  */
@@ -723,6 +733,7 @@ SHChangeNotifyRegister(HWND hwnd, INT fSources, LONG wEventMask, UINT uMsg,
 {
     HWND hwndServer, hwndBroker = NULL;
     ULONG nRegID;
+    BOOL bOwnThread;
 
     TRACE("(%p,0x%08x,0x%08x,0x%08x,%d,%p)\n",
           hwnd, fSources, wEventMask, uMsg, cItems, lpItems);
@@ -733,6 +744,8 @@ SHChangeNotifyRegister(HWND hwnd, INT fSources, LONG wEventMask, UINT uMsg,
     {
         return INVALID_REG_ID;
     }
+
+    bOwnThread = (GetWindowThreadProcessId(hwnd, NULL) == GetCurrentThreadId());
 
     // request the window of the server
     hwndServer = GetNotificationServer(TRUE);
@@ -755,10 +768,15 @@ SHChangeNotifyRegister(HWND hwnd, INT fSources, LONG wEventMask, UINT uMsg,
         nRegID = AddPendingRegistration(hwnd, uMsg, fSources, wEventMask, cItems, lpItems, hwndBroker);
         if (nRegID == INVALID_REG_ID && hwndBroker)
             DestroyWindow(hwndBroker);
+        else if (nRegID != INVALID_REG_ID && bOwnThread)
+            ShellCnProxyAddClient(nRegID);
         return nRegID;
     }
 
-    return RegisterWithServer(hwndServer, hwnd, uMsg, fSources, wEventMask, cItems, lpItems, hwndBroker);
+    nRegID = RegisterWithServer(hwndServer, hwnd, uMsg, fSources, wEventMask, cItems, lpItems, hwndBroker);
+    if (nRegID != INVALID_REG_ID && bOwnThread)
+        ShellCnProxyAddClient(nRegID);
+    return nRegID;
 }
 
 /*************************************************************************
@@ -768,6 +786,8 @@ EXTERN_C BOOL WINAPI
 SHChangeNotifyDeregister(ULONG hNotify)
 {
     TRACE("(0x%08x)\n", hNotify);
+
+    ShellCnProxyRemoveClient(hNotify);
 
     if (hNotify & PENDING_REG_ID_FLAG)
     {

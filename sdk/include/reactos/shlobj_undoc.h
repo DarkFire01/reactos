@@ -757,7 +757,6 @@ DECLARE_INTERFACE_(IBandSiteHelper, IUnknown)
 #endif
 
 /*****************************************************************************
- * IAddressBand interface
  * IShellBrowserService interface
  *
  * Reached through SID_STopLevelBrowser. The slot order follows Windows 7 and
@@ -771,7 +770,6 @@ DECLARE_INTERFACE_(IShellBrowserService, IUnknown)
 	STDMETHOD_(ULONG,AddRef)(THIS) PURE;
 	STDMETHOD_(ULONG,Release)(THIS) PURE;
 	 /*** IShellBrowserService ***/
-	STDMETHOD(GetPropertyBag)(THIS_ long flags, REFIID riid, void **ppvObject) PURE;
 	STDMETHOD(GetTitle)(THIS_ _In_opt_ IShellView *psv, _Out_writes_(cchName) LPWSTR pszName, _In_ DWORD cchName) PURE;
 	STDMETHOD(GetTravelLog)(THIS_ _Outptr_ ITravelLog **pptl) PURE;
 	STDMETHOD(ShowControlWindow)(THIS_ _In_ UINT id, _In_ BOOL fShow) PURE;
@@ -1323,6 +1321,7 @@ DECLARE_INTERFACE_(IObjectWithRegistryKey, IUnknown) // {D960050C-F4E1-4294-AC4B
 
 HANDLE WINAPI SHCreateDesktop(IShellDesktopTray*);
 BOOL WINAPI SHDesktopMessageLoop(HANDLE);
+ULONG WINAPI SHCloseDesktopHandle(HANDLE);
 HRESULT WINAPI SHCreateFileDataObject(PCIDLIST_ABSOLUTE pidlFolder, UINT cidl, PCUITEMID_CHILD_ARRAY apidl, IDataObject* pDataInner, IDataObject** ppDataObj);
 
 #ifdef __cplusplus

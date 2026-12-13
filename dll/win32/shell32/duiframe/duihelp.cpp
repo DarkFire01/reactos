@@ -14,6 +14,10 @@ static BOOL g_fProcessReady;
 static DWORD g_dwSlotStyleSheet = TLS_OUT_OF_INDEXES;
 static DWORD g_dwSlotThreadUsers = TLS_OUT_OF_INDEXES;
 
+/* Callers that asked to keep DirectUI loaded after its last user leaves */
+static UINT g_cDirectUIDeferred;
+static DWORD g_dwSlotThreadDefer = TLS_OUT_OF_INDEXES;
+
 /* The ShellStyle.dll the cached sheets came from, and its preprocessed sheet markup */
 static PWSTR g_pszStylePath;
 static PWSTR g_pszStyles;
@@ -25,6 +29,7 @@ DUIFrame_ProcessAttach(VOID)
 {
     InitializeCriticalSection(&g_csDirectUI);
     InitializeCriticalSection(&g_csStyle);
+    g_dwSlotThreadDefer = TlsAlloc();
 }
 
 EXTERN_C
@@ -33,6 +38,11 @@ WINAPI
 DUIFrame_ProcessDetach(VOID)
 {
     DUI_ProcessDetachCleanup();
+    if (g_dwSlotThreadDefer != TLS_OUT_OF_INDEXES)
+    {
+        TlsFree(g_dwSlotThreadDefer);
+        g_dwSlotThreadDefer = TLS_OUT_OF_INDEXES;
+    }
     DeleteCriticalSection(&g_csStyle);
     DeleteCriticalSection(&g_csDirectUI);
 }
@@ -245,8 +255,77 @@ WINAPI
 UnInitializeDirectUI(VOID)
 {
     EnterCriticalSection(&g_csDirectUI);
-    if (g_cDirectUIUsers && !--g_cDirectUIUsers)
+    if (g_cDirectUIUsers && !--g_cDirectUIUsers && !g_cDirectUIDeferred && g_fProcessReady)
         DUI_UninitProcess();
+    LeaveCriticalSection(&g_csDirectUI);
+}
+
+static
+ULONG_PTR
+DUI_ThreadDeferCount(VOID)
+{
+    if (g_dwSlotThreadDefer == TLS_OUT_OF_INDEXES)
+        return 0;
+    return (ULONG_PTR)TlsGetValue(g_dwSlotThreadDefer);
+}
+
+/* Drops this thread's DirectUI state once nothing on it needs it */
+static
+VOID
+DUI_ReleaseThreadState(VOID)
+{
+    DirectUI::DUIXmlParser *pParser;
+
+    if (!g_fProcessReady || DUI_ThreadDeferCount())
+        return;
+    if (TlsGetValue(g_dwSlotThreadUsers))
+        return;
+
+    pParser = (DirectUI::DUIXmlParser *)TlsGetValue(g_dwSlotStyleSheet);
+    if (!pParser)
+        return;
+
+    pParser->Destroy();
+    TlsSetValue(g_dwSlotStyleSheet, NULL);
+    UnInitThread();
+}
+
+/*************************************************************************
+ * DUI_Shell32_StartDeferUninitialization [SHELL32.870]
+ */
+EXTERN_C
+VOID
+WINAPI
+DUI_Shell32_StartDeferUninitialization(VOID)
+{
+    if (g_dwSlotThreadDefer != TLS_OUT_OF_INDEXES)
+        TlsSetValue(g_dwSlotThreadDefer, (PVOID)(DUI_ThreadDeferCount() + 1));
+
+    EnterCriticalSection(&g_csDirectUI);
+    g_cDirectUIDeferred++;
+    LeaveCriticalSection(&g_csDirectUI);
+}
+
+/*************************************************************************
+ * DUI_Shell32_EndDeferUninitialization [SHELL32.871]
+ */
+EXTERN_C
+VOID
+WINAPI
+DUI_Shell32_EndDeferUninitialization(VOID)
+{
+    if (g_dwSlotThreadDefer != TLS_OUT_OF_INDEXES)
+        TlsSetValue(g_dwSlotThreadDefer, (PVOID)(DUI_ThreadDeferCount() - 1));
+
+    EnterCriticalSection(&g_csDirectUI);
+    if (g_cDirectUIDeferred)
+        g_cDirectUIDeferred -= 1;
+    if (g_fProcessReady)
+    {
+        DUI_ReleaseThreadState();
+        if (!g_cDirectUIDeferred && !g_cDirectUIUsers)
+            DUI_UninitProcess();
+    }
     LeaveCriticalSection(&g_csDirectUI);
 }
 
@@ -298,7 +377,8 @@ DUI_InitThread(VOID)
     ULONG_PTR cUsers = (ULONG_PTR)TlsGetValue(g_dwSlotThreadUsers);
     HRESULT hr;
 
-    if (!cUsers)
+    /* A deferred thread still holds its state from the last user */
+    if (!cUsers && !TlsGetValue(g_dwSlotStyleSheet))
     {
         hr = InitThread(2);
         if (FAILED(hr))
@@ -323,7 +403,7 @@ DUI_UninitThread(VOID)
     ULONG_PTR cUsers = (ULONG_PTR)TlsGetValue(g_dwSlotThreadUsers) - 1;
 
     TlsSetValue(g_dwSlotThreadUsers, (PVOID)cUsers);
-    if (cUsers)
+    if (cUsers || DUI_ThreadDeferCount())
         return;
 
     DirectUI::DUIXmlParser *pParser = (DirectUI::DUIXmlParser *)TlsGetValue(g_dwSlotStyleSheet);

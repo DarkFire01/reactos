@@ -196,6 +196,7 @@
 203 stdcall -noname AddCommasW(long wstr)
 204 stdcall -noname ShortSizeFormatW(long ptr)
 205 stdcall -noname Printer_LoadIconsW(wstr ptr ptr)
+206 stdcall -noname SHCloseDesktopHandle(ptr)
 209 stdcall -noname Int64ToString(int64 wstr long long ptr long)
 210 stdcall -noname LargeIntegerToString(ptr wstr long long ptr long)
 211 stdcall -noname Printers_GetPidl(ptr str long long)
@@ -237,7 +238,7 @@
 251 stdcall -noname PathRemoveArgs(wstr) PathRemoveArgsW
 252 stdcall -noname PathIsURL(wstr) shlwapi.PathIsURLW
 253 stub -noname SHIsCurrentProcessConsoleSession
-254 stub -noname DisconnectWindowsDialog
+254 stdcall -noname DisconnectWindowsDialog(ptr)
 256 stdcall SHCreateShellFolderView(ptr ptr)
 257 stdcall -noname SHGetShellFolderViewCB(ptr)
 258 stdcall -noname LinkWindow_RegisterClass()
@@ -303,7 +304,7 @@
 726 stdcall -noname CopyStreamUI(ptr ptr ptr int64)
 727 stdcall SHGetImageList(long ptr ptr)
 730 stdcall RestartDialogEx(long wstr long long)
-731 stdcall -noname -stub SHRegisterDarwinLink(long long long)
+731 stdcall -noname SHRegisterDarwinLink(ptr wstr long)
 732 stdcall -noname SHReValidateDarwinCache()
 733 stdcall -noname CheckDiskSpace()
 740 stdcall -noname SHCreateFileDataObject(ptr long ptr ptr ptr)
@@ -329,7 +330,7 @@
 763 stub -version=0x600+ -noname Create_IEnumUICommandFromDefArray
 764 stdcall -version=0x600+ -noname AssocCreateElement(ptr ptr ptr)
 766 stub -version=0x600+ -noname SHCopyStreamWithProgress
-777 stub -version=0x600+ -noname SHGetAssocKeys
+777 stdcall -version=0x600+ -noname SHGetAssocKeys(ptr ptr long)
 778 stub -version=0x600+ -noname AssocGetPropListForExt
 781 stub -version=0x600+ -noname SHApplyPropertiesToItem
 786 stub -version=0x600+ -noname SHCreateCategoryEnum
@@ -351,23 +352,23 @@
 821 stub -version=0x600+ -noname SHCreateSearchIDListFromAutoList
 822 stub -version=0x600+ -noname SHCreateSearchIDList
 823 stub -version=0x600+ -noname SHGetFolderTypeDescription
-824 stub -version=0x600+ -noname SHGetFolderTypeFromCanonicalName
+824 stdcall -version=0x600+ -noname SHGetFolderTypeFromCanonicalName(wstr ptr)
 825 stub -version=0x600+ -noname SHCombineMultipleConditions
 826 stub -version=0x600+ -noname SHCreateAutoListWithID
 827 stub -version=0x600+ -noname SHCreateTransientVFolderIDList
 828 stub -version=0x600+ -noname DrawMenuItem
-829 stub -version=0x600+ -noname MeasureMenuItem
+829 stdcall -version=0x600+ -noname MeasureMenuItem(ptr wstr long ptr)
 830 stub -version=0x600+ -noname SHCreateNotConditionEx
 831 stub -version=0x600+ -noname SHCreateFilterFromFullText
 832 stub -version=0x600+ -noname SHKnownFolderToCSIDL
-833 stub -version=0x600+ -noname SHKnownFolderFromCSIDL
+833 stdcall -version=0x600+ -noname SHKnownFolderFromCSIDL(long ptr)
 834 stub -version=0x600+ -noname SHCreateScopeFromIDLists
 835 stub -version=0x600+ -noname SHCreateScopeItemFromIDList
 836 stub -version=0x600+ -noname SHCreateScopeFromShellItemArray
 837 stub -version=0x600+ -noname SHCreateScopeItemFromShellItem
 838 stub -version=0x600+ -noname SHCreateScopeItemFromKnownFolder
 839 stub -version=0x600+ -noname CreateSingleVisibleInList
-840 stub -version=0x600+ -noname PathGetPathDisplayName
+840 stdcall -version=0x600+ -noname PathGetPathDisplayName(wstr ptr long)
 841 stub -version=0x600+ -noname SHFilterConditionFromString
 842 stub -version=0x600+ -noname SHFilterConditionToString
 843 stub -version=0x600+ -noname SHGetIdentityItem
@@ -394,26 +395,32 @@
 867 stub -version=0x600+ -noname CreateVisibleInDescription
 868 stub -version=0x600+ -noname CreateVisibleInList
 869 stub -version=0x600+ -noname PathGetPathDisplayNameAlloc
-870 stub -version=0x600+ -noname DUI_Shell32_StartDeferUninitialization
-871 stub -version=0x600+ -noname DUI_Shell32_EndDeferUninitialization
+870 stdcall -version=0x600+ -noname DUI_Shell32_StartDeferUninitialization()
+871 stdcall -version=0x600+ -noname DUI_Shell32_EndDeferUninitialization()
 872 stub -version=0x600+ -noname SHCreateKindFilter
 873 stub -version=0x600+ -noname SHIconIndexFromPIDL
 874 stub -version=0x600+ -noname SHLaunchSearch # Vista:874, Win7:886
 881 stub -noname -version=0x601+ SHEnumClassesOfCategories
 882 stub -noname -version=0x601+ SHWriteClassesOfCategories
-884 stub -noname -version=0x601+ SHDoDragDropWithPreferredEffect
+884 stdcall -noname -version=0x601+ SHDoDragDropWithPreferredEffect(ptr ptr ptr long ptr)
 885 stdcall -noname -version=0x601+ RunInstallUninstallStubs(long)
 887 stub -noname -version=0x601+ SHExtCoCreateInstanceCheckCategory
-888 stub -noname -version=0x601+ SHLimitInputEndSubclass
+888 stdcall -noname -version=0x601+ SHLimitInputEndSubclass(ptr)
 892 stub -noname -version=0x601+ GetSqmableFileName
-893 stub -noname -version=0x601+ SetWindowRelaunchProperties
+893 stdcall -noname -version=0x601+ SetWindowRelaunchProperties(ptr wstr wstr wstr wstr long)
 894 stub -noname -version=0x601+ MakeDestinationItem
 895 stdcall -noname -version=0x601+ GetAppPathFromLink(ptr wstr long)
 896 stub -noname -version=0x601+ ClearDestinationsForAllApps
 897 stub -noname -version=0x601+ SaveTopViewSettings
-899 stdcall -stub -noname -version=0x601+ SetExplorerServerMode(long)
+899 stdcall -noname -version=0x601+ SetExplorerServerMode(long)
 900 stdcall -noname -version=0x601+ GetAppIDRoot(ptr ptr ptr ptr)
 902 stdcall -noname -version=0x601+ IsSearchEnabled()
+904 stdcall -noname SetThreadFlagsStub(long long)
+905 stdcall -noname GetThreadFlagsStub(long ptr)
+906 stdcall -noname FreeThreadIconCache()
+941 stdcall IsProcessAnExplorer()
+942 stdcall IsDesktopExplorerProcess()
+945 stdcall -noname ReportNavigationRestriction(ptr ptr)
 
 # Automatically assigned ordinals:
 @ stdcall OpenAs_RunDLLA(long long str long) # 2k3:101, Vista:125
@@ -486,15 +493,15 @@
 @ stdcall SHAddToRecentDocs(long ptr) # 2k3:270, Vista:310
 @ stdcall SHAppBarMessage(long ptr) # 2k3:271, Vista:311
 @ stub -version=0x600+ SHAssocEnumHandlers # Vista:312
-@ stub -version=0x600+ SHBindToFolderIDListParent # Vista:313
-@ stub -version=0x600+ SHBindToFolderIDListParentEx # Vista:314
+@ stdcall -version=0x600+ SHBindToFolderIDListParent(ptr ptr ptr ptr ptr) # Vista:313
+@ stdcall -version=0x600+ SHBindToFolderIDListParentEx(ptr ptr ptr ptr ptr ptr) # Vista:314
 @ stdcall -version=0x600+ SHBindToObject(ptr ptr ptr ptr ptr) # Vista:315
 @ stdcall SHBindToParent(ptr ptr ptr ptr) # 2k3:272, Vista:316
 @ stdcall SHBrowseForFolder(ptr) SHBrowseForFolderA # 2k3:273, Vista:317
 @ stdcall SHBrowseForFolderA(ptr) # 2k3:274, Vista:318
 @ stdcall SHBrowseForFolderW(ptr) # 2k3:275, Vista:319
 @ stdcall SHChangeNotify(long long ptr ptr) # 2k3:276, Vista:320
-@ stub -version=0x600+ SHChangeNotifyRegisterThread # Vista:321
+@ stdcall -version=0x600+ SHChangeNotifyRegisterThread(long) # Vista:321
 @ stdcall SHChangeNotifySuspendResume(long ptr long long) # 2k3:277, Vista:322
 @ stdcall -version=0x600+ SHCreateAssociationRegistration(ptr ptr) # Vista:323
 @ stdcall -version=0x600+ SHCreateDataObject(ptr long ptr ptr ptr ptr) # Vista:324
@@ -518,7 +525,7 @@
 @ stdcall -version=0x600+ SHCreateShellItemArrayFromShellItem(ptr ptr ptr) # Vista:342
 @ stdcall SHEmptyRecycleBinA(long str long) # 2k3:284, Vista:343
 @ stdcall SHEmptyRecycleBinW(long wstr long) # 2k3:285, Vista:344
-@ stub SHEnableServiceObject # 2k3:286, Vista:345
+@ stdcall SHEnableServiceObject(ptr long) # 2k3:286, Vista:345
 @ stdcall SHEnumerateUnreadMailAccountsW(ptr long ptr long) # 2k3:287, Vista:346
 @ stdcall -version=0x600+ SHEvaluateSystemCommandTemplate(wstr ptr ptr ptr) # Vista:347
 @ stdcall SHExtractIconsW(wstr long long long ptr ptr long long) user32.PrivateExtractIconsW # 2k3:288, Vista:348
@@ -549,7 +556,7 @@
 @ stdcall SHGetInstanceExplorer(long) shcore.GetProcessReference # 2k3:310, Vista:373
 @ stdcall -version=0x600+ SHGetKnownFolderIDList(ptr long ptr ptr) # Vista:374
 @ stdcall -version=0x600+ SHGetKnownFolderPath(ptr long ptr ptr) # Vista:375
-@ stub -version=0x600+ SHGetLocalizedName # Vista:376
+@ stdcall -version=0x600+ SHGetLocalizedName(wstr ptr long ptr) # Vista:376
 @ stdcall SHGetMalloc(ptr) # 2k3:311, Vista:377
 @ stdcall -version=0x600+ SHGetNameFromIDList(ptr long ptr) # Vista:378
 @ stdcall SHGetNewLinkInfo(str str ptr long long) SHGetNewLinkInfoA # 2k3:312, Vista:379
@@ -557,14 +564,14 @@
 @ stdcall SHGetPathFromIDListA(ptr ptr) # 2k3:314, Vista:381
 @ stdcall -version=0x600+ SHGetPathFromIDListEx(ptr ptr long long) # Vista:382
 @ stdcall SHGetPathFromIDListW(ptr ptr) # 2k3:315, Vista:383
-@ stub -version=0x600+ SHGetPropertyStoreFromIDList # Vista:384
+@ stdcall -version=0x600+ SHGetPropertyStoreFromIDList(ptr long ptr ptr) # Vista:384
 @ stdcall -version=0x600+ SHGetPropertyStoreFromParsingName(wstr ptr ptr ptr ptr) # Vista:385
 @ stdcall SHGetSettings(ptr long) # 2k3:316, Vista:386
 @ stdcall SHGetSpecialFolderLocation(long long ptr) # 2k3:317, Vista:387
 @ stdcall SHGetSpecialFolderPathA(long ptr long long) # 2k3:318, Vista:388
 @ stdcall SHGetSpecialFolderPathW(long ptr long long) # 2k3:319, Vista:389
 @ stdcall -version=0x600+ SHGetStockIconInfo(long long ptr) # Vista:390
-@ stub -version=0x600+ SHGetTemporaryPropertyForItem # Vista:391
+@ stdcall -version=0x600+ SHGetTemporaryPropertyForItem(ptr ptr ptr) # Vista:391
 @ stdcall SHGetUnreadMailCountW(ptr wstr ptr ptr ptr long) # 2k3:320, Vista:392
 @ stdcall -version=0x502 SHHelpShortcuts_RunDLL(long long long long) SHHelpShortcuts_RunDLLA # 2k3:321
 @ stdcall -version=0x502 SHHelpShortcuts_RunDLLA(long long long long) # 2k3:322
@@ -586,7 +593,7 @@
 @ stub -version=0x600+ SHSetDefaultProperties # Vista:407
 @ stub -version=0x600+ SHSetKnownFolderPath # Vista:408
 @ stdcall SHSetLocalizedName(wstr wstr long) # 2k3:335, Vista:409
-@ stub -version=0x600+ SHSetTemporaryPropertyForItem # Vista:410
+@ stdcall -version=0x600+ SHSetTemporaryPropertyForItem(ptr ptr ptr) # Vista:410
 @ stdcall SHSetUnreadMailCountW (wstr long wstr) # 2k3:336, Vista:411
 @ stdcall SHUpdateRecycleBinIcon() # 2k3:337, Vista:412
 @ stdcall SheChangeDirA(str) # 2k3:338, Vista:413

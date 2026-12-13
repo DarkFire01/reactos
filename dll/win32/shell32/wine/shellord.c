@@ -3083,4 +3083,21 @@ SHLimitInputCombo(HWND hWnd, IShellFolder *psf)
 
     return SHLimitInputEdit(hwndEdit, psf);
 }
+
+/*************************************************************************
+ *  SHLimitInputEndSubclass [SHELL32.888]
+ *
+ * Removes the input limits SHLimitInputEdit placed on an edit control.
+ */
+HRESULT
+WINAPI
+SHLimitInputEndSubclass(
+    _In_ HWND hWnd)
+{
+    UxSubclassInfo *pInfo = GetPropW(hWnd, L"UxSubclassInfo");
+
+    if (pInfo)
+        UxSubclassInfo_Destroy(pInfo);
+    return S_OK;
+}
 #endif

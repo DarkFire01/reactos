@@ -398,6 +398,10 @@
 #define IDS_UNPIN_FROM_TASKBAR                      5387
 #define IDS_PIN_TO_TASKBAR_HELP                     5388
 #define IDS_UNPIN_FROM_TASKBAR_HELP                 5389
+#define IDS_PATH_DISPLAY_NAME                       31154
+#define IDS_NAV_RESTRICTED_TITLE                    51504
+#define IDS_NAV_RESTRICTED_TEXT                     51505
+#define IDS_NAV_RESTRICTED_ORG                      51506
 
 /* Dialogs */
 
