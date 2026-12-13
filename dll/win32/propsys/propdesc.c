@@ -494,7 +494,9 @@ typedef struct _PROPDESC_OBJ
     IPropertyDescriptionPriv IPropertyDescriptionPriv_iface;
     LONG cRef;
     const PROPSCHEMA_ENTRY *pEntry;
+    PROPDESC_VIEW_FLAGS vfMask;
     PROPDESC_VIEW_FLAGS vfExtra;
+    UINT cxChars;
 } PROPDESC_OBJ;
 
 static inline PROPDESC_OBJ *
@@ -626,7 +628,7 @@ PropDesc_GetViewFlags(
 {
     PROPDESC_OBJ *This = impl_from_IPropertyDescription2(iface);
 
-    *ppdvFlags = This->pEntry->viewFlags | This->vfExtra;
+    *ppdvFlags = (This->pEntry->viewFlags & ~This->vfMask) | This->vfExtra;
     return S_OK;
 }
 
@@ -635,7 +637,9 @@ PropDesc_GetDefaultColumnWidth(
     _In_ IPropertyDescription2 *iface,
     _Out_ UINT *pcxChars)
 {
-    *pcxChars = impl_from_IPropertyDescription2(iface)->pEntry->cxChars;
+    PROPDESC_OBJ *This = impl_from_IPropertyDescription2(iface);
+
+    *pcxChars = This->cxChars ? This->cxChars : This->pEntry->cxChars;
     return S_OK;
 }
 
@@ -943,10 +947,14 @@ static const IPropertyDescriptionPrivVtbl PropDescPriv_Vtbl =
     PropDescPriv_GetTypeFlagsEx
 };
 
+/* A description whose view flags in vfMask are replaced and whose width may be overridden */
+static
 HRESULT
-PropDesc_Create(
+PropDesc_CreateEx(
     _In_ const PROPSCHEMA_ENTRY *pEntry,
+    _In_ PROPDESC_VIEW_FLAGS vfMask,
     _In_ PROPDESC_VIEW_FLAGS vfExtra,
+    _In_ UINT cxChars,
     _In_ REFIID riid,
     _Outptr_ void **ppv)
 {
@@ -962,10 +970,22 @@ PropDesc_Create(
     This->IPropertyDescriptionPriv_iface.lpVtbl = &PropDescPriv_Vtbl;
     This->cRef = 1;
     This->pEntry = pEntry;
+    This->vfMask = vfMask | vfExtra;
     This->vfExtra = vfExtra;
+    This->cxChars = cxChars;
     hr = PropDesc_QueryInterface(&This->IPropertyDescription2_iface, riid, ppv);
     PropDesc_Release(&This->IPropertyDescription2_iface);
     return hr;
+}
+
+HRESULT
+PropDesc_Create(
+    _In_ const PROPSCHEMA_ENTRY *pEntry,
+    _In_ PROPDESC_VIEW_FLAGS vfExtra,
+    _In_ REFIID riid,
+    _Outptr_ void **ppv)
+{
+    return PropDesc_CreateEx(pEntry, 0, vfExtra, 0, riid, ppv);
 }
 
 /* Property description lists */
@@ -973,7 +993,9 @@ PropDesc_Create(
 typedef struct _PROPLIST_ITEM
 {
     const PROPSCHEMA_ENTRY *pEntry;
+    PROPDESC_VIEW_FLAGS vfMask;
     PROPDESC_VIEW_FLAGS vfExtra;
+    UINT cxChars;
 } PROPLIST_ITEM;
 
 typedef struct _PROPLIST_OBJ
@@ -1047,7 +1069,12 @@ PropList_GetAt(
     *ppv = NULL;
     if (iElem >= This->cItems)
         return E_INVALIDARG;
-    return PropDesc_Create(This->rgItems[iElem].pEntry, This->rgItems[iElem].vfExtra, riid, ppv);
+    return PropDesc_CreateEx(This->rgItems[iElem].pEntry,
+                             This->rgItems[iElem].vfMask,
+                             This->rgItems[iElem].vfExtra,
+                             This->rgItems[iElem].cxChars,
+                             riid,
+                             ppv);
 }
 
 static const IPropertyDescriptionListVtbl PropList_Vtbl =
@@ -1090,7 +1117,7 @@ PropList_Finish(
     return hr;
 }
 
-/* View flags a list entry carries in front of its name */
+/* View flags a list entry sets with a prefix character, 0 when ch is not one */
 static
 PROPDESC_VIEW_FLAGS
 PropList_PrefixFlag(
@@ -1098,16 +1125,30 @@ PropList_PrefixFlag(
 {
     switch (ch)
     {
-        case L'*':
-            return PDVF_SHOWONLYIFPRESENT;
+        case L'0':
+            return PDVF_SHOWBYDEFAULT | PDVF_SHOWINPRIMARYLIST | PDVF_SHOWINSECONDARYLIST;
+        case L'1':
+            return PDVF_SHOWINPRIMARYLIST | PDVF_SHOWINSECONDARYLIST;
+        case L'2':
+            return PDVF_SHOWINSECONDARYLIST;
+        case L'3':
+            return PDVF_HIDDEN;
+        case L'^':
+            return PDVF_BEGINNEWGROUP;
+        case L'|':
+            return PDVF_CENTERALIGN;
+        case L'/':
+            return PDVF_RIGHTALIGN;
         case L'~':
             return PDVF_HIDELABEL;
         case L'!':
-            return PDVF_BEGINNEWGROUP;
-        case L'$':
-            return PDVF_FILLAREA;
-        case L'#':
             return PDVF_CANWRAP;
+        case L'#':
+            return PDVF_FILLAREA;
+        case L'*':
+            return PDVF_SHOWONLYIFPRESENT;
+        case L'-':
+            return PDVF_SORTDESCENDING;
         default:
             return 0;
     }
@@ -1147,16 +1188,44 @@ PropList_FromString(
     {
         WCHAR szName[MAX_PATH];
         PROPDESC_VIEW_FLAGS vf = 0;
+        PROPDESC_VIEW_FLAGS vfMask = 0;
         PROPDESC_VIEW_FLAGS vfPrefix;
         const PROPSCHEMA_ENTRY *pEntry;
+        UINT cxChars = 0;
         UINT cch = 0;
 
         while (*pch == L' ')
             pch++;
-        while ((vfPrefix = PropList_PrefixFlag(*pch)) != 0)
+        for (;;)
         {
-            vf |= vfPrefix;
-            pch++;
+            vfPrefix = PropList_PrefixFlag(*pch);
+            if (vfPrefix)
+            {
+                vf |= vfPrefix;
+                pch++;
+            }
+            else if (*pch == L'+')
+            {
+                /* Ascending clears a descending default */
+                vfMask |= PDVF_SORTDESCENDING;
+                pch++;
+            }
+            else if (*pch == L'(')
+            {
+                PCWSTR pchDigits = ++pch;
+                UINT cxValue = 0;
+
+                while (*pch >= L'0' && *pch <= L'9')
+                    cxValue = (cxValue * 10) + (*pch++ - L'0');
+                if (pch == pchDigits || *pch != L')')
+                    return PropList_Finish(This, riid, ppv);
+                cxChars = cxValue;
+                pch++;
+            }
+            else
+            {
+                break;
+            }
         }
         while (*pch && *pch != L';')
         {
@@ -1188,7 +1257,9 @@ PropList_FromString(
         }
 
         This->rgItems[This->cItems].pEntry = pEntry;
+        This->rgItems[This->cItems].vfMask = vfMask;
         This->rgItems[This->cItems].vfExtra = vf;
+        This->rgItems[This->cItems].cxChars = cxChars;
         This->cItems++;
     }
 
@@ -1301,7 +1372,9 @@ PSEnumeratePropertyDescriptions(
         if (!PropSchema_MatchesFilter(&g_PropSchema[i], filterOn))
             continue;
         This->rgItems[This->cItems].pEntry = &g_PropSchema[i];
+        This->rgItems[This->cItems].vfMask = 0;
         This->rgItems[This->cItems].vfExtra = 0;
+        This->rgItems[This->cItems].cxChars = 0;
         This->cItems++;
     }
     return PropList_Finish(This, riid, ppv);

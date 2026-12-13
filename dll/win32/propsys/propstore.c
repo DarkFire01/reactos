@@ -58,6 +58,7 @@ typedef struct {
     struct list formats; /* list of struct propstore_format */
 #ifdef __REACTOS__
     IPersistSerializedPropStorage IPersistSerializedPropStorage_iface;
+    IPersistStream IPersistStream_iface;
     PERSIST_SPROPSTORE_FLAGS persist_flags;
 #endif
 } PropertyStore;
@@ -84,6 +85,10 @@ static HRESULT WINAPI PropertyStore_QueryInterface(IPropertyStoreCache *iface, R
     else if (IsEqualIID(&IID_IPersistSerializedPropStorage, iid))
     {
         *ppv = &This->IPersistSerializedPropStorage_iface;
+    }
+    else if (IsEqualIID(&IID_IPersistStream, iid) || IsEqualIID(&IID_IPersist, iid))
+    {
+        *ppv = &This->IPersistStream_iface;
     }
 #endif
     else
@@ -331,6 +336,15 @@ static HRESULT WINAPI PropertyStore_SetValue(IPropertyStoreCache *iface,
     {
         PropVariantClear(&value->propvar);
         value->propvar = temp;
+#ifdef __REACTOS__
+        /* Empty values are not in the source; new values may count as unsaved */
+        if (temp.vt == VT_EMPTY)
+            value->state = PSC_NOTINSOURCE;
+        else if (This->persist_flags & FPSPS_TREAT_NEW_VALUES_AS_DIRTY)
+            value->state = PSC_DIRTY;
+        else
+            value->state = PSC_NORMAL;
+#endif
     }
 
     LeaveCriticalSection(&This->lock);
@@ -1064,6 +1078,217 @@ static const IPersistSerializedPropStorageVtbl PropertyStore_PersistVtbl = {
     PropertyStore_Persist_GetPropertyStorage
 };
 
+/* Largest storage Load accepts, the same limit the Windows store uses */
+#define PROPSTORE_STREAM_MAX 0x8000000
+
+static inline PropertyStore *impl_from_IPersistStream(IPersistStream *iface)
+{
+    return CONTAINING_RECORD(iface, PropertyStore, IPersistStream_iface);
+}
+
+/* Reads or writes the whole run; a short transfer is a failure */
+static
+HRESULT
+PropertyStore_StreamRead(
+    _In_ IStream *pstm,
+    _Out_writes_bytes_(cb) void *pv,
+    _In_ ULONG cb)
+{
+    ULONG cbRead = 0;
+    HRESULT hr;
+
+    hr = IStream_Read(pstm, pv, cb, &cbRead);
+    if (SUCCEEDED(hr) && cbRead != cb)
+        hr = E_FAIL;
+    return hr;
+}
+
+static
+HRESULT
+PropertyStore_StreamWrite(
+    _In_ IStream *pstm,
+    _In_reads_bytes_(cb) const void *pv,
+    _In_ ULONG cb)
+{
+    ULONG cbWritten = 0;
+    HRESULT hr;
+
+    hr = IStream_Write(pstm, pv, cb, &cbWritten);
+    if (SUCCEEDED(hr) && cbWritten != cb)
+        hr = E_FAIL;
+    return hr;
+}
+
+static HRESULT WINAPI PropertyStore_Stream_QueryInterface(IPersistStream *iface, REFIID iid, void **ppv)
+{
+    PropertyStore *This = impl_from_IPersistStream(iface);
+    return IPropertyStoreCache_QueryInterface(&This->IPropertyStoreCache_iface, iid, ppv);
+}
+
+static ULONG WINAPI PropertyStore_Stream_AddRef(IPersistStream *iface)
+{
+    PropertyStore *This = impl_from_IPersistStream(iface);
+    return IPropertyStoreCache_AddRef(&This->IPropertyStoreCache_iface);
+}
+
+static ULONG WINAPI PropertyStore_Stream_Release(IPersistStream *iface)
+{
+    PropertyStore *This = impl_from_IPersistStream(iface);
+    return IPropertyStoreCache_Release(&This->IPropertyStoreCache_iface);
+}
+
+static
+HRESULT
+WINAPI
+PropertyStore_Stream_GetClassID(
+    _In_ IPersistStream *iface,
+    _Out_ CLSID *pclsid)
+{
+    if (!pclsid)
+        return E_POINTER;
+
+    *pclsid = CLSID_InMemoryPropertyStore;
+    return S_OK;
+}
+
+/** Dirty when any value is in the PSC_DIRTY state. */
+static
+HRESULT
+WINAPI
+PropertyStore_Stream_IsDirty(
+    _In_ IPersistStream *iface)
+{
+    PropertyStore *This = impl_from_IPersistStream(iface);
+    propstore_format *format;
+    propstore_value *value;
+    HRESULT hr = S_FALSE;
+
+    EnterCriticalSection(&This->lock);
+    LIST_FOR_EACH_ENTRY(format, &This->formats, propstore_format, entry)
+    {
+        LIST_FOR_EACH_ENTRY(value, &format->values, propstore_value, entry)
+        {
+            if (value->state == PSC_DIRTY)
+            {
+                hr = S_OK;
+                break;
+            }
+        }
+        if (hr == S_OK)
+            break;
+    }
+    LeaveCriticalSection(&This->lock);
+    return hr;
+}
+
+/** The stream holds the serialized storage size followed by the storage. */
+static
+HRESULT
+WINAPI
+PropertyStore_Stream_Load(
+    _In_ IPersistStream *iface,
+    _In_ IStream *pstm)
+{
+    PropertyStore *This = impl_from_IPersistStream(iface);
+    DWORD cbStorage = 0;
+    BYTE *pbStorage;
+    HRESULT hr;
+
+    if (!pstm)
+        return E_POINTER;
+
+    hr = PropertyStore_StreamRead(pstm, &cbStorage, sizeof(cbStorage));
+    if (FAILED(hr))
+        return hr;
+    if (cbStorage > PROPSTORE_STREAM_MAX)
+        return HRESULT_FROM_WIN32(ERROR_INVALID_DATATYPE);
+    if (!cbStorage)
+        return S_OK;
+
+    pbStorage = CoTaskMemAlloc(cbStorage);
+    if (!pbStorage)
+        return E_OUTOFMEMORY;
+    ZeroMemory(pbStorage, cbStorage);
+
+    hr = PropertyStore_StreamRead(pstm, pbStorage, cbStorage);
+    if (SUCCEEDED(hr))
+    {
+        hr = IPersistSerializedPropStorage_SetPropertyStorage(&This->IPersistSerializedPropStorage_iface,
+                                                              (PCUSERIALIZEDPROPSTORAGE)pbStorage,
+                                                              cbStorage);
+    }
+    CoTaskMemFree(pbStorage);
+    return hr;
+}
+
+static
+HRESULT
+WINAPI
+PropertyStore_Stream_Save(
+    _In_ IPersistStream *iface,
+    _In_ IStream *pstm,
+    _In_ BOOL fClearDirty)
+{
+    PropertyStore *This = impl_from_IPersistStream(iface);
+    SERIALIZEDPROPSTORAGE *psps;
+    DWORD cbStorage;
+    HRESULT hr;
+
+    UNREFERENCED_PARAMETER(fClearDirty);
+
+    if (!pstm)
+        return E_POINTER;
+
+    hr = IPersistSerializedPropStorage_GetPropertyStorage(&This->IPersistSerializedPropStorage_iface,
+                                                          &psps,
+                                                          &cbStorage);
+    if (FAILED(hr))
+        return hr;
+
+    hr = PropertyStore_StreamWrite(pstm, &cbStorage, sizeof(cbStorage));
+    if (SUCCEEDED(hr))
+        hr = PropertyStore_StreamWrite(pstm, psps, cbStorage);
+    CoTaskMemFree(psps);
+    return hr;
+}
+
+static
+HRESULT
+WINAPI
+PropertyStore_Stream_GetSizeMax(
+    _In_ IPersistStream *iface,
+    _Out_ ULARGE_INTEGER *pcbSize)
+{
+    PropertyStore *This = impl_from_IPersistStream(iface);
+    SERIALIZEDPROPSTORAGE *psps;
+    DWORD cbStorage;
+    HRESULT hr;
+
+    if (!pcbSize)
+        return E_POINTER;
+
+    hr = IPersistSerializedPropStorage_GetPropertyStorage(&This->IPersistSerializedPropStorage_iface,
+                                                          &psps,
+                                                          &cbStorage);
+    if (FAILED(hr))
+        return hr;
+
+    CoTaskMemFree(psps);
+    pcbSize->QuadPart = (ULONGLONG)cbStorage + sizeof(DWORD);
+    return S_OK;
+}
+
+static const IPersistStreamVtbl PropertyStore_StreamVtbl = {
+    PropertyStore_Stream_QueryInterface,
+    PropertyStore_Stream_AddRef,
+    PropertyStore_Stream_Release,
+    PropertyStore_Stream_GetClassID,
+    PropertyStore_Stream_IsDirty,
+    PropertyStore_Stream_Load,
+    PropertyStore_Stream_Save,
+    PropertyStore_Stream_GetSizeMax
+};
+
 #endif /* __REACTOS__ */
 
 HRESULT PropertyStore_CreateInstance(IUnknown *pUnkOuter, REFIID iid, void** ppv)
@@ -1084,6 +1309,7 @@ HRESULT PropertyStore_CreateInstance(IUnknown *pUnkOuter, REFIID iid, void** ppv
     This->ref = 1;
 #ifdef __REACTOS__
     This->IPersistSerializedPropStorage_iface.lpVtbl = &PropertyStore_PersistVtbl;
+    This->IPersistStream_iface.lpVtbl = &PropertyStore_StreamVtbl;
     This->persist_flags = FPSPS_DEFAULT;
     InitializeCriticalSection(&This->lock);
 #else

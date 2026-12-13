@@ -1,4 +1,5 @@
   3 stub GetProxyDllInfo
+  4 stdcall -version=0x601+ SHGetPropertyStoreForWindow(ptr ptr ptr)
 
 400 stub PROPSYS_400
 402 stub PROPSYS_402
@@ -7,7 +8,7 @@
 405 stub PROPSYS_405
 406 stub PROPSYS_406
 407 stub PROPSYS_407
-408 stub PROPSYS_408
+408 stdcall -noname PSCreatePropertyKeyStore(ptr long ptr ptr)
 409 stub PROPSYS_409
 410 stub PROPSYS_410
 411 stub PROPSYS_411
@@ -38,8 +39,7 @@
 @ stub InitPropVariantFromInt16Vector
 @ stub InitPropVariantFromInt32Vector
 @ stub InitPropVariantFromInt64Vector
-@ stdcall -stub -arch=i386 InitPropVariantFromPropVariantVectorElem(ptr long ptr)
-@ stub -arch=!i386 InitPropVariantFromPropVariantVectorElem
+@ stdcall InitPropVariantFromPropVariantVectorElem(ptr long ptr)
 @ stub InitPropVariantFromResource
 @ stub InitPropVariantFromStrRet
 @ stub InitPropVariantFromStringAsVector
@@ -57,7 +57,7 @@
 @ stub InitVariantFromInt16Array
 @ stub InitVariantFromInt32Array
 @ stub InitVariantFromInt64Array
-@ stub InitVariantFromResource
+@ stdcall InitVariantFromResource(ptr long ptr)
 @ stub InitVariantFromStrRet
 @ stub InitVariantFromStringArray
 @ stub InitVariantFromUInt16Array
@@ -89,6 +89,39 @@
 @ stdcall PSGetPropertySystem(ptr ptr)
 @ stdcall PSGetPropertyValue(ptr ptr ptr)
 @ stub PSLookupPropertyHandlerCLSID
+@ stdcall PSPropertyBag_Delete(ptr wstr)
+@ stdcall PSPropertyBag_ReadBOOL(ptr wstr ptr)
+@ stdcall PSPropertyBag_ReadBSTR(ptr wstr ptr)
+@ stdcall PSPropertyBag_ReadDWORD(ptr wstr ptr)
+@ stdcall PSPropertyBag_ReadGUID(ptr wstr ptr)
+@ stdcall PSPropertyBag_ReadInt(ptr wstr ptr)
+@ stdcall PSPropertyBag_ReadLONG(ptr wstr ptr) PSPropertyBag_ReadInt
+@ stdcall PSPropertyBag_ReadPOINTL(ptr wstr ptr)
+@ stdcall PSPropertyBag_ReadPOINTS(ptr wstr ptr)
+@ stdcall PSPropertyBag_ReadPropertyKey(ptr wstr ptr)
+@ stdcall PSPropertyBag_ReadRECTL(ptr wstr ptr)
+@ stdcall PSPropertyBag_ReadSHORT(ptr wstr ptr)
+@ stdcall PSPropertyBag_ReadStr(ptr wstr ptr long)
+@ stdcall PSPropertyBag_ReadStrAlloc(ptr wstr ptr)
+@ stdcall PSPropertyBag_ReadStream(ptr wstr ptr)
+@ stdcall PSPropertyBag_ReadType(ptr wstr ptr long)
+@ stdcall PSPropertyBag_ReadULONGLONG(ptr wstr ptr)
+@ stdcall PSPropertyBag_ReadUnknown(ptr wstr ptr ptr)
+@ stdcall PSPropertyBag_WriteBOOL(ptr wstr long)
+@ stdcall PSPropertyBag_WriteBSTR(ptr wstr wstr)
+@ stdcall PSPropertyBag_WriteDWORD(ptr wstr long)
+@ stdcall PSPropertyBag_WriteGUID(ptr wstr ptr)
+@ stdcall PSPropertyBag_WriteInt(ptr wstr long)
+@ stdcall PSPropertyBag_WriteLONG(ptr wstr long) PSPropertyBag_WriteInt
+@ stdcall PSPropertyBag_WritePOINTL(ptr wstr ptr)
+@ stdcall PSPropertyBag_WritePOINTS(ptr wstr ptr)
+@ stdcall PSPropertyBag_WritePropertyKey(ptr wstr ptr)
+@ stdcall PSPropertyBag_WriteRECTL(ptr wstr ptr)
+@ stdcall PSPropertyBag_WriteSHORT(ptr wstr long)
+@ stdcall PSPropertyBag_WriteStr(ptr wstr wstr)
+@ stdcall PSPropertyBag_WriteStream(ptr wstr ptr) PSPropertyBag_WriteUnknown
+@ stdcall PSPropertyBag_WriteULONGLONG(ptr wstr int64)
+@ stdcall PSPropertyBag_WriteUnknown(ptr wstr ptr)
 @ stdcall PSPropertyKeyFromString(wstr ptr)
 @ stdcall PSRefreshPropertySchema()
 @ stdcall PSRegisterPropertySchema(wstr)
@@ -99,14 +132,12 @@
 @ stdcall PropVariantCompareEx(ptr ptr long long)
 @ stub PropVariantGetBooleanElem
 @ stub PropVariantGetDoubleElem
-@ stdcall -stub -arch=i386 PropVariantGetElementCount(ptr)
-@ stub -arch=!i386 PropVariantGetElementCount
+@ stdcall PropVariantGetElementCount(ptr)
 @ stub PropVariantGetFileTimeElem
 @ stub PropVariantGetInt16Elem
 @ stub PropVariantGetInt32Elem
 @ stub PropVariantGetInt64Elem
-@ stdcall -stub -arch=i386 PropVariantGetStringElem(ptr long ptr)
-@ stub -arch=!i386 PropVariantGetStringElem
+@ stdcall PropVariantGetStringElem(ptr long ptr)
 @ stub PropVariantGetUInt16Elem
 @ stub PropVariantGetUInt32Elem
 @ stub PropVariantGetUInt64Elem
@@ -114,7 +145,7 @@
 @ stdcall PropVariantToBoolean(ptr ptr)
 @ stub PropVariantToBooleanVector
 @ stub PropVariantToBooleanVectorAlloc
-@ stub PropVariantToBooleanWithDefault
+@ stdcall PropVariantToBooleanWithDefault(ptr long)
 @ stdcall PropVariantToBuffer(ptr ptr long)
 @ stdcall PropVariantToDouble(ptr ptr)
 @ stub PropVariantToDoubleVector
@@ -131,7 +162,7 @@
 @ stdcall PropVariantToInt32(ptr ptr)
 @ stub PropVariantToInt32Vector
 @ stub PropVariantToInt32VectorAlloc
-@ stub PropVariantToInt32WithDefault
+@ stdcall PropVariantToInt32WithDefault(ptr long)
 @ stdcall PropVariantToInt64(ptr ptr)
 @ stub PropVariantToInt64Vector
 @ stub PropVariantToInt64VectorAlloc
@@ -147,7 +178,7 @@
 @ stub PropVariantToUInt16VectorAlloc
 @ stub PropVariantToUInt16WithDefault
 @ stdcall PropVariantToUInt32(ptr ptr)
-@ stub PropVariantToUInt32Vector
+@ stdcall PropVariantToUInt32Vector(ptr ptr long ptr)
 @ stub PropVariantToUInt32VectorAlloc
 @ stdcall PropVariantToUInt32WithDefault(ptr long)
 @ stdcall PropVariantToUInt64(ptr ptr)
@@ -168,11 +199,11 @@
 @ stub VariantGetUInt16Elem
 @ stub VariantGetUInt32Elem
 @ stub VariantGetUInt64Elem
-@ stub VariantToBoolean
+@ stdcall VariantToBoolean(ptr ptr)
 @ stub VariantToBooleanArray
 @ stub VariantToBooleanArrayAlloc
-@ stub VariantToBooleanWithDefault
-@ stub VariantToBuffer
+@ stdcall VariantToBooleanWithDefault(ptr long)
+@ stdcall VariantToBuffer(ptr ptr long)
 @ stub VariantToDosDateTime
 @ stub VariantToDouble
 @ stub VariantToDoubleArray
@@ -184,10 +215,10 @@
 @ stub VariantToInt16Array
 @ stub VariantToInt16ArrayAlloc
 @ stub VariantToInt16WithDefault
-@ stub VariantToInt32
+@ stdcall VariantToInt32(ptr ptr)
 @ stub VariantToInt32Array
 @ stub VariantToInt32ArrayAlloc
-@ stub VariantToInt32WithDefault
+@ stdcall VariantToInt32WithDefault(ptr long)
 @ stub VariantToInt64
 @ stub VariantToInt64Array
 @ stub VariantToInt64ArrayAlloc
@@ -203,10 +234,10 @@
 @ stub VariantToUInt16Array
 @ stub VariantToUInt16ArrayAlloc
 @ stub VariantToUInt16WithDefault
-@ stub VariantToUInt32
+@ stdcall VariantToUInt32(ptr ptr)
 @ stub VariantToUInt32Array
 @ stub VariantToUInt32ArrayAlloc
-@ stub VariantToUInt32WithDefault
+@ stdcall VariantToUInt32WithDefault(ptr long)
 @ stub VariantToUInt64
 @ stub VariantToUInt64Array
 @ stub VariantToUInt64ArrayAlloc
