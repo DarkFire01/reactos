@@ -329,7 +329,10 @@ if(DLL_EXPORT_VERSION GREATER_EQUAL 0x600)
 endif()
 
 if(DLL_EXPORT_VERSION GREATER_EQUAL 0x603)
-    add_subdirectory(bcp47langs)
+    # DarkFiresReactOSModules/ReactRT builds its own bcp47langs when present
+    if(NOT EXISTS ${REACTOS_SOURCE_DIR}/DarkFiresReactOSModules/ReactRT/bcp47langs/CMakeLists.txt)
+        add_subdirectory(bcp47langs)
+    endif()
     # DarkFiresReactOSModules/dwm_win11 builds its own dcomp when present
     if(NOT EXISTS ${REACTOS_SOURCE_DIR}/DarkFiresReactOSModules/dwm_win11/dcomp/CMakeLists.txt)
         add_subdirectory(dcomp)
