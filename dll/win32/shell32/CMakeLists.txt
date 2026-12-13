@@ -89,6 +89,7 @@ list(APPEND SOURCE
     hiddenid.cpp
     foldertypedesc.cpp
     foldertypedetect.cpp
+    iconexp.cpp
     shellexp.cpp
     topviewsave.cpp
     tryharder.cpp

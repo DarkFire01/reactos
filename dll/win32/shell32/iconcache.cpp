@@ -701,6 +701,38 @@ BOOL WINAPI Shell_GetImageLists(HIMAGELIST * lpBigList, HIMAGELIST * lpSmallList
 
     return TRUE;
 }
+/* Finds the source file and index that filled a system image list slot */
+HRESULT
+SIC_GetSourceOfListIndex(
+    _In_ INT iListIndex,
+    _Out_writes_(cchFile) LPWSTR pszFile,
+    _In_ SIZE_T cchFile,
+    _Out_ INT *piSourceIndex)
+{
+    HRESULT hr = E_FAIL;
+    INT i, cEntries;
+
+    if (!sic_hdpa)
+        return E_FAIL;
+
+    EnterCriticalSection(&SHELL32_SicCS);
+    cEntries = DPA_GetPtrCount(sic_hdpa);
+    for (i = 0; i < cEntries; i++)
+    {
+        LPSIC_ENTRY pEntry = (LPSIC_ENTRY)DPA_GetPtr(sic_hdpa, i);
+
+        if (pEntry && (INT)pEntry->dwListIndex == iListIndex)
+        {
+            hr = StringCchCopyW(pszFile, cchFile, pEntry->sSourceFile);
+            if (SUCCEEDED(hr))
+                *piSourceIndex = (INT)pEntry->dwSourceIndex;
+            break;
+        }
+    }
+    LeaveCriticalSection(&SHELL32_SicCS);
+    return hr;
+}
+
 /*************************************************************************
  * PidlToSicIndex            [INTERNAL]
  *

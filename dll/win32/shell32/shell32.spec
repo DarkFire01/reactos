@@ -334,10 +334,11 @@
 778 stub -version=0x600+ -noname AssocGetPropListForExt
 781 stub -version=0x600+ -noname SHApplyPropertiesToItem
 786 stub -version=0x600+ -noname SHCreateCategoryEnum
-787 stub -version=0x600+ -noname SHMapIDListToSystemImageListIndexAsync
+787 stdcall -version=0x600+ -noname SHMapIDListToSystemImageListIndexAsync(ptr ptr ptr ptr ptr ptr ptr ptr)
 788 stub -version=0x600+ -noname SHCreateRelatedItemFromIDList
 789 stub -version=0x600+ -noname SHCreateRelatedItemWithParent
-790 stub -version=0x600+ -noname SHMapIDListToSystemImageListIndex
+790 stdcall -version=0x600+ -noname SHMapIDListToSystemImageListIndex(ptr ptr ptr ptr)
+792 stdcall -version=0x600+ -noname SHMapIDListToSystemImageListIndexAsync2(ptr ptr ptr)
 810 stub -version=0x600+ -noname SHGetUserPicturePathEx
 811 stub -version=0x600+ -noname SHGetDefaultUserPicture
 812 stub -version=0x600+ -noname SHUserGetPasswordHint
@@ -399,7 +400,7 @@
 870 stdcall -version=0x600+ -noname DUI_Shell32_StartDeferUninitialization()
 871 stdcall -version=0x600+ -noname DUI_Shell32_EndDeferUninitialization()
 872 stub -version=0x600+ -noname SHCreateKindFilter
-873 stub -version=0x600+ -noname SHIconIndexFromPIDL
+873 stdcall -version=0x600+ -noname SHIconIndexFromPIDL(ptr ptr long ptr)
 874 stub -version=0x600+ -noname SHLaunchSearch # Vista:874, Win7:886
 881 stub -noname -version=0x601+ SHEnumClassesOfCategories
 882 stub -noname -version=0x601+ SHWriteClassesOfCategories
@@ -419,7 +420,9 @@
 904 stdcall -noname SetThreadFlagsStub(long long)
 905 stdcall -noname GetThreadFlagsStub(long ptr)
 906 stdcall -noname FreeThreadIconCache()
+907 stdcall -noname GetIconResourceInfoGivenILIndex(long long ptr ptr ptr)
 912 stdcall -noname CreateTryHarderItemInternet(long wstr wstr ptr ptr)
+939 stdcall -noname SHCreateIconImageList(long ptr ptr)
 941 stdcall IsProcessAnExplorer()
 942 stdcall IsDesktopExplorerProcess()
 945 stdcall -noname ReportNavigationRestriction(ptr ptr)
