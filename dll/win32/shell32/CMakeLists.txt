@@ -25,6 +25,7 @@ list(APPEND SOURCE
     CAssocRegistration.cpp
     CIDLDataObj.cpp
     CQueryAssociations.cpp
+    assocclasses.cpp
     changenotify.cpp
     debughlp.cpp
     dialogs/dialogs.cpp
