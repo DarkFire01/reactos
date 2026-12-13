@@ -27,6 +27,7 @@
 #include "jumplist/CDestinationList.h"
 #include "jumplist/CApplicationLists.h"
 #include "mergedfolder/mergedfolder.h"
+#include "folders/CSearchFolder.h"
 
 WINE_DEFAULT_DEBUG_CHANNEL(shell);
 
@@ -489,6 +490,8 @@ BEGIN_OBJECT_MAP(ObjectMap)
     OBJECT_ENTRY(CLSID_StartMenuGroupPolicyFilter, CStartMenuGroupPolicyFilterClass)
     OBJECT_ENTRY(CLSID_ExplorerBrowser, CExplorerBrowser)
     OBJECT_ENTRY(CLSID_FileOperation, CFileOperation)
+    OBJECT_ENTRY(CLSID_SearchHome, CSearchHomeFolder)
+    OBJECT_ENTRY(CLSID_SearchFolderItemFactory, CSearchFolderItemFactory)
 #ifdef SHELL32_DUIFRAME
     OBJECT_ENTRY(CLSID_DUIShellViewFrame, CDUIViewFrame)
     OBJECT_ENTRY(CLSID_CommonLayoutDefinition, CCommonLayoutDefinition)

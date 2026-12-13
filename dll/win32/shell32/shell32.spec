@@ -419,6 +419,7 @@
 904 stdcall -noname SetThreadFlagsStub(long long)
 905 stdcall -noname GetThreadFlagsStub(long ptr)
 906 stdcall -noname FreeThreadIconCache()
+912 stdcall -noname CreateTryHarderItemInternet(long wstr wstr ptr ptr)
 941 stdcall IsProcessAnExplorer()
 942 stdcall IsDesktopExplorerProcess()
 945 stdcall -noname ReportNavigationRestriction(ptr ptr)

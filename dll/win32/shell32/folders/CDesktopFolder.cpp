@@ -22,6 +22,7 @@
 
 #include <precomp.h>
 #include "CFSFolder.h" // Only for CFSFolder::*FSColumn* helpers!
+#include "CSearchFolder.h"
 
 WINE_DEFAULT_DEBUG_CHANNEL(shell);
 
@@ -425,6 +426,18 @@ HRESULT CDesktopFolder::_ParseDisplayNameByParent(
         }
         default:
         {
+            if (ParsedURL.cchProtocol == 9 && !_wcsnicmp(ParsedURL.pszProtocol, L"search-ms", 9))
+            {
+                HRESULT hr = SHELL32_ParseSearchUrl(lpszDisplayName, (PIDLIST_ABSOLUTE *)ppidl);
+                if (SUCCEEDED(hr))
+                {
+                    if (pchEaten)
+                        *pchEaten = (DWORD)wcslen(lpszDisplayName);
+                    if (pdwAttributes)
+                        *pdwAttributes &= SFGAO_FOLDER | SFGAO_HASSUBFOLDER | SFGAO_BROWSABLE | SFGAO_NONENUMERATED;
+                }
+                return hr;
+            }
             TRACE("Scheme: %u\n", ParsedURL.nScheme);
             break;
         }

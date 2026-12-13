@@ -398,6 +398,10 @@
 #define IDS_UNPIN_FROM_TASKBAR                      5387
 #define IDS_PIN_TO_TASKBAR_HELP                     5388
 #define IDS_UNPIN_FROM_TASKBAR_HELP                 5389
+
+#define IDS_TRYHARDER_INTERNET                      23355
+#define IDS_TRYHARDER_SEARCH_USING                  23356
+#define IDS_TRYHARDER_DEFAULT_TIP                   23372
 #define IDS_PATH_DISPLAY_NAME                       31154
 #define IDS_NAV_RESTRICTED_TITLE                    51504
 #define IDS_NAV_RESTRICTED_TEXT                     51505

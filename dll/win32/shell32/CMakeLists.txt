@@ -65,6 +65,7 @@ list(APPEND SOURCE
     folders/CRecycleBin.cpp
     folders/CRecycleBinFolderViewCB.cpp
     folders/CRegFolder.cpp
+    folders/CSearchFolder.cpp
     droptargets/CexeDropHandler.cpp
     droptargets/CFSDropTarget.cpp
     droptargets/CRecyclerDropTarget.cpp
@@ -90,6 +91,7 @@ list(APPEND SOURCE
     foldertypedetect.cpp
     shellexp.cpp
     topviewsave.cpp
+    tryharder.cpp
     netaddr.cpp
     hiddenid.h
     pinning/CAppResolver.cpp
@@ -190,4 +192,4 @@ add_pch(shell32 precomp.h "${PCH_SKIP_SOURCE}")
 add_cd_file(TARGET shell32 DESTINATION reactos/system32 FOR all)
 
 # The live image builds its registry from inf files and never runs DllRegisterServer
-add_registry_inf(mergedfolder/startmenu_reg.inf explorerbrowser_reg.inf foldertypes_reg.inf)
+add_registry_inf(mergedfolder/startmenu_reg.inf explorerbrowser_reg.inf foldertypes_reg.inf search_reg.inf)

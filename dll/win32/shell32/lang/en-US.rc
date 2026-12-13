@@ -1105,6 +1105,10 @@ BEGIN
     IDS_UNPIN_FROM_TASKBAR "Unpin from Tas&kbar"
     IDS_PIN_TO_TASKBAR_HELP "Pins this application to the taskbar."
     IDS_UNPIN_FROM_TASKBAR_HELP "Unpins this application from the taskbar."
+
+    IDS_TRYHARDER_INTERNET "Internet"
+    IDS_TRYHARDER_SEARCH_USING "Search using %s"
+    IDS_TRYHARDER_DEFAULT_TIP "Search again using your default browser"
     IDS_PATH_DISPLAY_NAME "%s (%s)"
     IDS_NAV_RESTRICTED_TITLE "Can't open this location"
     IDS_NAV_RESTRICTED_TEXT "We can't open '%s'. To help keep your data safe, the location is blocked."
