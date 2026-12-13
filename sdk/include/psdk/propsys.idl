@@ -726,7 +726,8 @@ interface IDelayedPropertyStoreFactory : IPropertyStoreFactory
 [v1_enum] enum _PERSIST_SPROPSTORE_FLAGS
 {
     FPSPS_DEFAULT = 0,
-    FPSPS_READONLY = 1
+    FPSPS_READONLY = 1,
+    FPSPS_TREAT_NEW_VALUES_AS_DIRTY = 2
 };
 typedef int PERSIST_SPROPSTORE_FLAGS;
 
