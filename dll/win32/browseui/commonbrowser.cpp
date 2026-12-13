@@ -585,8 +585,27 @@ HRESULT STDMETHODCALLTYPE CCommonBrowser::SetToolbarItems(LPTBBUTTON lpButtons, 
     return E_NOTIMPL;
 }
 
-HRESULT STDMETHODCALLTYPE CCommonBrowser::GetPropertyBag(long flags, REFIID riid, void **ppvObject)
+HRESULT
+STDMETHODCALLTYPE
+CCommonBrowser::GetPropertyBag(
+    _In_ DWORD dwFlags,
+    _In_ REFIID riid,
+    _Outptr_ void **ppvObject)
 {
+    *ppvObject = NULL;
+    return E_NOTIMPL;
+}
+
+HRESULT
+STDMETHODCALLTYPE
+CCommonBrowser::CreateViewWindow(
+    _In_opt_ IShellItem *psiNew,
+    _In_ IShellView *psvNew,
+    _In_opt_ IShellView *psvOld,
+    _In_ RECT *prcView,
+    _Out_ HWND *phwnd)
+{
+    *phwnd = NULL;
     return E_NOTIMPL;
 }
 

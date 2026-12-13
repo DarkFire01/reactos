@@ -10,6 +10,7 @@
 #pragma once
 
 #include <winreg.h> /* REGSAM */
+#include <shdeprecated.h> /* ITravelLog, BNSTATE */
 
 #ifdef __cplusplus
 extern "C" {
@@ -757,6 +758,10 @@ DECLARE_INTERFACE_(IBandSiteHelper, IUnknown)
 
 /*****************************************************************************
  * IAddressBand interface
+ * IShellBrowserService interface
+ *
+ * Reached through SID_STopLevelBrowser. The slot order follows Windows 7 and
+ * later: IUnknown_QueryServicePropertyBag calls GetPropertyBag at slot 19.
  */
 #define INTERFACE IShellBrowserService
 DECLARE_INTERFACE_(IShellBrowserService, IUnknown)
@@ -767,6 +772,25 @@ DECLARE_INTERFACE_(IShellBrowserService, IUnknown)
 	STDMETHOD_(ULONG,Release)(THIS) PURE;
 	 /*** IShellBrowserService ***/
 	STDMETHOD(GetPropertyBag)(THIS_ long flags, REFIID riid, void **ppvObject) PURE;
+	STDMETHOD(GetTitle)(THIS_ _In_opt_ IShellView *psv, _Out_writes_(cchName) LPWSTR pszName, _In_ DWORD cchName) PURE;
+	STDMETHOD(GetTravelLog)(THIS_ _Outptr_ ITravelLog **pptl) PURE;
+	STDMETHOD(ShowControlWindow)(THIS_ _In_ UINT id, _In_ BOOL fShow) PURE;
+	STDMETHOD(IsControlWindowShown)(THIS_ _In_ UINT id, _Out_opt_ BOOL *pfShown) PURE;
+	STDMETHOD(DisplayParseError)(THIS_ _In_ HRESULT hres, _In_opt_ LPCWSTR pwszPath) PURE;
+	STDMETHOD(SetNavigateState)(THIS_ _In_ BNSTATE bnstate) PURE;
+	STDMETHOD(GetNavigateState)(THIS_ _Out_ BNSTATE *pbnstate) PURE;
+	STDMETHOD(UpdateWindowList)(THIS) PURE;
+	STDMETHOD(UpdateBackForwardState)(THIS) PURE;
+	STDMETHOD(SetFlags)(THIS_ _In_ DWORD dwFlags, _In_ DWORD dwFlagMask) PURE;
+	STDMETHOD(GetFlags)(THIS_ _Out_ DWORD *pdwFlags) PURE;
+	STDMETHOD(GetPidl)(THIS_ _Outptr_ PIDLIST_ABSOLUTE *ppidl) PURE;
+	STDMETHOD_(DWORD,GetBrowserIndex)(THIS) PURE;
+	STDMETHOD(GetHistoryObject)(THIS_ _Outptr_ IOleObject **ppole, _Outptr_ IStream **pstm, _Outptr_ IBindCtx **ppbc) PURE;
+	STDMETHOD(GetPalette)(THIS_ _Out_ HPALETTE *hpal) PURE;
+	STDMETHOD(RegisterWindow)(THIS_ _In_ BOOL fForceRegister, _In_ int swc) PURE;
+	STDMETHOD(GetPropertyBag)(THIS_ _In_ DWORD dwFlags, _In_ REFIID riid, _Outptr_ void **ppvObject) PURE;
+	STDMETHOD(SetAsDefFolderSettings)(THIS) PURE;
+	STDMETHOD(CreateViewWindow)(THIS_ _In_opt_ IShellItem *psiNew, _In_ IShellView *psvNew, _In_opt_ IShellView *psvOld, _In_ RECT *prcView, _Out_ HWND *phwnd) PURE;
 };
 #undef INTERFACE
 
@@ -774,7 +798,25 @@ DECLARE_INTERFACE_(IShellBrowserService, IUnknown)
 #define IShellBrowserService_QueryInterface(T,a,b) (T)->lpVtbl->QueryInterface(T,a,b)
 #define IShellBrowserService_AddRef(T) (T)->lpVtbl->AddRef(T)
 #define IShellBrowserService_Release(T) (T)->lpVtbl->Release(T)
+#define IShellBrowserService_GetTitle(T,a,b,c) (T)->lpVtbl->GetTitle(T,a,b,c)
+#define IShellBrowserService_GetTravelLog(T,a) (T)->lpVtbl->GetTravelLog(T,a)
+#define IShellBrowserService_ShowControlWindow(T,a,b) (T)->lpVtbl->ShowControlWindow(T,a,b)
+#define IShellBrowserService_IsControlWindowShown(T,a,b) (T)->lpVtbl->IsControlWindowShown(T,a,b)
+#define IShellBrowserService_DisplayParseError(T,a,b) (T)->lpVtbl->DisplayParseError(T,a,b)
+#define IShellBrowserService_SetNavigateState(T,a) (T)->lpVtbl->SetNavigateState(T,a)
+#define IShellBrowserService_GetNavigateState(T,a) (T)->lpVtbl->GetNavigateState(T,a)
+#define IShellBrowserService_UpdateWindowList(T) (T)->lpVtbl->UpdateWindowList(T)
+#define IShellBrowserService_UpdateBackForwardState(T) (T)->lpVtbl->UpdateBackForwardState(T)
+#define IShellBrowserService_SetFlags(T,a,b) (T)->lpVtbl->SetFlags(T,a,b)
+#define IShellBrowserService_GetFlags(T,a) (T)->lpVtbl->GetFlags(T,a)
+#define IShellBrowserService_GetPidl(T,a) (T)->lpVtbl->GetPidl(T,a)
+#define IShellBrowserService_GetBrowserIndex(T) (T)->lpVtbl->GetBrowserIndex(T)
+#define IShellBrowserService_GetHistoryObject(T,a,b,c) (T)->lpVtbl->GetHistoryObject(T,a,b,c)
+#define IShellBrowserService_GetPalette(T,a) (T)->lpVtbl->GetPalette(T,a)
+#define IShellBrowserService_RegisterWindow(T,a,b) (T)->lpVtbl->RegisterWindow(T,a,b)
 #define IShellBrowserService_GetPropertyBag(T,a,b,c) (T)->lpVtbl->GetPropertyBag(T,a,b,c)
+#define IShellBrowserService_SetAsDefFolderSettings(T) (T)->lpVtbl->SetAsDefFolderSettings(T)
+#define IShellBrowserService_CreateViewWindow(T,a,b,c,d,e) (T)->lpVtbl->CreateViewWindow(T,a,b,c,d,e)
 #endif
 
 /*****************************************************************************

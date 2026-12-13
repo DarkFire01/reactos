@@ -160,8 +160,9 @@ public:
     STDMETHOD(OnViewWindowActive)(struct IShellView *ppshv) override;
     STDMETHOD(SetToolbarItems)(LPTBBUTTON lpButtons, UINT nButtons, UINT uFlags) override;
 
-    // *** IShellBowserService methods ***
-    STDMETHOD(GetPropertyBag)(long flags, REFIID riid, void **ppvObject) override;
+    // *** IShellBrowserService methods ***
+    STDMETHOD(GetPropertyBag)(DWORD dwFlags, REFIID riid, void **ppvObject) override;
+    STDMETHOD(CreateViewWindow)(IShellItem *psiNew, IShellView *psvNew, IShellView *psvOld, RECT *prcView, HWND *phwnd) override;
 
     // *** IOleWindow methods ***
     STDMETHOD(GetWindow)(HWND *lphwnd) override;

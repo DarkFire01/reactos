@@ -424,7 +424,8 @@ public:
     STDMETHOD(QueryService)(REFGUID guidService, REFIID riid, void **ppvObject) override;
 
     // *** IShellBrowserService methods ***
-    STDMETHOD(GetPropertyBag)(long flags, REFIID riid, void **ppvObject) override;
+    STDMETHOD(GetPropertyBag)(DWORD dwFlags, REFIID riid, void **ppvObject) override;
+    STDMETHOD(CreateViewWindow)(IShellItem *psiNew, IShellView *psvNew, IShellView *psvOld, RECT *prcView, HWND *phwnd) override;
 
     // *** IDispatch methods ***
     STDMETHOD(GetTypeInfoCount)(UINT *pctinfo) override;
@@ -2544,7 +2545,12 @@ static BOOL _ILIsNetworkPlace(LPCITEMIDLIST pidl)
     return SHGetPathFromIDListWrapW(pidl, szPath) && PathIsUNCW(szPath);
 }
 
-HRESULT STDMETHODCALLTYPE CShellBrowser::GetPropertyBag(long flags, REFIID riid, void **ppvObject)
+HRESULT
+STDMETHODCALLTYPE
+CShellBrowser::GetPropertyBag(
+    _In_ DWORD dwFlags,
+    _In_ REFIID riid,
+    _Outptr_ void **ppvObject)
 {
     if (ppvObject == NULL)
         return E_POINTER;
@@ -2559,9 +2565,9 @@ HRESULT STDMETHODCALLTYPE CShellBrowser::GetPropertyBag(long flags, REFIID riid,
     // FIXME: pidl for Internet etc.
 
     if (_ILIsNetworkPlace(pidl))
-        flags |= SHGVSPB_ROAM;
+        dwFlags |= SHGVSPB_ROAM;
 
-    hr = SHGetViewStatePropertyBag(pidl, L"Shell", flags, riid, ppvObject);
+    hr = SHGetViewStatePropertyBag(pidl, L"Shell", dwFlags, riid, ppvObject);
 
     ILFree(pidl);
     return hr;
@@ -2900,6 +2906,40 @@ HRESULT STDMETHODCALLTYPE CShellBrowser::CreateViewWindow(
     IShellView *psvNew, IShellView *psvOld, LPRECT prcView, HWND *phwnd)
 {
     return E_NOTIMPL;
+}
+
+/** Creates the window of a new view with the browser folder settings, like BrowseToPath. */
+HRESULT
+STDMETHODCALLTYPE
+CShellBrowser::CreateViewWindow(
+    _In_opt_ IShellItem *psiNew,
+    _In_ IShellView *psvNew,
+    _In_opt_ IShellView *psvOld,
+    _In_ RECT *prcView,
+    _Out_ HWND *phwnd)
+{
+    CComPtr<IShellView2> pView2;
+    FOLDERSETTINGS fs = m_deffoldersettings.FolderSettings;
+    SV2CVW2_PARAMS cvw2 = { sizeof(cvw2), psvOld, &fs, this, prcView, NULL };
+    SHELLVIEWID vid;
+    HRESULT hr;
+
+    UNREFERENCED_PARAMETER(psiNew);
+
+    *phwnd = NULL;
+    if (SUCCEEDED(psvNew->QueryInterface(IID_PPV_ARG(IShellView2, &pView2))))
+    {
+        if (SUCCEEDED(pView2->GetView(&vid, SV2GV_DEFAULTVIEW)))
+            cvw2.pvid = &vid;
+        hr = pView2->CreateViewWindow2(&cvw2);
+    }
+    else
+    {
+        hr = psvNew->CreateViewWindow(psvOld, &fs, this, prcView, &cvw2.hwndView);
+    }
+
+    *phwnd = cvw2.hwndView;
+    return hr;
 }
 
 HRESULT STDMETHODCALLTYPE CShellBrowser::CreateBrowserPropSheetExt(REFIID riid, void **ppv)
