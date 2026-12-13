@@ -1208,6 +1208,9 @@ extern "C" {
 #define MOUSEEVENTF_XDOWN       0x0080
 #define MOUSEEVENTF_XUP         0x0100
 #define MOUSEEVENTF_WHEEL       0x0800
+#if (_WIN32_WINNT >= 0x0600)
+#define MOUSEEVENTF_HWHEEL      0x1000
+#endif
 #define MOUSEEVENTF_VIRTUALDESK 0x4000
 #define MOUSEEVENTF_ABSOLUTE    0x8000
 #define PM_NOREMOVE 0
@@ -1509,6 +1512,108 @@ extern "C" {
     #define SPI_GETDOCKMOVING       0x0090
     #define SPI_SETDOCKMOVING       0x0091
 #endif
+#if (WINVER >= 0x0602)
+#define MAX_TOUCH_PREDICTION_FILTER_TAPS 3
+
+typedef struct tagTouchPredictionParameters
+{
+    UINT cbSize;
+    UINT dwLatency;
+    UINT dwSampleTime;
+    UINT bUseHWTimeStamp;
+} TOUCHPREDICTIONPARAMETERS, *PTOUCHPREDICTIONPARAMETERS;
+
+#define TOUCHPREDICTIONPARAMETERS_DEFAULT_LATENCY 8
+#define TOUCHPREDICTIONPARAMETERS_DEFAULT_SAMPLETIME 8
+#define TOUCHPREDICTIONPARAMETERS_DEFAULT_USE_HW_TIMESTAMP 1
+#define TOUCHPREDICTIONPARAMETERS_DEFAULT_RLS_DELTA 0.001f
+#define TOUCHPREDICTIONPARAMETERS_DEFAULT_RLS_LAMBDA_MIN 0.9f
+#define TOUCHPREDICTIONPARAMETERS_DEFAULT_RLS_LAMBDA_MAX 0.999f
+#define TOUCHPREDICTIONPARAMETERS_DEFAULT_RLS_LAMBDA_LEARNING_RATE 0.001f
+#define TOUCHPREDICTIONPARAMETERS_DEFAULT_RLS_EXPO_SMOOTH_ALPHA 0.99f
+
+#define SPI_GETTOUCHPREDICTIONPARAMETERS 0x009C
+#define SPI_SETTOUCHPREDICTIONPARAMETERS 0x009D
+#endif /* WINVER >= 0x0602 */
+#if (NTDDI_VERSION >= NTDDI_WIN11_GE)
+#define SPI_GETTOUCHPADPARAMETERS 0x00AE
+#define SPI_SETTOUCHPADPARAMETERS 0x00AF
+#endif /* NTDDI_VERSION >= NTDDI_WIN11_GE */
+
+typedef enum LEGACY_TOUCHPAD_FEATURES
+{
+    LEGACY_TOUCHPAD_FEATURE_NONE = 0x00000000,
+    LEGACY_TOUCHPAD_FEATURE_ENABLE_DISABLE = 0x00000001,
+    LEGACY_TOUCHPAD_FEATURE_REVERSE_SCROLL_DIRECTION = 0x00000004
+} LEGACY_TOUCHPAD_FEATURES;
+
+#ifndef MIDL_PASS
+DEFINE_ENUM_FLAG_OPERATORS(LEGACY_TOUCHPAD_FEATURES)
+#endif
+
+typedef enum TOUCHPAD_SENSITIVITY_LEVEL
+{
+    TOUCHPAD_SENSITIVITY_LEVEL_MOST_SENSITIVE = 0x00000000,
+    TOUCHPAD_SENSITIVITY_LEVEL_HIGH_SENSITIVITY = 0x00000001,
+    TOUCHPAD_SENSITIVITY_LEVEL_MEDIUM_SENSITIVITY = 0x00000002,
+    TOUCHPAD_SENSITIVITY_LEVEL_LOW_SENSITIVITY = 0x00000003,
+    TOUCHPAD_SENSITIVITY_LEVEL_LEAST_SENSITIVE = 0x00000004
+} TOUCHPAD_SENSITIVITY_LEVEL;
+
+#define TOUCHPAD_PARAMETERS_VERSION_1 1
+
+typedef struct TOUCHPAD_PARAMETERS_V1
+{
+    UINT versionNumber;
+    UINT maxSupportedContacts;
+    LEGACY_TOUCHPAD_FEATURES legacyTouchpadFeatures;
+    BOOL touchpadPresent : 1;
+    BOOL legacyTouchpadPresent : 1;
+    BOOL externalMousePresent : 1;
+    BOOL touchpadEnabled : 1;
+    BOOL touchpadActive : 1;
+    BOOL feedbackSupported : 1;
+    BOOL clickForceSupported : 1;
+    BOOL Reserved1 : 25;
+    BOOL allowActiveWhenMousePresent : 1;
+    BOOL feedbackEnabled : 1;
+    BOOL tapEnabled : 1;
+    BOOL tapAndDragEnabled : 1;
+    BOOL twoFingerTapEnabled : 1;
+    BOOL rightClickZoneEnabled : 1;
+    BOOL mouseAccelSettingHonored : 1;
+    BOOL panEnabled : 1;
+    BOOL zoomEnabled : 1;
+    BOOL scrollDirectionReversed : 1;
+    BOOL Reserved2 : 22;
+    TOUCHPAD_SENSITIVITY_LEVEL sensitivityLevel;
+    UINT cursorSpeed;
+    UINT feedbackIntensity;
+    UINT clickForceSensitivity;
+    UINT rightClickZoneWidth;
+    UINT rightClickZoneHeight;
+} TOUCHPAD_PARAMETERS_V1, *PTOUCHPAD_PARAMETERS_V1;
+
+#define TOUCHPAD_PARAMETERS_VERSION_2 0x2
+
+#if defined(__cplusplus)
+typedef struct tagTOUCHPAD_PARAMETERS_V2 : public TOUCHPAD_PARAMETERS_V1
+{
+    BOOL button1Supported : 1;
+    BOOL button2Supported : 1;
+    BOOL button3Supported : 1;
+    BOOL Reserved3 : 29;
+} TOUCHPAD_PARAMETERS_V2, *PTOUCHPAD_PARAMETERS_V2;
+#else
+typedef struct tagTOUCHPAD_PARAMETERS_V2
+{
+    TOUCHPAD_PARAMETERS_V1 DUMMYSTRUCTNAME;
+    BOOL button1Supported : 1;
+    BOOL button2Supported : 1;
+    BOOL button3Supported : 1;
+    BOOL Reserved3 : 29;
+} TOUCHPAD_PARAMETERS_V2, *PTOUCHPAD_PARAMETERS_V2;
+#endif
 #if(WINVER >= 0x0500)
     #define SPI_GETACTIVEWINDOWTRACKING 0x1000
     #define SPI_SETACTIVEWINDOWTRACKING 0x1001
@@ -1593,6 +1698,26 @@ extern "C" {
         #define FE_FONTSMOOTHINGORIENTATIONRGB 0x0001
     #endif
 #endif
+#if (WINVER >= 0x0602)
+#define SPI_GETGESTUREVISUALIZATION 0x201A
+#define SPI_SETGESTUREVISUALIZATION 0x201B
+#define GESTUREVISUALIZATION_OFF 0x0000
+#define GESTUREVISUALIZATION_ON 0x001F
+#define GESTUREVISUALIZATION_TAP 0x0001
+#define GESTUREVISUALIZATION_DOUBLETAP 0x0002
+#define GESTUREVISUALIZATION_PRESSANDTAP 0x0004
+#define GESTUREVISUALIZATION_PRESSANDHOLD 0x0008
+#define GESTUREVISUALIZATION_RIGHTTAP 0x0010
+#endif /* WINVER >= 0x0602 */
+#if (WINVER >= 0x0604)
+#define SPI_GETPENVISUALIZATION 0x201E
+#define SPI_SETPENVISUALIZATION 0x201F
+#define PENVISUALIZATION_ON 0x0023
+#define PENVISUALIZATION_OFF 0x0000
+#define PENVISUALIZATION_TAP 0x0001
+#define PENVISUALIZATION_DOUBLETAP 0x0002
+#define PENVISUALIZATION_CURSOR 0x0020
+#endif /* WINVER >= 0x0604 */
 #if (NTDDI_VERSION >= NTDDI_WIN10_RS4)
 #define SPI_GETHANDEDNESS 0x2024
 #define SPI_SETHANDEDNESS 0x2025
@@ -1888,6 +2013,31 @@ typedef enum tagHANDEDNESS
 
 #if (WINVER >= 0x0601) || defined(__REACTOS__)
 #define WM_TOUCH                    0x0240
+#endif
+
+#if (WINVER >= 0x0602) || defined(__REACTOS__)
+#define WM_POINTERDEVICECHANGE      0x0238
+#define WM_POINTERDEVICEINRANGE     0x0239
+#define WM_POINTERDEVICEOUTOFRANGE  0x023A
+#define WM_NCPOINTERUPDATE          0x0241
+#define WM_NCPOINTERDOWN            0x0242
+#define WM_NCPOINTERUP              0x0243
+#define WM_POINTERUPDATE            0x0245
+#define WM_POINTERDOWN              0x0246
+#define WM_POINTERUP                0x0247
+#define WM_POINTERENTER             0x0249
+#define WM_POINTERLEAVE             0x024A
+#define WM_POINTERACTIVATE          0x024B
+#define WM_POINTERCAPTURECHANGED    0x024C
+#define WM_TOUCHHITTESTING          0x024D
+#define WM_POINTERWHEEL             0x024E
+#define WM_POINTERHWHEEL            0x024F
+#define DM_POINTERHITTEST           0x0250
+#define WM_POINTERROUTEDTO          0x0251
+#define WM_POINTERROUTEDAWAY        0x0252
+#define WM_POINTERROUTEDRELEASED    0x0253
+#define PA_ACTIVATE                 MA_ACTIVATE
+#define PA_NOACTIVATE               MA_NOACTIVATE
 #endif
 
 #if (_WIN32_WINNT >= 0x0501)
@@ -3338,6 +3488,17 @@ typedef enum tagAR_STATE {
   AR_DOCKED = 0x40,
   AR_LAPTOP = 0x80
 } AR_STATE, *PAR_STATE;
+
+#if (WINVER >= 0x0602)
+typedef enum ORIENTATION_PREFERENCE {
+  ORIENTATION_PREFERENCE_NONE = 0x0,
+  ORIENTATION_PREFERENCE_LANDSCAPE = 0x1,
+  ORIENTATION_PREFERENCE_PORTRAIT = 0x2,
+  ORIENTATION_PREFERENCE_LANDSCAPE_FLIPPED = 0x4,
+  ORIENTATION_PREFERENCE_PORTRAIT_FLIPPED = 0x8
+} ORIENTATION_PREFERENCE;
+DEFINE_ENUM_FLAG_OPERATORS(ORIENTATION_PREFERENCE)
+#endif /* (WINVER >= 0x0602) */
 
 typedef struct _WNDCLASSEXA {
 	UINT cbSize;
@@ -4798,6 +4959,18 @@ BOOL WINAPI EnumDisplaySettingsExW(_In_opt_ LPCWSTR, _In_ DWORD, _Inout_ LPDEVMO
 #endif
 BOOL WINAPI EnumDisplayDevicesA(_In_opt_ LPCSTR, _In_ DWORD, _Inout_ PDISPLAY_DEVICEA, _In_ DWORD);
 BOOL WINAPI EnumDisplayDevicesW(_In_opt_ LPCWSTR, _In_ DWORD, _Inout_ PDISPLAY_DEVICEW, _In_ DWORD);
+#endif
+#if defined(_WINGDI_) && !defined(NOGDI) && (WINVER >= 0x0601)
+LONG WINAPI GetDisplayConfigBufferSizes(_In_ UINT32 flags, _Out_ UINT32 *numPathArrayElements, _Out_ UINT32 *numModeInfoArrayElements);
+LONG WINAPI SetDisplayConfig(_In_ UINT32 numPathArrayElements, _In_reads_opt_(numPathArrayElements) DISPLAYCONFIG_PATH_INFO *pathArray, _In_ UINT32 numModeInfoArrayElements, _In_reads_opt_(numModeInfoArrayElements) DISPLAYCONFIG_MODE_INFO *modeInfoArray, _In_ UINT32 flags);
+LONG WINAPI QueryDisplayConfig(_In_ UINT32 flags, _Inout_ UINT32 *numPathArrayElements, _Out_writes_to_(*numPathArrayElements, *numPathArrayElements) DISPLAYCONFIG_PATH_INFO *pathArray, _Inout_ UINT32 *numModeInfoArrayElements, _Out_writes_to_(*numModeInfoArrayElements, *numModeInfoArrayElements) DISPLAYCONFIG_MODE_INFO *modeInfoArray, _Out_opt_ DISPLAYCONFIG_TOPOLOGY_ID *currentTopologyId);
+LONG WINAPI DisplayConfigGetDeviceInfo(_Inout_ DISPLAYCONFIG_DEVICE_INFO_HEADER *requestPacket);
+LONG WINAPI DisplayConfigSetDeviceInfo(_In_ DISPLAYCONFIG_DEVICE_INFO_HEADER *setPacket);
+#endif
+#if (WINVER >= 0x0602)
+BOOL WINAPI GetAutoRotationState(_Out_ PAR_STATE pState);
+BOOL WINAPI GetDisplayAutoRotationPreferences(_Out_ ORIENTATION_PREFERENCE *pOrientation);
+BOOL WINAPI SetDisplayAutoRotationPreferences(_In_ ORIENTATION_PREFERENCE orientation);
 #endif
 int WINAPI EnumPropsA(_In_ HWND, _In_ PROPENUMPROCA);
 int WINAPI EnumPropsW(_In_ HWND, _In_ PROPENUMPROCW);
