@@ -1,0 +1,7 @@
+@ stdcall PfsOfferableHeapAlloc(ptr long)
+@ stdcall PfsOfferableHeapCleanup(ptr)
+@ stdcall PfsOfferableHeapFree(ptr ptr long)
+@ stdcall PfsOfferableHeapInitialize(ptr)
+@ stdcall PfsOfferableHeapOffer(ptr ptr long long)
+@ stdcall PfsOfferableHeapReclaim(ptr ptr long)
+@ stdcall PfsOfferableHeapStart(ptr)

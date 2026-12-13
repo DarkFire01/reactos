@@ -73,6 +73,7 @@ EXTRA_SETS = {
     'ext-ms-win-ntuser-windowstation-l1-1-1': 'user32.dll',
     'ext-ms-win-rtcore-ntuser-cursor-l1-1-0': 'user32.dll',
     'ext-ms-win-rtcore-ntuser-window-ext-l1-1-0': 'user32.dll',
+    'ext-ms-win-sysmain-pfsapi-l1-1-0': 'pfclient.dll',
 }
 
 OUTPUT_HEADER = """/*
