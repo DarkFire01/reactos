@@ -22,6 +22,7 @@ i8042Flush(
 	IN PPORT_DEVICE_EXTENSION DeviceExtension)
 {
 	UCHAR Ignore;
+	ULONG Counter;
 
 	/* Flush output buffer */
 	while (NT_SUCCESS(i8042ReadData(DeviceExtension, KBD_OBF /* | MOU_OBF*/, &Ignore))) {
@@ -29,8 +30,9 @@ i8042Flush(
 		TRACE_(I8042PRT, "Output data flushed\n");
 	}
 
-	/* Flush input buffer */
-	while (NT_SUCCESS(i8042ReadData(DeviceExtension, KBD_IBF, &Ignore))) {
+	/* Flush input buffer, a controller can leave IBF set forever */
+	Counter = DeviceExtension->Settings.PollingIterations;
+	while (Counter-- && NT_SUCCESS(i8042ReadData(DeviceExtension, KBD_IBF, &Ignore))) {
 		KeStallExecutionProcessor(50);
 		TRACE_(I8042PRT, "Input data flushed\n");
 	}

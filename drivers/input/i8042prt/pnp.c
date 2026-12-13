@@ -13,6 +13,9 @@
 
 #include <debug.h>
 
+/* Total time a mouse gets to answer a reset, in 100ns units */
+#define MOUSE_RESET_REPLY_TIMEOUT (10ULL * 1000 * 1000 * 10)
+
 /* FUNCTIONS *****************************************************************/
 
 /* This is all pretty confusing. There's more than one way to
@@ -169,6 +172,8 @@ i8042DetectMouse(
     UCHAR Value;
     UCHAR ExpectedReply[] = { MOUSE_ACK, 0xAA };
     UCHAR ReplyByte;
+    LARGE_INTEGER RetryDelay;
+    ULONGLONG Deadline;
 
     /* First do a mouse line test */
     if (i8042Write(DeviceExtension, DeviceExtension->ControlPort, MOUSE_LINE_TEST))
@@ -201,23 +206,22 @@ i8042DetectMouse(
        It is either sent or not, so there is no byte, which indicates a failure here.
 
        After the Mouse Reset command was issued, it usually takes some time until we get a response.
-       So get the first two bytes in a loop. */
+       So get the first two bytes in a loop, giving up after 10 seconds in total. */
+    RetryDelay.QuadPart = -100;
+    Deadline = KeQueryInterruptTime() + MOUSE_RESET_REPLY_TIMEOUT;
+
     for (ReplyByte = 0;
          ReplyByte < sizeof(ExpectedReply) / sizeof(ExpectedReply[0]);
          ReplyByte++)
     {
-        ULONG Counter = 500;
-
-        do
+        for (;;)
         {
             Status = i8042ReadDataWait(DeviceExtension, &Value);
+            if (Status != STATUS_IO_TIMEOUT || KeQueryInterruptTime() >= Deadline)
+                break;
 
-            if(!NT_SUCCESS(Status))
-            {
-                /* Wait some time before trying again */
-                KeStallExecutionProcessor(50);
-            }
-        } while (Status == STATUS_IO_TIMEOUT && Counter--);
+            KeDelayExecutionThread(KernelMode, FALSE, &RetryDelay);
+        }
 
         if (!NT_SUCCESS(Status))
         {
