@@ -34,6 +34,9 @@ typedef const IDHIDDENBLOCK *PCIDHIDDENBLOCK;
 /* AppUserModelID of a pinned item, stored as a string block */
 #define HIDDENID_APPID          0xBEEF001D
 
+/* Search box text that led to a search results location, stored as a string block */
+#define HIDDENID_WORDWHEELTEXT  0xBEEF0016
+
 /* String block payload types after the header */
 #define HIDDENSTRING_ANSI       1
 #define HIDDENSTRING_UNICODE    2

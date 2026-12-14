@@ -320,6 +320,8 @@ SearchUrlItemGet(
     _In_opt_ PCUIDLIST_RELATIVE pidl)
 {
     const SEARCH_URL_ITEM UNALIGNED *pItem = (const SEARCH_URL_ITEM UNALIGNED *)pidl;
+    PIDHIDDENBLOCK pHidden;
+    SIZE_T cbUrlItem;
     SIZE_T cchMax;
 
     if (!pidl || pItem->cb < FIELD_OFFSET(SEARCH_URL_ITEM, Url) + sizeof(WCHAR) ||
@@ -328,7 +330,15 @@ SearchUrlItemGet(
         return NULL;
     }
 
-    cchMax = (pItem->cb - FIELD_OFFSET(SEARCH_URL_ITEM, Url)) / sizeof(WCHAR);
+    /* Hidden blocks appended to the item come after the URL */
+    cbUrlItem = pItem->cb;
+    pHidden = ILFindFirstHiddenID((LPCITEMIDLIST)pidl);
+    if (pHidden)
+        cbUrlItem = (const BYTE *)pHidden - (const BYTE *)pItem;
+    if (cbUrlItem < FIELD_OFFSET(SEARCH_URL_ITEM, Url) + sizeof(WCHAR))
+        return NULL;
+
+    cchMax = (cbUrlItem - FIELD_OFFSET(SEARCH_URL_ITEM, Url)) / sizeof(WCHAR);
     if (pItem->Url[cchMax - 1] != UNICODE_NULL)
         return NULL;
     return (PCWSTR)pItem->Url;
@@ -1767,4 +1777,80 @@ CSearchFolderItemFactory::GetIDList(
     }
 
     return SHELL32_ParseSearchUrl(Url, ppidl);
+}
+
+/*************************************************************************
+ * Folder window search box
+ */
+
+/* A search of one location, named after it the way a typed search is */
+HRESULT
+SHELL32_CreateSearchIDList(
+    _In_ PCIDLIST_ABSOLUTE pidlScope,
+    _In_ PCWSTR pszQuery,
+    _Outptr_ PIDLIST_ABSOLUTE *ppidl)
+{
+    CComHeapPtr<WCHAR> pszScope;
+    CComHeapPtr<WCHAR> pszName;
+    CStringW Title;
+    CStringW Url(SEARCH_URL_PREFIX);
+    HRESULT hr;
+
+    *ppidl = NULL;
+
+    hr = SHGetNameFromIDList(pidlScope, SIGDN_DESKTOPABSOLUTEPARSING, &pszScope);
+    if (FAILED(hr))
+        return hr;
+
+    if (SUCCEEDED(SHGetNameFromIDList(pidlScope, SIGDN_NORMALDISPLAY, &pszName)))
+    {
+        Title.Format(L"Search Results in %s", (PCWSTR)pszName);
+        Url += L"displayname=";
+        SearchEscape(Url, Title);
+        Url += L"&";
+    }
+
+    Url += L"query=";
+    SearchEscape(Url, pszQuery);
+    Url += L"&crumb=location:";
+    SearchEscape(Url, pszScope);
+
+    return SHELL32_ParseSearchUrl(Url, ppidl);
+}
+
+/* Query and first location of a search results ID list */
+HRESULT
+SHELL32_GetSearchIDListScope(
+    _In_opt_ PCIDLIST_ABSOLUTE pidl,
+    _Out_ CStringW &Query,
+    _Outptr_ PIDLIST_ABSOLUTE *ppidlScope)
+{
+    SEARCH_SPEC Spec;
+    IID *pClsid;
+    PCWSTR pszUrl;
+    HRESULT hr;
+
+    *ppidlScope = NULL;
+    Query.Empty();
+
+    if (!pidl || !pidl->mkid.cb)
+        return E_INVALIDARG;
+
+    pClsid = _ILGetGUIDPointer(pidl);
+    if (!pClsid || !IsEqualCLSID(*pClsid, CLSID_SearchHome))
+        return E_INVALIDARG;
+
+    pszUrl = SearchUrlItemGet(ILGetNext(pidl));
+    if (!pszUrl)
+        return E_INVALIDARG;
+
+    hr = SearchSpecParse(pszUrl, Spec);
+    if (FAILED(hr))
+        return hr;
+
+    if (Spec.Scopes.GetCount() == 0)
+        return E_FAIL;
+
+    Query = Spec.Query;
+    return SHParseDisplayName(Spec.Scopes[0], NULL, ppidlScope, 0, NULL);
 }

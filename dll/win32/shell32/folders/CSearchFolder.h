@@ -34,6 +34,18 @@ SHELL32_ParseSearchUrl(
     _In_ PCWSTR pszUrl,
     _Outptr_ PIDLIST_ABSOLUTE *ppidl);
 
+HRESULT
+SHELL32_CreateSearchIDList(
+    _In_ PCIDLIST_ABSOLUTE pidlScope,
+    _In_ PCWSTR pszQuery,
+    _Outptr_ PIDLIST_ABSOLUTE *ppidl);
+
+HRESULT
+SHELL32_GetSearchIDListScope(
+    _In_opt_ PCIDLIST_ABSOLUTE pidl,
+    _Out_ CStringW &Query,
+    _Outptr_ PIDLIST_ABSOLUTE *ppidlScope);
+
 /* Root of all search-ms: items; children carry the search URL */
 class CSearchHomeFolder :
     public CComCoClass<CSearchHomeFolder, &CLSID_SearchHome>,

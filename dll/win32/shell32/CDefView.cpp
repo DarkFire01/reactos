@@ -38,8 +38,24 @@ TODO:
 #include <atlwin.h>
 #include <ui/rosctrls.h>
 #include <shdispid.h>
+#include <uxtheme.h>
+#include <vssym32.h>
+
+#include "shelldark.h"
+
+#include "folders/CSearchFolder.h"
 
 WINE_DEFAULT_DEBUG_CHANNEL(shell);
+
+/* shlwapi ordinal 514 */
+EXTERN_C
+HRESULT
+WINAPI
+IUnknown_ProfferService(
+    _In_ IUnknown *punkSite,
+    _In_ REFGUID sidWhat,
+    _In_opt_ IServiceProvider *psp,
+    _Inout_ DWORD *pdwCookie);
 
 /* DShellFolderViewEvents ids the ReactOS shdispid.h lacks */
 #ifndef DISPID_CONTENTSCHANGED
@@ -57,6 +73,65 @@ WINE_DEFAULT_DEBUG_CHANNEL(shell);
 #ifndef DISPID_ICONSIZECHANGED
 #define DISPID_ICONSIZECHANGED 215
 #endif
+
+/* Target the folder window search box reports typed text to */
+static const IID SHELL32_IID_ISearchBoxTarget =
+    {0x9a7a94f5, 0xfbf1, 0x49a8, {0xb0, 0xd9, 0x44, 0x66, 0x76, 0x35, 0xfe, 0x97}};
+
+struct DECLSPEC_NOVTABLE ISearchBoxTarget : public IUnknown
+{
+    STDMETHOD(Search)(_In_ PCWSTR pszSearchText, _In_ DWORD dwCommand) = 0;
+    STDMETHOD(OnSearchTextNotify)(_In_ PCWSTR pszSearchText, _In_ PCWSTR pszStrippedText, _In_ DWORD dwNotify) = 0;
+    STDMETHOD(GetSearchText)(_Out_writes_(cch) PWSTR pszSearchText, _In_ UINT cch) = 0;
+    STDMETHOD(GetPromptText)(_Out_writes_(cch) PWSTR pszPromptText, _In_ UINT cch) = 0;
+    STDMETHOD(GetACEnumString)(_Outptr_ IEnumString **ppEnumString) = 0;
+    STDMETHOD(GetMenu)(_Out_ HMENU *phmenu) = 0;
+    STDMETHOD(InitMenuPopup)(_In_ HMENU hMenu) = 0;
+    STDMETHOD(OnMenuCommand)(_In_ DWORD dwCmd) = 0;
+    STDMETHOD(Enter)(_In_opt_ IUnknown *punkScope) = 0;
+    STDMETHOD(Exit)() = 0;
+};
+
+/* Text filter the frame looks for to treat the view as a searchable folder */
+static const IID SHELL32_IID_IViewTextFilter =
+    {0xa5da0c32, 0x4f6c, 0x4aaa, {0xa6, 0xbc, 0xa7, 0xc1, 0xfe, 0x27, 0xa0, 0x59}};
+
+struct DECLSPEC_NOVTABLE IViewTextFilter : public IUnknown
+{
+    STDMETHOD(FilterByCondition)(_In_opt_ IUnknown *punkCondition) = 0;
+    STDMETHOD(FilterByText)(_In_ PCWSTR pszText, _In_ PCWSTR pszStrippedText) = 0;
+    STDMETHOD(StackByProperty)(_In_ REFPROPERTYKEY key) = 0;
+    STDMETHOD(FilterContent)() = 0;
+};
+
+/* Public travel log of a browser, from the Windows SDK tlogstg.h */
+#ifndef __ITravelLogStg_INTERFACE_DEFINED__
+#define __ITravelLogStg_INTERFACE_DEFINED__
+static const IID SHELL32_IID_ITravelLogStg =
+    {0x7ebfdd80, 0xad18, 0x11d3, {0xa4, 0xc5, 0x00, 0xc0, 0x4f, 0x72, 0xd6, 0xb8}};
+
+struct DECLSPEC_NOVTABLE ITravelLogStg : public IUnknown
+{
+    STDMETHOD(CreateEntry)(_In_ LPCWSTR pszUrl, _In_ LPCWSTR pszTitle, _In_opt_ IUnknown *ptleRelativeTo, _In_ BOOL fPrepend, _Outptr_ IUnknown **pptle) = 0;
+    STDMETHOD(TravelTo)(_In_ IUnknown *ptle) = 0;
+    STDMETHOD(EnumEntries)(_In_ DWORD flags, _Outptr_ IUnknown **ppenum) = 0;
+    STDMETHOD(FindEntries)(_In_ DWORD flags, _In_ LPCWSTR pszUrl, _Outptr_ IUnknown **ppenum) = 0;
+    STDMETHOD(GetCount)(_In_ DWORD flags, _Out_ DWORD *pcEntries) = 0;
+    STDMETHOD(RemoveEntry)(_In_ IUnknown *ptle) = 0;
+    STDMETHOD(GetRelativeEntry)(_In_ int iOffset, _Outptr_ IUnknown **pptle) = 0;
+};
+#endif
+
+/* Search box notification bits */
+#define SEARCHBOX_NOTIFY_KEYPRESS   0x01
+#define SEARCHBOX_NOTIFY_PAUSE      0x02
+#define SEARCHBOX_NOTIFY_LOSTFOCUS  0x04
+#define SEARCHBOX_NOTIFY_FORCE      0x08
+
+/* Browser flag for navigations the search box starts; repeats replace the travel entry */
+#define DEFVIEW_SBSP_AUTONAVIGATE   0x00000100
+
+#define DEFVIEW_TIMER_SEARCH        1
 
 void
 WINAPI
@@ -240,6 +315,34 @@ static inline COLORREF GetViewColor(COLORREF Clr, UINT SysFallback)
     return Clr != CLR_INVALID ? Clr : GetSysColor(SysFallback);
 }
 
+/**
+ * Folder view color: an explicit one wins, a list opted into dark mode takes
+ * the items view theme color, everything else the system color.
+ */
+static
+COLORREF
+GetFolderViewColor(
+    _In_ HWND hwndList,
+    _In_ COLORREF Clr,
+    _In_ int iThemeProp,
+    _In_ UINT SysFallback)
+{
+    HTHEME hTheme;
+    COLORREF crTheme;
+    HRESULT hr;
+
+    if (Clr != CLR_INVALID || !Shell32UsesDarkAppTheme(hwndList))
+        return GetViewColor(Clr, SysFallback);
+
+    hTheme = OpenThemeData(hwndList, L"ItemsView");
+    if (!hTheme)
+        return GetSysColor(SysFallback);
+
+    hr = GetThemeColor(hTheme, 0, 0, iThemeProp, &crTheme);
+    CloseThemeData(hTheme);
+    return SUCCEEDED(hr) ? crTheme : GetSysColor(SysFallback);
+}
+
 #define VID_Default ( *(const SHELLVIEWID*)&IID_CDefView )
 extern HRESULT ShellViewIdToFolderViewMode(const SHELLVIEWID *pVid);
 extern const SHELLVIEWID* FolderViewModeToShellViewId(UINT FVM);
@@ -254,7 +357,9 @@ class CDefView :
     public IDropTarget,
     public IDropSource,
     public IViewObject,
-    public IServiceProvider
+    public IServiceProvider,
+    public ISearchBoxTarget,
+    public IViewTextFilter
 {
 private:
     CComPtr<IShellFolder>     m_pSFParent;
@@ -262,6 +367,7 @@ private:
     CComPtr<IShellDetails>    m_pSDParent;
     CComPtr<IShellFolderViewCB> m_pShellFolderViewCB;
     CComPtr<IShellBrowser>    m_pShellBrowser;
+    DWORD                     m_dwProfferFolderView; // Cookie of the IFolderView service given to the browser
     CComPtr<ICommDlgBrowser>  m_pCommDlgBrowser;
     CComPtr<IFolderFilter>    m_pFolderFilter;
     CComPtr<IShellFolderViewDual> m_pShellFolderViewDual;
@@ -300,10 +406,12 @@ private:
     CComPtr<IContextMenu>     m_pFileMenu;
 
     BOOL                      m_isEditing;
+    BOOL                      m_fInTranslateAccel;
     signed char               m_SpecialFolder;
     bool                      m_isFullStatusBar;
     bool                      m_ScheduledStatusbarUpdate;
     bool                      m_HasCutItems;
+    bool                      m_fLightMode;         // View stays light even when the app allows dark
 
     CLSID m_Category;
     BOOL  m_Destroyed;
@@ -311,6 +419,10 @@ private:
 
     HICON                     m_hMyComputerIcon;
     int                       m_iIconSize = 0;      // Icon size asked for through IFolderView2, 0 when never set
+
+    CStringW                  m_SearchText;         // Text the search box last reported
+    CStringW                  m_FilterText;         // Text the search timer applies
+    CStringW                  m_AppliedText;        // Text the timer applied last
 
     HRESULT _MergeToolbar();
     int _GetIconSize();
@@ -322,6 +434,9 @@ private:
     void _HandleStatusBarResize(int width);
     void _ForceStatusBarResize();
     void _DoCopyToMoveToFolder(BOOL bCopy);
+    HRESULT _BrowseToSearch(PCIDLIST_ABSOLUTE pidlScope, PCWSTR pszText);
+    BOOL _IsSearchAutoNavigated();
+    void _ApplySearchText();
     BOOL IsDesktop() const { return m_FolderSettings.fFlags & FWF_DESKTOP; }
 
     inline BOOL IsSpecialFolder(int &csidl) const
@@ -540,6 +655,24 @@ public:
     // *** IServiceProvider methods ***
     STDMETHOD(QueryService)(REFGUID guidService, REFIID riid, void **ppvObject) override;
 
+    // *** ISearchBoxTarget methods ***
+    STDMETHOD(Search)(PCWSTR pszSearchText, DWORD dwCommand) override;
+    STDMETHOD(OnSearchTextNotify)(PCWSTR pszSearchText, PCWSTR pszStrippedText, DWORD dwNotify) override;
+    STDMETHOD(GetSearchText)(PWSTR pszSearchText, UINT cch) override;
+    STDMETHOD(GetPromptText)(PWSTR pszPromptText, UINT cch) override;
+    STDMETHOD(GetACEnumString)(IEnumString **ppEnumString) override;
+    STDMETHOD(GetMenu)(HMENU *phmenu) override;
+    STDMETHOD(InitMenuPopup)(HMENU hMenu) override;
+    STDMETHOD(OnMenuCommand)(DWORD dwCmd) override;
+    STDMETHOD(Enter)(IUnknown *punkScope) override;
+    STDMETHOD(Exit)() override;
+
+    // *** IViewTextFilter methods ***
+    STDMETHOD(FilterByCondition)(IUnknown *punkCondition) override;
+    STDMETHOD(FilterByText)(PCWSTR pszText, PCWSTR pszStrippedText) override;
+    STDMETHOD(StackByProperty)(REFPROPERTYKEY key) override;
+    STDMETHOD(FilterContent)() override;
+
     // Message handlers
     LRESULT OnShowWindow(UINT uMsg, WPARAM wParam, LPARAM lParam, BOOL &bHandled);
     LRESULT OnGetDlgCode(UINT uMsg, WPARAM wParam, LPARAM lParam, BOOL &bHandled);
@@ -565,6 +698,7 @@ public:
     LRESULT OnChangeCBChain(UINT uMsg, WPARAM wParam, LPARAM lParam, BOOL &bHandled);
     LRESULT OnDrawClipboard(UINT uMsg, WPARAM wParam, LPARAM lParam, BOOL &bHandled);
     LRESULT OnMouseWheel(UINT uMsg, WPARAM wParam, LPARAM lParam, BOOL &bHandled);
+    LRESULT OnTimer(UINT uMsg, WPARAM wParam, LPARAM lParam, BOOL &bHandled);
 
     virtual VOID OnFinalMessage(HWND) override;
 
@@ -625,6 +759,7 @@ public:
     MESSAGE_HANDLER(WM_CHANGECBCHAIN, OnChangeCBChain)
     MESSAGE_HANDLER(WM_DRAWCLIPBOARD, OnDrawClipboard)
     MESSAGE_HANDLER(WM_MOUSEWHEEL, OnMouseWheel)
+    MESSAGE_HANDLER(WM_TIMER, OnTimer)
     END_MSG_MAP()
 
     BEGIN_COM_MAP(CDefView)
@@ -642,6 +777,8 @@ public:
     COM_INTERFACE_ENTRY_IID(IID_IDropSource, IDropSource)
     COM_INTERFACE_ENTRY_IID(IID_IViewObject, IViewObject)
     COM_INTERFACE_ENTRY_IID(IID_IServiceProvider, IServiceProvider)
+    COM_INTERFACE_ENTRY_IID(SHELL32_IID_ISearchBoxTarget, ISearchBoxTarget)
+    COM_INTERFACE_ENTRY_IID(SHELL32_IID_IViewTextFilter, IViewTextFilter)
     END_COM_MAP()
 };
 
@@ -655,6 +792,7 @@ public:
 typedef void (CALLBACK *PFNSHGETSETTINGSPROC)(LPSHELLFLAGSTATE lpsfs, DWORD dwMask);
 
 CDefView::CDefView() :
+    m_dwProfferFolderView(0),
     m_ListView(),
     m_hWndParent(NULL),
     m_hMenu(NULL),
@@ -674,10 +812,12 @@ CDefView::CDefView() :
     m_iDragOverItem(0),
     m_cScrollDelay(0),
     m_isEditing(FALSE),
+    m_fInTranslateAccel(FALSE),
     m_SpecialFolder(-1),
     m_isFullStatusBar(true),
     m_ScheduledStatusbarUpdate(false),
     m_HasCutItems(false),
+    m_fLightMode(true),
     m_Destroyed(FALSE)
 {
     ZeroMemory(&m_FolderSettings, sizeof(m_FolderSettings));
@@ -983,6 +1123,14 @@ BOOL CDefView::CreateList()
 
     m_ListView.SetExtendedListViewStyle(ListExStyle);
 
+    /* A folder list follows the view color mode, the desktop list keeps its own look */
+    if (!(m_FolderSettings.fFlags & FWF_DESKTOP))
+    {
+        if (!m_fLightMode)
+            AllowDarkModeForWindow(m_ListView, TRUE);
+        SetWindowTheme(m_ListView, L"Explorer", NULL);
+    }
+
     /*  UpdateShellSettings(); */
     return TRUE;
 }
@@ -1025,8 +1173,10 @@ void CDefView::UpdateListColors()
     }
     else
     {
-        m_ListView.SetTextBkColor(GetViewColor(m_viewinfo_data.clrTextBack, COLOR_WINDOW));
-        m_ListView.SetTextColor(GetViewColor(m_viewinfo_data.clrText, COLOR_WINDOWTEXT));
+        m_ListView.SetTextBkColor(GetFolderViewColor(m_ListView, m_viewinfo_data.clrTextBack,
+                                                     TMT_FILLCOLOR, COLOR_WINDOW));
+        m_ListView.SetTextColor(GetFolderViewColor(m_ListView, m_viewinfo_data.clrText,
+                                                   TMT_TEXTCOLOR, COLOR_WINDOWTEXT));
 
         // Background is painted by the parent via WM_PRINTCLIENT
         m_ListView.SetExtendedListViewStyle(LVS_EX_TRANSPARENTBKGND, LVS_EX_TRANSPARENTBKGND);
@@ -1802,7 +1952,8 @@ LRESULT CDefView::OnPrintClient(UINT uMsg, WPARAM wParam, LPARAM lParam, BOOL &b
     }
     else
     {
-        SHFillRectClr(hDC, &rc, GetViewColor(m_viewinfo_data.clrTextBack, COLOR_WINDOW));
+        SHFillRectClr(hDC, &rc, GetFolderViewColor(m_ListView, m_viewinfo_data.clrTextBack,
+                                                   TMT_FILLCOLOR, COLOR_WINDOW));
     }
 
     bHandled = TRUE;
@@ -1855,6 +2006,11 @@ LRESULT CDefView::OnCreate(UINT uMsg, WPARAM wParam, LPARAM lParam, BOOL &bHandl
     {
         ppf2->GetCurFolder(&m_pidlParent);
     }
+
+    /* The view and its menus go dark once the app allows it */
+    m_fLightMode = !IsDarkModeAllowedForApp();
+    if (!m_fLightMode)
+        AllowDarkModeForWindow(m_hWnd, TRUE);
 
     if (CreateList())
     {
@@ -2422,6 +2578,10 @@ LRESULT CDefView::OnContextMenu(UINT uMsg, WPARAM wParam, LPARAM lParam, BOOL &b
     if (m_pCommDlgBrowser && SUCCEEDED(m_pCommDlgBrowser->QueryInterface(IID_PPV_ARG(ICommDlgBrowser2, &pcdb2))))
         pcdb2->Notify(static_cast<IShellView*>(this), CDB2N_CONTEXTMENU_START);
 
+    /* The popup follows the view color mode; both settings go back once it is done */
+    BOOL fWasDarkAllowed = AllowDarkModeForWindow(m_hWnd, !m_fLightMode);
+    LONG PrevAppMode = SetPreferredAppMode(m_fLightMode ? SHELL32_APPMODE_DEFAULT : SHELL32_APPMODE_ALLOWDARK);
+
     // This runs the message loop, calling back to us with f.e. WM_INITPOPUP (hence why m_hContextMenu and m_pCM exist)
     uCommand = TrackPopupMenu(m_hContextMenu,
                               TPM_LEFTALIGN | TPM_RETURNCMD | TPM_LEFTBUTTON | TPM_RIGHTBUTTON,
@@ -2434,6 +2594,9 @@ LRESULT CDefView::OnContextMenu(UINT uMsg, WPARAM wParam, LPARAM lParam, BOOL &b
     {
         InvokeContextMenuCommand(m_pCM, MAKEINTRESOURCEA(uCommand - CONTEXT_MENU_BASE_ID), &pt);
     }
+
+    AllowDarkModeForWindow(m_hWnd, fWasDarkAllowed);
+    SetPreferredAppMode(PrevAppMode);
 
     if (pcdb2)
         pcdb2->Notify(static_cast<IShellView*>(this), CDB2N_CONTEXTMENU_DONE);
@@ -3107,6 +3270,18 @@ LRESULT CDefView::OnMenuMessage(UINT uMsg, WPARAM wParam, LPARAM lParam, BOOL &b
 
 LRESULT CDefView::OnSettingChange(UINT uMsg, WPARAM wParam, LPARAM lParam, BOOL &bHandled)
 {
+    /* A broadcast without details puts the app color mode back */
+    if (uMsg == WM_SETTINGCHANGE && !wParam && !lParam)
+        SetPreferredAppMode(SHELL32_APPMODE_ALLOWDARK);
+
+    /* Light or dark switch: the list reopens its theme and repaints in the new colors */
+    if (!(m_FolderSettings.fFlags & FWF_DESKTOP) && Shell32IsColorSchemeChange(uMsg, lParam))
+    {
+        m_ListView.SendMessage(WM_THEMECHANGED, 0, 0);
+        UpdateListColors();
+        m_ListView.InvalidateRect(NULL, TRUE);
+    }
+
     /* Wallpaper setting affects drop shadows effect */
     if (wParam == SPI_SETDESKWALLPAPER || wParam == 0)
         UpdateListColors();
@@ -3242,7 +3417,14 @@ HRESULT WINAPI CDefView::TranslateAccelerator(LPMSG lpmsg)
         TRACE("-- key=0x%04lx\n", lpmsg->wParam);
     }
 
-    return m_pShellBrowser ? m_pShellBrowser->TranslateAcceleratorSB(lpmsg, 0) : S_FALSE;
+    /* A browser whose view frame asks the view first would bring the message back here */
+    if (!m_pShellBrowser || m_fInTranslateAccel)
+        return S_FALSE;
+
+    m_fInTranslateAccel = TRUE;
+    HRESULT hr = m_pShellBrowser->TranslateAcceleratorSB(lpmsg, 0);
+    m_fInTranslateAccel = FALSE;
+    return hr;
 }
 
 HRESULT WINAPI CDefView::EnableModeless(BOOL fEnable)
@@ -3331,6 +3513,9 @@ HRESULT WINAPI CDefView::DestroyViewWindow()
 
     if (m_hWnd)
         DestroyWindow();
+
+    if (m_pShellBrowser && m_dwProfferFolderView)
+        IUnknown_ProfferService(m_pShellBrowser, IID_IFolderView, NULL, &m_dwProfferFolderView);
 
     m_pShellBrowser.Release();
     m_pCommDlgBrowser.Release();
@@ -4357,6 +4542,13 @@ HRESULT STDMETHODCALLTYPE CDefView::CreateViewWindow3(IShellBrowser *psb, IShell
         TRACE("-- after fnInsertMenusSB\n");
     }
 
+    /* Frame elements reach the view through the browser's proffered services */
+    if (!m_dwProfferFolderView)
+    {
+        IUnknown_ProfferService(m_pShellBrowser, IID_IFolderView, static_cast<IServiceProvider *>(this),
+                                &m_dwProfferFolderView);
+    }
+
     _MergeToolbar();
 
     return S_OK;
@@ -5235,6 +5427,266 @@ HRESULT STDMETHODCALLTYPE CDefView::QueryService(REFGUID guidService, REFIID rii
     if (IsEqualIID(guidService, IID_IShellFolderViewCB))
         return m_pShellFolderViewCB ? m_pShellFolderViewCB->QueryInterface(riid, ppvObject) : E_NOINTERFACE;
     return m_pShellBrowser ? IUnknown_QueryService(m_pShellBrowser, guidService, riid, ppvObject) : E_NOINTERFACE;
+}
+
+/* ISearchBoxTarget: a pause in typing searches this folder for the typed text */
+
+HRESULT
+STDMETHODCALLTYPE
+CDefView::Search(
+    _In_ PCWSTR pszSearchText,
+    _In_ DWORD dwCommand)
+{
+    /* Only the plain search command exists; it does not wait for the timer */
+    if (dwCommand != 0)
+        return E_FAIL;
+
+    if (m_hWnd)
+        ::KillTimer(m_hWnd, DEFVIEW_TIMER_SEARCH);
+
+    m_FilterText = pszSearchText ? pszSearchText : L"";
+    m_FilterText.Trim(L" \t");
+    _ApplySearchText();
+    return S_OK;
+}
+
+HRESULT
+STDMETHODCALLTYPE
+CDefView::OnSearchTextNotify(
+    _In_ PCWSTR pszSearchText,
+    _In_ PCWSTR pszStrippedText,
+    _In_ DWORD dwNotify)
+{
+    PCWSTR pszText = pszSearchText ? pszSearchText : L"";
+    HRESULT hr = S_OK;
+
+    if (dwNotify & (SEARCHBOX_NOTIFY_KEYPRESS | SEARCHBOX_NOTIFY_PAUSE | SEARCHBOX_NOTIFY_FORCE))
+    {
+        /* The same text again only counts when the box forces it */
+        if (!(dwNotify & SEARCHBOX_NOTIFY_FORCE) && m_SearchText == pszText)
+            return E_FAIL;
+
+        hr = FilterByText(pszText, pszStrippedText ? pszStrippedText : L"");
+        if (FAILED(hr))
+            return hr;
+    }
+
+    /* Losing the focus reports the text without changing it */
+    if (!(dwNotify & SEARCHBOX_NOTIFY_LOSTFOCUS))
+        m_SearchText = pszText;
+
+    return hr;
+}
+
+HRESULT
+STDMETHODCALLTYPE
+CDefView::GetSearchText(
+    _Out_writes_(cch) PWSTR pszSearchText,
+    _In_ UINT cch)
+{
+    return StringCchCopyW(pszSearchText, cch, m_SearchText);
+}
+
+HRESULT
+STDMETHODCALLTYPE
+CDefView::GetPromptText(
+    _Out_writes_(cch) PWSTR pszPromptText,
+    _In_ UINT cch)
+{
+    /* The box falls back to its own cue text */
+    if (cch)
+        *pszPromptText = UNICODE_NULL;
+    return E_NOTIMPL;
+}
+
+HRESULT
+STDMETHODCALLTYPE
+CDefView::GetACEnumString(
+    _Outptr_ IEnumString **ppEnumString)
+{
+    *ppEnumString = NULL;
+    return E_NOTIMPL;
+}
+
+HRESULT
+STDMETHODCALLTYPE
+CDefView::GetMenu(
+    _Out_ HMENU *phmenu)
+{
+    *phmenu = NULL;
+    return E_NOTIMPL;
+}
+
+HRESULT
+STDMETHODCALLTYPE
+CDefView::InitMenuPopup(
+    _In_ HMENU hMenu)
+{
+    return E_NOTIMPL;
+}
+
+HRESULT
+STDMETHODCALLTYPE
+CDefView::OnMenuCommand(
+    _In_ DWORD dwCmd)
+{
+    return E_NOTIMPL;
+}
+
+HRESULT
+STDMETHODCALLTYPE
+CDefView::Enter(
+    _In_opt_ IUnknown *punkScope)
+{
+    return S_OK;
+}
+
+HRESULT
+STDMETHODCALLTYPE
+CDefView::Exit()
+{
+    return S_OK;
+}
+
+/* IViewTextFilter */
+
+HRESULT
+STDMETHODCALLTYPE
+CDefView::FilterByCondition(
+    _In_opt_ IUnknown *punkCondition)
+{
+    return E_NOTIMPL;
+}
+
+HRESULT
+STDMETHODCALLTYPE
+CDefView::FilterByText(
+    _In_ PCWSTR pszText,
+    _In_ PCWSTR pszStrippedText)
+{
+    UINT uDelay = (m_FolderSettings.fFlags & FWF_USESEARCHFOLDER) ? 500 : 250;
+
+    m_FilterText = pszText ? pszText : L"";
+    m_FilterText.Trim(L" \t");
+
+    /* Every keystroke restarts the wait */
+    if (!m_hWnd || m_Destroyed || !::SetTimer(m_hWnd, DEFVIEW_TIMER_SEARCH, uDelay, NULL))
+        _ApplySearchText();
+
+    return S_OK;
+}
+
+HRESULT
+STDMETHODCALLTYPE
+CDefView::StackByProperty(
+    _In_ REFPROPERTYKEY key)
+{
+    return E_NOTIMPL;
+}
+
+HRESULT
+STDMETHODCALLTYPE
+CDefView::FilterContent()
+{
+    return E_NOTIMPL;
+}
+
+LRESULT
+CDefView::OnTimer(
+    _In_ UINT uMsg,
+    _In_ WPARAM wParam,
+    _In_ LPARAM lParam,
+    _Inout_ BOOL &bHandled)
+{
+    if (wParam != DEFVIEW_TIMER_SEARCH)
+    {
+        bHandled = FALSE;
+        return 0;
+    }
+
+    ::KillTimer(m_hWnd, DEFVIEW_TIMER_SEARCH);
+    _ApplySearchText();
+    return 0;
+}
+
+/* Without an indexer a search walks the location, so the view moves to a search results folder */
+void
+CDefView::_ApplySearchText()
+{
+    CComHeapPtr<ITEMIDLIST> pidlScope;
+    CStringW Query;
+    BOOL bInSearch;
+
+    if (!m_pShellBrowser || !m_pidlParent || IsDesktop())
+        return;
+
+    /* An empty box on a fresh view, or text that only changed case, is no new search */
+    if (!m_FilterText.CompareNoCase(m_AppliedText))
+        return;
+    m_AppliedText = m_FilterText;
+
+    bInSearch = SUCCEEDED(SHELL32_GetSearchIDListScope(m_pidlParent, Query, &pidlScope));
+    if (bInSearch && !m_FilterText.CompareNoCase(Query))
+        return;
+
+    /* Results refine their own search, any other folder starts one of itself */
+    if (!m_FilterText.IsEmpty())
+    {
+        _BrowseToSearch(bInSearch ? (PCIDLIST_ABSOLUTE)pidlScope : m_pidlParent, m_FilterText);
+        return;
+    }
+
+    if (!bInSearch)
+        return;
+
+    /* Clearing a search the box started returns to where it started */
+    if (_IsSearchAutoNavigated() && SUCCEEDED(m_pShellBrowser->BrowseObject(NULL, SBSP_NAVIGATEBACK)))
+        return;
+
+    m_pShellBrowser->BrowseObject(pidlScope, SBSP_SAMEBROWSER | SBSP_ABSOLUTE);
+}
+
+HRESULT
+CDefView::_BrowseToSearch(
+    _In_ PCIDLIST_ABSOLUTE pidlScope,
+    _In_ PCWSTR pszText)
+{
+    CComHeapPtr<ITEMIDLIST> pidlSearch;
+    LPITEMIDLIST pidlTagged;
+    HRESULT hr;
+
+    hr = SHELL32_CreateSearchIDList(pidlScope, pszText, &pidlSearch);
+    if (FAILED(hr))
+        return hr;
+
+    /* The frame puts the text back in the search box from this hidden block */
+    pidlTagged = ILAppendHiddenStringW(ILClone(pidlSearch), HIDDENID_WORDWHEELTEXT, pszText);
+
+    hr = m_pShellBrowser->BrowseObject(pidlTagged ? pidlTagged : (LPITEMIDLIST)pidlSearch,
+                                       SBSP_SAMEBROWSER | SBSP_ABSOLUTE | DEFVIEW_SBSP_AUTONAVIGATE);
+    ILFree(pidlTagged);
+    return hr;
+}
+
+/* The frame marks the travel entry of a search the box started */
+BOOL
+CDefView::_IsSearchAutoNavigated()
+{
+    CComPtr<ITravelLogStg> pTravelLog;
+    CComPtr<IUnknown> pEntry;
+    CComPtr<IPropertyBag> pBag;
+    BOOL bAutoNavigated = FALSE;
+
+    if (FAILED(IUnknown_QueryService(m_pShellBrowser, SHELL32_IID_ITravelLogStg,
+                                     SHELL32_IID_ITravelLogStg, (void **)&pTravelLog)) ||
+        FAILED(pTravelLog->GetRelativeEntry(0, &pEntry)) || !pEntry ||
+        FAILED(pEntry->QueryInterface(IID_PPV_ARG(IPropertyBag, &pBag))) ||
+        FAILED(SHPropertyBag_ReadBOOL(pBag, L"AutoNavigated", &bAutoNavigated)))
+    {
+        return FALSE;
+    }
+
+    return bAutoNavigated;
 }
 
 HRESULT CDefView::_MergeToolbar()
