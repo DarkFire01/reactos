@@ -52,6 +52,7 @@ AboutDialogProc(HWND hDlg,
                                strLicense);
             }
 
+            AppDarkAttachWindow(hDlg);
             return TRUE;
         }
 

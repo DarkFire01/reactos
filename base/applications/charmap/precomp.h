@@ -6,6 +6,7 @@
 #include <winbase.h>
 #include <winuser.h>
 #include <wingdi.h>
+#include <appdark.h>
 
 
 #include "resource.h"

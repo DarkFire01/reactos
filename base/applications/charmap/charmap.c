@@ -515,6 +515,42 @@ AdvancedDlgProc(HWND hDlg,
 }
 #endif
 
+/* The rich edit box is not a themed control, so its colors follow by hand */
+static
+VOID
+CharMapApplyTextColors(VOID)
+{
+    static BOOL s_fDark;
+    CHARFORMAT2W cf;
+    HWND hTextBox;
+    BOOL fDark;
+
+    fDark = AppDarkIsActive();
+    if (!fDark && !s_fDark)
+        return;
+
+    s_fDark = fDark;
+    hTextBox = GetDlgItem(hCharmapDlg, IDC_TEXTBOX);
+
+    ZeroMemory(&cf, sizeof(cf));
+    cf.cbSize = sizeof(cf);
+    cf.dwMask = CFM_COLOR;
+
+    if (fDark)
+    {
+        SendMessageW(hTextBox, EM_SETBKGNDCOLOR, 0, AppDarkGetSysColor(COLOR_WINDOW));
+        cf.crTextColor = AppDarkGetSysColor(COLOR_WINDOWTEXT);
+    }
+    else
+    {
+        SendMessageW(hTextBox, EM_SETBKGNDCOLOR, 1, 0);
+        cf.dwEffects = CFE_AUTOCOLOR;
+    }
+
+    SendMessageW(hTextBox, EM_SETCHARFORMAT, SCF_ALL, (LPARAM)&cf);
+    SendMessageW(hTextBox, EM_SETCHARFORMAT, SCF_DEFAULT, (LPARAM)&cf);
+}
+
 static int
 PanelOnCreate(HWND hWnd, WPARAM wParam, LPARAM lParam)
 {
@@ -566,6 +602,10 @@ PanelOnCreate(HWND hWnd, WPARAM wParam, LPARAM lParam)
         }
     }
 
+    /* Covers both child dialogs and the status bar */
+    AppDarkAttachWindow(hWnd);
+    CharMapApplyTextColors();
+
     SetFocus(hCharmapDlg);
 
     return 0;
@@ -584,6 +624,11 @@ PanelWndProc(HWND hWnd, UINT msg, WPARAM wParam, LPARAM lParam)
 
     case WM_SIZE:
         SendMessage(hStatusWnd, msg, wParam, lParam);
+        break;
+
+    case WM_SETTINGCHANGE:
+        if (AppDarkOnSettingChange(hWnd, lParam))
+            CharMapApplyTextColors();
         break;
 
     case WM_DESTROY:
@@ -694,6 +739,8 @@ wWinMain(HINSTANCE hInst,
     iccx.dwSize = sizeof(INITCOMMONCONTROLSEX);
     iccx.dwICC = ICC_TAB_CLASSES;
     InitCommonControlsEx(&iccx);
+
+    AppDarkInitialize();
 
     if (RegisterMapClasses(hInstance))
     {
