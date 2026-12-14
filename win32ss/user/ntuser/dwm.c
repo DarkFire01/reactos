@@ -284,6 +284,29 @@ IntDwmIsActive(VOID)
     return gpDwmPort != NULL;
 }
 
+/**
+ * @brief Tells every top level window of the composed desktop that composition started or stopped,
+ *        once the state it reads back already is the new one.
+ */
+static
+VOID
+IntDwmBroadcastCompositionChange(VOID)
+{
+    PWND Desktop = gpdeskInputDesktop ? gpdeskInputDesktop->pDeskInfo->spwnd : NULL;
+    PWND Child;
+    ULONG Count = 0;
+
+    for (Child = Desktop ? Desktop->spwndChild : NULL; Child; Child = Child->spwndNext)
+    {
+        if (Child->state & WNDS_DESTROYED)
+            continue;
+        if (UserPostMessage(UserHMGetHandle(Child), WM_DWMCOMPOSITIONCHANGED, 0, 0))
+            Count++;
+    }
+    DbgPrint("win32k: DWM composition %s, WM_DWMCOMPOSITIONCHANGED to %lu windows\n",
+             IntDwmIsActive() ? "started" : "stopped", Count);
+}
+
 /* Stops the DWM and gives its outputs back to GDI */
 static
 VOID
@@ -310,6 +333,8 @@ IntDwmStop(
     Desktop = Redraw ? UserGetDesktopWindow() : NULL;
     if (Desktop)
         co_UserRedrawWindow(Desktop, NULL, NULL, RDW_INVALIDATE | RDW_ERASE | RDW_ALLCHILDREN | RDW_FRAME);
+
+    IntDwmBroadcastCompositionChange();
 }
 
 /* The DWM's last thread is leaving while its process can still draw */
@@ -431,6 +456,9 @@ NtUserDwmKernelStartup(VOID)
     /* From here on windows draw into their sprites instead of the screen */
     IntDwmComposeAll();
     IntDwmSendSoftwareCursor();
+
+    /* Windows that asked for glass while nothing composed ask again now */
+    IntDwmBroadcastCompositionChange();
     Result = TRUE;
 
 Exit:

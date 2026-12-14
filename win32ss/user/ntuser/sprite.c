@@ -183,6 +183,7 @@ IntDwmSendUpdateSprite(
     _In_ BOOLEAN NewSurface)
 {
     DWM_UPDATE_SPRITE Message;
+    BYTE Alpha;
 
     RtlZeroMemory(&Message, sizeof(Message));
     Message.Command = DWM_PORT_UPDATE_SPRITE;
@@ -191,7 +192,16 @@ IntDwmSendUpdateSprite(
     Message.HasInfo = TRUE;
     IntDwmDescribeWindow(Sprite->Window, &Message.Info);
     if (IntGetLayeredWindowLayer(Sprite->Window, &Message.Attributes))
+    {
         Message.Flags |= DWM_SPRITE_LAYERED;
+    }
+    else if (IntGetLayeredWindowAlpha(Sprite->Window, &Alpha))
+    {
+        Message.Flags |= DWM_SPRITE_CONSTANT_ALPHA;
+        Message.Attributes.Flags = ULW_ALPHA;
+        Message.Attributes.Blend.BlendOp = AC_SRC_OVER;
+        Message.Attributes.Blend.SourceConstantAlpha = Alpha;
+    }
     if (Sprite->Surface)
     {
         if (NewSurface)
@@ -603,6 +613,18 @@ IntDwmLayeredWindowUpdated(
     if (prclDirty)
         IntDwmCopyLayer(Sprite, prclDirty);
     IntDwmSendUpdateSprite(Sprite, FALSE);
+}
+
+/* SetLayeredWindowAttributes changed the alpha the DWM fades the window by */
+VOID
+FASTCALL
+IntDwmLayeredAttributesChanged(
+    _In_ PWND Window)
+{
+    PDWM_SPRITE Sprite = IntDwmFindSprite(Window);
+
+    if (Sprite)
+        IntDwmSendUpdateSprite(Sprite, FALSE);
 }
 
 /* SetWindowPos gave the window a new rectangle; the surface follows before anything paints at the new size */

@@ -73,6 +73,25 @@ IntGetLayeredWindowLayer(
    return TRUE;
 }
 
+/* SetLayeredWindowAttributes' LWA_ALPHA, which the DWM applies to the whole window */
+BOOL
+FASTCALL
+IntGetLayeredWindowAlpha(
+   _In_ PWND pWnd,
+   _Out_ PBYTE pAlpha)
+{
+   PLRD_PROP pLrdProp = UserGetProp(pWnd, AtomLayer, TRUE);
+
+   *pAlpha = 255;
+   if (!(pWnd->ExStyle & WS_EX_LAYERED) || !pLrdProp || pLrdProp->hbmLayer)
+      return FALSE;
+   if (!pLrdProp->is_Layered || !(pLrdProp->Flags & LWA_ALPHA))
+      return FALSE;
+
+   *pAlpha = pLrdProp->Alpha;
+   return TRUE;
+}
+
 static
 VOID
 IntCopyPixels32(
@@ -314,6 +333,7 @@ IntSetLayeredWindowAttributes(PWND pWnd,
   
       if (!was_Layered)
          co_UserRedrawWindow(pWnd, NULL, NULL, RDW_INVALIDATE | RDW_ERASE | RDW_FRAME );
+      IntDwmLayeredAttributesChanged(pWnd);
    }
    // FIXME: Now set some bits to the Window DC!!!!
    return TRUE;

@@ -547,6 +547,10 @@ typedef struct _DCOMP_SURFACE_DESC
 #define DCOMP_WINDOW_NODE_WINDOW        1002    /* ours, integer: the HWND */
 #define DCOMP_WINDOW_NODE_CONTENT_SCALE 1003    /* ours, buffer: FLOAT screen pixels per surface pixel */
 #define DCOMP_WINDOW_NODE_LAYERED       1004    /* ours, integer: 0, or 0x100 | constant alpha to blend a premultiplied layered surface */
+#define DCOMP_WINDOW_LAYERED_PREMULTIPLIED  0x100   /* UpdateLayeredWindow: the surface holds premultiplied alpha */
+
+/* Ours: the part of the content blended by its own alpha while blur behind is on; empty while it is off */
+#define DCOMP_WINDOW_NODE_ALPHA_RECT    1005    /* buffer: RECT in content coordinates */
 
 /*
  * Ours: MARGINS of the content the frame's glass extends under. Content there is blended by its

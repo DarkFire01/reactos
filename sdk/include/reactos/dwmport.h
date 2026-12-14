@@ -44,6 +44,7 @@ typedef struct _DWM_WINDOW_NOTIFICATION
 #define DWM_SPRITE_VISIBLE          0x00000001
 #define DWM_SPRITE_NEW_SURFACE      0x00000008
 #define DWM_SPRITE_LAYERED          0x00000010  /* ours: Attributes holds UpdateLayeredWindow's blending */
+#define DWM_SPRITE_CONSTANT_ALPHA   0x00000020  /* ours: Attributes.Blend holds SetLayeredWindowAttributes' alpha */
 
 /* ZOrderSprite insert-after values that are not sprites */
 #define DWM_SPRITE_INSERT_TOP       0
