@@ -142,8 +142,9 @@ RtlCaptureStackBackTrace(IN ULONG FramesToSkip,
     /* Skip a frame for the caller */
     FramesToSkip++;
 
-    /* Don't go past the limit */
-    if ((FramesToCapture + FramesToSkip) >= 128) return 0;
+    /* Callers may ask for more frames than we walk; they get as many as fit */
+    if (FramesToSkip >= 128) return 0;
+    if (FramesToCapture > 128 - FramesToSkip) FramesToCapture = 128 - FramesToSkip;
 
     /* Do the back trace */
     FrameCount = RtlWalkFrameChain(Frames, FramesToCapture + FramesToSkip, 0);
