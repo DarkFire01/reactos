@@ -120,7 +120,7 @@ HRESULT STDMETHODCALLTYPE  CMenuBand::SetMenu(
     HWND hwnd,
     DWORD dwFlags)
 {
-    HRESULT hr;
+    HRESULT hr = S_OK;
 
     TRACE("CMenuBand::SetMenu called, hmenu=%p; hwnd=%p, flags=%x\n", hmenu, hwnd, dwFlags);
 
@@ -148,7 +148,8 @@ HRESULT STDMETHODCALLTYPE  CMenuBand::SetMenu(
             return hr;
     }
 
-    if (m_site)
+    /* A band with no static menu has no toolbar to fill */
+    if (m_site && m_staticToolbar)
     {
         HWND hwndParent;
 
@@ -163,6 +164,10 @@ HRESULT STDMETHODCALLTYPE  CMenuBand::SetMenu(
                 return hr;
 
             hr = m_staticToolbar->FillToolbar();
+
+            /* A menu set from SMC_INITMENU arrives after ShowDW already ran */
+            if (SUCCEEDED(hr) && m_Show)
+                hr = m_staticToolbar->ShowDW(TRUE);
         }
         else
         {

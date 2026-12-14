@@ -35,24 +35,19 @@ CMenuSite::CMenuSite() :
 // Child Band management (simplified due to only supporting one single child)
 HRESULT STDMETHODCALLTYPE CMenuSite::AddBand(IUnknown * punk)
 {
-    HRESULT hr;
-
     // Little helper, for readability
 #define TO_HRESULT(x) ((HRESULT)(S_OK+(x)))
 
     CComPtr<IUnknown> pUnknown;
 
-    punk->QueryInterface(IID_PPV_ARG(IUnknown, &pUnknown));
+    if (punk)
+        punk->QueryInterface(IID_PPV_ARG(IUnknown, &pUnknown));
 
     if (pUnknown == m_BandObject)
         return TO_HRESULT(0);
 
     if (m_BandObject)
-    {
-        hr = IUnknown_SetSite(m_BandObject, NULL);
-        if (FAILED_UNEXPECTEDLY(hr))
-            return hr;
-    }
+        IUnknown_SetSite(m_BandObject, NULL);
 
     m_BandObject = NULL;
     m_DeskBand = NULL;
@@ -62,21 +57,11 @@ HRESULT STDMETHODCALLTYPE CMenuSite::AddBand(IUnknown * punk)
     if (!pUnknown)
         return TO_HRESULT(0);
 
-    hr = pUnknown->QueryInterface(IID_PPV_ARG(IDeskBand, &m_DeskBand));
-    if (FAILED_UNEXPECTEDLY(hr))
-        return hr;
-
-    hr = pUnknown->QueryInterface(IID_PPV_ARG(IWinEventHandler, &m_WinEventHandler));
-    if (FAILED_UNEXPECTEDLY(hr))
-        return hr;
-
-    hr = IUnknown_SetSite(pUnknown, this->ToIUnknown());
-    if (FAILED_UNEXPECTEDLY(hr))
-        return hr;
-
-    hr = IUnknown_GetWindow(pUnknown, &m_hWndBand);
-    if (FAILED_UNEXPECTEDLY(hr))
-        return hr;
+    /* Like Windows, every step is best effort: a menu band has no window until its menu is set */
+    pUnknown->QueryInterface(IID_PPV_ARG(IDeskBand, &m_DeskBand));
+    pUnknown->QueryInterface(IID_PPV_ARG(IWinEventHandler, &m_WinEventHandler));
+    IUnknown_SetSite(pUnknown, this->ToIUnknown());
+    IUnknown_GetWindow(pUnknown, &m_hWndBand);
 
     m_BandObject = pUnknown;
 
