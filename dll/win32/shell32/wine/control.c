@@ -39,6 +39,7 @@
 
 #include "cpanel.h"
 #include "shell32_main.h"
+#include <appdark.h>
 
 WINE_DEFAULT_DEBUG_CHANNEL(shlctrl);
 
@@ -1189,7 +1190,14 @@ void WINAPI Control_RunDLLW(HWND hWnd, HINSTANCE hInst, LPCWSTR cmd, DWORD nCmdS
     if (!cmd || !*cmd) {
         Control_DoWindow(&panel, hWnd, hInst);
     } else {
+#ifdef __REACTOS__
+        /* Applets follow the system color mode while they run */
+        LONG lPrevMode = AppDarkAllowForModal();
         Control_DoLaunch(&panel, hWnd, cmd);
+        AppDarkRestoreAppMode(lPrevMode);
+#else
+        Control_DoLaunch(&panel, hWnd, cmd);
+#endif
     }
 }
 

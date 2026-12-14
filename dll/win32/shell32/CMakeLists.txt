@@ -191,7 +191,7 @@ if(CMAKE_C_COMPILER_ID STREQUAL "GNU")
     # FIXME: This is some ATL related nonsense that triggers GCC 13+ warnings
     target_compile_options(shell32 PRIVATE "$<$<COMPILE_LANGUAGE:CXX>:-Wno-overloaded-virtual>")
 endif()
-target_link_libraries(shell32 shellmenu shelldesktop shellui wine uuid recyclebin cpprt atl_classes oldnames)
+target_link_libraries(shell32 shellmenu shelldesktop shellui wine uuid recyclebin cpprt atl_classes oldnames appdark)
 if(DLL_EXPORT_VERSION GREATER_EQUAL 0x600)
     target_link_libraries(shell32 evalcmd)
 endif()

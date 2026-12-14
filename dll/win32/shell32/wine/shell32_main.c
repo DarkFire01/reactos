@@ -45,6 +45,7 @@
 #include <reactos/version.h>
 #include <reactos/buildno.h>
 #include <reactos/rosbrand.h>
+#include <appdark.h>
 
 WINE_DEFAULT_DEBUG_CHANNEL(shell);
 
@@ -1211,6 +1212,9 @@ static INT_PTR CALLBACK AboutDlgProc( HWND hWnd, UINT msg, WPARAM wParam, LPARAM
                 SetDlgItemTextW(hWnd, IDC_ABOUT_AUTHORS, szAuthorsText);
             }
 
+            /* The banner bitmaps keep their colors */
+            if (AppDarkIsAppOptedIn())
+                AppDarkAttachWindow(hWnd);
             return TRUE;
         }
 

@@ -21,6 +21,7 @@
  */
 
 #include "precomp.h"
+#include <appdark.h>
 
 typedef struct
 {
@@ -415,7 +416,10 @@ void WINAPI RunFileDlg(
     rfdp.lpstrDescription = lpstrDescription;
     rfdp.uFlags           = uFlags;
 
+    /* The Run dialog follows the system color mode */
+    LONG lPrevMode = AppDarkAllowForModal();
     DialogBoxParamW(shell32_hInstance, MAKEINTRESOURCEW(IDD_RUN), hWndOwner, RunDlgProc, (LPARAM)&rfdp);
+    AppDarkRestoreAppMode(lPrevMode);
 }
 
 
@@ -556,6 +560,7 @@ static INT_PTR CALLBACK RunDlgProc(HWND hwnd, UINT message, WPARAM wParam, LPARA
 
             SHAutoComplete(hwndEdit, SHACF_FILESYSTEM | SHACF_FILESYS_ONLY | SHACF_URLALL);
 
+            AppDarkAttachWindow(hwnd);
             SetFocus(hwndCombo);
             return TRUE;
 
@@ -1447,6 +1452,8 @@ INT_PTR CALLBACK LogOffDialogProc(HWND hwnd, UINT uMsg, WPARAM wParam, LPARAM lP
 
             if (pContext->bFriendlyUI)
                 FancyLogoffOnInit(hwnd, pContext);
+            else
+                AppDarkAttachWindow(hwnd);
             return TRUE;
         }
 
@@ -1554,11 +1561,14 @@ EXTERN_C int WINAPI LogoffWindowsDialog(HWND hWndOwner)
         LogoffDialogID = IDD_LOG_OFF_FANCY;
     }
 
+    /* The classic dialog follows the system color mode, the friendly one keeps its own colors */
+    LONG lPrevMode = Context.bFriendlyUI ? -1 : AppDarkAllowForModal();
     DialogBoxParamW(shell32_hInstance,
                     MAKEINTRESOURCEW(LogoffDialogID),
                     parent,
                     LogOffDialogProc,
                     (LPARAM)&Context);
+    AppDarkRestoreAppMode(lPrevMode);
     return 0;
 }
 
