@@ -9,6 +9,13 @@
 #include "iphlpapi_private.h"
 
 WINE_DEFAULT_DEBUG_CHANNEL(iphlpapi);
+
+/* Callers read FirstDnsSuffix, the last field of the Vista SP1 layout */
+#ifdef _WIN64
+C_ASSERT(sizeof(IP_ADAPTER_ADDRESSES) == 0x1C0);
+#else
+C_ASSERT(sizeof(IP_ADAPTER_ADDRESSES) == 0x178);
+#endif
 #ifdef GetAdaptersAddressesV2
 /* Helper for GetAdaptersAddresses:
  * Retrieves the list of network adapters from tcpip.sys */

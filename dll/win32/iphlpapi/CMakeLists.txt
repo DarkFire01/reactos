@@ -1,6 +1,10 @@
 
 include_directories(${REACTOS_SOURCE_DIR}/sdk/include/wine)
 
+# IP_ADAPTER_ADDRESSES must have the full Vista SP1 layout callers expect
+remove_definitions(-D_WIN32_WINNT=0x502)
+add_definitions(-D_WIN32_WINNT=0x601)
+
 spec2def(iphlpapi.dll iphlpapi.spec ADD_IMPORTLIB)
 
 add_definitions(
