@@ -360,9 +360,13 @@ BOOL CChangeNotifyServer::DeliverNotification(HANDLE hTicket, DWORD dwOwnerPID)
     if (pTicket == NULL || pTicket->dwMagic != DELITICKET_MAGIC)
     {
         ERR("pTicket is invalid\n");
-        SHUnlockShared(pTicket);
+        if (pTicket)
+            SHUnlockShared(pTicket);
         return FALSE;
     }
+
+    LPCITEMIDLIST pidl1 = pTicket->ibOffset1 ? (LPCITEMIDLIST)((LPBYTE)pTicket + pTicket->ibOffset1) : NULL;
+    LPCITEMIDLIST pidl2 = pTicket->ibOffset2 ? (LPCITEMIDLIST)((LPBYTE)pTicket + pTicket->ibOffset2) : NULL;
 
     // for all items
     for (INT i = 0; i < m_items.GetSize(); ++i)
@@ -382,10 +386,29 @@ BOOL CChangeNotifyServer::DeliverNotification(HANDLE hTicket, DWORD dwOwnerPID)
         if (bNotify)
         {
             // do notify
-            TRACE("Notifying: %p, 0x%x, %p, %lu\n",
-                  pRegEntry->hwnd, pRegEntry->uMsg, hTicket, dwOwnerPID);
-            SendMessageW(pRegEntry->hwnd, pRegEntry->uMsg, (WPARAM)hTicket, dwOwnerPID);
-            TRACE("GetLastError(): %ld\n", ::GetLastError());
+            DWORD dwTargetPID = 0;
+            GetWindowThreadProcessId(pRegEntry->hwnd, &dwTargetPID);
+
+            /* A ticket opens only in the process it was made for, so other processes get their own */
+            if (dwTargetPID == dwOwnerPID || dwTargetPID == 0)
+            {
+                TRACE("Notifying: %p, 0x%x, %p, %lu\n",
+                      pRegEntry->hwnd, pRegEntry->uMsg, hTicket, dwOwnerPID);
+                SendMessageW(pRegEntry->hwnd, pRegEntry->uMsg, (WPARAM)hTicket, dwOwnerPID);
+            }
+            else
+            {
+                HANDLE hTargetTicket = CreateNotificationParam(pTicket->wEventId, pTicket->uFlags,
+                                                               pidl1, pidl2, dwTargetPID,
+                                                               pTicket->dwTick);
+                if (hTargetTicket)
+                {
+                    TRACE("Notifying: %p, 0x%x, %p, %lu\n",
+                          pRegEntry->hwnd, pRegEntry->uMsg, hTargetTicket, dwTargetPID);
+                    SendMessageW(pRegEntry->hwnd, pRegEntry->uMsg, (WPARAM)hTargetTicket, dwTargetPID);
+                    SHFreeShared(hTargetTicket, dwTargetPID);
+                }
+            }
         }
     }
 

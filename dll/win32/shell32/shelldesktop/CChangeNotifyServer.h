@@ -92,6 +92,15 @@ typedef struct HANDBAG
 
 HRESULT CChangeNotifyServer_CreateInstance(REFIID riid, void **ppv);
 
+HANDLE
+CreateNotificationParam(
+    _In_ LONG wEventId,
+    _In_ UINT uFlags,
+    _In_opt_ LPCITEMIDLIST pidl1,
+    _In_opt_ LPCITEMIDLIST pidl2,
+    _In_ DWORD dwOwnerPID,
+    _In_ DWORD dwTick);
+
 #define WORKER_STYLE (WS_POPUP | WS_CLIPSIBLINGS | WS_CLIPCHILDREN)
 #define WORKER_EXSTYLE WS_EX_TOOLWINDOW
 
