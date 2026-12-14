@@ -1091,7 +1091,8 @@ PopQueuePowerIrp(
     PIRP Irp;
     POWER_STATE_TYPE StateType;
     SYSTEM_POWER_STATE SystemState;
-    DEVICE_POWER_STATE DeviceState;
+    /* Only device power requests set this; system IRPs never take the inrush path */
+    DEVICE_POWER_STATE DeviceState = PowerDeviceUnspecified;
     BOOLEAN HasInrushDevice;
     PIO_STACK_LOCATION Stack;
     KLOCK_QUEUE_HANDLE IrpLockHandle;
