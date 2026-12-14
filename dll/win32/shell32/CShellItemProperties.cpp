@@ -361,6 +361,7 @@ CItemPropertyStore::_AddFileSystemData(
     PCWSTR pszExtension = PathFindExtensionW(pfd->cFileName);
     WCHAR szBuffer[MAX_PATH];
     PERCEIVED ptype = PERCEIVED_TYPE_UNSPECIFIED;
+    PERCEIVEDFLAG Flags;
     PCWSTR pszKind = NULL;
 
     _AddFileTime(PKEY_DateModified, &pfd->ftLastWriteTime);
@@ -386,7 +387,7 @@ CItemPropertyStore::_AddFileSystemData(
     {
         _AddString(c_pkFileExtension, pszExtension);
         _AddString(c_pkItemType, pszExtension);
-        AssocGetPerceivedType(pszExtension, &ptype, NULL, NULL);
+        AssocGetPerceivedType(pszExtension, &ptype, &Flags, NULL);
         for (UINT i = 0; i < _countof(c_rgPerceivedKinds); i++)
         {
             if (c_rgPerceivedKinds[i].ptype == ptype)
