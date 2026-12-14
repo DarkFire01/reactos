@@ -1450,4 +1450,18 @@ RtlQueryUnbiasedInterruptTime(ULONGLONG *Time)
     return TRUE;
 }
 
+/**
+ * @brief First user mode code of a thread the kernel starts for a new process.
+ *
+ * Runs the start routine and ends the thread with its result.
+ */
+VOID
+NTAPI
+RtlUserThreadStart(
+    _In_ PTHREAD_START_ROUTINE Function,
+    _In_ PVOID Parameter)
+{
+    RtlExitUserThread(Function(Parameter));
+}
+
 /* EOF */
