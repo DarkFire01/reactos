@@ -795,7 +795,7 @@ MiAllocatePoolPages(IN POOL_TYPE PoolType,
         //
         // Now figure out where this allocation starts
         //
-        BaseVa = (PVOID)((ULONG_PTR)MmPagedPoolStart + (i << PAGE_SHIFT));
+        BaseVa = (PVOID)((ULONG_PTR)MmPagedPoolStart + ((ULONG_PTR)i << PAGE_SHIFT));
 
         //
         // Flush the TLB
