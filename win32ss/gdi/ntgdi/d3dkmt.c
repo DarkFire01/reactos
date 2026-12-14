@@ -1739,12 +1739,67 @@ NtGdiDdDDIPollDisplayChildren(_In_ const D3DKMT_POLLDISPLAYCHILDREN* unnamedPara
 /* dxgkrnl's present also takes whether GDI owns the display, it reports occlusion otherwise */
 typedef NTSTATUS (NTAPI *PFN_DXGK_PRESENT)(_In_ D3DKMT_PRESENT *, _In_ BOOL);
 
+/* Presents and the time they spent in dxgkrnl since the last rate report */
+#define DXGK_PRESENT_REPORT_SECONDS 5
+static volatile LONG64 gllPresentWindowStart = 0;
+static volatile LONG64 gllPresentWindowTicks = 0;
+static volatile LONG64 gllPresentWindowSlowest = 0;
+static volatile LONG glPresentWindowCount = 0;
+
+/**
+ * @brief Counts a present and reports the present rate every few seconds.
+ *
+ * @param[in] Start  Performance counter before dxgkrnl took the present.
+ * @param[in] End    Performance counter once it returned.
+ * @param[in] Frequency  Performance counter frequency.
+ */
+static VOID
+DxgkpNotePresent(
+    _In_ LONG64 Start,
+    _In_ LONG64 End,
+    _In_ LONG64 Frequency)
+{
+    LONG64 Took = End - Start;
+    LONG64 Slowest;
+    LONG64 WindowStart;
+    LONG Count;
+
+    InterlockedIncrement(&glPresentWindowCount);
+    InterlockedExchangeAdd64(&gllPresentWindowTicks, Took);
+    for (Slowest = gllPresentWindowSlowest; Took > Slowest; Slowest = gllPresentWindowSlowest)
+    {
+        if (InterlockedCompareExchange64(&gllPresentWindowSlowest, Took, Slowest) == Slowest)
+            break;
+    }
+
+    /* Only the caller that moves the window on reports it */
+    WindowStart = gllPresentWindowStart;
+    if (WindowStart == 0)
+    {
+        InterlockedCompareExchange64(&gllPresentWindowStart, End, 0);
+        return;
+    }
+    if (End - WindowStart < Frequency * DXGK_PRESENT_REPORT_SECONDS)
+        return;
+    if (InterlockedCompareExchange64(&gllPresentWindowStart, End, WindowStart) != WindowStart)
+        return;
+
+    Count = InterlockedExchange(&glPresentWindowCount, 0);
+    Took = InterlockedExchange64(&gllPresentWindowTicks, 0);
+    Slowest = InterlockedExchange64(&gllPresentWindowSlowest, 0);
+    DPRINT1("win32k: %ld presents in %I64d ms, %I64d us each in dxgkrnl, slowest %I64d us (%s)\n",
+            Count, (End - WindowStart) * 1000 / Frequency, Count ? Took * 1000000 / Frequency / Count : 0,
+            Slowest * 1000000 / Frequency, PsGetProcessImageFileName(PsGetCurrentProcess()));
+}
+
 NTSTATUS
 APIENTRY
 NtGdiDdDDIPresent(_In_ D3DKMT_PRESENT* unnamedParam1)
 {
     PFN_DXGK_PRESENT pfn;
     NTSTATUS Status;
+    LARGE_INTEGER Frequency;
+    LARGE_INTEGER Start;
 
     if (!unnamedParam1)
         return STATUS_INVALID_PARAMETER;
@@ -1760,7 +1815,9 @@ NtGdiDdDDIPresent(_In_ D3DKMT_PRESENT* unnamedParam1)
     }
 
     /* GDI is never powered off here, so it always owns the display */
+    Start = KeQueryPerformanceCounter(&Frequency);
     Status = pfn(unnamedParam1, TRUE);
+    DxgkpNotePresent(Start.QuadPart, KeQueryPerformanceCounter(NULL).QuadPart, Frequency.QuadPart);
     if (!NT_SUCCESS(Status))
         DxgkpTracePresentFailure(unnamedParam1, Status);
     else if (InterlockedIncrement(&glPresentCalls) <= 4)
