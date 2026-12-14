@@ -29,6 +29,7 @@
 #include <commdlg.h>
 
 #include "wordpad.h"
+#include <appdark.h>
 
 typedef struct _previewinfo
 {
@@ -383,7 +384,7 @@ static void paint_ruler(HWND hWnd, LONG EditLeftmost, BOOL NewMetrics)
     RECT drawRect;
 
     GetClientRect(hWnd, &drawRect);
-    FillRect(hdc, &drawRect, GetSysColorBrush(COLOR_MENU));
+    FillRect(hdc, &drawRect, AppDarkGetSysColorBrush(COLOR_MENU));
 
     InflateRect(&drawRect, 0, -3);
     drawRect.left = EditLeftmost;

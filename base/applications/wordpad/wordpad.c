@@ -34,6 +34,7 @@
 #include <shellapi.h>
 #include <shlobj.h>
 #include <wine/unicode.h>
+#include <appdark.h>
 
 #include "wordpad.h"
 
@@ -1026,6 +1027,8 @@ static INT_PTR CALLBACK formatopts_proc(HWND hWnd, UINT message, WPARAM wParam, 
     switch(message)
     {
         case WM_INITDIALOG:
+            /* The page lives inside the property sheet */
+            AppDarkAttachWindow(GetParent(hWnd));
             {
                 LPPROPSHEETPAGEW ps = (LPPROPSHEETPAGEW)lParam;
                 int wrap = -1;
@@ -1431,6 +1434,7 @@ static INT_PTR CALLBACK datetime_proc(HWND hWnd, UINT message, WPARAM wParam, LP
     switch(message)
     {
         case WM_INITDIALOG:
+            AppDarkAttachWindow(hWnd);
             {
                 WCHAR buffer[MAX_STRING_LEN];
                 SYSTEMTIME st;
@@ -1487,6 +1491,7 @@ static INT_PTR CALLBACK newfile_proc(HWND hWnd, UINT message, WPARAM wParam, LPA
     switch(message)
     {
         case WM_INITDIALOG:
+            AppDarkAttachWindow(hWnd);
             {
                 HINSTANCE hInstance = GetModuleHandleW(0);
                 WCHAR buffer[MAX_STRING_LEN];
@@ -1532,6 +1537,7 @@ static INT_PTR CALLBACK paraformat_proc(HWND hWnd, UINT message, WPARAM wParam, 
     switch(message)
     {
         case WM_INITDIALOG:
+            AppDarkAttachWindow(hWnd);
             {
                 HINSTANCE hInstance = GetModuleHandleW(0);
                 WCHAR buffer[MAX_STRING_LEN];
@@ -1655,6 +1661,7 @@ static INT_PTR CALLBACK tabstops_proc(HWND hWnd, UINT message, WPARAM wParam, LP
     switch(message)
     {
         case WM_INITDIALOG:
+            AppDarkAttachWindow(hWnd);
             {
                 HWND hTabWnd = GetDlgItem(hWnd, IDC_TABSTOPS);
                 PARAFORMAT pf;
@@ -1956,6 +1963,9 @@ static LRESULT OnCreate( HWND hWnd )
     registry_read_formatopts_all(barState, wordWrap);
     registry_read_options();
     DragAcceptFiles(hWnd, TRUE);
+
+    /* The document page keeps its own colors */
+    AppDarkAttachWindow(hWnd);
 
     return 0;
 }
@@ -2588,6 +2598,11 @@ static LRESULT OnSize( HWND hWnd, WPARAM wParam, LPARAM lParam )
 
 static LRESULT CALLBACK WndProc(HWND hWnd, UINT msg, WPARAM wParam, LPARAM lParam)
 {
+    LRESULT lResult;
+
+    if (AppDarkHandleMessage(hWnd, msg, wParam, lParam, &lResult))
+        return lResult;
+
     if(msg == ID_FINDMSGSTRING)
         return handle_findmsg((LPFINDREPLACEW)lParam);
 
@@ -2716,6 +2731,8 @@ int CALLBACK WinMain(HINSTANCE hInstance, HINSTANCE hOldInstance, LPSTR szCmdPar
     wc.lpszMenuName = NULL;
     wc.lpszClassName = wszPreviewWndClass;
     RegisterClassExW(&wc);
+
+    AppDarkInitialize();
 
     registry_read_winrect(&rc);
     hMainWnd = CreateWindowExW(0, wszMainWndClass, wszAppTitle, WS_CLIPCHILDREN|WS_OVERLAPPEDWINDOW,
