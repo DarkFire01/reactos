@@ -51,7 +51,6 @@ typedef VOID (WINAPI *PFN_FREE_APPX_MEMORY)(PVOID);
  * @brief
  * Looks up an export of kernel.appcore, which keeps the package store.
  */
-static
 FARPROC
 RtGetAppCoreExport(
     _In_ PCSTR Name)
@@ -71,7 +70,6 @@ RtGetAppCoreExport(
 }
 
 /* The install folder of a package, looked up as the activating user */
-static
 HRESULT
 RtGetInstallPath(
     _In_ HANDLE ClientToken,
@@ -189,7 +187,6 @@ RtGetPackageOrigin(
  * A host id that stays the same for a user's application, used when the
  * activation does not bring one.
  */
-static
 ULONGLONG
 RtMakeHostId(
     _In_ HANDLE ClientToken,

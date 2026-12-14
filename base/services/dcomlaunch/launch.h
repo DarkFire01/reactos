@@ -25,6 +25,21 @@ typedef struct _RT_SERVER_INFO
     DWORD IdentityType;
 } RT_SERVER_INFO, *PRT_SERVER_INFO;
 
+FARPROC
+RtGetAppCoreExport(
+    _In_ PCSTR Name);
+
+HRESULT
+RtGetInstallPath(
+    _In_ HANDLE ClientToken,
+    _In_ PCWSTR PackageFullName,
+    _Outptr_ PWSTR *Path);
+
+ULONGLONG
+RtMakeHostId(
+    _In_ HANDLE ClientToken,
+    _In_ PCWSTR AppUserModelId);
+
 HRESULT
 RtLaunchServer(
     _In_ HANDLE ClientToken,
@@ -34,3 +49,6 @@ RtLaunchServer(
 
 VOID
 RtLaunchStartListening(VOID);
+
+VOID
+AxAliasStartListening(VOID);

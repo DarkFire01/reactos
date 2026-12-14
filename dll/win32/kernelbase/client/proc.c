@@ -11,6 +11,7 @@
 /* INCLUDES ****************************************************************/
 
 #include <k32.h>
+#include <reactos/appexecalias.h>
 
 #define NDEBUG
 #include <debug.h>
@@ -1966,6 +1967,74 @@ ProcessIdToSessionId(IN DWORD dwProcessId,
 #define RemoveFromHandle(x,y)  ((x) = (HANDLE)((ULONG_PTR)(x) & ~(y)))
 C_ASSERT(PROCESS_PRIORITY_CLASS_REALTIME == (PROCESS_PRIORITY_CLASS_HIGH + 1));
 
+/* Reads app execution aliases; loaded the first time a process starts through one */
+static HMODULE BasepAliasModule;
+
+static
+FARPROC
+BasepGetAliasExport(
+    _In_ PCSTR Name)
+{
+    HMODULE Module;
+
+    if (!BasepAliasModule)
+    {
+        Module = LoadLibraryW(L"apisethost.appexecutionalias.dll");
+        if (!Module)
+            return NULL;
+        if (InterlockedCompareExchangePointer((PVOID *)&BasepAliasModule, Module, NULL))
+            FreeLibrary(Module);
+    }
+    return GetProcAddress(BasepAliasModule, Name);
+}
+
+/* What an alias starts and, for a desktop application, the token it starts with */
+static
+NTSTATUS
+BasepLoadAliasInfo(
+    _In_ PCWSTR AliasPath,
+    _In_opt_ HANDLE UserToken,
+    _Out_ PAPPEXEC_ALIAS_INFO *Info)
+{
+    PFN_LOAD_APPEXEC_ALIAS_INFO Load;
+
+    *Info = NULL;
+    Load = (PFN_LOAD_APPEXEC_ALIAS_INFO)BasepGetAliasExport("LoadAppExecutionAliasInfoEx");
+    if (!Load)
+        return STATUS_IO_REPARSE_TAG_NOT_HANDLED;
+    return Load(AliasPath, UserToken, Info);
+}
+
+static
+VOID
+BasepFreeAliasInfo(
+    _In_ PAPPEXEC_ALIAS_INFO Info)
+{
+    PFN_FREE_APPEXEC_ALIAS_INFO Free;
+
+    Free = (PFN_FREE_APPEXEC_ALIAS_INFO)BasepGetAliasExport("FreeAppExecutionAliasInfoEx");
+    if (Free)
+        Free(Info);
+}
+
+static
+NTSTATUS
+BasepCompleteAliasProcess(
+    _In_ PAPPEXEC_ALIAS_INFO Info,
+    _In_ HANDLE Process,
+    _In_ HANDLE Thread,
+    _In_ PCWSTR CommandLine,
+    _In_opt_ PVOID Environment)
+{
+    PFN_COMPLETE_APPEXEC_ALIAS_CREATION Complete;
+    ULONG Unused = 0;
+
+    Complete = (PFN_COMPLETE_APPEXEC_ALIAS_CREATION)BasepGetAliasExport("CompleteAppExecutionAliasProcessCreationEx");
+    if (!Complete)
+        return STATUS_SUCCESS;
+    return Complete(Process, Thread, Info->ApplicationType, Info->Executable, CommandLine, Environment, &Unused);
+}
+
 /*
  * @implemented
  */
@@ -2026,6 +2095,8 @@ CreateProcessInternalW(IN HANDLE hUserToken,
     PWSTR PackageDllPath = NULL;
     SIZE_T PackageNameSize = 0;
     DWORD PackageError;
+    PAPPEXEC_ALIAS_INFO AliasInfo = NULL;
+    HANDLE AliasToken = NULL;
     PRTL_USER_PROCESS_PARAMETERS ProcessParameters;
     UNICODE_STRING DebuggerString;
     BOOL Result;
@@ -2712,6 +2783,48 @@ StartScan:
 
     /* Cleanup in preparation for failure or success */
     RtlReleaseRelativeName(&SxsWin32RelativePath);
+
+    /* An app execution alias starts the packaged application it names instead, once */
+    if (Status == STATUS_IO_REPARSE_TAG_NOT_HANDLED && !AliasInfo)
+    {
+        NTSTATUS AliasStatus = BasepLoadAliasInfo(lpApplicationName, hUserToken, &AliasInfo);
+
+        if (NT_SUCCESS(AliasStatus) && AliasInfo && AliasInfo->ApplicationType == APPEXEC_ALIAS_TYPE_UWP)
+            AliasStatus = STATUS_NOT_SUPPORTED;
+        if (NT_SUCCESS(AliasStatus) && AliasInfo && AliasInfo->ActivationToken)
+        {
+            /* The alias keeps the caller's command line; the token comes into our hands */
+            lpApplicationName = AliasInfo->Executable;
+            PackageFullName = AliasInfo->PackageFullName;
+            AliasToken = AliasInfo->ActivationToken;
+            AliasInfo->ActivationToken = NULL;
+
+            if (PackageDllPath)
+            {
+                RtlFreeHeap(RtlGetProcessHeap(), 0, PackageDllPath);
+                PackageDllPath = NULL;
+            }
+            PackageError = BasepGetPackageDllPath(AliasToken, PackageFullName, &PackageDllPath);
+            if (PackageError != ERROR_SUCCESS)
+            {
+                DPRINT1("Failed to find the package graph of the alias: %lu\n", PackageError);
+                SetLastError(PackageError);
+                Result = FALSE;
+                goto Quickie;
+            }
+
+            if (PathBuffer)
+            {
+                RtlFreeHeap(RtlGetProcessHeap(), 0, PathBuffer);
+                PathBuffer = NULL;
+            }
+            goto AppNameRetry;
+        }
+
+        DPRINT1("The alias %S cannot start: %lx\n", lpApplicationName, AliasStatus);
+        if (AliasStatus == (NTSTATUS)(0xC0070000 | ERROR_PACKAGE_UPDATING))
+            Status = AliasStatus;
+    }
 
     if (!NT_SUCCESS(Status))
     {
@@ -3755,6 +3868,25 @@ StartScan:
             goto Quickie;
         }
     }
+    else if (AliasToken && !hUserToken)
+    {
+        PROCESS_ACCESS_TOKEN AccessToken;
+
+        /* Made from our own token, so it is a sibling and needs no privilege; a caller's token is set by advapi32 */
+        AccessToken.Token = AliasToken;
+        AccessToken.Thread = NULL;
+        Status = NtSetInformationProcess(ProcessHandle,
+                                         ProcessAccessToken,
+                                         &AccessToken,
+                                         sizeof(AccessToken));
+        if (!NT_SUCCESS(Status))
+        {
+            DPRINT1("Failed to give the process the activation token of its alias: %lx\n", Status);
+            BaseSetLastNTError(Status);
+            Result = FALSE;
+            goto Quickie;
+        }
+    }
 
     /*
      * Put the process into the jobs the caller named, while it still has no
@@ -4297,6 +4429,19 @@ StartScan:
         }
     }
 
+    if (AliasInfo)
+    {
+        Status = BasepCompleteAliasProcess(AliasInfo, ProcessHandle, ThreadHandle, lpCommandLine, lpEnvironment);
+        if (!NT_SUCCESS(Status))
+        {
+            DPRINT1("Failed to finish the alias process: %lx\n", Status);
+            NtTerminateProcess(ProcessHandle, Status);
+            BaseSetLastNTError(Status);
+            Result = FALSE;
+            goto Quickie;
+        }
+    }
+
     /* Finally, resume the thread to actually get the process started */
     if (!(dwCreationFlags & CREATE_SUSPENDED))
     {
@@ -4487,6 +4632,16 @@ Quickie:
         else
             NtClose(AppContainerToken);
     }
+
+    /* A caller with its own token gets the alias token back to put in the process */
+    if (AliasToken)
+    {
+        if ((Result) && (hUserToken) && (hNewToken) && !(TokenHandle) && !(AppContainerToken))
+            *hNewToken = AliasToken;
+        else
+            NtClose(AliasToken);
+    }
+    if (AliasInfo) BasepFreeAliasInfo(AliasInfo);
     if (TokenObjectSecurity) RtlFreeHeap(RtlGetProcessHeap(), 0, TokenObjectSecurity);
 
     /* Free any temporary app compatibility data, it's no longer needed */

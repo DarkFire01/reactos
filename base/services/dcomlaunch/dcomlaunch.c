@@ -97,6 +97,7 @@ ServiceControlHandler(DWORD dwControl,
 
 VOID DealWithDeviceEvent();
 VOID RtLaunchStartListening(VOID);
+VOID AxAliasStartListening(VOID);
 
 VOID WINAPI
 ServiceMain(DWORD argc, LPTSTR *argv)
@@ -119,6 +120,7 @@ ServiceMain(DWORD argc, LPTSTR *argv)
 
     DealWithDeviceEvent();
     RtLaunchStartListening();
+    AxAliasStartListening();
 
     UpdateServiceStatus(SERVICE_RUNNING);
 
