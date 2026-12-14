@@ -30,6 +30,8 @@
 #include <commctrl.h>
 #include <shellapi.h>
 #include <tlhelp32.h>
+#include <uxtheme.h>
+#include <appdark.h>
 
 #include <strsafe.h>
 

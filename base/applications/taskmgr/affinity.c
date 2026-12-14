@@ -59,6 +59,7 @@ AffinityDialogWndProc(HWND hDlg, UINT message, WPARAM wParam, LPARAM lParam)
 
     switch (message) {
     case WM_INITDIALOG:
+        AppDarkAttachWindow(hDlg);
 
         /*
          * Get the current affinity mask for the process and

@@ -167,6 +167,7 @@ int APIENTRY wWinMain(HINSTANCE hInstance,
      */
     SetProcessShutdownParameters(1, SHUTDOWN_NORETRY);
 
+    AppDarkInitialize();
     DialogBoxW(hInst, (LPCWSTR)IDD_TASKMGR_DIALOG, NULL, TaskManagerWndProc);
 
     /* Save our settings to the registry */
@@ -176,6 +177,44 @@ int APIENTRY wWinMain(HINSTANCE hInstance,
     if (hWindowMenu)
         DestroyMenu(hWindowMenu);
     return 0;
+}
+
+/* Gives the lists the theme names the host task manager uses in dark mode */
+static
+VOID
+TaskManager_ApplyListThemes(VOID)
+{
+    static BOOL s_fListsDark = FALSE;
+    HWND hwndLists[2];
+    PCWSTR pszList;
+    PCWSTR pszHeader;
+    BOOL fDark;
+    UINT i;
+
+    fDark = AppDarkIsActive();
+    if (!fDark && !s_fListsDark)
+        return;
+
+    s_fListsDark = fDark;
+    pszList = fDark ? L"DarkMode_Explorer" : NULL;
+    pszHeader = fDark ? L"DarkMode_ItemsView" : NULL;
+
+    hwndLists[0] = hApplicationPageListCtrl;
+    hwndLists[1] = hProcessPageListCtrl;
+    for (i = 0; i < _countof(hwndLists); i++)
+    {
+        HWND hwndTip;
+
+        if (!hwndLists[i])
+            continue;
+
+        SetWindowTheme(hwndLists[i], pszList, NULL);
+        SetWindowTheme(ListView_GetHeader(hwndLists[i]), pszHeader, NULL);
+
+        hwndTip = ListView_GetToolTips(hwndLists[i]);
+        if (hwndTip)
+            SetWindowTheme(hwndTip, pszList, NULL);
+    }
 }
 
 /* Message handler for dialog box. */
@@ -196,7 +235,20 @@ TaskManagerWndProc(HWND hDlg, UINT message, WPARAM wParam, LPARAM lParam)
         // For now, the Help dialog menu item is disabled because of lacking of HTML Help support
         EnableMenuItem(GetMenu(hDlg), ID_HELP_TOPICS, MF_BYCOMMAND | MF_GRAYED);
         hMainWnd = hDlg;
-        return OnCreate(hDlg);
+
+        /* Opt in before the pages exist so their controls open the dark classes */
+        AppDarkAttachWindow(hDlg);
+        if (!OnCreate(hDlg))
+            return FALSE;
+
+        TaskManager_ApplyListThemes();
+        AppDarkRefreshWindow(hDlg);
+        return TRUE;
+
+    case WM_SETTINGCHANGE:
+        if (AppDarkOnSettingChange(hDlg, lParam))
+            TaskManager_ApplyListThemes();
+        break;
 
     case WM_COMMAND:
         if (LOWORD(wParam) == IDOK || LOWORD(wParam) == IDCANCEL) {
