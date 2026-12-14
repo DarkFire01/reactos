@@ -2290,9 +2290,8 @@ BOOL WINAPI SHFindFiles( PCIDLIST_ABSOLUTE pidlFolder, PCIDLIST_ABSOLUTE pidlSav
     {
         return FALSE;
     }
-    /* Open the search results folder */
-    /* FIXME: CSearchBar should be opened as well */
-    return ShellExecuteW(NULL, NULL, L"explorer.exe", L"::{E17D4FC0-5564-11D1-83F2-00A0C90DC849}", NULL, SW_SHOWNORMAL) > (HINSTANCE)32;
+    /* Open a search window rooted at the search home */
+    return ShellExecuteW(NULL, NULL, L"explorer.exe", L"::{9343812E-1C37-4A49-A12E-4B2D810D956B}", NULL, SW_SHOWNORMAL) > (HINSTANCE)32;
 }
 
 /*************************************************************************
