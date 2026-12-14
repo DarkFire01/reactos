@@ -1291,6 +1291,40 @@ NtQueryInformationProcess(
         }
 #endif /* (NTDDI_VERSION >= NTDDI_VISTA) || (DLL_EXPORT_VERSION >= _WIN32_WINNT_VISTA) */
 
+        case ProcessConsoleHostProcess:
+        {
+            ULONG_PTR ConsoleHost;
+
+            if (ProcessInformationLength != sizeof(ULONG_PTR))
+            {
+                Status = STATUS_INFO_LENGTH_MISMATCH;
+                break;
+            }
+
+            Status = ObReferenceObjectByHandle(ProcessHandle,
+                                               PROCESS_QUERY_LIMITED_INFORMATION,
+                                               PsProcessType,
+                                               PreviousMode,
+                                               (PVOID*)&Process,
+                                               NULL);
+            if (!NT_SUCCESS(Status)) break;
+
+            ConsoleHost = Process->ConsoleHostProcess;
+            ObDereferenceObject(Process);
+
+            Length = sizeof(ULONG_PTR);
+            _SEH2_TRY
+            {
+                *(PULONG_PTR)ProcessInformation = ConsoleHost;
+            }
+            _SEH2_EXCEPT(EXCEPTION_EXECUTE_HANDLER)
+            {
+                Status = _SEH2_GetExceptionCode();
+            }
+            _SEH2_END;
+            break;
+        }
+
         case ProcessDebugFlags:
 
             if (ProcessInformationLength != sizeof(ULONG))
@@ -2013,6 +2047,33 @@ NtSetInformationProcess(
                 PspDumpProcessInfoClassName(ProcessInformationClass), Status);
 #endif
         return Status;
+    }
+
+    /* A process can only name its own console host, which carries the low tag bit */
+    if (ProcessInformationClass == ProcessConsoleHostProcess)
+    {
+        ULONG_PTR ConsoleHost;
+
+        if (ProcessInformationLength != sizeof(ULONG_PTR))
+            return STATUS_INFO_LENGTH_MISMATCH;
+        if (ProcessHandle != NtCurrentProcess())
+            return STATUS_INVALID_PARAMETER;
+
+        _SEH2_TRY
+        {
+            ConsoleHost = *(PULONG_PTR)ProcessInformation;
+        }
+        _SEH2_EXCEPT(EXCEPTION_EXECUTE_HANDLER)
+        {
+            _SEH2_YIELD(return _SEH2_GetExceptionCode());
+        }
+        _SEH2_END;
+
+        if ((ConsoleHost & 3) != 1)
+            return STATUS_INVALID_PARAMETER;
+
+        PsGetCurrentProcess()->ConsoleHostProcess = ConsoleHost;
+        return STATUS_SUCCESS;
     }
 
     /* Check what class this is */

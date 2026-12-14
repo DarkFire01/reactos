@@ -366,7 +366,12 @@ static const INFORMATION_CLASS_INFO PsProcessInfoClass[] =
     /* ProcessTokenVirtualizationEnabled */
     IQS_NONE,
     /* ProcessConsoleHostProcess */
-    IQS_NONE,
+    IQS_SAME
+    (
+        ULONG_PTR,
+        ULONG_PTR,
+        ICIF_QUERY | ICIF_SET
+    ),
     /* ProcessWindowInformation */
     IQS_SAME
     (

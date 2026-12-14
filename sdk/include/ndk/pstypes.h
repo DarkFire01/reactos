@@ -1707,6 +1707,8 @@ typedef struct _EPROCESS
     PVOID DxgProcess;
     // Charges taken by IoIncrementKeepAliveCount
     ULONG KeepAliveCounter;
+    // Console host of the process, set through ProcessConsoleHostProcess
+    ULONG_PTR ConsoleHostProcess;
 #endif // ]
 } EPROCESS;
 
