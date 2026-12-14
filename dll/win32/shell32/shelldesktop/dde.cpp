@@ -380,7 +380,9 @@ static DWORD CALLBACK DDE_OnViewFolder(PWSTR strCommand, PWSTR strPath, LPITEMID
     if (!pidl)
         return DDE_FNOTPROCESSED;
 
-    if (FAILED(SHOpenNewFrame(pidl, NULL, 0, 0)))
+    HRESULT hr = SHELL_OpenFolderWindow(NULL, pidl, 0);
+    ILFree(pidl);
+    if (FAILED(hr))
         return DDE_FNOTPROCESSED;
 
     return DDE_FACK;
@@ -394,7 +396,9 @@ static DWORD CALLBACK DDW_OnExploreFolder(PWSTR strCommand, PWSTR strPath, LPITE
     if (!pidl)
         return DDE_FNOTPROCESSED;
 
-    if (FAILED(SHOpenNewFrame(pidl, NULL, 0, SH_EXPLORER_CMDLINE_FLAG_E)))
+    HRESULT hr = SHELL_OpenFolderWindow(NULL, pidl, SHELL_LAUNCH_EXPLORE);
+    ILFree(pidl);
+    if (FAILED(hr))
         return DDE_FNOTPROCESSED;
 
     return DDE_FACK;

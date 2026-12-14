@@ -134,7 +134,6 @@ public:
     LRESULT OnSize(UINT uMsg, WPARAM wParam, LPARAM lParam, BOOL &bHandled);
     LRESULT OnSettingChange(UINT uMsg, WPARAM wParam, LPARAM lParam, BOOL &bHandled);
     LRESULT OnClose(UINT uMsg, WPARAM wParam, LPARAM lParam, BOOL &bHandled);
-    LRESULT OnOpenNewWindow(UINT uMsg, WPARAM wParam, LPARAM lParam, BOOL &bHandled);
     LRESULT OnCommand(UINT uMsg, WPARAM wParam, LPARAM lParam, BOOL &bHandled);
     LRESULT OnSetFocus(UINT uMsg, WPARAM wParam, LPARAM lParam, BOOL &bHandled);
     LRESULT OnGetChangeNotifyServer(UINT uMsg, WPARAM wParam, LPARAM lParam, BOOL &bHandled);
@@ -152,7 +151,6 @@ BEGIN_MSG_MAP(CBaseBar)
     MESSAGE_HANDLER(WM_SYSCOLORCHANGE, OnSettingChange)
     MESSAGE_HANDLER(WM_SETTINGCHANGE, OnSettingChange)
     MESSAGE_HANDLER(WM_CLOSE, OnClose)
-    MESSAGE_HANDLER(WM_EXPLORER_OPEN_NEW_WINDOW, OnOpenNewWindow)
     MESSAGE_HANDLER(WM_COMMAND, OnCommand)
     MESSAGE_HANDLER(WM_SETFOCUS, OnSetFocus)
     MESSAGE_HANDLER(WM_DESKTOP_GET_CNOTIFY_SERVER, OnGetChangeNotifyServer)
@@ -435,13 +433,14 @@ HRESULT STDMETHODCALLTYPE CDesktopBrowser::TranslateAcceleratorSB(LPMSG lpmsg, W
 
 HRESULT STDMETHODCALLTYPE CDesktopBrowser::BrowseObject(LPCITEMIDLIST pidl, UINT wFlags)
 {
-    /*
-     * We should use IShellWindows interface here in order to attempt to
-     * find an open shell window that shows the requested pidl and activate it
-     */
+    /* The desktop never browses in place; ExplorerFrame opens or reuses a folder window */
+    DWORD dwLaunchFlags = 0;
+    if (wFlags & SBSP_EXPLOREMODE)
+        dwLaunchFlags |= SHELL_LAUNCH_EXPLORE;
+    if (wFlags & SBSP_NEWBROWSER)
+        dwLaunchFlags |= SHELL_LAUNCH_NEWWINDOW;
 
-    DWORD dwFlags = ((wFlags & SBSP_EXPLOREMODE) != 0) ? SH_EXPLORER_CMDLINE_FLAG_E : 0;
-    return SHOpenNewFrame(ILClone(pidl), NULL, 0, dwFlags);
+    return SHELL_OpenFolderWindow(NULL, pidl, dwLaunchFlags);
 }
 
 HRESULT STDMETHODCALLTYPE CDesktopBrowser::GetViewStateStream(DWORD grfMode, IStream **ppStrm)
@@ -739,13 +738,6 @@ LRESULT CDesktopBrowser::OnSettingChange(UINT uMsg, WPARAM wParam, LPARAM lParam
 LRESULT CDesktopBrowser::OnClose(UINT uMsg, WPARAM wParam, LPARAM lParam, BOOL &bHandled)
 {
     return _NotifyTray(TWM_DOEXITWINDOWS, 0, 0);
-}
-
-LRESULT CDesktopBrowser::OnOpenNewWindow(UINT uMsg, WPARAM wParam, LPARAM lParam, BOOL &bHandled)
-{
-    TRACE("Proxy Desktop message 1035 received.\n");
-    SHOnCWMCommandLine((HANDLE)lParam);
-    return 0;
 }
 
 LRESULT CDesktopBrowser::OnSetFocus(UINT uMsg, WPARAM wParam, LPARAM lParam, BOOL &bHandled)

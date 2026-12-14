@@ -11,6 +11,7 @@ list(APPEND SOURCE
     CDirectoryWatcher.cpp
     CDirectoryList.cpp
     dde.cpp
+    folderlaunch.cpp
     localserver.cpp)
 
 add_library(shelldesktop OBJECT ${SOURCE})

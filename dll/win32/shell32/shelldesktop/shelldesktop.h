@@ -37,3 +37,15 @@ extern "C"
 {
 extern HINSTANCE shell32_hInstance;
 }
+
+/* Launch flags understood by the ExplorerFrame folder window launcher */
+#define SHELL_LAUNCH_NEWWINDOW  0x00000001
+#define SHELL_LAUNCH_SELECTITEM 0x00000004
+#define SHELL_LAUNCH_EXPLORE    0x00000008
+
+HRESULT
+WINAPI
+SHELL_OpenFolderWindow(
+    _In_opt_ IUnknown *punkSite,
+    _In_ PCIDLIST_ABSOLUTE pidl,
+    _In_ DWORD dwLaunchFlags);
