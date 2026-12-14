@@ -7,6 +7,7 @@ HKCU,"Control Panel",,0x00000012
 
 ; Accessibility
 HKCU,"Control Panel\Accessibility",,0x00000012
+HKCU,"Control Panel\Accessibility","MessageDuration",0x00010001,5
 HKCU,"Control Panel\Accessibility\Keyboard Preference",,0x00000012
 HKCU,"Control Panel\Accessibility\Keyboard Preference","On",2,"0"
 HKCU,"Control Panel\Accessibility\HighContrast","Flags",2,"126"

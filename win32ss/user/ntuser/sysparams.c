@@ -102,6 +102,9 @@ static const WCHAR* VAL_KBDDELAY = L"KeyboardDelay";
 static const WCHAR* KEY_INPUT_METHOD = L"Control Panel\\Input Method";
 // static const WCHAR* VAL_ENABLE_HEXNUMPAD = L"EnableHexNumpad";
 
+static const WCHAR* KEY_ACCESSIBILITY = L"Control Panel\\Accessibility";
+static const WCHAR* VAL_MESSAGEDURATION = L"MessageDuration";
+
 static const WCHAR* KEY_SHOWSNDS = L"Control Panel\\Accessibility\\ShowSounds";
 static const WCHAR* KEY_KDBPREF = L"Control Panel\\Accessibility\\Keyboard Preference";
 static const WCHAR* KEY_SCRREAD = L"Control Panel\\Accessibility\\Blind Access";
@@ -342,6 +345,7 @@ SpiUpdatePerUserSystemParameters(VOID)
     gspv.uiFontSmoothingType = SpiLoadDWord(KEY_DESKTOP, VAL_FONTSMOOTHINGTYPE, FE_FONTSMOOTHINGCLEARTYPE);
     gspv.uiFontSmoothingContrast = SpiLoadDWord(KEY_DESKTOP, VAL_FONTSMOOTHINGCONTRAST, 1400);
     gspv.uiFontSmoothingOrientation = SpiLoadDWord(KEY_DESKTOP, VAL_FONTSMOOTHINGORIENTATION, 1);
+    gspv.ulMessageDuration = SpiLoadDWord(KEY_ACCESSIBILITY, VAL_MESSAGEDURATION, 5);
     SpiResetPointerDeviceSettings();
     gspv.uiWheelScrollChars = SpiLoadInt(KEY_DESKTOP, VAL_SCRLLCHARS, 3);
 
@@ -3563,6 +3567,12 @@ SpiGetSet(UINT uiAction, UINT uiParam, PVOID pvParam, FLONG fl)
         case SPI_SETFONTSMOOTHINGORIENTATION:
             return SpiSetDWord(&gspv.uiFontSmoothingOrientation, PtrToUlong(pvParam), KEY_DESKTOP, VAL_FONTSMOOTHINGORIENTATION, fl);
 
+        case SPI_GETMESSAGEDURATION:
+            return SpiGetInt(pvParam, &gspv.ulMessageDuration, fl);
+
+        case SPI_SETMESSAGEDURATION:
+            return SpiSetDWord(&gspv.ulMessageDuration, PtrToUlong(pvParam), KEY_ACCESSIBILITY, VAL_MESSAGEDURATION, fl);
+
         case SPI_GETWINARRANGING:
             return SpiGetInt(pvParam, &g_bWindowSnapEnabled, fl);
         case SPI_SETWINARRANGING:
@@ -3723,6 +3733,7 @@ SpiGetSetProbeBuffer(UINT uiAction, UINT uiParam, PVOID pvParam)
         case SPI_GETFOCUSBORDERWIDTH:
         case SPI_GETFOCUSBORDERHEIGHT:
         case SPI_GETFONTSMOOTHINGORIENTATION:
+        case SPI_GETMESSAGEDURATION:
             cbSize = sizeof(INT);
             break;
 

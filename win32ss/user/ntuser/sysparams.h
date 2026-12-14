@@ -26,6 +26,11 @@
 #define SPI_SETSPEECHRECOGNITION        0x104B
 #endif
 
+#ifndef SPI_GETMESSAGEDURATION
+#define SPI_GETMESSAGEDURATION          0x2016
+#define SPI_SETMESSAGEDURATION          0x2017
+#endif
+
 #ifndef SPI_GETTOUCHPREDICTIONPARAMETERS
 #define SPI_GETTOUCHPREDICTIONPARAMETERS 0x009C
 #define SPI_SETTOUCHPREDICTIONPARAMETERS 0x009D
@@ -182,6 +187,9 @@ typedef struct _SPIVALUES
     DWORD dwMenuShowDelay;
     BOOL bBlockSendInputResets;
     BOOL bClearType;
+
+    /* Seconds a notification stays up */
+    ULONG ulMessageDuration;
 
     /* Text metrics */
     TEXTMETRICW tmMenuFont;
