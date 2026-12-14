@@ -2469,7 +2469,6 @@ static void parse_supportedos_elem( xmlbuf_t *xmlbuf, struct assembly *assembly,
     if (!end) parse_expect_end_elem(xmlbuf, parent);
 }
 
-#if (NTDDI_VERSION >= NTDDI_WIN10_19H1)
 static void parse_maxversiontested_elem( xmlbuf_t *xmlbuf, struct assembly *assembly,
                                          struct actctx_loader *acl, const struct xml_elem *parent )
 {
@@ -2501,7 +2500,6 @@ static void parse_maxversiontested_elem( xmlbuf_t *xmlbuf, struct assembly *asse
 
     if (!end) parse_expect_end_elem(xmlbuf, parent);
 }
-#endif // NTDDI_VERSION >= NTDDI_WIN10_19H1
 
 static void parse_compatibility_application_elem(xmlbuf_t *xmlbuf, struct assembly *assembly,
                                                  struct actctx_loader* acl, const struct xml_elem *parent)
@@ -2514,12 +2512,10 @@ static void parse_compatibility_application_elem(xmlbuf_t *xmlbuf, struct assemb
         {
             parse_supportedos_elem(xmlbuf, assembly, acl, &elem);
         }
-#if (NTDDI_VERSION >= NTDDI_WIN10_19H1)
         else if (xml_elem_cmp(&elem, L"maxversiontested", compatibilityNSW))
         {
             parse_maxversiontested_elem(xmlbuf, assembly, acl, &elem);
         }
-#endif // NTDDI_VERSION >= NTDDI_WIN10_19H1
         else
         {
             WARN("unknown elem %s\n", debugstr_xml_elem(&elem));
