@@ -957,6 +957,45 @@ Quickie:
     return Status;
 }
 
+/**
+ * @brief Runs the FLS callbacks for the calling thread while its TLS is still live.
+ */
+static
+VOID
+LdrpRunFlsCallbacks(
+    _Inout_ PRTL_FLS_DATA FlsData)
+{
+    PPEB Peb = NtCurrentPeb();
+    PFLS_CALLBACK_FUNCTION Callback;
+    ULONG LastSlot;
+    ULONG Slot;
+
+    /* Unlink first so a concurrent FlsFree cannot call into this block too */
+    RtlAcquirePebLock();
+    LastSlot = min(Peb->FlsHighIndex, RTL_FLS_MAXIMUM_AVAILABLE - 1);
+    RemoveEntryList(&FlsData->ListEntry);
+    InitializeListHead(&FlsData->ListEntry);
+    RtlReleasePebLock();
+
+    for (Slot = 1; Slot <= LastSlot; Slot++)
+    {
+        if (!FlsData->Data[Slot] || !Peb->FlsCallback)
+            continue;
+
+#if (DLL_EXPORT_VERSION >= _WIN32_WINNT_VISTA)
+        /* Each slot owns a callback followed by a reserved pointer */
+        Callback = (PFLS_CALLBACK_FUNCTION)Peb->FlsCallback[Slot * 2];
+#else
+        Callback = (PFLS_CALLBACK_FUNCTION)Peb->FlsCallback[Slot];
+#endif
+        if (!Callback)
+            continue;
+
+        Callback(FlsData->Data[Slot]);
+        FlsData->Data[Slot] = NULL;
+    }
+}
+
 /*
  * @implemented
  */
@@ -990,6 +1029,10 @@ LdrShutdownProcess(VOID)
     /* Set the shutdown variables */
     LdrpShutdownThreadId = NtCurrentTeb()->RealClientId.UniqueThread;
     LdrpShutdownInProgress = TRUE;
+
+    /* FLS callbacks of the exiting thread run before any DLL detach */
+    if (NtCurrentTeb()->FlsData)
+        LdrpRunFlsCallbacks(NtCurrentTeb()->FlsData);
 
     /* Enter the Loader Lock */
     RtlEnterCriticalSection(&LdrpLoaderLock);
@@ -1111,10 +1154,15 @@ LdrShutdownThread(VOID)
     PLDR_DATA_TABLE_ENTRY LdrEntry;
     PLIST_ENTRY NextEntry, ListHead;
     RTL_CALLER_ALLOCATED_ACTIVATION_CONTEXT_STACK_FRAME_EXTENDED ActCtx;
+    PRTL_FLS_DATA FlsData;
     PVOID EntryPoint;
 
     DPRINT("LdrShutdownThread() called for %wZ\n",
             &LdrpImageEntry->BaseDllName);
+
+    /* FLS callbacks may touch static TLS, so they run before it is freed */
+    if (Teb->FlsData)
+        LdrpRunFlsCallbacks(Teb->FlsData);
 
 #if 0 //(NTDDI_VERSION < NTDDI_VISTA)
     /* Cleanup trace logging data (Etw) */
@@ -1250,37 +1298,17 @@ LdrShutdownThread(VOID)
         RtlFreeHeap(RtlGetProcessHeap(), 0, Teb->TlsExpansionSlots);
     }
 
-    /* Check for FLS Data */
-    if (Teb->FlsData)
+    /* Free the FLS block; a block created during detach is still linked */
+    FlsData = Teb->FlsData;
+    if (FlsData)
     {
-        /* Mimic BaseRundownFls */
-        ULONG n, FlsHighIndex;
-        PRTL_FLS_DATA pFlsData;
-        PFLS_CALLBACK_FUNCTION lpCallback;
-
-        pFlsData = Teb->FlsData;
+        Teb->FlsData = NULL;
 
         RtlAcquirePebLock();
-        FlsHighIndex = NtCurrentPeb()->FlsHighIndex;
-        RemoveEntryList(&pFlsData->ListEntry);
+        RemoveEntryList(&FlsData->ListEntry);
         RtlReleasePebLock();
 
-        for (n = 1; n <= FlsHighIndex && NtCurrentPeb()->FlsCallback; ++n)
-        {
-#if (DLL_EXPORT_VERSION >= _WIN32_WINNT_VISTA)
-            /* Each index owns a callback followed by a reserved pointer */
-            lpCallback = (PFLS_CALLBACK_FUNCTION)NtCurrentPeb()->FlsCallback[n * 2];
-#else
-            lpCallback = NtCurrentPeb()->FlsCallback[n];
-#endif
-            if (lpCallback && pFlsData->Data[n])
-            {
-                lpCallback(pFlsData->Data[n]);
-            }
-        }
-
-        RtlFreeHeap(RtlGetProcessHeap(), 0, pFlsData);
-        Teb->FlsData = NULL;
+        RtlFreeHeap(RtlGetProcessHeap(), 0, FlsData);
     }
 
     /* Check for Fiber data */
@@ -1527,6 +1555,10 @@ LdrpFreeTls(VOID)
     TlsVector = Teb->ThreadLocalStoragePointer;
     if (!TlsVector) return;
 
+    /* Detach it first so late TLS users fault instead of reading freed blocks */
+    Teb->ThreadLocalStoragePointer = NULL;
+    Teb->UserReserved[0] = 0;
+
     /* Loop through it */
     ListHead = &LdrpTlsList;
     NextEntry = ListHead->Flink;
@@ -1549,10 +1581,11 @@ LdrpFreeTls(VOID)
                 0,
                 TlsVector);
 
-    if(Teb->SystemReserved1[0])
+    /* Vectors replaced by dynamic TLS loads; the first entry doubles as the list head */
+    ListHead = Teb->SystemReserved1[0];
+    Teb->SystemReserved1[0] = NULL;
+    if (ListHead)
     {
-        /* Loop through it */
-        ListHead = Teb->SystemReserved1[0];
         NextEntry = ListHead->Flink;
         while (NextEntry != ListHead)
         {
@@ -1570,6 +1603,12 @@ LdrpFreeTls(VOID)
                         0,
                         OldTlsVectorDataEntry);
         }
+
+        OldTlsVectorDataEntry = CONTAINING_RECORD(ListHead,
+                                                  LDRP_OLD_TLS_VECTOR_ENTRY,
+                                                  TlsVectorLinks);
+        RtlFreeHeap(RtlGetProcessHeap(), 0, OldTlsVectorDataEntry->OldTlsVector);
+        RtlFreeHeap(RtlGetProcessHeap(), 0, OldTlsVectorDataEntry);
     }
 }
 
