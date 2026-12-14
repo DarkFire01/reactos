@@ -1716,12 +1716,10 @@ SepAccessCheck(
     }
 
     /* Reference the token */
-    Status = ObReferenceObjectByHandle(ClientToken,
+    Status = SepReferenceTokenByHandle(ClientToken,
                                        TOKEN_QUERY,
-                                       SeTokenObjectType,
                                        PreviousMode,
-                                       (PVOID*)&Token,
-                                       NULL);
+                                       &Token);
     if (!NT_SUCCESS(Status))
     {
         DPRINT1("Failed to reference token (Status 0x%08lx)\n", Status);

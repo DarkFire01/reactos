@@ -1287,12 +1287,10 @@ NtQuerySecurityAttributesToken(
 
     if (NT_SUCCESS(Status))
     {
-        Status = ObReferenceObjectByHandle(TokenHandle,
+        Status = SepReferenceTokenByHandle(TokenHandle,
                                            TOKEN_QUERY,
-                                           SeTokenObjectType,
                                            PreviousMode,
-                                           (PVOID*)&Token,
-                                           NULL);
+                                           &Token);
     }
 
     if (NT_SUCCESS(Status))

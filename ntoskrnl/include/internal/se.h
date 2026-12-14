@@ -1046,6 +1046,14 @@ SepOwnerImplicitAccess(
     _In_ PSECURITY_DESCRIPTOR SecurityDescriptor,
     _In_ PGENERIC_MAPPING GenericMapping);
 
+NTSTATUS
+NTAPI
+SepReferenceTokenByHandle(
+    _In_ HANDLE TokenHandle,
+    _In_ ACCESS_MASK DesiredAccess,
+    _In_ KPROCESSOR_MODE PreviousMode,
+    _Out_ PTOKEN *Token);
+
 //
 // Access check functions
 //

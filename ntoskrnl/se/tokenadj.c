@@ -303,8 +303,8 @@ SepAdjustGroups(
             for (GroupsInList = 0; GroupsInList < NewStateCount; GroupsInList++)
             {
                 /* Does this group exist in the token? */
-                if (RtlEqualSid(&Token->UserAndGroups[GroupsInToken].Sid,
-                                &NewState[GroupsInList].Sid))
+                if (RtlEqualSid(Token->UserAndGroups[GroupsInToken].Sid,
+                                NewState[GroupsInList].Sid))
                 {
                     /*
                      * This is the group that we're looking for.

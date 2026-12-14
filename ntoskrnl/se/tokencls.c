@@ -462,6 +462,15 @@ SeQueryInformationToken(
             break;
         }
 
+        /* The answer is stored in place of the pointer, like the session id */
+        case TokenUIAccess:
+        {
+            DPRINT("SeQueryInformationToken(TokenUIAccess)\n");
+            *(PULONG)TokenInformation = BooleanFlagOn(Token->TokenFlags, TOKEN_UIACCESS);
+            Status = STATUS_SUCCESS;
+            break;
+        }
+
         default:
             DPRINT1("SeQueryInformationToken(%d) invalid information class\n", TokenInformationClass);
             Status = STATUS_INVALID_INFO_CLASS;
@@ -475,6 +484,97 @@ SeQueryInformationToken(
 }
 
 /* SYSTEM CALLS ***************************************************************/
+
+/* Kernel side of NtCurrentProcessToken, NtCurrentThreadToken and NtCurrentThreadEffectiveToken */
+#define SEP_PROCESS_TOKEN_HANDLE    ((HANDLE)(LONG_PTR)-4)
+#define SEP_THREAD_TOKEN_HANDLE     ((HANDLE)(LONG_PTR)-5)
+#define SEP_EFFECTIVE_TOKEN_HANDLE  ((HANDLE)(LONG_PTR)-6)
+
+/**
+ * @brief
+ * References a token by handle. The pseudo handles for the process token,
+ * the thread token and the effective token open the token for query only.
+ *
+ * @param[in] TokenHandle
+ * A token handle or one of the three token pseudo handles.
+ *
+ * @param[in] DesiredAccess
+ * The access the caller needs on the token.
+ *
+ * @param[in] PreviousMode
+ * The processor mode the request came from.
+ *
+ * @param[out] Token
+ * The referenced token.
+ *
+ * @return
+ * STATUS_ACCESS_DENIED for a pseudo handle asked for more than query access,
+ * STATUS_NO_TOKEN for the thread token of a thread that does not impersonate,
+ * STATUS_BAD_IMPERSONATION_LEVEL for an anonymous impersonation token.
+ */
+NTSTATUS
+NTAPI
+SepReferenceTokenByHandle(
+    _In_ HANDLE TokenHandle,
+    _In_ ACCESS_MASK DesiredAccess,
+    _In_ KPROCESSOR_MODE PreviousMode,
+    _Out_ PTOKEN *Token)
+{
+    PETHREAD Thread = PsGetCurrentThread();
+    SECURITY_IMPERSONATION_LEVEL Level = SecurityAnonymous;
+    BOOLEAN CopyOnOpen, EffectiveOnly;
+    TOKEN_TYPE Type;
+    PACCESS_TOKEN Found;
+
+    *Token = NULL;
+
+    if (TokenHandle != SEP_PROCESS_TOKEN_HANDLE &&
+        TokenHandle != SEP_THREAD_TOKEN_HANDLE &&
+        TokenHandle != SEP_EFFECTIVE_TOKEN_HANDLE)
+    {
+        return ObReferenceObjectByHandle(TokenHandle,
+                                         DesiredAccess,
+                                         SeTokenObjectType,
+                                         PreviousMode,
+                                         (PVOID*)Token,
+                                         NULL);
+    }
+
+    if (DesiredAccess & ~(TOKEN_QUERY | TOKEN_QUERY_SOURCE))
+        return STATUS_ACCESS_DENIED;
+
+    if (TokenHandle == SEP_PROCESS_TOKEN_HANDLE)
+    {
+        *Token = PsReferencePrimaryToken(PsGetCurrentProcess());
+        return STATUS_SUCCESS;
+    }
+
+    if (TokenHandle == SEP_THREAD_TOKEN_HANDLE)
+    {
+        Found = PsReferenceImpersonationToken(Thread, &CopyOnOpen, &EffectiveOnly, &Level);
+        if (Found == NULL)
+            return STATUS_NO_TOKEN;
+    }
+    else
+    {
+        /* The effective token is the primary one unless the thread impersonates */
+        Found = PsReferenceEffectiveToken(Thread, &Type, &EffectiveOnly, &Level);
+        if (Type != TokenImpersonation)
+        {
+            *Token = Found;
+            return STATUS_SUCCESS;
+        }
+    }
+
+    if (Level == SecurityAnonymous)
+    {
+        ObDereferenceObject(Found);
+        return STATUS_BAD_IMPERSONATION_LEVEL;
+    }
+
+    *Token = Found;
+    return STATUS_SUCCESS;
+}
 
 /**
  * @brief
@@ -554,12 +654,10 @@ NtQueryInformationToken(
         return Status;
     }
 
-    Status = ObReferenceObjectByHandle(TokenHandle,
+    Status = SepReferenceTokenByHandle(TokenHandle,
                                        (TokenInformationClass == TokenSource) ? TOKEN_QUERY_SOURCE : TOKEN_QUERY,
-                                       SeTokenObjectType,
                                        PreviousMode,
-                                       (PVOID*)&Token,
-                                       NULL);
+                                       &Token);
     if (NT_SUCCESS(Status))
     {
         /* Lock the token */

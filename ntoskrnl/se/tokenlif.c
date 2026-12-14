@@ -1426,8 +1426,8 @@ SepPerformTokenFiltering(
             for (GroupsInList = 0; GroupsInList < RegularGroupsSidCount; GroupsInList++)
             {
                 /* Does this group SID exist in the token? */
-                if (RtlEqualSid(&AccessToken->UserAndGroups[GroupsInToken].Sid,
-                                &SidsToBeDisabled[GroupsInList].Sid))
+                if (RtlEqualSid(AccessToken->UserAndGroups[GroupsInToken].Sid,
+                                SidsToBeDisabled[GroupsInList].Sid))
                 {
                     /* Mark that we found it */
                     FoundGroup = TRUE;
@@ -1451,7 +1451,7 @@ SepPerformTokenFiltering(
                  * away TOKEN_HAS_ADMIN_GROUP flag from the token.
                  */
                 if (RtlEqualSid(SeAliasAdminsSid,
-                                &AccessToken->UserAndGroups[GroupsInToken].Sid))
+                                AccessToken->UserAndGroups[GroupsInToken].Sid))
                 {
                     AccessToken->TokenFlags &= ~TOKEN_HAS_ADMIN_GROUP;
                 }
@@ -1476,8 +1476,7 @@ SepPerformTokenFiltering(
                 AccessToken->UserAndGroups[GroupsInToken].Attributes &= ~(SE_GROUP_ENABLED | SE_GROUP_ENABLED_BY_DEFAULT);
                 AccessToken->UserAndGroups[GroupsInToken].Attributes |= SE_GROUP_USE_FOR_DENY_ONLY;
 
-                /* Adjust the index and continue with the next group */
-                GroupsInToken--;
+                /* The group stays in place, so move on to the next one */
                 FoundGroup = FALSE;
                 continue;
             }
