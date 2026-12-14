@@ -2445,7 +2445,8 @@ MiSetProtectionOnSectionView(
     PETHREAD Thread = PsGetCurrentThread();
     PCONTROL_AREA ControlArea = Vad->ControlArea;
     BOOLEAN Image = (BOOLEAN)ControlArea->u.Flags.Image;
-    PMMPTE PointerPte, LastPte, ProtoPte, LastProtoPte;
+    PMMPTE PointerPte, LastPte, ProtoPte;
+    ULONG_PTR Vpn;
     PMMPDE PointerPde;
     MMPTE PteContents, TempPte;
     ULONG CopyMask, PrivateMask, ViewMask;
@@ -2455,11 +2456,11 @@ MiSetProtectionOnSectionView(
     /* File data always exists, images and paging file sections may have holes */
     if (Image || !ControlArea->FilePointer)
     {
-        ProtoPte = MI_GET_PROTOTYPE_PTE_FOR_VPN(Vad, StartingAddress >> PAGE_SHIFT);
-        LastProtoPte = MI_GET_PROTOTYPE_PTE_FOR_VPN(Vad, EndingAddress >> PAGE_SHIFT);
-        for (; ProtoPte <= LastProtoPte; ProtoPte++)
+        for (Vpn = StartingAddress >> PAGE_SHIFT; Vpn <= (EndingAddress >> PAGE_SHIFT); Vpn++)
         {
-            if (ProtoPte->u.Long == 0)
+            /* Prototype PTEs of a large reserved section are not contiguous past a chunk */
+            ProtoPte = MI_GET_PROTOTYPE_PTE_FOR_VPN(Vad, Vpn);
+            if (!ProtoPte || (ProtoPte->u.Long == 0))
                 return STATUS_NOT_COMMITTED;
         }
     }
@@ -6809,7 +6810,7 @@ NtAllocateVirtualMemory(IN HANDLE ProcessHandle,
     NTSTATUS Status;
     PMMSUPPORT AddressSpace;
     PVOID PBaseAddress;
-    ULONG_PTR PRegionSize, StartingAddress, EndingAddress;
+    ULONG_PTR PRegionSize, StartingAddress, EndingAddress, Vpn;
     ULONG_PTR HighestAddress = (ULONG_PTR)MM_HIGHEST_VAD_ADDRESS;
     PEPROCESS CurrentProcess = PsGetCurrentProcess();
     KPROCESSOR_MODE PreviousMode = KeGetPreviousMode();
@@ -7407,11 +7408,9 @@ NtAllocateVirtualMemory(IN HANDLE ProcessHandle,
         }
 
         //
-        // Compute PTE addresses and the quota charge, then grab the commit lock
+        // Compute the quota charge, then grab the commit lock
         //
-        PointerPte = MI_GET_PROTOTYPE_PTE_FOR_VPN(FoundVad, StartingAddress >> PAGE_SHIFT);
-        LastPte = MI_GET_PROTOTYPE_PTE_FOR_VPN(FoundVad, EndingAddress >> PAGE_SHIFT);
-        QuotaCharge = (ULONG)(LastPte - PointerPte + 1);
+        QuotaCharge = (ULONG)((EndingAddress >> PAGE_SHIFT) - (StartingAddress >> PAGE_SHIFT) + 1);
 
         /* The pages of this section live in a paging file */
         if (!MiChargeCommitment(QuotaCharge))
@@ -7422,16 +7421,27 @@ NtAllocateVirtualMemory(IN HANDLE ProcessHandle,
 
         KeAcquireGuardedMutexUnsafe(&MmSectionCommitMutex);
 
+        /* A large reserved section gives a chunk its prototype PTEs on the first commit there */
+        Status = MiBuildViewProtoPtes(FoundVad, StartingAddress >> PAGE_SHIFT, EndingAddress >> PAGE_SHIFT);
+        if (!NT_SUCCESS(Status))
+        {
+            KeReleaseGuardedMutexUnsafe(&MmSectionCommitMutex);
+            MiReturnCommitment(QuotaCharge);
+            goto FailPath;
+        }
+
         //
         // Get the segment template PTE and start looping each page
         //
         TempPte = FoundVad->ControlArea->Segment->SegmentPteTemplate;
         ASSERT(TempPte.u.Long != 0);
-        while (PointerPte <= LastPte)
+        for (Vpn = StartingAddress >> PAGE_SHIFT; Vpn <= (EndingAddress >> PAGE_SHIFT); Vpn++)
         {
             //
             // For each non-already-committed page, write the invalid template PTE
             //
+            PointerPte = MI_GET_PROTOTYPE_PTE_FOR_VPN(FoundVad, Vpn);
+            ASSERT(PointerPte != NULL);
             if (PointerPte->u.Long == 0)
             {
                 MI_WRITE_INVALID_PTE(PointerPte, TempPte);
@@ -7440,7 +7450,6 @@ NtAllocateVirtualMemory(IN HANDLE ProcessHandle,
             {
                 QuotaFree++;
             }
-            PointerPte++;
         }
 
         //

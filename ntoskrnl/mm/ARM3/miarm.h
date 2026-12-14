@@ -2621,6 +2621,29 @@ MiGetDataFileProtoPte(
     _Out_opt_ PMSUBSECTION *OutSubsection
 );
 
+PMMPTE
+NTAPI
+MiGetPagefileProtoPte(
+    _In_ PCONTROL_AREA ControlArea,
+    _In_ ULONG64 PageIndex
+);
+
+NTSTATUS
+NTAPI
+MiBuildPagefileProtoPtes(
+    _In_ PCONTROL_AREA ControlArea,
+    _In_ ULONG64 FirstPage,
+    _In_ ULONG64 PageCount
+);
+
+NTSTATUS
+NTAPI
+MiBuildViewProtoPtes(
+    _In_ PMMVAD Vad,
+    _In_ ULONG_PTR StartingVpn,
+    _In_ ULONG_PTR EndingVpn
+);
+
 NTSTATUS
 NTAPI
 MiReferenceDataFileSubsection(

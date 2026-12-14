@@ -314,7 +314,13 @@ MiCheckVirtualAddress(IN PVOID VirtualAddress,
 
             /* Get the prototype PTE for this page */
             PointerPte = MI_GET_PROTOTYPE_PTE_FOR_VPN(Vad, (ULONG_PTR)VirtualAddress >> PAGE_SHIFT);
-            ASSERT(PointerPte != NULL);
+
+            /* A chunk of a large reserved section without prototype PTEs has nothing committed */
+            if (!PointerPte)
+            {
+                *ProtectCode = MM_NOACCESS;
+                return NULL;
+            }
 
             /* Image pages are protected like the image section holding them */
             if (Vad->u.VadFlags.VadType == VadImageMap)

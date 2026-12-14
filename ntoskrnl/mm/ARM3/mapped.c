@@ -1793,6 +1793,11 @@ MiGetViewProtoPte(
     /* The view runs over more than one subsection */
     PageIndex = (((ULONG64)Vad->u2.VadFlags2.FileOffset << 16) >> PAGE_SHIFT) +
                 (Vpn - Vad->StartingVpn);
+
+    /* Large reserved paging file sections keep their prototype PTEs in chunks */
+    if (!Vad->ControlArea->FilePointer)
+        return MiGetPagefileProtoPte(Vad->ControlArea, PageIndex);
+
     ProtoPte = MiGetDataFileProtoPte(Vad->ControlArea, PageIndex, NULL);
     ASSERT(ProtoPte != NULL);
     return ProtoPte;

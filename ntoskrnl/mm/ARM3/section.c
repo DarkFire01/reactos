@@ -128,7 +128,167 @@ static GENERIC_MAPPING MiSectionMapping =
     SECTION_ALL_ACCESS
 };
 
+/* Pages covered by one chunk of prototype PTEs in a reserved paging file section */
+#define MI_PAGEFILE_CHUNK_PTES      ((ULONG)(_1MB / sizeof(MMPTE)))
+
+#define TAG_PAGEFILE_PROTOTYPES     'pSmM'
+
 /* PRIVATE FUNCTIONS **********************************************************/
+
+/**
+ * @brief Tells whether a paging file section gets its prototype PTEs one chunk at a time.
+ */
+static
+BOOLEAN
+MiIsChunkedPagefileMap(
+    _In_ PCONTROL_AREA ControlArea)
+{
+    return (BOOLEAN)((ControlArea->FilePointer == NULL) &&
+                     (((PSUBSECTION)(ControlArea + 1))->NextSubsection != NULL));
+}
+
+/**
+ * @brief Finds the subsection of a paging file section that holds a page.
+ * @remarks Subsections follow the control area back to back and all but the last are full.
+ */
+static
+PSUBSECTION
+MiGetPagefileSubsection(
+    _In_ PCONTROL_AREA ControlArea,
+    _In_ ULONG64 PageIndex)
+{
+    PSUBSECTION Subsection = (PSUBSECTION)(ControlArea + 1);
+
+    ASSERT(ControlArea->FilePointer == NULL);
+
+    /* Only nonpaged structures are read, callers may hold the PFN lock */
+    Subsection += PageIndex / Subsection->PtesInSubsection;
+    ASSERT((PageIndex - Subsection->StartingSector) < Subsection->PtesInSubsection);
+
+    return Subsection;
+}
+
+/**
+ * @brief Gets the prototype PTE of a page in a paging file section.
+ *
+ * @param[in] ControlArea
+ * Control area of a section without a file.
+ *
+ * @param[in] PageIndex
+ * Page inside the segment.
+ *
+ * @return The prototype PTE, or NULL when nothing was ever committed in its chunk.
+ */
+PMMPTE
+NTAPI
+MiGetPagefileProtoPte(
+    _In_ PCONTROL_AREA ControlArea,
+    _In_ ULONG64 PageIndex)
+{
+    PSUBSECTION Subsection;
+    PMMPTE Base;
+
+    Subsection = MiGetPagefileSubsection(ControlArea, PageIndex);
+    Base = *(PMMPTE volatile *)&Subsection->SubsectionBase;
+    if (!Base)
+        return NULL;
+
+    return &Base[PageIndex - Subsection->StartingSector];
+}
+
+/**
+ * @brief Gives the chunks covering a range of a paging file section their prototype PTEs.
+ *
+ * @param[in] ControlArea
+ * Control area of a section without a file.
+ *
+ * @param[in] FirstPage
+ * First page of the range.
+ *
+ * @param[in] PageCount
+ * Number of pages, all inside the segment.
+ *
+ * @return STATUS_INSUFFICIENT_RESOURCES if paged pool ran out.
+ *
+ * @remarks MmSectionCommitMutex must be held. A chunk stays until the segment is deleted.
+ */
+NTSTATUS
+NTAPI
+MiBuildPagefileProtoPtes(
+    _In_ PCONTROL_AREA ControlArea,
+    _In_ ULONG64 FirstPage,
+    _In_ ULONG64 PageCount)
+{
+    PSUBSECTION Subsection, LastSubsection;
+    SIZE_T Bytes;
+    PMMPTE Base;
+    KIRQL OldIrql;
+
+    ASSERT(PageCount != 0);
+    ASSERT(PageCount <= (ControlArea->Segment->TotalNumberOfPtes - FirstPage));
+
+    Subsection = MiGetPagefileSubsection(ControlArea, FirstPage);
+    LastSubsection = MiGetPagefileSubsection(ControlArea, FirstPage + PageCount - 1);
+
+    for (; Subsection <= LastSubsection; Subsection++)
+    {
+        if (Subsection->SubsectionBase)
+            continue;
+
+        Bytes = (SIZE_T)Subsection->PtesInSubsection * sizeof(MMPTE);
+        Base = ExAllocatePoolWithTag(PagedPool, Bytes, TAG_PAGEFILE_PROTOTYPES);
+        if (!Base)
+            return STATUS_INSUFFICIENT_RESOURCES;
+
+        /* Every page of a new chunk is reserved */
+        RtlZeroMemory(Base, Bytes);
+
+        /* Faults look the chunk up holding only the PFN lock or the working set lock */
+        OldIrql = MiAcquirePfnLock();
+        Subsection->SubsectionBase = Base;
+        MiReleasePfnLock(OldIrql);
+    }
+
+    return STATUS_SUCCESS;
+}
+
+/**
+ * @brief Gives the pages a view of a paging file section commits their prototype PTEs.
+ *
+ * @param[in] Vad
+ * View of a section without a file.
+ *
+ * @param[in] StartingVpn
+ * First virtual page of the range.
+ *
+ * @param[in] EndingVpn
+ * Last virtual page of the range.
+ *
+ * @remarks MmSectionCommitMutex must be held.
+ */
+NTSTATUS
+NTAPI
+MiBuildViewProtoPtes(
+    _In_ PMMVAD Vad,
+    _In_ ULONG_PTR StartingVpn,
+    _In_ ULONG_PTR EndingVpn)
+{
+    ULONG64 FirstPage;
+
+    ASSERT((StartingVpn >= Vad->StartingVpn) && (EndingVpn <= Vad->EndingVpn));
+
+    if (!MiIsChunkedPagefileMap(Vad->ControlArea))
+        return STATUS_SUCCESS;
+
+    /* The chunk the view starts in was built when it was mapped */
+    if ((Vad->FirstPrototypePte + (EndingVpn - Vad->StartingVpn)) <= Vad->LastContiguousPte)
+        return STATUS_SUCCESS;
+
+    FirstPage = (((ULONG64)Vad->u2.VadFlags2.FileOffset << 16) >> PAGE_SHIFT) +
+                (StartingVpn - Vad->StartingVpn);
+
+    return MiBuildPagefileProtoPtes(Vad->ControlArea, FirstPage, EndingVpn - StartingVpn + 1);
+}
 
 static
 BOOLEAN
@@ -516,9 +676,17 @@ MiAddMappedPtes(
         }
         else
         {
-            Subsection = (PMSUBSECTION)(ControlArea + 1);
-            ASSERT(Page + (LastPte - PointerPte) <= Subsection->PtesInSubsection);
-            ProtoPte = &Subsection->SubsectionBase[Page];
+            ASSERT(Page + (LastPte - PointerPte) <= ControlArea->Segment->TotalNumberOfPtes);
+
+            /* System PTEs point straight at prototype PTEs, so the chunk must exist */
+            KeAcquireGuardedMutex(&MmSectionCommitMutex);
+            Status = MiBuildPagefileProtoPtes(ControlArea, Page, 1);
+            KeReleaseGuardedMutex(&MmSectionCommitMutex);
+            if (!NT_SUCCESS(Status))
+                return Status;
+
+            Subsection = (PMSUBSECTION)MiGetPagefileSubsection(ControlArea, Page);
+            ProtoPte = &Subsection->SubsectionBase[Page - Subsection->StartingSector];
         }
 
         LastProtoPte = &Subsection->SubsectionBase[Subsection->PtesInSubsection];
@@ -535,10 +703,6 @@ MiAddMappedPtes(
             ProtoPte++;
             View->FilledPages++;
         }
-
-        /* Paging file backed sections have a single subsection */
-        if (!ControlArea->FilePointer)
-            break;
     }
 
     return STATUS_SUCCESS;
@@ -662,46 +826,49 @@ MiSegmentDelete(IN PSEGMENT Segment)
     ASSERT(ControlArea->u.Flags.GlobalOnlyPerSession == 0);
     ASSERT(ControlArea->u.Flags.Rom == 0);
 
-    /* Get the subsection and PTEs for this segment */
-    Subsection = (PSUBSECTION)(ControlArea + 1);
-    PointerPte = Subsection->SubsectionBase;
-    LastPte = PointerPte + Segment->NonExtendedPtes;
-
     /* Lock the PFN database */
     OldIrql = MiAcquirePfnLock();
 
-    /* Check if the master PTE is invalid */
-    PteForProto = MiAddressToPte(PointerPte);
-    if (!PteForProto->u.Hard.Valid)
+    /* Walk every subsection that has prototype PTEs, chunks never committed in have none */
+    for (Subsection = (PSUBSECTION)(ControlArea + 1);
+         Subsection != NULL;
+         Subsection = Subsection->NextSubsection)
     {
-        /* Fault it in */
-        MiMakeSystemAddressValidPfn(PointerPte, OldIrql);
-    }
+        PointerPte = Subsection->SubsectionBase;
+        if (!PointerPte)
+            continue;
 
-    /* Loop all the segment PTEs */
-    while (PointerPte < LastPte)
-    {
-        /* Check if it's time to switch master PTEs if we passed a PDE boundary */
-        if (MiIsPteOnPdeBoundary(PointerPte) &&
-            (PointerPte != Subsection->SubsectionBase))
+        LastPte = PointerPte + Subsection->PtesInSubsection;
+
+        /* Check if the master PTE is invalid */
+        PteForProto = MiAddressToPte(PointerPte);
+        if (!PteForProto->u.Hard.Valid)
         {
-            /* Check if the master PTE is invalid */
-            PteForProto = MiAddressToPte(PointerPte);
-            if (!PteForProto->u.Hard.Valid)
-            {
-                /* Fault it in */
-                MiMakeSystemAddressValidPfn(PointerPte, OldIrql);
-            }
+            /* Fault it in */
+            MiMakeSystemAddressValidPfn(PointerPte, OldIrql);
         }
 
-        /* This should be a prototype PTE */
-        TempPte = *PointerPte;
-        ASSERT(SegmentFlags.LargePages == 0);
-        ASSERT(TempPte.u.Hard.Valid == 0);
-
-        /* See if we should clean things up */
-        if (!(ControlArea->u.Flags.Image) && !(ControlArea->u.Flags.File))
+        /* Loop all the PTEs of the subsection */
+        while (PointerPte < LastPte)
         {
+            /* Check if it's time to switch master PTEs if we passed a PDE boundary */
+            if (MiIsPteOnPdeBoundary(PointerPte) &&
+                (PointerPte != Subsection->SubsectionBase))
+            {
+                /* Check if the master PTE is invalid */
+                PteForProto = MiAddressToPte(PointerPte);
+                if (!PteForProto->u.Hard.Valid)
+                {
+                    /* Fault it in */
+                    MiMakeSystemAddressValidPfn(PointerPte, OldIrql);
+                }
+            }
+
+            /* This should be a prototype PTE */
+            TempPte = *PointerPte;
+            ASSERT(SegmentFlags.LargePages == 0);
+            ASSERT(TempPte.u.Hard.Valid == 0);
+
             /*
              * This is a section backed by the pagefile. Now that it doesn't exist anymore,
              * we can give everything back to the system.
@@ -744,19 +911,11 @@ MiSegmentDelete(IN PSEGMENT Segment)
                 /* Paged out, only the paging file copy is left */
                 MiReleasePageFileSpace(TempPte);
             }
-        }
-        else
-        {
-            /* unsupported for now */
-            ASSERT(FALSE);
 
-            /* File-backed section must have prototype PTEs */
-            ASSERT(TempPte.u.Soft.Prototype == 1);
+            /* Zero the PTE and keep going */
+            PointerPte->u.Long = 0;
+            PointerPte++;
         }
-
-        /* Zero the PTE and keep going */
-        PointerPte->u.Long = 0;
-        PointerPte++;
     }
 
     /* Release the PFN lock */
@@ -766,6 +925,18 @@ MiSegmentDelete(IN PSEGMENT Segment)
     if ((ControlArea->FilePointer == NULL) && (Segment->NumberOfCommittedPages != 0))
     {
         MiReturnCommitment(Segment->NumberOfCommittedPages);
+    }
+
+    /* Chunks were allocated on their own, a single subsection lives in the segment */
+    if (MiIsChunkedPagefileMap(ControlArea))
+    {
+        for (Subsection = (PSUBSECTION)(ControlArea + 1);
+             Subsection != NULL;
+             Subsection = Subsection->NextSubsection)
+        {
+            if (Subsection->SubsectionBase)
+                ExFreePoolWithTag(Subsection->SubsectionBase, TAG_PAGEFILE_PROTOTYPES);
+        }
     }
 
     /* Free the structures */
@@ -1445,10 +1616,10 @@ MiMapViewOfDataSection(
     PSUBSECTION Subsection;
     PMSUBSECTION MappedSubsection;
     PSEGMENT Segment;
-    PFN_NUMBER PteOffset, LastIndex;
+    PFN_NUMBER PteOffset, LastIndex, Page;
     NTSTATUS Status;
     ULONG QuotaCharge = 0, QuotaExcess = 0;
-    PMMPTE PointerPte, LastPte, FirstProtoPte;
+    PMMPTE PointerPte, FirstProtoPte;
     MMPTE TempPte;
     ULONG Granularity = MM_VIRTMEM_GRANULARITY;
 
@@ -1546,12 +1717,6 @@ MiMapViewOfDataSection(
     }
     else
     {
-        /* Paging file backed sections have a single subsection holding every PTE */
-        Subsection = (PSUBSECTION)(ControlArea + 1);
-        ASSERT(PteOffset < Subsection->PtesInSubsection);
-        ASSERT(Subsection->SubsectionBase != NULL);
-        FirstProtoPte = &Subsection->SubsectionBase[PteOffset];
-
         /* Compute how much commit space the segment will take */
         if ((CommitSize) && (Segment->NumberOfCommittedPages < Segment->TotalNumberOfPtes))
         {
@@ -1563,6 +1728,21 @@ MiMapViewOfDataSection(
                 return STATUS_COMMITMENT_LIMIT;
             }
         }
+
+        /* The VAD points into the chunk the view starts in, pages committed now need theirs too */
+        KeAcquireGuardedMutex(&MmSectionCommitMutex);
+        Status = MiBuildPagefileProtoPtes(ControlArea, PteOffset, max(QuotaCharge, 1));
+        KeReleaseGuardedMutex(&MmSectionCommitMutex);
+        if (!NT_SUCCESS(Status))
+        {
+            if (QuotaCharge)
+                MiReturnCommitment(QuotaCharge);
+            MiDereferenceControlArea(ControlArea, TRUE);
+            return Status;
+        }
+
+        Subsection = MiGetPagefileSubsection(ControlArea, PteOffset);
+        FirstProtoPte = &Subsection->SubsectionBase[PteOffset - Subsection->StartingSector];
     }
 
     /* ARM3 does not currently support large pages */
@@ -1609,21 +1789,36 @@ MiMapViewOfDataSection(
     /* Make sure the prototype PTE ranges make sense, this is a Windows ASSERT */
     ASSERT(Vad->FirstPrototypePte <= Vad->LastContiguousPte);
 
+    /* Pages past the first subsection are found through the offset the VAD records */
+    if ((LastIndex - (FirstProtoPte - Subsection->SubsectionBase) + 1 < ViewSizeInPages) &&
+        ((ULONG64)Vad->u2.VadFlags2.FileOffset != ((ULONG64)SectionOffset->QuadPart >> 16)))
+    {
+        ExFreePoolWithTag(Vad, 'ldaV');
+        if (ControlArea->FilePointer)
+            MiDereferenceDataFileView(ControlArea, PteOffset, ViewSizeInPages);
+        MiDereferenceControlArea(ControlArea, TRUE);
+        if (QuotaCharge)
+            MiReturnCommitment(QuotaCharge);
+        return STATUS_INVALID_VIEW_SIZE;
+    }
+
     /* FIXME: Should setup VAD bitmap */
     Status = STATUS_SUCCESS;
 
     /* Check if anything was committed */
     if (QuotaCharge)
     {
-        /* Set the start and end PTE addresses, and pick the template PTE */
-        PointerPte = Vad->FirstPrototypePte;
-        LastPte = PointerPte + BYTES_TO_PAGES(CommitSize);
+        /* Pick the template PTE */
         TempPte = Segment->SegmentPteTemplate;
 
         /* Acquire the commit lock and loop all prototype PTEs to be committed */
         KeAcquireGuardedMutex(&MmSectionCommitMutex);
-        while (PointerPte < LastPte)
+        for (Page = PteOffset; Page < (PteOffset + QuotaCharge); Page++)
         {
+            /* Chunks were built above */
+            PointerPte = MiGetPagefileProtoPte(ControlArea, Page);
+            ASSERT(PointerPte != NULL);
+
             /* Make sure the PTE is already invalid */
             if (PointerPte->u.Long == 0)
             {
@@ -1635,9 +1830,6 @@ MiMapViewOfDataSection(
                 /* The PTE is valid, so skip it */
                 QuotaExcess++;
             }
-
-            /* Move to the next PTE */
-            PointerPte++;
         }
 
         /* Now check how many pages exactly we committed, and update accounting */
@@ -2137,20 +2329,40 @@ MiCreateDataFileMap(
     return STATUS_SUCCESS;
 }
 
+/**
+ * @brief Creates the segment and control area of a section backed by a paging file.
+ *
+ * @param[out] Segment
+ * Receives the new segment.
+ *
+ * @param[in] MaximumSize
+ * Size of the section in bytes.
+ *
+ * @param[in] ProtectionMask
+ * Protection of the section.
+ *
+ * @param[in] AllocationAttributes
+ * SEC_* flags of the section.
+ *
+ * @remarks A committed section holds every prototype PTE in its segment. A reserved one
+ * larger than a chunk starts without any, each chunk gets them when a page in it is committed.
+ */
 static
 NTSTATUS
-MiCreatePagingFileMap(OUT PSEGMENT *Segment,
-                      IN ULONG64 MaximumSize,
-                      IN ULONG ProtectionMask,
-                      IN ULONG AllocationAttributes)
+MiCreatePagingFileMap(
+    _Out_ PSEGMENT *Segment,
+    _In_ ULONG64 MaximumSize,
+    _In_ ULONG ProtectionMask,
+    _In_ ULONG AllocationAttributes)
 {
     ULONGLONG SizeLimit;
-    PFN_COUNT PteCount;
+    PFN_COUNT PteCount, ChunkCount, Chunk;
     PMMPTE PointerPte;
     MMPTE TempPte;
     PCONTROL_AREA ControlArea;
     PSEGMENT NewSegment;
     PSUBSECTION Subsection;
+    BOOLEAN Committed, Chunked;
     PAGED_CODE();
 
     /* No large pages in ARM3 yet */
@@ -2160,25 +2372,33 @@ MiCreatePagingFileMap(OUT PSEGMENT *Segment,
     if (MaximumSize == 0)
         return STATUS_INVALID_PARAMETER_4;
 
-    /* Calculate the maximum size possible, given the Prototype PTEs we'll need */
-    SizeLimit = MmSizeOfPagedPoolInBytes - sizeof(SEGMENT);
-    SizeLimit /= sizeof(MMPTE);
-    SizeLimit <<= PAGE_SHIFT;
-
-    /* Fail if this size is too big */
-    if (MaximumSize > SizeLimit)
-    {
+    /* The page count is kept in 32 bits */
+    if (MaximumSize > ((ULONG64)MAXULONG << PAGE_SHIFT))
         return STATUS_SECTION_TOO_BIG;
-    }
 
     /* Calculate how many Prototype PTEs will be needed */
     PteCount = (PFN_COUNT)((MaximumSize + PAGE_SIZE - 1) >> PAGE_SHIFT);
 
+    Committed = (BOOLEAN)((AllocationAttributes & SEC_COMMIT) != 0);
+    Chunked = (BOOLEAN)(!Committed && (PteCount > MI_PAGEFILE_CHUNK_PTES));
+    ChunkCount = Chunked ? (PFN_COUNT)(((ULONG64)PteCount + MI_PAGEFILE_CHUNK_PTES - 1) / MI_PAGEFILE_CHUNK_PTES) : 1;
+
+    /* Prototype PTEs held in the segment must fit in paged pool */
+    if (!Chunked)
+    {
+        SizeLimit = MmSizeOfPagedPoolInBytes - sizeof(SEGMENT);
+        SizeLimit /= sizeof(MMPTE);
+        SizeLimit <<= PAGE_SHIFT;
+
+        if (MaximumSize > SizeLimit)
+            return STATUS_SECTION_TOO_BIG;
+    }
+
     /* For commited memory, we must have a valid protection mask */
-    if (AllocationAttributes & SEC_COMMIT) ASSERT(ProtectionMask != 0);
+    if (Committed) ASSERT(ProtectionMask != 0);
 
     /* Pages of this section live in a paging file, they are charged up front */
-    if ((AllocationAttributes & SEC_COMMIT) && !MiChargeCommitment(PteCount))
+    if (Committed && !MiChargeCommitment(PteCount))
     {
         return STATUS_COMMITMENT_LIMIT;
     }
@@ -2187,7 +2407,7 @@ MiCreatePagingFileMap(OUT PSEGMENT *Segment,
      * Committed 64K page sections must be whole 64K units. The pages are
      * still handed out one at a time, so the flag only shapes the size.
      */
-    if ((AllocationAttributes & SEC_COMMIT) &&
+    if (Committed &&
         (AllocationAttributes & SEC_64K_PAGES) &&
         (PteCount % (_64K / PAGE_SIZE)))
     {
@@ -2195,31 +2415,31 @@ MiCreatePagingFileMap(OUT PSEGMENT *Segment,
         return STATUS_INVALID_PARAMETER_4;
     }
 
-    /* The segment contains all the Prototype PTEs, allocate it in paged pool */
+    /* A single subsection keeps its Prototype PTEs in the segment, in paged pool */
     NewSegment = ExAllocatePoolWithTag(PagedPool,
-                                       sizeof(SEGMENT) +
-                                       sizeof(MMPTE) * (PteCount - 1),
+                                       Chunked ? sizeof(SEGMENT) :
+                                                 sizeof(SEGMENT) + sizeof(MMPTE) * ((SIZE_T)PteCount - 1),
                                        'tSmM');
     if (!NewSegment)
     {
-        if (AllocationAttributes & SEC_COMMIT) MiReturnCommitment(PteCount);
+        if (Committed) MiReturnCommitment(PteCount);
+        return STATUS_INSUFFICIENT_RESOURCES;
+    }
+
+    /* Now allocate the control area, the subsections follow it */
+    ControlArea = ExAllocatePoolWithTag(NonPagedPool,
+                                        sizeof(CONTROL_AREA) + sizeof(SUBSECTION) * (SIZE_T)ChunkCount,
+                                        'tCmM');
+    if (!ControlArea)
+    {
+        ExFreePoolWithTag(NewSegment, 'tSmM');
+        if (Committed) MiReturnCommitment(PteCount);
         return STATUS_INSUFFICIENT_RESOURCES;
     }
     *Segment = NewSegment;
 
-    /* Now allocate the control area, which has the subsection structure */
-    ControlArea = ExAllocatePoolWithTag(NonPagedPool,
-                                        sizeof(CONTROL_AREA) + sizeof(SUBSECTION),
-                                        'tCmM');
-    if (!ControlArea)
-    {
-        ExFreePoolWithTag(Segment, 'tSmM');
-        if (AllocationAttributes & SEC_COMMIT) MiReturnCommitment(PteCount);
-        return STATUS_INSUFFICIENT_RESOURCES;
-    }
-
-    /* And zero it out, filling the basic segmnet pointer and reference fields */
-    RtlZeroMemory(ControlArea, sizeof(CONTROL_AREA) + sizeof(SUBSECTION));
+    /* And zero it out, filling the basic segment pointer and reference fields */
+    RtlZeroMemory(ControlArea, sizeof(CONTROL_AREA) + sizeof(SUBSECTION) * (SIZE_T)ChunkCount);
     ControlArea->Segment = NewSegment;
     ControlArea->NumberOfSectionReferences = 1;
     ControlArea->NumberOfUserReferences = 1;
@@ -2227,21 +2447,35 @@ MiCreatePagingFileMap(OUT PSEGMENT *Segment,
     /* Convert allocation attributes to control area flags */
     if (AllocationAttributes & SEC_BASED) ControlArea->u.Flags.Based = 1;
     if (AllocationAttributes & SEC_RESERVE) ControlArea->u.Flags.Reserve = 1;
-    if (AllocationAttributes & SEC_COMMIT) ControlArea->u.Flags.Commit = 1;
+    if (Committed) ControlArea->u.Flags.Commit = 1;
 
     /* We just allocated it */
     ControlArea->u.Flags.BeingCreated = 1;
 
-    /* The subsection follows, write the mask, PTE count and point back to the CA */
+    /* Each subsection covers a run of pages and points back to the CA */
     Subsection = (PSUBSECTION)(ControlArea + 1);
-    Subsection->ControlArea = ControlArea;
-    Subsection->PtesInSubsection = PteCount;
-    Subsection->u.SubsectionFlags.Protection = ProtectionMask;
+    for (Chunk = 0; Chunk < ChunkCount; Chunk++)
+    {
+        Subsection[Chunk].ControlArea = ControlArea;
+        Subsection[Chunk].u.SubsectionFlags.Protection = ProtectionMask;
 
-    /* Zero out the segment's prototype PTEs, and link it with the control area */
-    PointerPte = &NewSegment->ThePtes[0];
+        if (Chunked)
+        {
+            Subsection[Chunk].StartingSector = Chunk * MI_PAGEFILE_CHUNK_PTES;
+            Subsection[Chunk].PtesInSubsection = min(MI_PAGEFILE_CHUNK_PTES,
+                                                     PteCount - Subsection[Chunk].StartingSector);
+        }
+        else
+        {
+            Subsection[Chunk].PtesInSubsection = PteCount;
+        }
+
+        if ((Chunk + 1) < ChunkCount)
+            Subsection[Chunk].NextSubsection = &Subsection[Chunk + 1];
+    }
+
+    /* Zero out the segment, and link it with the control area */
     RtlZeroMemory(NewSegment, sizeof(SEGMENT));
-    NewSegment->PrototypePte = PointerPte;
     NewSegment->ControlArea = ControlArea;
 
     /* Save some extra accounting data for the segment as well */
@@ -2250,12 +2484,21 @@ MiCreatePagingFileMap(OUT PSEGMENT *Segment,
     NewSegment->TotalNumberOfPtes = PteCount;
     NewSegment->NonExtendedPtes = PteCount;
 
+    /* The template PTE itself for the segment should also have the mask set */
+    NewSegment->SegmentPteTemplate.u.Soft.Protection = ProtectionMask;
+
+    /* Chunks get their Prototype PTEs once something in them is committed */
+    if (Chunked)
+        return STATUS_SUCCESS;
+
     /* The subsection's base address is the first Prototype PTE in the segment */
+    PointerPte = &NewSegment->ThePtes[0];
+    NewSegment->PrototypePte = PointerPte;
     Subsection->SubsectionBase = PointerPte;
 
     /* Start with an empty PTE, unless this is a commit operation */
     TempPte.u.Long = 0;
-    if (AllocationAttributes & SEC_COMMIT)
+    if (Committed)
     {
         /* In which case, write down the protection mask in the Prototype PTEs */
         TempPte.u.Soft.Protection = ProtectionMask;
@@ -2264,14 +2507,11 @@ MiCreatePagingFileMap(OUT PSEGMENT *Segment,
         NewSegment->NumberOfCommittedPages = PteCount;
     }
 
-    /* The template PTE itself for the segment should also have the mask set */
-    NewSegment->SegmentPteTemplate.u.Soft.Protection = ProtectionMask;
-
     /* Write out the prototype PTEs, for now they're simply demand zero */
 #ifdef _WIN64
-    RtlFillMemoryUlonglong(PointerPte, PteCount * sizeof(MMPTE), TempPte.u.Long);
+    RtlFillMemoryUlonglong(PointerPte, (SIZE_T)PteCount * sizeof(MMPTE), TempPte.u.Long);
 #else
-    RtlFillMemoryUlong(PointerPte, PteCount * sizeof(MMPTE), TempPte.u.Long);
+    RtlFillMemoryUlong(PointerPte, (SIZE_T)PteCount * sizeof(MMPTE), TempPte.u.Long);
 #endif
     return STATUS_SUCCESS;
 }
@@ -3111,7 +3351,14 @@ MmCreateSection(OUT PVOID *SectionObject,
     }
 
     /* Check for image mappings or page file mappings */
-    if ((ControlArea->u.Flags.Image) || !(ControlArea->FilePointer))
+    if (MiIsChunkedPagefileMap(ControlArea))
+    {
+        /* Prototype PTEs come later with their chunks, every subsection is there already */
+        PagedCharge = sizeof(SECTION) + sizeof(SEGMENT);
+        Subsection = MiGetPagefileSubsection(ControlArea, NewSegment->TotalNumberOfPtes - 1);
+        Size = (ULONG)(sizeof(SUBSECTION) * (Subsection - (PSUBSECTION)(ControlArea + 1) + 1));
+    }
+    else if ((ControlArea->u.Flags.Image) || !(ControlArea->FilePointer))
     {
         /* Charge the segment size, and allocate a subsection */
         PagedCharge = sizeof(SECTION) + NewSegment->TotalNumberOfPtes * sizeof(MMPTE);
@@ -3132,9 +3379,8 @@ MmCreateSection(OUT PVOID *SectionObject,
     NonPagedCharge = sizeof(CONTROL_AREA);
     Subsection = (PSUBSECTION)(ControlArea + 1);
 
-    /* Only file data sections chain more subsections */
+    /* File data sections and large reserved paging file sections chain more subsections */
     NonPagedCharge += Size;
-    ASSERT((Subsection->NextSubsection == NULL) || (ControlArea->FilePointer != NULL));
 
     /* Create the actual section object, with enough space for the prototype PTEs */
     Status = ObCreateObject(PreviousMode,
@@ -3619,11 +3865,11 @@ MmCommitSessionMappedView(IN PVOID MappedBase,
 {
     ULONG_PTR StartAddress, EndingAddress, Base;
     ULONG Hash, Count = 0, Size, QuotaCharge;
+    ULONG64 FirstPage, PageCount, Page;
     PMMSESSION Session;
-    PMMPTE LastProtoPte, PointerPte, ProtoPte;
+    PMMPTE PointerPte;
     PCONTROL_AREA ControlArea;
     PSEGMENT Segment;
-    PSUBSECTION Subsection;
     MMPTE TempPte;
     PAGED_CODE();
 
@@ -3707,29 +3953,35 @@ MmCommitSessionMappedView(IN PVOID MappedBase,
         return STATUS_ALREADY_COMMITTED;
     }
 
-    /* Get the subsection. We don't support LARGE_CONTROL_AREA in ARM3 */
+    /* We don't support LARGE_CONTROL_AREA in ARM3 */
     ASSERT(ControlArea->u.Flags.GlobalOnlyPerSession == 0);
     ASSERT(ControlArea->u.Flags.Rom == 0);
-    Subsection = (PSUBSECTION)(ControlArea + 1);
+    Segment = ControlArea->Segment;
 
-    /* Get the start and end PTEs -- make sure the end PTE isn't past the end */
-    ProtoPte = Subsection->SubsectionBase + ((StartAddress - Base) >> PAGE_SHIFT);
-    QuotaCharge = MiAddressToPte(EndingAddress) - MiAddressToPte(StartAddress) + 1;
-    LastProtoPte = ProtoPte + QuotaCharge;
-    if (LastProtoPte >= Subsection->SubsectionBase + Subsection->PtesInSubsection)
+    /* Find the pages of the segment and make sure they are inside it */
+    FirstPage = Session->SystemSpaceViewTable[Hash].StartingPage + ((StartAddress - Base) >> PAGE_SHIFT);
+    PageCount = MiAddressToPte(EndingAddress) - MiAddressToPte(StartAddress) + 1;
+    if ((FirstPage + PageCount) > Segment->TotalNumberOfPtes)
     {
         DPRINT1("PTE is out of bounds\n");
         KeReleaseGuardedMutex(Session->SystemSpaceViewLockPointer);
         return STATUS_INVALID_PARAMETER_2;
     }
 
-    /* Acquire the commit lock and count all the non-committed PTEs */
+    /* Acquire the commit lock, the view gave its chunks prototype PTEs when it was mapped */
     KeAcquireGuardedMutexUnsafe(&MmSectionCommitMutex);
-    PointerPte = ProtoPte;
-    while (PointerPte < LastProtoPte)
+    if (!NT_SUCCESS(MiBuildPagefileProtoPtes(ControlArea, FirstPage, PageCount)))
     {
-        if (PointerPte->u.Long) QuotaCharge--;
-        PointerPte++;
+        KeReleaseGuardedMutexUnsafe(&MmSectionCommitMutex);
+        KeReleaseGuardedMutex(Session->SystemSpaceViewLockPointer);
+        return STATUS_INSUFFICIENT_RESOURCES;
+    }
+
+    /* Count all the non-committed PTEs */
+    QuotaCharge = (ULONG)PageCount;
+    for (Page = FirstPage; Page < (FirstPage + PageCount); Page++)
+    {
+        if (MiGetPagefileProtoPte(ControlArea, Page)->u.Long) QuotaCharge--;
     }
 
     /* Was everything committed already? */
@@ -3749,24 +4001,20 @@ MmCommitSessionMappedView(IN PVOID MappedBase,
         return STATUS_COMMITMENT_LIMIT;
     }
 
-    /* Pick the segment and template PTE */
-    Segment = ControlArea->Segment;
+    /* Pick the template PTE */
     TempPte = Segment->SegmentPteTemplate;
     ASSERT(TempPte.u.Long != 0);
 
     /* Loop all prototype PTEs to be committed */
-    PointerPte = ProtoPte;
-    while (PointerPte < LastProtoPte)
+    for (Page = FirstPage; Page < (FirstPage + PageCount); Page++)
     {
         /* Make sure the PTE is already invalid */
+        PointerPte = MiGetPagefileProtoPte(ControlArea, Page);
         if (PointerPte->u.Long == 0)
         {
             /* And write the invalid PTE */
             MI_WRITE_INVALID_PTE(PointerPte, TempPte);
         }
-
-        /* Move to the next PTE */
-        PointerPte++;
     }
 
     /* Check if we had at least one page charged */
