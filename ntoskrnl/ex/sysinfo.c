@@ -3393,6 +3393,39 @@ SSI_DEF(SystemDynamicTimeZoneInformation)
     return ExpSetTimeZoneInformation(Buffer, Size);
 }
 
+/* Serializes console driver loads requested through class 132 */
+static EX_PUSH_LOCK ExpConsoleDriverLock;
+
+/* Class 132 - Console driver load or unload, set only */
+SSI_DEF(SystemConsoleInformation)
+{
+    static UNICODE_STRING ConDrvService =
+        RTL_CONSTANT_STRING(L"\\Registry\\Machine\\System\\CurrentControlSet\\Services\\condrv");
+    ULONG Request;
+    NTSTATUS Status;
+
+    if (Size != sizeof(Request))
+        return STATUS_INFO_LENGTH_MISMATCH;
+
+    Request = *(volatile ULONG *)Buffer;
+
+    /* Loading is open to any caller since the console client needs the device */
+    if (Request & 1)
+    {
+        KeEnterCriticalRegion();
+        ExAcquirePushLockExclusive(&ExpConsoleDriverLock);
+        Status = ZwLoadDriver(&ConDrvService);
+        ExReleasePushLockExclusive(&ExpConsoleDriverLock);
+        KeLeaveCriticalRegion();
+        return Status;
+    }
+
+    if (!SeSinglePrivilegeCheck(SeLoadDriverPrivilege, ExGetPreviousMode()))
+        return STATUS_PRIVILEGE_NOT_HELD;
+
+    return ZwUnloadDriver(&ConDrvService);
+}
+
 /* Class 210 - Feature configuration update, set only */
 SSI_DEF(SystemFeatureConfigurationInformation)
 {
@@ -3516,6 +3549,7 @@ CallQS[] =
     // Windows 8 and later
     SI_QX(SystemBasicPerformanceInformation),
     SI_QX(SystemBootGraphicsInformation),
+    SI_XS(SystemConsoleInformation),
 
     // Windows 10 and later
     SI_QX(SystemPhysicalMemoryInformation),
