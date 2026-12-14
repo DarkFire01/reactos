@@ -1112,3 +1112,4 @@
     SVC_(UserRegisterCloakedNotification, 2)
     SVC_(DCompositionCreateSharedResourceHandle, 2)
     SVC_(DCompositionRegisterThumbnailVisual, 9)
+    SVC_(UserGetProcessUIContextInformation, 2)

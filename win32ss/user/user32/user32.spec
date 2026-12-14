@@ -894,6 +894,7 @@
 2508 stdcall -noname -version=0xA00+ NtUserPromotePointer(long long)
 2509 stdcall -noname -version=0xA00+ NtUserAcquireIAMKey(ptr)
 2510 stdcall -noname -version=0xA00+ NtUserEnableIAMAccess(int64 long)
+2521 stdcall -version=0xA00+ GetProcessUIContextInformation(ptr ptr) NtUserGetProcessUIContextInformation
 2538 stdcall -version=0xA00+ LayoutCompleted(ptr) NtUserLayoutCompleted
 2539 stdcall -noname -version=0xA00+ NtUserHidePointerContactVisualization(long)
 2541 stdcall -noname -version=0xA00+ NtUserGetQueueStatusReadonly(long)
@@ -927,6 +928,8 @@
 2614 stdcall -version=0xA00+ GetResizeDCompositionSynchronizationObject(ptr ptr) NtUserGetResizeDCompositionSynchronizationObject
 2615 stdcall -version=0xA00+ EnableResizeLayoutSynchronization(ptr long) NtUserEnableResizeLayoutSynchronization
 2617 stdcall -version=0xA00+ IsResizeLayoutSynchronizationEnabled(ptr) NtUserIsResizeLayoutSynchronizationEnabled
+2640 stdcall -noname -version=0xA00+ CreatePalmRejectionDelayZone(ptr ptr long ptr)
+2645 stdcall -noname -version=0xA00+ DestroyPalmRejectionDelayZone(long)
 2653 stdcall -noname -version=0xA00+ NtUserGetPointerProprietaryId(long ptr)
 2656 stdcall -version=0xA00+ EnableMouseInPointerForWindow(ptr long) NtUserEnableMouseInPointerForWindow
 2658 stdcall -version=0xA00+ SetDesktopVisualInputSink(ptr ptr) NtUserSetDesktopVisualInputSink

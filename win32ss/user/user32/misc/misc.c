@@ -163,21 +163,59 @@ IsGUIThread(
 
 /**
  * @brief
- * Checks whether a process runs in the immersive (Windows Store) environment.
- *
- * @return
- * Always FALSE, since there is no such environment here. A handle that does not
- * name a process the caller may query also sets ERROR_INVALID_PARAMETER.
+ * Checks whether a process runs in an immersive or immersive broker UI context.
  */
 BOOL
 WINAPI
 IsImmersiveProcess(
     _In_ HANDLE hProcess)
 {
-    if (hProcess != NtCurrentProcess() && !GetProcessId(hProcess))
-        UserSetLastError(ERROR_INVALID_PARAMETER);
+    PROCESS_UICONTEXT_INFORMATION Context;
 
-    return FALSE;
+    if (!NtUserGetProcessUIContextInformation(hProcess, &Context))
+        return FALSE;
+
+    return Context.processUIContext == PROCESS_UICONTEXT_IMMERSIVE ||
+           Context.processUIContext == PROCESS_UICONTEXT_IMMERSIVE_BROKER;
+}
+
+/**
+ * @brief
+ * Registers a palm rejection delay zone over a composition visual.
+ *
+ * @return
+ * E_INVALIDARG for a missing argument, otherwise E_FAIL: win32k keeps no delay zones.
+ */
+HRESULT
+WINAPI
+CreatePalmRejectionDelayZone(
+    _In_ PVOID Visual,
+    _In_ const RECT *Rect,
+    _In_ UINT Flags,
+    _Out_ PDWORD ZoneId)
+{
+    UNREFERENCED_PARAMETER(Flags);
+
+    if (ZoneId)
+        *ZoneId = 0;
+
+    if (!Visual || !ZoneId || !Rect)
+        return E_INVALIDARG;
+
+    return E_FAIL;
+}
+
+/**
+ * @brief
+ * Removes a palm rejection delay zone. No zone exists, so the call fails.
+ */
+HRESULT
+WINAPI
+DestroyPalmRejectionDelayZone(
+    _In_ DWORD ZoneId)
+{
+    UNREFERENCED_PARAMETER(ZoneId);
+    return E_FAIL;
 }
 
 BOOL

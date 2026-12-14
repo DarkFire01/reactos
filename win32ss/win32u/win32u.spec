@@ -1093,3 +1093,4 @@
 @ stdcall NtUserRegisterCloakedNotification(ptr long)
 @ stdcall NtDCompositionCreateSharedResourceHandle(long ptr)
 @ stdcall NtDCompositionRegisterThumbnailVisual(ptr ptr long long ptr ptr long ptr ptr)
+@ stdcall NtUserGetProcessUIContextInformation(ptr ptr)

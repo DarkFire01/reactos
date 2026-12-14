@@ -596,6 +596,82 @@ Exit:
    return Ret;
 }
 
+/**
+ * @brief
+ * Reports the UI context of a GUI process in the caller's session.
+ * No process is put in an immersive context here, so every process reports the desktop.
+ */
+BOOL
+APIENTRY
+NtUserGetProcessUIContextInformation(
+    _In_ HANDLE ProcessHandle,
+    _Out_ PPROCESS_UICONTEXT_INFORMATION Information)
+{
+    PEPROCESS Process = NULL;
+    PPROCESSINFO ppi;
+    PROCESS_UICONTEXT_INFORMATION Context;
+    NTSTATUS Status;
+    BOOL Ret = FALSE;
+
+    UserEnterShared();
+
+    if (ProcessHandle == NtCurrentProcess())
+    {
+        ppi = PsGetCurrentProcessWin32Process();
+    }
+    else
+    {
+        Status = ObReferenceObjectByHandle(ProcessHandle,
+                                           PROCESS_QUERY_LIMITED_INFORMATION,
+                                           *PsProcessType,
+                                           UserMode,
+                                           (PVOID*)&Process,
+                                           NULL);
+        if (!NT_SUCCESS(Status))
+        {
+            EngSetLastError(ERROR_INVALID_PARAMETER);
+            goto Exit;
+        }
+
+        if (PsGetProcessSessionId(Process) != PsGetCurrentProcessSessionId())
+        {
+            EngSetLastError(ERROR_INVALID_PARAMETER);
+            goto Exit;
+        }
+
+        ppi = PsGetProcessWin32Process(Process);
+    }
+
+    if (!ppi || !ppi->peProcess ||
+        !(ppi->W32PF_flags & (W32PF_CONSOLEAPPLICATION | W32PF_INITIALIZED)))
+    {
+        EngSetLastError(ERROR_NOT_GUI_PROCESS);
+        goto Exit;
+    }
+
+    Context.processUIContext = PROCESS_UICONTEXT_DESKTOP;
+    Context.dwFlags = PROCESS_UIF_NONE;
+
+    _SEH2_TRY
+    {
+        ProbeForWrite(Information, sizeof(*Information), 1);
+        *Information = Context;
+        Ret = TRUE;
+    }
+    _SEH2_EXCEPT(EXCEPTION_EXECUTE_HANDLER)
+    {
+        Ret = FALSE;
+    }
+    _SEH2_END;
+
+Exit:
+    if (Process)
+        ObDereferenceObject(Process);
+
+    UserLeave();
+    return Ret;
+}
+
 VOID FASTCALL
 IntSetWindowState(PWND pWnd, UINT Flag)
 {
