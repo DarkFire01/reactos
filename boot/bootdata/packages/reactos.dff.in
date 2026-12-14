@@ -118,6 +118,8 @@ Signature = "$Windows NT$"
 95 = MobileShell\skins\W10M\assets
 96 = MobileShell\skins\W10M\assets\icons
 97 = MobileShell\skins\W10M\themes
+98 = SystemApps
+99 = SystemApps\ShellExperienceHost_cw5n1h2txyewy
 
 .InfEnd
 
