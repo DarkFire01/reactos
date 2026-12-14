@@ -545,7 +545,25 @@ BOOL WINAPI RoTransformError(HRESULT old_error, HRESULT new_error, HSTRING messa
  */
 HRESULT WINAPI RoReportUnhandledError(IRestrictedErrorInfo *info)
 {
+#ifdef __REACTOS__
+    BSTR Description = NULL;
+    BSTR Restricted = NULL;
+    BSTR Sid = NULL;
+    HRESULT Error = S_OK;
+#endif
+
     FIXME("(%p): stub\n", info);
+
+#ifdef __REACTOS__
+    /* Name the error nobody handled, since nothing else reports it */
+    if (info && SUCCEEDED(IRestrictedErrorInfo_GetErrorDetails(info, &Description, &Error, &Restricted, &Sid)))
+    {
+        ERR("unhandled error %#lx, %s, %s\n", Error, debugstr_w(Description), debugstr_w(Restricted));
+        SysFreeString(Description);
+        SysFreeString(Restricted);
+        SysFreeString(Sid);
+    }
+#endif
     return S_OK;
 }
 
