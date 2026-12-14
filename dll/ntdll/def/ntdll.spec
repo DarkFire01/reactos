@@ -1449,6 +1449,7 @@
 @ stdcall -version=0x600+ TpSetTimer(ptr ptr long long)
 @ stdcall -version=0x602+ TpSetTimerEx(ptr ptr long long)
 @ stdcall -version=0x600+ TpSetWait(ptr long ptr)
+@ stdcall -version=0x602+ TpSetWaitEx(ptr long ptr ptr)
 @ stdcall -version=0x600+ TpSimpleTryPost(ptr ptr ptr)
 @ stdcall -version=0x600+ TpStartAsyncIoOperation(ptr)
 @ stdcall -stub -version=0x600+ TpWaitForAlpcCompletion(ptr)

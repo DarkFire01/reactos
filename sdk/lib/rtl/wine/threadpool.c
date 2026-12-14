@@ -3261,6 +3261,28 @@ VOID WINAPI TpSetWait( TP_WAIT *wait, HANDLE handle, LARGE_INTEGER *timeout )
 }
 
 /***********************************************************************
+ *           TpSetWaitEx    (NTDLL.@)
+ *
+ * Sets the wait the way TpSetWait does and answers whether a wait was
+ * already pending on it.
+ */
+BOOLEAN WINAPI TpSetWaitEx( TP_WAIT *wait, HANDLE handle, LARGE_INTEGER *timeout, PVOID reserved )
+{
+    struct threadpool_object *this = impl_from_TP_WAIT( wait );
+    BOOLEAN was_pending;
+
+    TRACE( "%p %p %p %p\n", wait, handle, timeout, reserved );
+
+    RtlEnterCriticalSection( &waitqueue.cs );
+    was_pending = this->u.wait.wait_pending;
+    RtlLeaveCriticalSection( &waitqueue.cs );
+
+    TpSetWait( wait, handle, timeout );
+
+    return was_pending;
+}
+
+/***********************************************************************
  *           TpSimpleTryPost    (NTDLL.@)
  */
 NTSTATUS WINAPI TpSimpleTryPost( PTP_SIMPLE_CALLBACK callback, PVOID userdata,
