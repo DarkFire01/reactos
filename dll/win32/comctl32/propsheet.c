@@ -62,6 +62,9 @@
 #include "prsht.h"
 #include "comctl32.h"
 #include "uxtheme.h"
+#ifdef __REACTOS__
+#include <appdark.h>
+#endif
 
 #include "wine/debug.h"
 
@@ -1199,6 +1202,32 @@ static BOOL PROPSHEET_CreateTabControl(HWND hwndParent,
   return TRUE;
 }
 
+#ifdef __REACTOS__
+/* The sheet attaches to dark mode only in an opted in process */
+static
+BOOL
+PROPSHEET_IsDark(VOID)
+{
+  return AppDarkIsAppOptedIn() && AppDarkIsActive();
+}
+
+static
+COLORREF
+PROPSHEET_GetSysColor(
+    _In_ INT nIndex)
+{
+  return PROPSHEET_IsDark() ? AppDarkGetSysColor(nIndex) : GetSysColor(nIndex);
+}
+
+static
+HBRUSH
+PROPSHEET_GetSysColorBrush(
+    _In_ INT nIndex)
+{
+  return PROPSHEET_IsDark() ? AppDarkGetSysColorBrush(nIndex) : GetSysColorBrush(nIndex);
+}
+#endif
+
 /******************************************************************************
  *            PROPSHEET_WizardSubclassProc
  *
@@ -1214,8 +1243,15 @@ PROPSHEET_WizardSubclassProc(HWND hwnd, UINT uMsg, WPARAM wParam, LPARAM lParam,
       return TRUE;
 
     case WM_CTLCOLORSTATIC:
+#ifdef __REACTOS__
+      if (PROPSHEET_IsDark())
+          SetTextColor((HDC)wParam, AppDarkGetSysColor(COLOR_WINDOWTEXT));
+      SetBkColor((HDC)wParam, PROPSHEET_GetSysColor(COLOR_WINDOW));
+      return (INT_PTR)PROPSHEET_GetSysColorBrush(COLOR_WINDOW);
+#else
       SetBkColor((HDC)wParam, GetSysColor(COLOR_WINDOW));
       return (INT_PTR)GetSysColorBrush(COLOR_WINDOW);
+#endif
   }
 
   return DefSubclassProc(hwnd, uMsg, wParam, lParam);
@@ -1502,6 +1538,10 @@ static BOOL PROPSHEET_CreatePage(HWND hwndParent,
       EnableThemeDialogTexture (hwndPage, ETDT_ENABLETAB);
 
 #ifdef __REACTOS__
+  /* A page made after the sheet opened in gets its list and tree colors now */
+  if (AppDarkIsAppOptedIn())
+      AppDarkRefreshWindow(hwndPage);
+
   PROPSHEET_UnChanged(hwndParent, hwndPage);
 #endif
   return TRUE;
@@ -3420,7 +3460,11 @@ static LRESULT PROPSHEET_Paint(HWND hwnd, HDC hdcParam)
             else
             {
                 int margin;
+#ifdef __REACTOS__
+                hbr = PROPSHEET_GetSysColorBrush(COLOR_WINDOW);
+#else
                 hbr = GetSysColorBrush(COLOR_WINDOW);
+#endif
                 FillRect(hdc, &rzone, hbr);
 
                 /* Draw the header bitmap. It's always centered like a
@@ -3439,7 +3483,11 @@ static LRESULT PROPSHEET_Paint(HWND hwnd, HDC hdcParam)
             SelectObject(hdcSrc, hbmp);
         }
 
+#ifdef __REACTOS__
+	clrOld = SetTextColor(hdc, PROPSHEET_IsDark() ? AppDarkGetSysColor(COLOR_WINDOWTEXT) : 0x00000000);
+#else
 	clrOld = SetTextColor (hdc, 0x00000000);
+#endif
 	oldBkMode = SetBkMode (hdc, TRANSPARENT); 
 
 	if (ppshpage->dwFlags & PSP_USEHEADERTITLE) {
@@ -3499,7 +3547,11 @@ static LRESULT PROPSHEET_Paint(HWND hwnd, HDC hdcParam)
 	MapWindowPoints(hwndLine, hwnd, (LPPOINT) &r, 2);
         SetRect(&rzone, 0, 0, r.right, r.top - 1);
 
+#ifdef __REACTOS__
+	hbr = PROPSHEET_GetSysColorBrush(COLOR_WINDOW);
+#else
 	hbr = GetSysColorBrush(COLOR_WINDOW);
+#endif
 	FillRect(hdc, &rzone, hbr);
 
 	GetObjectW(psInfo->ppshheader.u4.hbmWatermark, sizeof(BITMAP), &bm);
@@ -3729,6 +3781,12 @@ PROPSHEET_DialogProc(HWND hwnd, UINT uMsg, WPARAM wParam, LPARAM lParam)
 
       PROPSHEET_UnChanged(hwnd, NULL);
 
+#ifdef __REACTOS__
+      /* A process that opted into dark mode gets a dark sheet */
+      if (AppDarkIsAppOptedIn())
+          AppDarkAttachWindow(hwnd);
+#endif
+
       /* wizards set their focus during init */
       if (psInfo->ppshheader.dwFlags & INTRNL_ANY_WIZARD)
           return FALSE;
@@ -3800,6 +3858,9 @@ PROPSHEET_DialogProc(HWND hwnd, UINT uMsg, WPARAM wParam, LPARAM lParam)
     {
       PropSheetInfo* psInfo = GetPropW(hwnd, PropSheetInfoStr);
       INT i;
+
+      if (uMsg == WM_WININICHANGE && AppDarkIsAppOptedIn())
+          AppDarkOnSettingChange(hwnd, lParam);
       for (i = 0; i < psInfo->nPages; i++)
       {
          HWND hwndPage = psInfo->proppage[i].hwndPage;

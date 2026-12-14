@@ -35,6 +35,10 @@
 #include "wingdi.h"
 #include "winuser.h"
 #include "commctrl.h"
+#ifdef __REACTOS__
+#include "uxtheme.h"
+#include "vssym32.h"
+#endif
 
 #include "wine/debug.h"
 
@@ -286,6 +290,18 @@ static HBRUSH STATIC_SendWmCtlColorStatic(HWND hwnd, HDC hdc)
 {
     HBRUSH hBrush;
     HWND parent = GetParent(hwnd);
+#ifdef __REACTOS__
+    HTHEME theme = GetWindowTheme(hwnd);
+    COLORREF clr;
+
+    /* Theme colors go in first; the parent may still replace them */
+    if (theme && SUCCEEDED(GetThemeColor(theme, 0, 0, TMT_TEXTCOLOR, &clr)))
+    {
+        SetTextColor(hdc, clr);
+        if (SUCCEEDED(GetThemeColor(theme, 0, 0, TMT_FILLCOLOR, &clr)))
+            SetBkColor(hdc, clr);
+    }
+#endif
 
     if (!parent) parent = hwnd;
     hBrush = (HBRUSH) SendMessageW( parent, WM_CTLCOLORSTATIC, (WPARAM)hdc, (LPARAM)hwnd );
@@ -335,9 +351,23 @@ static LRESULT CALLBACK STATIC_WindowProc( HWND hwnd, UINT uMsg, WPARAM wParam, 
             ERR("Unknown style 0x%02x\n", style );
             return -1;
         }
+#ifdef __REACTOS__
+        OpenThemeData(hwnd, WC_STATICW);
+#endif
         break;
 
+#ifdef __REACTOS__
+    case WM_THEMECHANGED:
+        CloseThemeData(GetWindowTheme(hwnd));
+        OpenThemeData(hwnd, WC_STATICW);
+        InvalidateRect(hwnd, NULL, TRUE);
+        break;
+#endif
+
     case WM_NCDESTROY:
+#ifdef __REACTOS__
+        CloseThemeData(GetWindowTheme(hwnd));
+#endif
         if (style == SS_ICON)
         {
 /*

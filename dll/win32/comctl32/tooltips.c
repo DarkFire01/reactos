@@ -102,6 +102,11 @@
 #include "winnls.h"
 #include "commctrl.h"
 #include "comctl32.h"
+#ifdef __REACTOS__
+#include "uxtheme.h"
+#include "vssym32.h"
+#include <appdark.h>
+#endif
 #include "wine/debug.h"
 
 WINE_DEFAULT_DEBUG_CHANNEL(tooltips);
@@ -146,6 +151,10 @@ typedef struct
     BOOL     bToolBelow;
     LPWSTR   pszTitle;
     HICON    hTitleIcon;
+#ifdef __REACTOS__
+    HTHEME   hTheme;     /* dark theme of a plain tip, NULL otherwise */
+    BOOL     bThemeRgn;  /* the window region came from the theme */
+#endif
 
     TTTOOL_INFO *tools;
 } TOOLTIPS_INFO;
@@ -211,6 +220,58 @@ TOOLTIPS_InitSystemSettings (TOOLTIPS_INFO *infoPtr)
     nclm.lfStatusFont.lfWeight = FW_BOLD;
     infoPtr->hTitleFont = CreateFontIndirectW (&nclm.lfStatusFont);
 }
+
+#ifdef __REACTOS__
+/**
+ * @brief Opens the tip theme and takes its text color.
+ * Only plain tips of a dark opted in process are themed, so light tips keep the system colors.
+ */
+static VOID
+TOOLTIPS_LoadTheme(
+    _Inout_ TOOLTIPS_INFO *infoPtr)
+{
+    DWORD dwStyle = GetWindowLongW(infoPtr->hwndSelf, GWL_STYLE);
+    BOOL fWasThemed = (infoPtr->hTheme != NULL);
+    COLORREF clr;
+
+    CloseThemeData(infoPtr->hTheme);
+    infoPtr->hTheme = NULL;
+
+    if (!(dwStyle & TTS_BALLOON) && AppDarkIsAppOptedIn() && AppDarkIsActive())
+        infoPtr->hTheme = OpenThemeData(infoPtr->hwndSelf, L"Tooltip");
+
+    if (infoPtr->hTheme)
+    {
+        if (FAILED(GetThemeColor(infoPtr->hTheme, TTP_STANDARD, 0, TMT_TEXTCOLOR, &clr)))
+            clr = comctl32_color.clrInfoText;
+        infoPtr->clrText = clr;
+    }
+    else if (fWasThemed)
+    {
+        /* Leaving the theme brings the system tip colors back */
+        infoPtr->clrText = comctl32_color.clrInfoText;
+        infoPtr->clrBk = comctl32_color.clrInfoBk;
+    }
+}
+
+/**
+ * @brief Space around the text of a plain tip; a themed tip uses the part content margins.
+ */
+static VOID
+TOOLTIPS_GetTextMargins(
+    _In_ const TOOLTIPS_INFO *infoPtr,
+    _Out_ RECT *prcMargin)
+{
+    MARGINS margins;
+
+    *prcMargin = infoPtr->rcMargin;
+    if (infoPtr->hTheme &&
+        SUCCEEDED(GetThemeMargins(infoPtr->hTheme, NULL, TTP_STANDARD, 0, TMT_CONTENTMARGINS, NULL, &margins)))
+    {
+        SetRect(prcMargin, margins.cxLeftWidth, margins.cyTopHeight, margins.cxRightWidth, margins.cyBottomHeight);
+    }
+}
+#endif
 
 /* Custom draw routines */
 static void
@@ -290,6 +351,15 @@ TOOLTIPS_Refresh (const TOOLTIPS_INFO *infoPtr, HDC hdc)
         DeleteObject(hBrush);
         hBrush = NULL;
     }
+#ifdef __REACTOS__
+    else if (infoPtr->hTheme)
+    {
+        /* A themed tip draws the standard part instead of the color */
+        DrawThemeBackground(infoPtr->hTheme, hdc, TTP_STANDARD, 0, &rc, NULL);
+        DeleteObject(hBrush);
+        hBrush = NULL;
+    }
+#endif
     else
     {
         /* fill the background */
@@ -325,18 +395,46 @@ TOOLTIPS_Refresh (const TOOLTIPS_INFO *infoPtr, HDC hdc)
 
             /* draw title text */
             prevFont = SelectObject (hdc, infoPtr->hTitleFont);
+#ifdef __REACTOS__
+            {
+                COLORREF clrTitle, clrOld = CLR_INVALID;
+
+                /* A themed title has a color of its own */
+                if (infoPtr->hTheme &&
+                    SUCCEEDED(GetThemeColor(infoPtr->hTheme, TTP_STANDARDTITLE, 0, TMT_TEXTCOLOR, &clrTitle)))
+                {
+                    clrOld = SetTextColor(hdc, clrTitle);
+                }
+                height = DrawTextW(hdc, infoPtr->pszTitle, -1, &rcTitle, DT_BOTTOM | DT_SINGLELINE | DT_NOPREFIX);
+                if (clrOld != CLR_INVALID)
+                    SetTextColor(hdc, clrOld);
+            }
+#else
             height = DrawTextW(hdc, infoPtr->pszTitle, -1, &rcTitle, DT_BOTTOM | DT_SINGLELINE | DT_NOPREFIX);
+#endif
             SelectObject (hdc, prevFont);
             rc.top += height + BALLOON_TITLE_TEXT_SPACING;
         }
     }
     else
     {
+#ifdef __REACTOS__
+        RECT rcMargin;
+
+        TOOLTIPS_GetTextMargins(infoPtr, &rcMargin);
+
+        /* calculate text rectangle */
+        rc.left   += (NORMAL_TEXT_MARGIN + rcMargin.left);
+        rc.top    += (NORMAL_TEXT_MARGIN + rcMargin.top);
+        rc.right  -= (NORMAL_TEXT_MARGIN + rcMargin.right);
+        rc.bottom -= (NORMAL_TEXT_MARGIN + rcMargin.bottom);
+#else
         /* calculate text rectangle */
         rc.left   += (NORMAL_TEXT_MARGIN + infoPtr->rcMargin.left);
         rc.top    += (NORMAL_TEXT_MARGIN + infoPtr->rcMargin.top);
         rc.right  -= (NORMAL_TEXT_MARGIN + infoPtr->rcMargin.right);
         rc.bottom -= (NORMAL_TEXT_MARGIN + infoPtr->rcMargin.bottom);
+#endif
     }
 
     /* draw text */
@@ -577,10 +675,20 @@ TOOLTIPS_CalcTipSize (const TOOLTIPS_INFO *infoPtr, LPSIZE lpSize)
     }
     else
     {
+#ifdef __REACTOS__
+        RECT rcMargin;
+
+        TOOLTIPS_GetTextMargins(infoPtr, &rcMargin);
+        lpSize->cx = rc.right - rc.left + 2*NORMAL_TEXT_MARGIN +
+                       rcMargin.left + rcMargin.right;
+        lpSize->cy = rc.bottom - rc.top + 2*NORMAL_TEXT_MARGIN +
+                       rcMargin.bottom + rcMargin.top;
+#else
         lpSize->cx = rc.right - rc.left + 2*NORMAL_TEXT_MARGIN +
                        infoPtr->rcMargin.left + infoPtr->rcMargin.right;
         lpSize->cy = rc.bottom - rc.top + 2*NORMAL_TEXT_MARGIN +
                        infoPtr->rcMargin.bottom + infoPtr->rcMargin.top;
+#endif
     }
 }
 
@@ -870,6 +978,27 @@ TOOLTIPS_Show (TOOLTIPS_INFO *infoPtr, BOOL track_activate)
         /* we don't free the region handle as the system deletes it when 
          * it is no longer needed */
     }
+#ifdef __REACTOS__
+    else if (infoPtr->hTheme)
+    {
+        RECT rcRgn = {0, 0, rect.right - rect.left, rect.bottom - rect.top};
+        HRGN hRgn = NULL;
+
+        /* The window takes the outline of the theme part */
+        if (SUCCEEDED(GetThemeBackgroundRegion(infoPtr->hTheme, NULL, TTP_STANDARD, 0, &rcRgn, &hRgn)) && hRgn)
+        {
+            if (SetWindowRgn(infoPtr->hwndSelf, hRgn, FALSE))
+                infoPtr->bThemeRgn = TRUE;
+            else
+                DeleteObject(hRgn);
+        }
+    }
+    else if (infoPtr->bThemeRgn)
+    {
+        SetWindowRgn(infoPtr->hwndSelf, NULL, FALSE);
+        infoPtr->bThemeRgn = FALSE;
+    }
+#endif
 
     SetWindowPos (infoPtr->hwndSelf, NULL, rect.left, rect.top,
         rect.right - rect.left, rect.bottom - rect.top, SWP_NOZORDER | SWP_NOACTIVATE);
@@ -1887,6 +2016,9 @@ TOOLTIPS_Create (HWND hwnd)
 
     /* initialize colours and fonts */
     TOOLTIPS_InitSystemSettings(infoPtr);
+#ifdef __REACTOS__
+    TOOLTIPS_LoadTheme(infoPtr);
+#endif
 
     TOOLTIPS_SetDelayTime(infoPtr, TTDT_AUTOMATIC, 0);
 
@@ -1921,6 +2053,9 @@ TOOLTIPS_Destroy (TOOLTIPS_INFO *infoPtr)
     /* delete fonts */
     DeleteObject (infoPtr->hFont);
     DeleteObject (infoPtr->hTitleFont);
+#ifdef __REACTOS__
+    CloseThemeData(infoPtr->hTheme);
+#endif
 
     /* free tool tips info data */
     SetWindowLongPtrW(infoPtr->hwndSelf, 0, 0);
@@ -2151,6 +2286,9 @@ static LRESULT
 TOOLTIPS_WinIniChange (TOOLTIPS_INFO *infoPtr)
 {
     TOOLTIPS_InitSystemSettings (infoPtr);
+#ifdef __REACTOS__
+    TOOLTIPS_LoadTheme(infoPtr);
+#endif
 
     return 0;
 }
@@ -2358,6 +2496,18 @@ TOOLTIPS_WindowProc (HWND hwnd, UINT uMsg, WPARAM wParam, LPARAM lParam)
 
 	case WM_TIMER:
 	    return TOOLTIPS_Timer (infoPtr, (INT)wParam);
+
+#ifdef __REACTOS__
+	case TTM_SETWINDOWTHEME:
+	    if (lParam)
+	        SetWindowTheme(hwnd, (LPCWSTR)lParam, NULL);
+	    return 0;
+
+	case WM_THEMECHANGED:
+	    TOOLTIPS_LoadTheme(infoPtr);
+	    InvalidateRect(hwnd, NULL, TRUE);
+	    return 0;
+#endif
 
 	case WM_WININICHANGE:
 	    return TOOLTIPS_WinIniChange (infoPtr);

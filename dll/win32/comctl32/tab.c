@@ -2613,6 +2613,20 @@ static inline LRESULT TAB_Paint (TAB_INFO *infoPtr, HDC hdcPaint)
     TRACE("erase %d, rect=(%s)\n", ps.fErase, wine_dbgstr_rect(&ps.rcPaint));
   }
 
+#ifdef __REACTOS__
+  /* The area around the tabs shows the parent, so a dark dialog stays dark */
+  if (infoPtr->DoRedraw && GetWindowTheme(infoPtr->hwnd))
+  {
+      if (FAILED(DrawThemeParentBackground(infoPtr->hwnd, hdc, NULL)))
+      {
+          RECT rcClient;
+
+          GetClientRect(infoPtr->hwnd, &rcClient);
+          FillRect(hdc, &rcClient, GetSysColorBrush(COLOR_BTNFACE));
+      }
+  }
+#endif
+
   TAB_Refresh (infoPtr, hdc);
 
   if (!hdcPaint)
@@ -3145,11 +3159,20 @@ TAB_Destroy (TAB_INFO *infoPtr)
 }
 
 /* update theme after a WM_THEMECHANGED message */
+#ifdef __REACTOS__
+static LRESULT theme_changed(TAB_INFO *infoPtr)
+#else
 static LRESULT theme_changed(const TAB_INFO *infoPtr)
+#endif
 {
     HTHEME theme = GetWindowTheme (infoPtr->hwnd);
     CloseThemeData (theme);
     OpenThemeData (infoPtr->hwnd, themeClass);
+#ifdef __REACTOS__
+    /* The new theme may change the tab metrics, and the old look has to go */
+    TAB_SetItemBounds(infoPtr);
+    InvalidateRect(infoPtr->hwnd, NULL, TRUE);
+#endif
     return 0;
 }
 
@@ -3431,6 +3454,14 @@ TAB_WindowProc (HWND hwnd, UINT uMsg, WPARAM wParam, LPARAM lParam)
     case WM_PRINTCLIENT:
     case WM_PAINT:
       return TAB_Paint (infoPtr, (HDC)wParam);
+
+#ifdef __REACTOS__
+    case WM_ERASEBKGND:
+      /* A themed tab control paints its own background */
+      if (GetWindowTheme(hwnd))
+          return 1;
+      return DefWindowProcW(hwnd, uMsg, wParam, lParam);
+#endif
 
     case WM_SIZE:
       return TAB_Size (infoPtr);

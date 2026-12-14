@@ -33,6 +33,9 @@
 #include "commctrl.h"
 #include "winerror.h"
 #include "comctl32.h"
+#ifdef __REACTOS__
+#include <appdark.h>
+#endif
 
 #include "wine/debug.h"
 
@@ -1299,6 +1302,11 @@ static INT_PTR CALLBACK taskdialog_proc(HWND hwnd, UINT msg, WPARAM wParam, LPAR
             taskdialog_init(dialog_info, hwnd);
 
             SetPropW(hwnd, taskdialog_info_propnameW, dialog_info);
+#ifdef __REACTOS__
+            /* A process that opted into dark mode gets a dark task dialog */
+            if (AppDarkIsAppOptedIn())
+                AppDarkAttachWindow(hwnd);
+#endif
             taskdialog_notify(dialog_info, TDN_DIALOG_CONSTRUCTED, 0, 0);
             taskdialog_notify(dialog_info, TDN_CREATED, 0, 0);
             /* Default radio button click notification sent after TDN_CREATED */
