@@ -109,6 +109,7 @@ HRESULT CFSDropTarget::_CopyItems(IDataObject *pDO, IShellFolder * pSFFrom,
         if (FAILED(ret))
             goto cleanup;
 
+        ERR("FILECOPY source %u: %ls\n", i, pwszListPos);
         pwszListPos += lstrlenW(pwszListPos) + 1;
     }
     /* Append the final null. */

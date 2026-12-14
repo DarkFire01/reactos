@@ -903,6 +903,7 @@ static DWORD SHNotifyCopyFileW(FILE_OPERATION *op, LPCWSTR src, LPCWSTR dest, BO
 
     ret = CopyFileExW(src, dest, SHCopyProgressRoutine, op, &op->bCancelled, bFailIfExists);
     const DWORD error = ret ? 0 : GetLastError();
+    ERR("FILECOPY %ls -> %ls error %lu\n", src, dest, error);
     FileOpCallback(op, FOCE_POSTCOPYITEM, src, dest, attribs, HRESULT_FROM_WIN32(error));
     if (!error)
     {
@@ -1507,6 +1508,7 @@ static void copy_to_dir(FILE_OPERATION *op, const FILE_ENTRY *feFrom, const FILE
         WCHAR szDestPath[MAX_PATH];
 
         PathCombineW(szDestPath, feTo->szFullPath, feFrom->szFilename);
+        ERR("FILECOPY dir %ls name %ls full %ls\n", feTo->szFullPath, feFrom->szFilename, szDestPath);
         copy_file_to_file(op, feFrom->szFullPath, szDestPath);
     }
     else if (!(op->req->fFlags & FOF_FILESONLY && feFrom->bFromWildcard))
