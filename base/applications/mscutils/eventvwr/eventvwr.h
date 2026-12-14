@@ -39,6 +39,7 @@
 #include <commdlg.h>
 
 #include <richedit.h>
+#include <appdark.h>
 
 /* Missing RichEdit flags in our richedit.h */
 #define AURL_ENABLEURL          1

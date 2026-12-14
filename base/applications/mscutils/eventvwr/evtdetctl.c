@@ -52,6 +52,9 @@ typedef struct _DETAILDATA
     INT cxMin, cyMin;
     INT cxOld, cyOld;
     POINT scPos;
+
+    /* The event text box was last colored for dark mode */
+    BOOL bDarkText;
 } DETAILDATA, *PDETAILDATA;
 
 
@@ -1020,6 +1023,36 @@ CreateMonospaceFont(VOID)
     return hFont;
 }
 
+/* The read only rich edit box is not themed, so it follows the mode by hand */
+static
+VOID
+ApplyEventTextColors(
+    _In_ HWND hDlg,
+    _In_ PDETAILDATA pData)
+{
+    CHARFORMAT2W cf;
+    BOOL bDark;
+
+    SendDlgItemMessageW(hDlg, IDC_EVENTTEXTEDIT, EM_SETBKGNDCOLOR, 0, AppDarkGetSysColor(COLOR_3DFACE));
+
+    bDark = AppDarkIsActive();
+    if (!bDark && !pData->bDarkText)
+        return;
+
+    pData->bDarkText = bDark;
+
+    ZeroMemory(&cf, sizeof(cf));
+    cf.cbSize = sizeof(cf);
+    cf.dwMask = CFM_COLOR;
+    if (bDark)
+        cf.crTextColor = AppDarkGetSysColor(COLOR_WINDOWTEXT);
+    else
+        cf.dwEffects = CFE_AUTOCOLOR;
+
+    SendDlgItemMessageW(hDlg, IDC_EVENTTEXTEDIT, EM_SETCHARFORMAT, SCF_ALL, (LPARAM)&cf);
+    SendDlgItemMessageW(hDlg, IDC_EVENTTEXTEDIT, EM_SETCHARFORMAT, SCF_DEFAULT, (LPARAM)&cf);
+}
+
 static
 VOID
 InitDetailsDlgCtrl(HWND hDlg, PDETAILDATA pData)
@@ -1035,7 +1068,7 @@ InitDetailsDlgCtrl(HWND hDlg, PDETAILDATA pData)
     SendDlgItemMessageW(hDlg, IDC_COPY, BM_SETIMAGE, (WPARAM)IMAGE_ICON, (LPARAM)copyIcon);
 
     /* Set the default read-only RichEdit color */
-    SendDlgItemMessageW(hDlg, IDC_EVENTTEXTEDIT, EM_SETBKGNDCOLOR, 0, GetSysColor(COLOR_3DFACE));
+    ApplyEventTextColors(hDlg, pData);
 
     /* Enable RichEdit coloured and underlined links */
     dwMask = SendDlgItemMessageW(hDlg, IDC_EVENTTEXTEDIT, EM_GETEVENTMASK, 0, 0);
@@ -1118,6 +1151,11 @@ EventDetailsCtrl(HWND hDlg, UINT uMsg, WPARAM wParam, LPARAM lParam)
             // OnSize(hDlg, pData, pData->cxOld, pData->cyOld);
             return (INT_PTR)TRUE;
         }
+
+        case WM_THEMECHANGED:
+            if (pData)
+                ApplyEventTextColors(hDlg, pData);
+            break;
 
         case WM_DESTROY:
             if (pData)

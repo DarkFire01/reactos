@@ -576,6 +576,7 @@ wWinMain(HINSTANCE hInstance,
     iccx.dwSize = sizeof(iccx);
     iccx.dwICC = ICC_LISTVIEW_CLASSES;
     InitCommonControlsEx(&iccx);
+    AppDarkInitialize();
 
     /* Load the RichEdit DLL to add support for RichEdit controls */
     hRichEdit = LoadLibraryW(L"riched20.dll");
@@ -3286,6 +3287,8 @@ InitInstance(HINSTANCE hInstance)
     sfn.Flags           = OFN_EXPLORER | OFN_HIDEREADONLY | OFN_SHAREAWARE;
     sfn.lpstrDefExt     = L"evt";
 
+    AppDarkAttachWindow(hwndMainWindow);
+
     ShowWindow(hwndMainWindow, Settings.wpPos.showCmd);
     UpdateWindow(hwndMainWindow);
 
@@ -3365,12 +3368,27 @@ LRESULT CALLBACK
 WndProc(HWND hWnd, UINT uMsg, WPARAM wParam, LPARAM lParam)
 {
     RECT rect;
+    LRESULT lResult;
+
+    if (AppDarkHandleMessage(hWnd, uMsg, wParam, lParam, &lResult))
+        return lResult;
 
     switch (uMsg)
     {
         case WM_CREATE:
             hMainMenu = GetMenu(hWnd);
             break;
+
+        case WM_ERASEBKGND:
+        {
+            /* The splitter gaps show the class brush */
+            if (!AppDarkIsActive())
+                goto Default;
+
+            GetClientRect(hWnd, &rect);
+            FillRect((HDC)wParam, &rect, AppDarkGetSysColorBrush(COLOR_3DFACE));
+            return TRUE;
+        }
 
         case WM_DESTROY:
         {
@@ -4168,6 +4186,9 @@ EventLogPropProc(HWND hDlg, UINT uMsg, WPARAM wParam, LPARAM lParam)
             EventLog = (PEVENTLOG)((LPPROPSHEETPAGE)lParam)->lParam;
             SetWindowLongPtrW(hDlg, DWLP_USER, (LONG_PTR)EventLog);
 
+            /* The page lives inside the property sheet */
+            AppDarkAttachWindow(GetParent(hDlg));
+
             InitPropertiesDlg(hDlg, EventLog);
 
             PropSheet_UnChanged(GetParent(hDlg), hDlg);
@@ -4431,6 +4452,8 @@ EventDetails(HWND hDlg, UINT uMsg, WPARAM wParam, LPARAM lParam)
              */
             ShowWindow(GetDlgItem(hDlg, IDC_STATIC), SW_HIDE);
             ShowWindow(hWndDetailsCtrl, SW_SHOW);
+
+            AppDarkAttachWindow(hDlg);
             return (INT_PTR)TRUE;
         }
 
