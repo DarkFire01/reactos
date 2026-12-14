@@ -24,6 +24,7 @@
 #include <cfgmgr32.h>
 #include <shlobj.h>
 #include <shlwapi.h>
+#include <appdark.h>
 
 HANDLE hThread;
 
@@ -1365,6 +1366,7 @@ DisplayWizard(
     HPROPSHEETPAGE ahpsp[IDD_MAXIMUMPAGE + 1];
     PROPSHEETPAGE psp = {0};
     HRESULT hr = CoInitialize(NULL); /* for SHAutoComplete */
+    LONG lPrevMode;
 
     /* zero based index */
     startPage -= IDD_FIRSTPAGE;
@@ -1439,8 +1441,10 @@ DisplayWizard(
     /* Create title font */
     DevInstData->hTitleFont = CreateTitleFont();
 
-    /* Display the wizard */
+    /* Display the wizard; it follows the system color mode while it runs */
+    lPrevMode = AppDarkAllowForModal();
     PropertySheet(&psh);
+    AppDarkRestoreAppMode(lPrevMode);
 
     DeleteObject(DevInstData->hTitleFont);
 
