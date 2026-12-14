@@ -13,6 +13,7 @@
 #include <windowsx.h>
 #include <commctrl.h>
 #include <ndk/pofuncs.h>
+#include <appdark.h>
 
 /* Macros for fancy shutdown dialog */
 #define FONT_POINT_SIZE                 13
@@ -1106,6 +1107,8 @@ ShutdownDialogProc(
             pContext = (PSHUTDOWN_DLG_CONTEXT)lParam;
             SetWindowLongPtrW(hDlg, GWLP_USERDATA, (LONG_PTR)pContext);
             ShutdownOnInit(hDlg, pContext);
+            if (!pContext->bFriendlyUI && AppDarkIsAppOptedIn())
+                AppDarkAttachWindow(hDlg);
             return TRUE;
         }
 
@@ -1259,6 +1262,7 @@ ShutdownDialog(
     IN PGINA_CONTEXT pgContext)
 {
     INT_PTR ret;
+    LONG lPrevMode;
     SHUTDOWN_DLG_CONTEXT Context = {0};
 
 #if 0
@@ -1297,11 +1301,14 @@ ShutdownDialog(
                 Context.ShutdownDialogId = IDD_SHUTDOWN_FANCY;
         }
 
+        /* Outside winlogon the classic dialog follows the system color mode */
+        lPrevMode = Context.bFriendlyUI ? -1 : AppDarkAllowForModal();
         ret = DialogBoxParamW(pgContext->hDllInstance,
                               MAKEINTRESOURCEW(Context.bReasonUI ? IDD_SHUTDOWN_REASON : Context.ShutdownDialogId),
                               hwndDlg,
                               ShutdownDialogProc,
                               (LPARAM)&Context);
+        AppDarkRestoreAppMode(lPrevMode);
     }
 
     // TODO: Handle shutdown reasons.
