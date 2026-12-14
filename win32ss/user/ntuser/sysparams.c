@@ -583,11 +583,29 @@ SpiMemCopy(PVOID pvDst, PVOID pvSrc, ULONG cbSize, BOOL bProtect)
     return NT_SUCCESS(Status);
 }
 
+/* Reading needs the attribute right on the process window station, interactive or not */
+static inline
+BOOL
+SpiCanRead(VOID)
+{
+    PPROCESSINFO ppi = PsGetCurrentProcessWin32Process();
+
+    if (gpidLogon != PsGetCurrentProcessId() &&
+        !RtlAreAllAccessesGranted(ppi->amwinsta, WINSTA_READATTRIBUTES))
+    {
+        EngSetLastError(ERROR_ACCESS_DENIED);
+        return FALSE;
+    }
+
+    return TRUE;
+}
+
 static inline
 UINT_PTR
 SpiGet(PVOID pvParam, PVOID pvData, ULONG cbSize, FLONG fl)
 {
-    REQ_INTERACTIVE_WINSTA(ERROR_ACCESS_DENIED);
+    if (!SpiCanRead())
+        return 0;
     return SpiMemCopy(pvParam, pvData, cbSize, fl & SPIF_PROTECT);
 }
 
@@ -605,7 +623,7 @@ SpiGetEx(PVOID pvParam, PVOID pvData, ULONG cbSize, FLONG fl)
 {
     ULONG cbBufSize;
     /* Get the cbSite member from UM memory */
-    if (!SpiSet(&cbBufSize, pvParam, sizeof(ULONG), fl))
+    if (!SpiCanRead() || !SpiMemCopy(&cbBufSize, pvParam, sizeof(ULONG), fl & SPIF_PROTECT))
         return 0;
     /* Verify the correct size */
     if (cbBufSize != cbSize)
