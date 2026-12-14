@@ -1,0 +1,73 @@
+/*
+ * PROJECT:     ReactOS Management Infrastructure API
+ * LICENSE:     MIT (https://spdx.org/licenses/MIT)
+ * PURPOSE:     Resources
+ * COPYRIGHT:   Copyright 2026 Justin Miller <justin.miller@reactos.org>
+ */
+
+#include <windef.h>
+#include <winuser.h>
+#include "resource.h"
+
+LANGUAGE LANG_NEUTRAL, SUBLANG_NEUTRAL
+
+#define REACTOS_VERSION_DLL
+#define REACTOS_STR_FILE_DESCRIPTION  "ReactOS Management Infrastructure API"
+#define REACTOS_STR_INTERNAL_NAME     "mi"
+#define REACTOS_STR_ORIGINAL_FILENAME "mi.dll"
+#include <reactos/version.rc>
+
+LANGUAGE LANG_ENGLISH, SUBLANG_ENGLISH_US
+
+STRINGTABLE
+BEGIN
+    IDS_MI_RESULT_BASE + 1  "A general error occurred that is not covered by a more specific error code."
+    IDS_MI_RESULT_BASE + 2  "Access to a CIM resource was not available to the client."
+    IDS_MI_RESULT_BASE + 3  "The target namespace does not exist."
+    IDS_MI_RESULT_BASE + 4  "One or more parameter values passed to the method were invalid."
+    IDS_MI_RESULT_BASE + 5  "The specified Class does not exist."
+    IDS_MI_RESULT_BASE + 6  "The requested object could not be found."
+    IDS_MI_RESULT_BASE + 7  "The requested operation is not supported."
+    IDS_MI_RESULT_BASE + 8  "Operation cannot be carried out on this class since it has instances."
+    IDS_MI_RESULT_BASE + 9  "Operation cannot be carried out on this class since it has instances"
+    IDS_MI_RESULT_BASE + 10 "Operation cannot be carried out since the specified superclass does not exist."
+    IDS_MI_RESULT_BASE + 11 "Operation cannot be carried out because an object already exists."
+    IDS_MI_RESULT_BASE + 12 "The specified Property does not exist."
+    IDS_MI_RESULT_BASE + 13 "The value supplied is incompatible with the type."
+    IDS_MI_RESULT_BASE + 14 "The query language is not recognized or supported."
+    IDS_MI_RESULT_BASE + 15 "The query is not valid for the specified query language."
+    IDS_MI_RESULT_BASE + 16 "The extrinsic Method could not be executed."
+    IDS_MI_RESULT_BASE + 17 "The specified extrinsic Method does not exist."
+    IDS_MI_RESULT_BASE + 18 "The returned response to the asynchronous operation was not expected."
+    IDS_MI_RESULT_BASE + 19 "The specified destination for the asynchronous response is not valid."
+    IDS_MI_RESULT_BASE + 20 "The specified Namespace is not empty."
+    IDS_MI_RESULT_BASE + 21 "The enumeration context supplied is not valid."
+    IDS_MI_RESULT_BASE + 22 "The specified Namespace is not empty."
+    IDS_MI_RESULT_BASE + 23 "The specified Namespace is not empty."
+    IDS_MI_RESULT_BASE + 24 "The attempt to abandon a pull operation has failed."
+    IDS_MI_RESULT_BASE + 25 "Filtered Enumeratrions are not supported."
+    IDS_MI_RESULT_BASE + 26 "Continue on error is not supported."
+    IDS_MI_RESULT_BASE + 27 "The WBEM Server limits have been exceeded (e.g. memory, connections, ...)."
+    IDS_MI_RESULT_BASE + 28 "The WBEM Server is shutting down."
+    IDS_MI_RESULT_BASE + 29 "The specified Query Feature is not supported."
+
+    IDS_WBEM_ERROR_BASE + 0x001 "Generic failure "
+    IDS_WBEM_ERROR_BASE + 0x002 "Not found "
+    IDS_WBEM_ERROR_BASE + 0x003 "Access denied "
+    IDS_WBEM_ERROR_BASE + 0x004 "Provider failure "
+    IDS_WBEM_ERROR_BASE + 0x005 "Type mismatch "
+    IDS_WBEM_ERROR_BASE + 0x006 "Out of memory "
+    IDS_WBEM_ERROR_BASE + 0x008 "Invalid parameter "
+    IDS_WBEM_ERROR_BASE + 0x00C "Not supported "
+    IDS_WBEM_ERROR_BASE + 0x00E "Invalid namespace "
+    IDS_WBEM_ERROR_BASE + 0x010 "Invalid class "
+    IDS_WBEM_ERROR_BASE + 0x013 "Provider load failure "
+    IDS_WBEM_ERROR_BASE + 0x017 "Invalid query "
+    IDS_WBEM_ERROR_BASE + 0x018 "Invalid query type "
+    IDS_WBEM_ERROR_BASE + 0x024 "Provider not capable "
+    IDS_WBEM_ERROR_BASE + 0x02E "Invalid method "
+    IDS_WBEM_ERROR_BASE + 0x02F "Invalid method Parameter(s) "
+    IDS_WBEM_ERROR_BASE + 0x032 "Call cancelled "
+    IDS_WBEM_ERROR_BASE + 0x033 "Shutting down "
+    IDS_WBEM_ERROR_BASE + 0x055 "Method disabled "
+END
