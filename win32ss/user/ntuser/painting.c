@@ -2083,14 +2083,16 @@ Exit:
    return Ret;
 }
 
+static
 BOOL
 UserDrawCaptionText(
-   PWND pWnd,
-   HDC hDc,
-   const PUNICODE_STRING Text,
-   const RECTL *lpRc,
-   UINT uFlags,
-   HFONT hFont)
+   _In_opt_ PWND pWnd,
+   _In_ HDC hDc,
+   _In_ const PUNICODE_STRING Text,
+   _In_ const RECTL *lpRc,
+   _In_ UINT uFlags,
+   _In_opt_ HFONT hFont,
+   _In_opt_ const CAPTION_COLORS *Colors)
 {
    HFONT hOldFont = NULL;
    COLORREF OldTextColor;
@@ -2131,7 +2133,9 @@ UserDrawCaptionText(
 
    hOldFont = NtGdiSelectFont(hDc, hFont);
 
-   if(uFlags & DC_INBUTTON)
+   if (Colors)
+      OldTextColor = IntGdiSetTextColor(hDc, Colors->Text);
+   else if(uFlags & DC_INBUTTON)
       OldTextColor = IntGdiSetTextColor(hDc, IntGetSysColor(COLOR_BTNTEXT));
    else
       OldTextColor = IntGdiSetTextColor(hDc,
@@ -2199,6 +2203,21 @@ BOOL UserDrawCaption(
    const PUNICODE_STRING Str,
    UINT uFlags)
 {
+   return UserDrawCaptionEx(pWnd, hDc, lpRc, hFont, hIcon, Str, uFlags, NULL);
+}
+
+/* The same, with the background and text in the given colors instead of the system ones */
+BOOL
+UserDrawCaptionEx(
+   _In_opt_ PWND pWnd,
+   _In_ HDC hDc,
+   _Inout_ RECTL *lpRc,
+   _In_opt_ HFONT hFont,
+   _In_opt_ HICON hIcon,
+   _In_opt_ const PUNICODE_STRING Str,
+   _In_ UINT uFlags,
+   _In_opt_ const CAPTION_COLORS *Colors)
+{
    BOOL Ret = FALSE;
    HBRUSH hBgBrush, hOldBrush = NULL;
    RECTL Rect = *lpRc;
@@ -2216,7 +2235,13 @@ BOOL UserDrawCaption(
      HasIcon = (hIcon != NULL);
 
    // Draw the caption background
-   if((uFlags & DC_GRADIENT) && !(uFlags & DC_INBUTTON))
+   if (Colors)
+   {
+      hOldBrush = NtGdiSelectBrush(hDc, NtGdiGetStockObject(DC_BRUSH));
+      IntSetDCBrushColor(hDc, Colors->Background);
+      NtGdiPatBlt(hDc, Rect.left, Rect.top, Rect.right - Rect.left, Rect.bottom - Rect.top, PATCOPY);
+   }
+   else if((uFlags & DC_GRADIENT) && !(uFlags & DC_INBUTTON))
    {
       static GRADIENT_RECT gcap = {0, 1};
       TRIVERTEX Vertices[2];
@@ -2316,14 +2341,14 @@ BOOL UserDrawCaption(
       Rect.left += 2;
 
       if (Str)
-         Set = UserDrawCaptionText(pWnd, hDc, Str, &Rect, uFlags, hFont);
+         Set = UserDrawCaptionText(pWnd, hDc, Str, &Rect, uFlags, hFont, Colors);
       else if (pWnd != NULL) // FIXME: Windows does not do that
       {
          UNICODE_STRING ustr;
          ustr.Buffer = pWnd->strName.Buffer; // FIXME: LARGE_STRING truncated!
          ustr.Length = (USHORT)min(pWnd->strName.Length, MAXUSHORT);
          ustr.MaximumLength = (USHORT)min(pWnd->strName.MaximumLength, MAXUSHORT);
-         Set = UserDrawCaptionText(pWnd, hDc, &ustr, &Rect, uFlags, hFont);
+         Set = UserDrawCaptionText(pWnd, hDc, &ustr, &Rect, uFlags, hFont, Colors);
       }
       if (pWnd)
       {

@@ -76,6 +76,10 @@ static const UCHAR gAttribSize[WCA_LAST + 1] =
     4,  /* WCA_FREEZE_REPRESENTATION */
     4,  /* WCA_EVER_UNCLOAKED */
     8,  /* WCA_VISUAL_OWNER */
+    4,  /* WCA_HOLOGRAPHIC */
+    4,  /* WCA_EXCLUDED_FROM_DDA */
+    4,  /* WCA_PASSIVEUPDATEMODE */
+    4,  /* WCA_USEDARKMODECOLORS */
 };
 
 /* Largest attribute data, so values can be captured on the stack */
@@ -302,6 +306,10 @@ NtUserGetWindowCompositionAttribute(
     else if (Data.Attrib == WCA_FREEZE_REPRESENTATION)
     {
         *(PULONG)Value = (Window->Composition.Flags & WNDCF_FROZEN) ? 1 : 0;
+    }
+    else if (Data.Attrib == WCA_USEDARKMODECOLORS)
+    {
+        *(PULONG)Value = (Window->Composition.Flags & WNDCF_USEDARKMODECOLORS) ? 1 : 0;
     }
     else if (!IntDwmIsActive())
     {
@@ -533,10 +541,32 @@ IntSetCompositionAttribute(
             RtlCopyMemory(&Comp->VisualOwner, Value, sizeof(Comp->VisualOwner));
             break;
 
+        case WCA_USEDARKMODECOLORS:
+            IntSetCompositionFlag(Window, WNDCF_USEDARKMODECOLORS, Flag);
+            break;
+
         default:
             return STATUS_INVALID_PARAMETER;
     }
     return STATUS_SUCCESS;
+}
+
+/* Repaints a frame whose dark mode colors changed, the compositor tracks it too */
+static
+VOID
+IntDarkModeColorsChanged(
+    _In_ PWND Window)
+{
+    USER_REFERENCE_ENTRY Ref;
+    ULONG Dark = (Window->Composition.Flags & WNDCF_USEDARKMODECOLORS) ? 1 : 0;
+
+    IntDwmNotifyCompositionAttribute(Window, WCA_USEDARKMODECOLORS, &Dark, sizeof(Dark));
+    if (!(Window->style & WS_VISIBLE))
+        return;
+
+    UserRefObjectCo(Window, &Ref);
+    co_UserRedrawWindow(Window, NULL, NULL, RDW_INVALIDATE | RDW_FRAME);
+    UserDerefObjectCo(Window);
 }
 
 /**
@@ -611,7 +641,14 @@ NtUserSetWindowCompositionAttribute(
     else if (IntIsTopLevelWindow(Window) ||
              (Data.Attrib == WCA_FREEZE_REPRESENTATION && IntIsTopLevelOrLayeredChild(Window)))
     {
+        ULONG FlagsBefore = Window->Composition.Flags;
+
         Status = IntSetCompositionAttribute(Window, Data.Attrib, Value);
+        if (NT_SUCCESS(Status) &&
+            ((FlagsBefore ^ Window->Composition.Flags) & WNDCF_USEDARKMODECOLORS))
+        {
+            IntDarkModeColorsChanged(Window);
+        }
 
         /* The DWM draws the accent and decides on transitions itself */
         if (NT_SUCCESS(Status) &&

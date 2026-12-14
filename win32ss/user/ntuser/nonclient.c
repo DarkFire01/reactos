@@ -841,6 +841,251 @@ IntIsScrollBarVisible(PWND pWnd, INT hBar)
   return !(sbi.rgstate[0] & STATE_SYSTEM_OFFSCREEN);
 }
 
+/* Dark frames use the immersive dark chrome colors, which do not follow the accent */
+#define NC_DARK_CAPTION_ACTIVE      RGB(0x00, 0x00, 0x00)
+#define NC_DARK_CAPTION_INACTIVE    RGB(0x2B, 0x2B, 0x2B)
+#define NC_DARK_TEXT                RGB(0xFF, 0xFF, 0xFF)
+#define NC_DARK_OUTLINE_ACTIVE      RGB(0x40, 0x40, 0x40)
+#define NC_DARK_OUTLINE_INACTIVE    RGB(0x30, 0x30, 0x30)
+#define NC_DARK_PRESSED_ALPHA       11
+#define NC_DARK_CLOSE_PRESSED       RGB(195, 43, 27)
+#define NC_DARK_CLOSE_PRESSED_ALPHA 229
+
+/* Text and glyphs of an inactive dark frame keep this much of their color */
+#define NC_DARK_INACTIVE_ALPHA      102
+
+/* Mixes Alpha / 255 of Fore into Back */
+static
+COLORREF
+NC_BlendColor(
+    _In_ COLORREF Back,
+    _In_ COLORREF Fore,
+    _In_ UINT Alpha)
+{
+    UINT Keep = 255 - Alpha;
+
+    return RGB((GetRValue(Back) * Keep + GetRValue(Fore) * Alpha + 127) / 255,
+               (GetGValue(Back) * Keep + GetGValue(Fore) * Alpha + 127) / 255,
+               (GetBValue(Back) * Keep + GetBValue(Fore) * Alpha + 127) / 255);
+}
+
+/* Whether the window asked for dark mode colors through DWMWA_USE_IMMERSIVE_DARK_MODE */
+static
+BOOLEAN
+NC_IsDarkFrame(
+    _In_ PWND pWnd)
+{
+    if (!(pWnd->Composition.Flags & WNDCF_USEDARKMODECOLORS) || !IntIsTopLevelWindow(pWnd))
+        return FALSE;
+    return !(gspv.highcontrast.dwFlags & HCF_HIGHCONTRASTON);
+}
+
+static
+COLORREF
+NC_DarkCaptionColor(
+    _In_ BOOL Active)
+{
+    return Active ? NC_DARK_CAPTION_ACTIVE : NC_DARK_CAPTION_INACTIVE;
+}
+
+static
+VOID
+NC_FillColor(
+    _In_ HDC hDC,
+    _In_ const RECT *Rect,
+    _In_ COLORREF Color)
+{
+    HBRUSH hOldBrush = NtGdiSelectBrush(hDC, NtGdiGetStockObject(DC_BRUSH));
+
+    IntSetDCBrushColor(hDC, Color);
+    NtGdiPatBlt(hDC, Rect->left, Rect->top, Rect->right - Rect->left, Rect->bottom - Rect->top, PATCOPY);
+    NtGdiSelectBrush(hDC, hOldBrush);
+}
+
+/* Fills the edges and frame around CurrentRect in the caption color, outlines them and shrinks CurrentRect */
+static
+VOID
+NC_DrawDarkFrame(
+    _In_ HDC hDC,
+    _Inout_ RECT *CurrentRect,
+    _In_ BOOL Active,
+    _In_ DWORD Style,
+    _In_ DWORD ExStyle)
+{
+    RECT Outer = *CurrentRect;
+    RECT Band;
+    LONG cx = 0, cy = 0;
+    COLORREF Caption = NC_DarkCaptionColor(Active);
+    HBRUSH hOldBrush;
+
+    if (UserHasWindowEdge(Style, ExStyle))
+    {
+        cx += 2;
+        cy += 2;
+    }
+    else if (ExStyle & WS_EX_STATICEDGE)
+    {
+        cx++;
+        cy++;
+    }
+
+    if ((Style & WS_THICKFRAME) && !(Style & WS_MINIMIZE))
+    {
+        cx += (UserGetSystemMetrics(SM_CXFRAME) - UserGetSystemMetrics(SM_CXDLGFRAME)) * UserGetSystemMetrics(SM_CXBORDER);
+        cy += (UserGetSystemMetrics(SM_CYFRAME) - UserGetSystemMetrics(SM_CYDLGFRAME)) * UserGetSystemMetrics(SM_CYBORDER);
+    }
+
+    if ((Style & (WS_DLGFRAME | WS_BORDER)) || (ExStyle & WS_EX_DLGMODALFRAME))
+    {
+        cx += UserGetSystemMetrics(SM_CXBORDER);
+        cy += UserGetSystemMetrics(SM_CYBORDER);
+    }
+
+    RECTL_vInflateRect(CurrentRect, -cx, -cy);
+
+    Band = Outer;
+    Band.bottom = CurrentRect->top;
+    NC_FillColor(hDC, &Band, Caption);
+    Band.top = CurrentRect->bottom;
+    Band.bottom = Outer.bottom;
+    NC_FillColor(hDC, &Band, Caption);
+    Band.top = CurrentRect->top;
+    Band.bottom = CurrentRect->bottom;
+    Band.right = CurrentRect->left;
+    NC_FillColor(hDC, &Band, Caption);
+    Band.left = CurrentRect->right;
+    Band.right = Outer.right;
+    NC_FillColor(hDC, &Band, Caption);
+
+    if ((Style & WS_MAXIMIZE) || (cx == 0 && cy == 0))
+        return;
+
+    hOldBrush = NtGdiSelectBrush(hDC, NtGdiGetStockObject(DC_BRUSH));
+    IntSetDCBrushColor(hDC, Active ? NC_DARK_OUTLINE_ACTIVE : NC_DARK_OUTLINE_INACTIVE);
+    NtGdiPatBlt(hDC, Outer.left, Outer.top, Outer.right - Outer.left, 1, PATCOPY);
+    NtGdiPatBlt(hDC, Outer.left, Outer.bottom - 1, Outer.right - Outer.left, 1, PATCOPY);
+    NtGdiPatBlt(hDC, Outer.left, Outer.top, 1, Outer.bottom - Outer.top, PATCOPY);
+    NtGdiPatBlt(hDC, Outer.right - 1, Outer.top, 1, Outer.bottom - Outer.top, PATCOPY);
+    NtGdiSelectBrush(hDC, hOldBrush);
+}
+
+/* The glyph of a caption button, on a 10 by 10 grid at 96 DPI */
+static
+VOID
+NC_DrawDarkGlyph(
+    _In_ HDC hDC,
+    _In_ const RECT *Rect,
+    _In_ UINT Kind,
+    _In_ COLORREF Color)
+{
+    LONG Dpi = (gpsi && gpsi->dmLogPixels) ? gpsi->dmLogPixels : 96;
+    LONG Size = EngMulDiv(10, Dpi, 96);
+    LONG Radius = EngMulDiv(3, Dpi, 96);
+    LONG x, y;
+    HPEN hOldPen;
+    HBRUSH hOldBrush;
+
+    Size = min(Size, Rect->bottom - Rect->top - 2);
+    if (Size < 4)
+        return;
+
+    x = Rect->left + (Rect->right - Rect->left - Size) / 2;
+    y = Rect->top + (Rect->bottom - Rect->top - Size) / 2;
+
+    hOldPen = NtGdiSelectPen(hDC, NtGdiGetStockObject(DC_PEN));
+    hOldBrush = NtGdiSelectBrush(hDC, NtGdiGetStockObject(NULL_BRUSH));
+    IntSetDCPenColor(hDC, Color);
+
+    switch (Kind)
+    {
+        case DFCS_CAPTIONCLOSE:
+            GreMoveTo(hDC, x, y, NULL);
+            NtGdiLineTo(hDC, x + Size, y + Size);
+            GreMoveTo(hDC, x + Size - 1, y, NULL);
+            NtGdiLineTo(hDC, x - 1, y + Size);
+            break;
+
+        case DFCS_CAPTIONMAX:
+            NtGdiRoundRect(hDC, x, y, x + Size, y + Size, Radius, Radius);
+            break;
+
+        case DFCS_CAPTIONMIN:
+            GreMoveTo(hDC, x, y + Size / 2, NULL);
+            NtGdiLineTo(hDC, x + Size, y + Size / 2);
+            break;
+
+        case DFCS_CAPTIONRESTORE:
+            NtGdiRoundRect(hDC, x, y + Size / 5, x + Size * 4 / 5, y + Size, Radius, Radius);
+            GreMoveTo(hDC, x + Size / 5, y, NULL);
+            NtGdiLineTo(hDC, x + Size * 4 / 5, y);
+            NtGdiLineTo(hDC, x + Size * 9 / 10, y + Size / 10);
+            NtGdiLineTo(hDC, x + Size * 9 / 10, y + Size * 4 / 5);
+            break;
+    }
+
+    NtGdiSelectBrush(hDC, hOldBrush);
+    NtGdiSelectPen(hDC, hOldPen);
+}
+
+/* A caption button the way the compositor draws it on a dark frame */
+static
+VOID
+NC_DrawDarkCaptionButton(
+    _In_ PWND pWnd,
+    _In_ HDC hDC,
+    _In_ const RECT *Rect,
+    _In_ UINT State)
+{
+    BOOL Active = (pWnd->state & WNDS_ACTIVEFRAME) != 0;
+    COLORREF Caption = NC_DarkCaptionColor(Active);
+    COLORREF Back = Caption;
+    UINT Kind = State & 0xFF;
+    UINT GlyphAlpha = Active ? 255 : NC_DARK_INACTIVE_ALPHA;
+    RECT Fill = *Rect;
+
+    NC_FillColor(hDC, Rect, Caption);
+
+    if (State & DFCS_PUSHED)
+    {
+        GlyphAlpha = 255;
+        if (Kind == DFCS_CAPTIONCLOSE)
+        {
+            Back = NC_BlendColor(Caption, NC_DARK_CLOSE_PRESSED, NC_DARK_CLOSE_PRESSED_ALPHA);
+        }
+        else
+        {
+            Back = NC_BlendColor(Caption, NC_DARK_TEXT, NC_DARK_PRESSED_ALPHA);
+            RECTL_vInflateRect(&Fill, -1, -1);
+        }
+        NC_FillColor(hDC, &Fill, Back);
+    }
+
+    if (State & DFCS_INACTIVE)
+        GlyphAlpha /= 5;
+
+    NC_DrawDarkGlyph(hDC, Rect, Kind, NC_BlendColor(Back, NC_DARK_TEXT, GlyphAlpha));
+}
+
+/* The caption background, icon and text of a dark frame */
+static
+VOID
+NC_DrawDarkCaption(
+    _In_ PWND pWnd,
+    _In_ HDC hDC,
+    _Inout_ RECTL *Rect,
+    _In_opt_ HICON hIcon,
+    _In_ UINT Flags)
+{
+    CAPTION_COLORS Colors;
+
+    Colors.Background = NC_DarkCaptionColor(Flags & DC_ACTIVE);
+    Colors.Text = NC_DARK_TEXT;
+    if (!(Flags & DC_ACTIVE))
+        Colors.Text = NC_BlendColor(Colors.Background, NC_DARK_TEXT, NC_DARK_INACTIVE_ALPHA);
+
+    UserDrawCaptionEx(pWnd, hDC, Rect, NULL, hIcon, NULL, Flags, &Colors);
+}
+
 /*
  * FIXME:
  * - Cache bitmaps, then just bitblt instead of calling DFC() (and
@@ -851,6 +1096,7 @@ VOID
 UserDrawCaptionButton(PWND pWnd, LPRECT Rect, DWORD Style, DWORD ExStyle, HDC hDC, BOOL bDown, ULONG Type)
 {
    RECT TempRect;
+   UINT State;
 
    if (!(Style & WS_SYSMENU))
    {
@@ -877,10 +1123,9 @@ UserDrawCaptionButton(PWND pWnd, LPRECT Rect, DWORD Style, DWORD ExStyle, HDC hD
          TempRect.top += 2;
          TempRect.right -= 1;
 
-         DrawFrameControl(hDC, &TempRect, DFC_CAPTION,
-                          ((Style & WS_MINIMIZE) ? DFCS_CAPTIONRESTORE : DFCS_CAPTIONMIN) |
-                          (bDown ? DFCS_PUSHED : 0) |
-                          ((Style & WS_MINIMIZEBOX) ? 0 : DFCS_INACTIVE));
+         State = ((Style & WS_MINIMIZE) ? DFCS_CAPTIONRESTORE : DFCS_CAPTIONMIN) |
+                 (bDown ? DFCS_PUSHED : 0) |
+                 ((Style & WS_MINIMIZEBOX) ? 0 : DFCS_INACTIVE);
          break;
       }
       case DFCS_CAPTIONMAX:
@@ -896,10 +1141,9 @@ UserDrawCaptionButton(PWND pWnd, LPRECT Rect, DWORD Style, DWORD ExStyle, HDC hD
          TempRect.top += 2;
          TempRect.right -= 1;
 
-         DrawFrameControl(hDC, &TempRect, DFC_CAPTION,
-                          ((Style & WS_MAXIMIZE) ? DFCS_CAPTIONRESTORE : DFCS_CAPTIONMAX) |
-                          (bDown ? DFCS_PUSHED : 0) |
-                          ((Style & WS_MAXIMIZEBOX) ? 0 : DFCS_INACTIVE));
+         State = ((Style & WS_MAXIMIZE) ? DFCS_CAPTIONRESTORE : DFCS_CAPTIONMAX) |
+                 (bDown ? DFCS_PUSHED : 0) |
+                 ((Style & WS_MAXIMIZEBOX) ? 0 : DFCS_INACTIVE);
          break;
       }
       case DFCS_CAPTIONCLOSE:
@@ -921,12 +1165,19 @@ UserDrawCaptionButton(PWND pWnd, LPRECT Rect, DWORD Style, DWORD ExStyle, HDC hD
          TempRect.top += 2;
          TempRect.right -= 2;
 
-         DrawFrameControl(hDC, &TempRect, DFC_CAPTION,
-                          (DFCS_CAPTIONCLOSE | (bDown ? DFCS_PUSHED : 0) |
-                          ((!(MenuState & (MF_GRAYED|MF_DISABLED)) && !(pWnd->pcls->style & CS_NOCLOSE)) ? 0 : DFCS_INACTIVE)));
+         State = DFCS_CAPTIONCLOSE | (bDown ? DFCS_PUSHED : 0) |
+                 ((!(MenuState & (MF_GRAYED|MF_DISABLED)) && !(pWnd->pcls->style & CS_NOCLOSE)) ? 0 : DFCS_INACTIVE);
          break;
       }
+
+      default:
+         return;
    }
+
+   if (NC_IsDarkFrame(pWnd))
+      NC_DrawDarkCaptionButton(pWnd, hDC, &TempRect, State);
+   else
+      DrawFrameControl(hDC, &TempRect, DFC_CAPTION, State);
 }
 
 VOID
@@ -1005,6 +1256,7 @@ VOID UserDrawCaptionBar(
    HPEN PreviousPen;
    BOOL Gradient = FALSE;
    PCURICON_OBJECT pIcon = NULL;
+   BOOLEAN Dark;
 
    if (!(Flags & DC_NOVISIBLE) && !IntIsWindowVisible(pWnd)) return;
 
@@ -1019,8 +1271,13 @@ VOID UserDrawCaptionBar(
    CurrentRect.right = WindowRect.right - WindowRect.left;
    CurrentRect.bottom = WindowRect.bottom - WindowRect.top;
 
+   Dark = NC_IsDarkFrame(pWnd);
+   if (Dark)
+   {
+      NC_DrawDarkFrame(hDC, &CurrentRect, (Flags & DC_ACTIVE), Style, ExStyle);
+   }
    /* Draw outer edge */
-   if (UserHasWindowEdge(Style, ExStyle))
+   else if (UserHasWindowEdge(Style, ExStyle))
    {
       DrawEdge(hDC, &CurrentRect, EDGE_RAISED, BF_RECT | BF_ADJUST);
    }
@@ -1041,7 +1298,7 @@ VOID UserDrawCaptionBar(
 #endif
    }
 
-   if (Flags & DC_FRAME) NC_DrawFrame(hDC, &CurrentRect, (Flags & DC_ACTIVE), Style, ExStyle);
+   if ((Flags & DC_FRAME) && !Dark) NC_DrawFrame(hDC, &CurrentRect, (Flags & DC_ACTIVE), Style, ExStyle);
 
    /* Draw caption */
    if ((Style & WS_CAPTION) == WS_CAPTION)
@@ -1074,7 +1331,10 @@ VOID UserDrawCaptionBar(
       {
          pIcon = NC_IconForWindow(pWnd); // Force redraw of caption with icon if DC_ICON not flaged....
       }
-      UserDrawCaption(pWnd, hDC, &TempRect, NULL, pIcon ? UserHMGetHandle(pIcon) : NULL, NULL, Flags);
+      if (Dark)
+         NC_DrawDarkCaption(pWnd, hDC, &TempRect, pIcon ? UserHMGetHandle(pIcon) : NULL, Flags);
+      else
+         UserDrawCaption(pWnd, hDC, &TempRect, NULL, pIcon ? UserHMGetHandle(pIcon) : NULL, NULL, Flags);
 
       /* Draw buttons */
       if (Style & WS_SYSMENU)
@@ -1092,8 +1352,11 @@ VOID UserDrawCaptionBar(
          /* Line under caption */
          PreviousPen = NtGdiSelectPen(hDC, NtGdiGetStockObject(DC_PEN));
 
-         IntSetDCPenColor( hDC, IntGetSysColor(((ExStyle & (WS_EX_STATICEDGE|WS_EX_CLIENTEDGE|WS_EX_DLGMODALFRAME)) == WS_EX_STATICEDGE) ?
-                                             COLOR_WINDOWFRAME : COLOR_3DFACE));
+         if (Dark)
+            IntSetDCPenColor(hDC, NC_DarkCaptionColor(Flags & DC_ACTIVE));
+         else
+            IntSetDCPenColor( hDC, IntGetSysColor(((ExStyle & (WS_EX_STATICEDGE|WS_EX_CLIENTEDGE|WS_EX_DLGMODALFRAME)) == WS_EX_STATICEDGE) ?
+                                                COLOR_WINDOWFRAME : COLOR_3DFACE));
 
          GreMoveTo(hDC, TempRect.left, TempRect.bottom, NULL);
 
@@ -1143,6 +1406,7 @@ NC_DoNCPaint(PWND pWnd, HDC hDC, INT Flags)
    PWND Parent;
    RECT WindowRect, CurrentRect, TempRect;
    BOOL Active = FALSE;
+   BOOLEAN Dark;
 
    if (!IntIsWindowVisible(pWnd) ||
        (pWnd->state & WNDS_NONCPAINT && !(pWnd->state & WNDS_FORCEMENUDRAW)) ||
@@ -1181,8 +1445,13 @@ NC_DoNCPaint(PWND pWnd, HDC hDC, INT Flags)
    CurrentRect.right = WindowRect.right - WindowRect.left;
    CurrentRect.bottom = WindowRect.bottom - WindowRect.top;
 
+   Dark = NC_IsDarkFrame(pWnd);
+   if (Dark)
+   {
+      NC_DrawDarkFrame(hDC, &CurrentRect, Active ? Active : (Flags & DC_ACTIVE), Style, ExStyle);
+   }
    /* Draw outer edge */
-   if (UserHasWindowEdge(pWnd->style, pWnd->ExStyle))
+   else if (UserHasWindowEdge(pWnd->style, pWnd->ExStyle))
    {
       DrawEdge(hDC, &CurrentRect, EDGE_RAISED, BF_RECT | BF_ADJUST);
    }
@@ -1203,7 +1472,7 @@ NC_DoNCPaint(PWND pWnd, HDC hDC, INT Flags)
 #endif
    }
 
-   if (Flags & DC_FRAME) NC_DrawFrame(hDC, &CurrentRect, Active ? Active : (Flags & DC_ACTIVE), Style, ExStyle);
+   if ((Flags & DC_FRAME) && !Dark) NC_DrawFrame(hDC, &CurrentRect, Active ? Active : (Flags & DC_ACTIVE), Style, ExStyle);
 
    /* Draw caption */
    if ((Style & WS_CAPTION) == WS_CAPTION)
@@ -1246,7 +1515,10 @@ NC_DoNCPaint(PWND pWnd, HDC hDC, INT Flags)
          CurrentRect.top += UserGetSystemMetrics(SM_CYCAPTION);
       }
 
-      UserDrawCaption(pWnd, hDC, &TempRect, NULL, NULL, NULL, Flags);
+      if (Dark)
+         NC_DrawDarkCaption(pWnd, hDC, &TempRect, NULL, Flags);
+      else
+         UserDrawCaption(pWnd, hDC, &TempRect, NULL, NULL, NULL, Flags);
 
       /* Draw buttons */
       if (Style & WS_SYSMENU)
@@ -1263,9 +1535,12 @@ NC_DoNCPaint(PWND pWnd, HDC hDC, INT Flags)
         /* Line under caption */
          PreviousPen = NtGdiSelectPen(hDC, NtGdiGetStockObject(DC_PEN));
 
-         IntSetDCPenColor( hDC, IntGetSysColor(
-                         ((ExStyle & (WS_EX_STATICEDGE | WS_EX_CLIENTEDGE | WS_EX_DLGMODALFRAME)) == WS_EX_STATICEDGE) ?
-                          COLOR_WINDOWFRAME : COLOR_3DFACE));
+         if (Dark)
+            IntSetDCPenColor(hDC, NC_DarkCaptionColor(Flags & DC_ACTIVE));
+         else
+            IntSetDCPenColor( hDC, IntGetSysColor(
+                            ((ExStyle & (WS_EX_STATICEDGE | WS_EX_CLIENTEDGE | WS_EX_DLGMODALFRAME)) == WS_EX_STATICEDGE) ?
+                             COLOR_WINDOWFRAME : COLOR_3DFACE));
 
          GreMoveTo(hDC, TempRect.left, TempRect.bottom, NULL);
 

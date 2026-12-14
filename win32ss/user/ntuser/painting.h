@@ -32,6 +32,23 @@ BOOL FASTCALL IntFlashWindowEx(PWND,PFLASHWINFO);
 BOOL FASTCALL IntIntersectWithParents(PWND, RECTL *);
 BOOL FASTCALL IntIsWindowDrawable(PWND);
 BOOL UserDrawCaption(PWND,HDC,RECTL*,HFONT,HICON,const PUNICODE_STRING,UINT);
+
+typedef struct _CAPTION_COLORS
+{
+    COLORREF Background;
+    COLORREF Text;
+} CAPTION_COLORS, *PCAPTION_COLORS;
+
+BOOL
+UserDrawCaptionEx(
+    _In_opt_ PWND pWnd,
+    _In_ HDC hDc,
+    _Inout_ RECTL *lpRc,
+    _In_opt_ HFONT hFont,
+    _In_opt_ HICON hIcon,
+    _In_opt_ const PUNICODE_STRING Str,
+    _In_ UINT uFlags,
+    _In_opt_ const CAPTION_COLORS *Colors);
 VOID FASTCALL UpdateThreadWindows(PWND,PTHREADINFO,HRGN);
 VOID FASTCALL UserSyncAndPaintWindows(PWND pWnd, ULONG Flags);
 VOID FASTCALL IntPaintWindow(PWND);

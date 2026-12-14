@@ -764,7 +764,8 @@ typedef struct _SBINFOEX
 #define WNDCF_CLOAKEDBYAPP          0x00000400
 #define WNDCF_CLOAKEDBYSHELL        0x00000800
 #define WNDCF_FROZEN                0x00001000
-#define WNDCF_ALL                   0x00001FFF
+#define WNDCF_USEDARKMODECOLORS     0x00002000
+#define WNDCF_ALL                   0x00003FFF
 
 /* The window's composition state, as GetWindowCompositionInfo returns it */
 typedef struct _WNDCOMPOSITION
@@ -3269,7 +3270,11 @@ typedef struct _WINDOWCOMPOSITIONATTRIBDATA
 #define WCA_FREEZE_REPRESENTATION           20
 #define WCA_EVER_UNCLOAKED                  21
 #define WCA_VISUAL_OWNER                    22
-#define WCA_LAST                            WCA_VISUAL_OWNER
+#define WCA_HOLOGRAPHIC                     23
+#define WCA_EXCLUDED_FROM_DDA               24
+#define WCA_PASSIVEUPDATEMODE               25
+#define WCA_USEDARKMODECOLORS               26
+#define WCA_LAST                            WCA_USEDARKMODECOLORS
 
 struct tagINPUT_MESSAGE_SOURCE;
 
