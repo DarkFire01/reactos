@@ -565,6 +565,13 @@ PspInvokeW32JobCallout(
     _In_opt_ PVOID Data
 );
 
+VOID
+NTAPI
+PspQueryJobMemoryUsage(
+    _In_ PEJOB Job,
+    _Out_ PPROCESS_JOB_MEMORY_INFO MemoryInfo
+);
+
 //
 // State routines
 //

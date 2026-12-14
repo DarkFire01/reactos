@@ -1102,6 +1102,11 @@ VOID
 NTAPI
 MmWorkingSetManager(VOID);
 
+PFN_NUMBER
+NTAPI
+MmGetPrivateWorkingSetPages(
+    _In_ PEPROCESS Process);
+
 #ifdef __cplusplus
 } // extern "C"
 

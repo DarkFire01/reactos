@@ -752,4 +752,52 @@ MmWorkingSetManager(VOID)
     }
 }
 
+/**
+ * @brief Counts the pages of a working set that belong to the process alone.
+ *
+ * @param[in] Process
+ * Process to count, referenced by the caller.
+ *
+ * @return The private pages in the working set list, zero when the process has no list of its own.
+ */
+_Use_decl_annotations_
+PFN_NUMBER
+NTAPI
+MmGetPrivateWorkingSetPages(
+    PEPROCESS Process)
+{
+    PETHREAD CurrentThread = PsGetCurrentThread();
+    PFN_NUMBER Pages = 0;
+    KAPC_STATE ApcState;
+
+    /* Hand built processes share a list that is not set up for this */
+    if (Process->Vm.WorkingSetExpansionLinks.Flink == NULL)
+        return 0;
+
+    if (!ExAcquireRundownProtection(&Process->RundownProtect))
+        return 0;
+
+    KeStackAttachProcess(&Process->Pcb, &ApcState);
+    MiLockProcessWorkingSetShared(Process, CurrentThread);
+
+    if (!Process->VmDeleted)
+    {
+        PMMWSL WsList = Process->Vm.VmWorkingSetList;
+
+        /* Shared pages are the ones entered by address instead of through their PFN */
+        for (ULONG Index = 0; Index < WsList->LastEntry; Index++)
+        {
+            const MMWSLENTRY& Entry = WsList->Wsle[Index].u1.e1;
+
+            if (Entry.Valid && Entry.Direct)
+                Pages++;
+        }
+    }
+
+    MiUnlockProcessWorkingSetShared(Process, CurrentThread);
+    KeUnstackDetachProcess(&ApcState);
+    ExReleaseRundownProtection(&Process->RundownProtect);
+    return Pages;
+}
+
 } // extern "C"

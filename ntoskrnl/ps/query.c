@@ -204,6 +204,7 @@ PspDumpThreadInfoClassName(
 /* Windows 8.1 and later classes that the DDK enumeration does not list */
 #define ProcessHandleTable              ((PROCESSINFOCLASS)58)
 #define ProcessTelemetryIdInformation   ((PROCESSINFOCLASS)64)
+#define ProcessJobMemoryInformation     ((PROCESSINFOCLASS)69)
 #define ProcessSubsystemInformation     ((PROCESSINFOCLASS)75)
 
 /* Fixed part of the ProcessTelemetryIdInformation answer, the strings follow it */
@@ -886,11 +887,13 @@ NtQueryInformationProcess(
         /* Virtual Memory Statistics */
         case ProcessVmCounters:
         {
-            PVM_COUNTERS VmCounters = (PVM_COUNTERS)ProcessInformation;
+            VM_COUNTERS_EX2 Counters;
+            PVM_COUNTERS_EX CountersEx = &Counters.CountersEx;
 
-            /* Validate the input length */
+            /* VM_COUNTERS, VM_COUNTERS_EX and VM_COUNTERS_EX2 are the leading parts of one answer */
             if ((ProcessInformationLength != sizeof(VM_COUNTERS)) &&
-                (ProcessInformationLength != sizeof(VM_COUNTERS_EX)))
+                (ProcessInformationLength != sizeof(VM_COUNTERS_EX)) &&
+                (ProcessInformationLength != sizeof(VM_COUNTERS_EX2)))
             {
                 Status = STATUS_INFO_LENGTH_MISMATCH;
                 break;
@@ -902,23 +905,30 @@ NtQueryInformationProcess(
                                                  &Process);
             if (!NT_SUCCESS(Status)) break;
 
+            RtlZeroMemory(&Counters, sizeof(Counters));
+            CountersEx->PeakVirtualSize = Process->PeakVirtualSize;
+            CountersEx->VirtualSize = Process->VirtualSize;
+            CountersEx->PageFaultCount = Process->Vm.PageFaultCount;
+            CountersEx->PeakWorkingSetSize = (SIZE_T)Process->Vm.PeakWorkingSetSize << PAGE_SHIFT;
+            CountersEx->WorkingSetSize = (SIZE_T)Process->Vm.WorkingSetSize << PAGE_SHIFT;
+            CountersEx->QuotaPeakPagedPoolUsage = Process->QuotaPeak[PsPagedPool];
+            CountersEx->QuotaPagedPoolUsage = Process->QuotaUsage[PsPagedPool];
+            CountersEx->QuotaPeakNonPagedPoolUsage = Process->QuotaPeak[PsNonPagedPool];
+            CountersEx->QuotaNonPagedPoolUsage = Process->QuotaUsage[PsNonPagedPool];
+
+            /* Page file usage is the private commit of the process */
+            CountersEx->PagefileUsage = Process->CommitCharge << PAGE_SHIFT;
+            CountersEx->PeakPagefileUsage = Process->CommitChargePeak << PAGE_SHIFT;
+            CountersEx->PrivateUsage = CountersEx->PagefileUsage;
+
+            /* Shared commit is not charged to processes, so it stays zero */
+            if (ProcessInformationLength == sizeof(VM_COUNTERS_EX2))
+                Counters.PrivateWorkingSetSize = MmGetPrivateWorkingSetPages(Process) << PAGE_SHIFT;
+
             /* Enter SEH for write safety */
             _SEH2_TRY
             {
-                /* Return data from EPROCESS */
-                VmCounters->PeakVirtualSize = Process->PeakVirtualSize;
-                VmCounters->VirtualSize = Process->VirtualSize;
-                VmCounters->PageFaultCount = Process->Vm.PageFaultCount;
-                VmCounters->PeakWorkingSetSize = (SIZE_T)Process->Vm.PeakWorkingSetSize << PAGE_SHIFT;
-                VmCounters->WorkingSetSize = (SIZE_T)Process->Vm.WorkingSetSize << PAGE_SHIFT;
-                VmCounters->QuotaPeakPagedPoolUsage = Process->QuotaPeak[PsPagedPool];
-                VmCounters->QuotaPagedPoolUsage = Process->QuotaUsage[PsPagedPool];
-                VmCounters->QuotaPeakNonPagedPoolUsage = Process->QuotaPeak[PsNonPagedPool];
-                VmCounters->QuotaNonPagedPoolUsage = Process->QuotaUsage[PsNonPagedPool];
-                VmCounters->PagefileUsage = Process->QuotaUsage[PsPageFile] << PAGE_SHIFT;
-                VmCounters->PeakPagefileUsage = Process->QuotaPeak[PsPageFile] << PAGE_SHIFT;
-                //VmCounters->PrivateUsage = Process->CommitCharge << PAGE_SHIFT;
-                //
+                RtlCopyMemory(ProcessInformation, &Counters, ProcessInformationLength);
 
                 /* Set the return length */
                 Length = ProcessInformationLength;
@@ -932,6 +942,49 @@ NtQueryInformationProcess(
 
             /* Dereference the process */
             ObDereferenceObject(Process);
+            break;
+        }
+
+        /* Commit of the job the process runs in */
+        case ProcessJobMemoryInformation:
+        {
+            PROCESS_JOB_MEMORY_INFO JobMemory;
+
+            if (ProcessInformationLength != sizeof(PROCESS_JOB_MEMORY_INFO))
+            {
+                Status = STATUS_INFO_LENGTH_MISMATCH;
+                break;
+            }
+
+            Status = ObReferenceObjectByHandle(ProcessHandle,
+                                               PROCESS_QUERY_LIMITED_INFORMATION,
+                                               PsProcessType,
+                                               PreviousMode,
+                                               (PVOID*)&Process,
+                                               NULL);
+            if (!NT_SUCCESS(Status))
+                break;
+
+            if (Process->Job == NULL)
+            {
+                ObDereferenceObject(Process);
+                Status = STATUS_ERROR_PROCESS_NOT_IN_JOB;
+                break;
+            }
+
+            PspQueryJobMemoryUsage(Process->Job, &JobMemory);
+            ObDereferenceObject(Process);
+
+            _SEH2_TRY
+            {
+                RtlCopyMemory(ProcessInformation, &JobMemory, sizeof(JobMemory));
+                Length = sizeof(JobMemory);
+            }
+            _SEH2_EXCEPT(EXCEPTION_EXECUTE_HANDLER)
+            {
+                Status = _SEH2_GetExceptionCode();
+            }
+            _SEH2_END;
             break;
         }
 

@@ -3309,6 +3309,26 @@ QSI_DEF(SystemBootEnvironmentInformation)
     return STATUS_SUCCESS;
 }
 
+/* Class 123 - Basic Performance Information */
+QSI_DEF(SystemBasicPerformanceInformation)
+{
+    SYSTEM_BASIC_PERFORMANCE_INFORMATION Information;
+
+    *ReqSize = sizeof(Information);
+    if (Size != sizeof(Information))
+        return STATUS_INFO_LENGTH_MISMATCH;
+
+    Information.AvailablePages = MmAvailablePages;
+    Information.CommittedPages = MmTotalCommittedPages;
+    Information.CommitLimit = MmTotalCommitLimit;
+
+    /* The peak is sampled lazily, so it never reads below the current commit */
+    Information.PeakCommitment = max(MmPeakCommitment, Information.CommittedPages);
+
+    RtlCopyMemory(Buffer, &Information, sizeof(Information));
+    return STATUS_SUCCESS;
+}
+
 /* Class 126 - Boot Graphics Information */
 QSI_DEF(SystemBootGraphicsInformation)
 {
@@ -3494,6 +3514,7 @@ CallQS[] =
     SI_QS(SystemDynamicTimeZoneInformation),
 
     // Windows 8 and later
+    SI_QX(SystemBasicPerformanceInformation),
     SI_QX(SystemBootGraphicsInformation),
 
     // Windows 10 and later

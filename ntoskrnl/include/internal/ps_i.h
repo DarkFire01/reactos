@@ -425,7 +425,12 @@ static const INFORMATION_CLASS_INFO PsProcessInfoClass[] =
     /* ProcessSubsystemProcess */
     IQS_NONE,
     /* ProcessJobMemoryInformation */
-    IQS_NONE,
+    IQS_SAME
+    (
+        PROCESS_JOB_MEMORY_INFO,
+        ULONG,
+        ICIF_QUERY
+    ),
     /* ProcessInPrivate */
     IQS_NONE,
     /* ProcessRaiseUMExceptionOnInvalidHandleClose */

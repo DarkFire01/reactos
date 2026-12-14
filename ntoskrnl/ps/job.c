@@ -1423,6 +1423,58 @@ PspQueryJobLimitInformation(
 }
 
 /*!
+ * Reports the commit of a job and the limit placed on it.
+ *
+ * @param[in] Job
+ *     The job to report on.
+ *
+ * @param[out] MemoryInfo
+ *     Receives the commit of the job's processes, its peak and the job memory limit, in bytes.
+ */
+VOID
+NTAPI
+PspQueryJobMemoryUsage(
+    _In_ PEJOB Job,
+    _Out_ PPROCESS_JOB_MEMORY_INFO MemoryInfo)
+{
+    PKTHREAD CurrentThread = KeGetCurrentThread();
+    PLIST_ENTRY NextEntry;
+    SIZE_T CommitPages = 0;
+    SIZE_T PeakPages;
+
+    RtlZeroMemory(MemoryInfo, sizeof(*MemoryInfo));
+
+    KeEnterGuardedRegionThread(CurrentThread);
+    ExAcquireResourceSharedLite(&Job->JobLock, TRUE);
+
+    for (NextEntry = Job->ProcessListHead.Flink;
+         NextEntry != &Job->ProcessListHead;
+         NextEntry = NextEntry->Flink)
+    {
+        PEPROCESS Process = CONTAINING_RECORD(NextEntry, EPROCESS, JobLinks);
+
+        CommitPages += Process->CommitCharge;
+    }
+
+    KeAcquireGuardedMutexUnsafe(&Job->MemoryLimitsLock);
+
+    /* Nothing charges the job as it commits, so the peak moves forward when it is read */
+    PeakPages = max((SIZE_T)Job->PeakJobMemoryUsed, CommitPages);
+    Job->PeakJobMemoryUsed = (ULONG)min(PeakPages, (SIZE_T)MAXULONG);
+
+    if (Job->LimitFlags & JOB_OBJECT_LIMIT_JOB_MEMORY)
+        MemoryInfo->PrivateCommitLimit = (ULONGLONG)Job->JobMemoryLimit << PAGE_SHIFT;
+
+    KeReleaseGuardedMutexUnsafe(&Job->MemoryLimitsLock);
+
+    ExReleaseResourceLite(&Job->JobLock);
+    KeLeaveGuardedRegionThread(CurrentThread);
+
+    MemoryInfo->PrivateCommitUsage = (ULONGLONG)CommitPages << PAGE_SHIFT;
+    MemoryInfo->PeakPrivateCommitUsage = (ULONGLONG)PeakPages << PAGE_SHIFT;
+}
+
+/*!
  * Callback function used to collect the process IDs for all active processes
  * in a job object.
  *
