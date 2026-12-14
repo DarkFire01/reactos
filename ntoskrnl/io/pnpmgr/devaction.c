@@ -1194,6 +1194,97 @@ IopQueryCompatibleIds(PDEVICE_NODE DeviceNode,
     return Status;
 }
 
+/* The container every fixed part of the machine belongs to */
+static const GUID PiMachineContainerId =
+    {0x00000000, 0x0000, 0x0000, {0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF}};
+
+static
+BOOLEAN
+PiReadContainerId(
+    _In_ HANDLE InstanceKey,
+    _Out_ GUID *ContainerId)
+{
+    UCHAR Buffer[FIELD_OFFSET(KEY_VALUE_PARTIAL_INFORMATION, Data) + 40 * sizeof(WCHAR)];
+    PKEY_VALUE_PARTIAL_INFORMATION Value = (PKEY_VALUE_PARTIAL_INFORMATION)Buffer;
+    UNICODE_STRING ValueName = RTL_CONSTANT_STRING(L"ContainerID");
+    UNICODE_STRING Text;
+    ULONG Length;
+    NTSTATUS Status;
+
+    Status = ZwQueryValueKey(InstanceKey, &ValueName, KeyValuePartialInformation,
+                             Value, sizeof(Buffer), &Length);
+    if (!NT_SUCCESS(Status) || Value->Type != REG_SZ || Value->DataLength < 38 * sizeof(WCHAR))
+        return FALSE;
+
+    Text.Buffer = (PWCHAR)Value->Data;
+    Text.Length = 38 * sizeof(WCHAR);
+    Text.MaximumLength = Text.Length;
+    return NT_SUCCESS(RtlGUIDFromString(&Text, ContainerId));
+}
+
+/**
+ * @brief
+ * Gives the device the container its bus names. Without one a removable device
+ * starts a container of its own and anything else joins its parent's.
+ */
+static
+VOID
+PiSetDevNodeContainerId(
+    _In_ PDEVICE_NODE DeviceNode,
+    _In_ HANDLE InstanceKey)
+{
+    UNICODE_STRING ValueName = RTL_CONSTANT_STRING(L"ContainerID");
+    IO_STATUS_BLOCK IoStatusBlock;
+    IO_STACK_LOCATION Stack;
+    UNICODE_STRING Text;
+    HANDLE ParentKey;
+    WCHAR Formatted[39];
+    BOOLEAN Found = FALSE;
+    GUID ContainerId;
+    NTSTATUS Status;
+
+    RtlZeroMemory(&Stack, sizeof(Stack));
+    Stack.Parameters.QueryId.IdType = BusQueryContainerID;
+    Status = IopInitiatePnpIrp(DeviceNode->PhysicalDeviceObject,
+                               &IoStatusBlock,
+                               IRP_MN_QUERY_ID,
+                               &Stack);
+    if (NT_SUCCESS(Status) && IoStatusBlock.Information)
+    {
+        RtlInitUnicodeString(&Text, (PWSTR)IoStatusBlock.Information);
+        Found = NT_SUCCESS(RtlGUIDFromString(&Text, &ContainerId));
+        ExFreePool((PVOID)IoStatusBlock.Information);
+    }
+
+    if (!Found && (DeviceNode->CapabilityFlags & 0x00000004)) // CM_DEVCAP_REMOVABLE
+    {
+        /* A removable device keeps the container it was given before */
+        Found = PiReadContainerId(InstanceKey, &ContainerId);
+        if (!Found)
+            Found = NT_SUCCESS(ExUuidCreate(&ContainerId));
+    }
+
+    if (!Found && DeviceNode->Parent && DeviceNode->Parent != IopRootDeviceNode &&
+        NT_SUCCESS(IopCreateDeviceKeyPath(&DeviceNode->Parent->InstancePath, REG_OPTION_NON_VOLATILE, &ParentKey)))
+    {
+        Found = PiReadContainerId(ParentKey, &ContainerId);
+        ZwClose(ParentKey);
+    }
+
+    if (!Found)
+        ContainerId = PiMachineContainerId;
+
+    /* Stored in lowercase, which is how drivers compare it */
+    RtlStringCbPrintfW(Formatted, sizeof(Formatted),
+                       L"{%08lx-%04hx-%04hx-%02x%02x-%02x%02x%02x%02x%02x%02x}",
+                       ContainerId.Data1, ContainerId.Data2, ContainerId.Data3,
+                       ContainerId.Data4[0], ContainerId.Data4[1], ContainerId.Data4[2], ContainerId.Data4[3],
+                       ContainerId.Data4[4], ContainerId.Data4[5], ContainerId.Data4[6], ContainerId.Data4[7]);
+    Status = ZwSetValueKey(InstanceKey, &ValueName, 0, REG_SZ, Formatted, sizeof(Formatted));
+    if (!NT_SUCCESS(Status))
+        DPRINT1("Cannot store the container of %wZ 0x%08lx\n", &DeviceNode->InstancePath, Status);
+}
+
 /**
  * @brief      Sets the DeviceNode's DeviceDesc and LocationInformation registry values
  */
@@ -1379,6 +1470,8 @@ PiInitializeDevNode(
     IopQueryHardwareIds(DeviceNode, InstanceKey);
 
     IopQueryCompatibleIds(DeviceNode, InstanceKey);
+
+    PiSetDevNodeContainerId(DeviceNode, InstanceKey);
 
     DeviceNode->Flags |= DNF_IDS_QUERIED;
 
