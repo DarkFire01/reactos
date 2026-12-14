@@ -185,6 +185,36 @@ GetCurrentUserKey(HANDLE hToken)
 }
 
 
+/**
+ * @brief Sets an environment variable from one of the user's shell folders.
+ *
+ * The folder values hold %USERPROFILE% and are expanded against the block.
+ */
+static
+VOID
+SetUserShellFolderVariable(
+    _Inout_ PWSTR *Environment,
+    _In_ HKEY hKeyUser,
+    _In_ PCWSTR FolderName,
+    _In_ PWSTR VariableName)
+{
+    WCHAR szValue[MAX_PATH];
+    DWORD cbValue = sizeof(szValue);
+
+    if (RegGetValueW(hKeyUser,
+                     L"Software\\Microsoft\\Windows\\CurrentVersion\\Explorer\\User Shell Folders",
+                     FolderName,
+                     RRF_RT_REG_SZ | RRF_RT_REG_EXPAND_SZ | RRF_NOEXPAND,
+                     NULL,
+                     szValue,
+                     &cbValue) != ERROR_SUCCESS)
+    {
+        return;
+    }
+
+    SetUserEnvironmentVariable(Environment, VariableName, szValue, TRUE);
+}
+
 static
 BOOL
 GetUserAndDomainName(IN HANDLE hToken,
@@ -739,6 +769,10 @@ CreateEnvironmentBlock(OUT LPVOID *lpEnvironment,
         if (lpDomainName != NULL)
             LocalFree(lpDomainName);
     }
+
+    /* Volatile Environment carries these on Windows; it may override them below */
+    SetUserShellFolderVariable(Environment, hKeyUser, L"AppData", L"APPDATA");
+    SetUserShellFolderVariable(Environment, hKeyUser, L"Local AppData", L"LOCALAPPDATA");
 
     /* Set user environment variables */
     SetUserEnvironment(Environment,
