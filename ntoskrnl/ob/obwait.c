@@ -13,6 +13,41 @@
 #define NDEBUG
 #include <debug.h>
 
+#ifndef FO_INDIRECT_WAIT_OBJECT
+#define FO_INDIRECT_WAIT_OBJECT     0x10000000
+#endif
+
+/* PRIVATE FUNCTIONS *********************************************************/
+
+/**
+ * @brief Gets the dispatcher object a wait on an object really waits on.
+ *
+ * File objects flagged with FO_INDIRECT_WAIT_OBJECT name it in FsContext2.
+ * Otherwise the type default applies, either an offset into the object or a
+ * shared object.
+ */
+static
+PVOID
+ObpGetWaitObject(
+    _In_ PVOID Object,
+    _In_ POBJECT_TYPE Type)
+{
+    PFILE_OBJECT FileObject;
+    PVOID WaitObject = Type->DefaultObject;
+
+    if (Type == IoFileObjectType)
+    {
+        FileObject = Object;
+        if ((FileObject->Flags & FO_INDIRECT_WAIT_OBJECT) && (FileObject->FsContext2 != NULL))
+            return FileObject->FsContext2;
+    }
+
+    if (IsPointerOffset(WaitObject))
+        WaitObject = (PVOID)((ULONG_PTR)Object + (ULONG_PTR)WaitObject);
+
+    return WaitObject;
+}
+
 /* FUNCTIONS *****************************************************************/
 
 /*++
@@ -206,8 +241,7 @@ NtWaitForMultipleObjects(IN ULONG ObjectCount,
 
             /* Save the Object and Wait Object, this is a relative offset */
             Objects[i] = &ObjectHeader->Body;
-            WaitObjects[i] = (PVOID)((ULONG_PTR)&ObjectHeader->Body +
-                                     (ULONG_PTR)DefaultObject);
+            WaitObjects[i] = ObpGetWaitObject(&ObjectHeader->Body, ObjectHeader->Type);
         }
         else
         {
@@ -404,15 +438,7 @@ NtWaitForSingleObject(IN HANDLE ObjectHandle,
     if (NT_SUCCESS(Status))
     {
         /* Get the Waitable Object */
-        WaitableObject = OBJECT_TO_OBJECT_HEADER(Object)->Type->DefaultObject;
-
-        /* Is it an offset for internal objects? */
-        if (IsPointerOffset(WaitableObject))
-        {
-            /* Turn it into a pointer */
-            WaitableObject = (PVOID)((ULONG_PTR)Object +
-                                     (ULONG_PTR)WaitableObject);
-        }
+        WaitableObject = ObpGetWaitObject(Object, OBJECT_TO_OBJECT_HEADER(Object)->Type);
 
         /* SEH this since it can also raise an exception */
         _SEH2_TRY
@@ -525,15 +551,7 @@ NtSignalAndWaitForSingleObject(IN HANDLE ObjectHandleToSignal,
     }
 
     /* Get the real waitable object */
-    WaitableObject = OBJECT_TO_OBJECT_HEADER(WaitObj)->Type->DefaultObject;
-
-    /* Handle internal offset */
-    if (IsPointerOffset(WaitableObject))
-    {
-        /* Get real pointer */
-        WaitableObject = (PVOID)((ULONG_PTR)WaitObj +
-                                 (ULONG_PTR)WaitableObject);
-    }
+    WaitableObject = ObpGetWaitObject(WaitObj, OBJECT_TO_OBJECT_HEADER(WaitObj)->Type);
 
     /* Check Signal Object Type */
     Type = OBJECT_TO_OBJECT_HEADER(SignalObj)->Type;
