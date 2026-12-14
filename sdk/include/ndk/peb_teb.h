@@ -251,10 +251,14 @@ typedef struct STRUCT(_TEB)
 
 #if (NTDDI_VERSION >= NTDDI_WIN10) // since 10.0.10240.16384
     PTR(PVOID)             ReservedForDebuggerInstrumentation[16];
-    PTR(PVOID)             SystemReserved1[38];
+    PTR(PVOID)             SystemReserved1[_SELECT3264(26, 30)];
 #else
-    PTR(PVOID)             SystemReserved1[54];
+    PTR(PVOID)             SystemReserved1[_SELECT3264(42, 46)];
 #endif
+    CHAR                   PlaceholderCompatibilityMode;
+    UCHAR                  PlaceholderHydrationAlwaysExplicit;
+    CHAR                   PlaceholderReserved[14];
+    PTR(PVOID)             SystemReserved2[_SELECT3264(8, 6)];
     LONG                   ExceptionCode;
 #ifdef _STRUCT64
     UCHAR                  Padding0[4];
@@ -496,6 +500,7 @@ typedef struct STRUCT(_TEB)
 #ifdef _STRUCT64
 C_ASSERT(FIELD_OFFSET(STRUCT(TEB), NtTib) == 0x000);
 C_ASSERT(FIELD_OFFSET(STRUCT(TEB), EnvironmentPointer) == 0x038);
+C_ASSERT(FIELD_OFFSET(STRUCT(TEB), PlaceholderCompatibilityMode) == 0x280);
 C_ASSERT(FIELD_OFFSET(STRUCT(TEB), ExceptionCode) == 0x2C0);
 C_ASSERT(FIELD_OFFSET(STRUCT(TEB), GdiTebBatch) == 0x2F0);
 C_ASSERT(FIELD_OFFSET(STRUCT(TEB), LastStatusValue) == 0x1250);
@@ -510,6 +515,7 @@ C_ASSERT(FIELD_OFFSET(STRUCT(TEB), ActiveFrame) == 0x17C0);
 #else
 C_ASSERT(FIELD_OFFSET(STRUCT(TEB), NtTib) == 0x000);
 C_ASSERT(FIELD_OFFSET(STRUCT(TEB), EnvironmentPointer) == 0x01C);
+C_ASSERT(FIELD_OFFSET(STRUCT(TEB), PlaceholderCompatibilityMode) == 0x174);
 C_ASSERT(FIELD_OFFSET(STRUCT(TEB), ExceptionCode) == 0x1A4);
 C_ASSERT(FIELD_OFFSET(STRUCT(TEB), GdiTebBatch) == 0x1D4);
 C_ASSERT(FIELD_OFFSET(STRUCT(TEB), RealClientId) == 0x6B4);

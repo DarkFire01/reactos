@@ -41,6 +41,7 @@ list(APPEND SOURCE
     rtl/alpclist.c
     rtl/appmodel.c
     rtl/feature.c
+    rtl/placeholder.c
     rtl/wnf.c)
 
 if(ARCH STREQUAL "i386")
