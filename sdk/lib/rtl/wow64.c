@@ -22,11 +22,13 @@ RtlWow64GetProcessMachines(
     NTSTATUS Status;
     ULONG_PTR Wow64Info;
 
-    /* Check if the caller wants the current process */
+    /* ProcessMachine names the guest machine, or UNKNOWN when the process is not WOW64 */
     if (ProcessHandle == NtCurrentProcess())
     {
-        /* Easy: process machine is current architecture */
-        *ProcessMachine  = IMAGE_FILE_MACHINE_NATIVE;
+        if (SharedUserData->ImageNumberLow == IMAGE_FILE_MACHINE_NATIVE)
+            *ProcessMachine = IMAGE_FILE_MACHINE_UNKNOWN;
+        else
+            *ProcessMachine = IMAGE_FILE_MACHINE_NATIVE;
     }
     else if (SharedUserData->ImageNumberLow == IMAGE_FILE_MACHINE_AMD64)
     {
@@ -41,12 +43,12 @@ RtlWow64GetProcessMachines(
             return Status;
         }
 
-        *ProcessMachine = Wow64Info ? IMAGE_FILE_MACHINE_I386 : IMAGE_FILE_MACHINE_AMD64;
+        *ProcessMachine = Wow64Info ? IMAGE_FILE_MACHINE_I386 : IMAGE_FILE_MACHINE_UNKNOWN;
     }
     else
     {
         /* kernel is something else, assume no WOW64 */
-        *ProcessMachine  = IMAGE_FILE_MACHINE_NATIVE;
+        *ProcessMachine = IMAGE_FILE_MACHINE_UNKNOWN;
     }
 
     if (NativeMachine != NULL)
