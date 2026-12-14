@@ -22,6 +22,10 @@ ULONG_PTR gdwMouseMoveExtraInfo = 0;
 DWORD gdwMouseMoveTimeStamp = 0;
 LIST_ENTRY usmList;
 
+/* Window a press went to past another queue's capture, and the MK_ buttons it still holds */
+static HWND ghwndPressOwner = NULL;
+static ULONG gfPressOwnerButtons = 0;
+
 /* FUNCTIONS *****************************************************************/
 
 CODE_SEG("INIT")
@@ -583,6 +587,147 @@ IntCoalesceMouseMove(PTHREADINFO pti)
     pti->MessageQueue->QF_flags &= ~QF_MOUSEMOVED;
 }
 
+/**
+ * @brief MK_ flag of the button a raw button message is about, 0 for any other message.
+ */
+static
+ULONG
+MsqButtonOfMessage(
+    _In_ const MSG *Msg)
+{
+    switch (Msg->message)
+    {
+        case WM_LBUTTONDOWN:
+        case WM_LBUTTONUP:
+            return MK_LBUTTON;
+        case WM_RBUTTONDOWN:
+        case WM_RBUTTONUP:
+            return MK_RBUTTON;
+        case WM_MBUTTONDOWN:
+        case WM_MBUTTONUP:
+            return MK_MBUTTON;
+        case WM_XBUTTONDOWN:
+        case WM_XBUTTONUP:
+            return (HIWORD(Msg->wParam) & XBUTTON2) ? MK_XBUTTON2 : MK_XBUTTON1;
+    }
+    return 0;
+}
+
+/**
+ * @brief Posts a raw mouse message to the thread that takes mouse input for a window's queue.
+ */
+static
+VOID
+MsqPostMouseToWindow(
+    _In_ PWND Window,
+    _In_ const MSG *Msg,
+    _In_ ULONG_PTR ExtraInfo)
+{
+    PTHREADINFO pti = Window->head.pti;
+    PUSER_MESSAGE_QUEUE Queue = pti->MessageQueue;
+    MSG Copy = *Msg;
+
+    if (Queue->QF_flags & QF_INDESTROY)
+        return;
+
+    if (pti != Queue->ptiMouse && Queue->cThreads > 1)
+        pti = Queue->ptiMouse;
+
+    Copy.hwnd = UserHMGetHandle(Window);
+    MsqPostMessage(pti, &Copy, TRUE, QS_MOUSEBUTTON, 0, ExtraInfo);
+}
+
+/**
+ * @brief Picks the window whose queue gets a raw mouse message.
+ *
+ * The foreground capture gets mouse input, except a press over a window of
+ * another queue. The capture is then told of the click and the press goes to
+ * the window under the cursor, which keeps receiving the buttons pressed on it
+ * until they are released. A capture held for a move or size drops the press.
+ *
+ * @return The window, or NULL when the message goes nowhere.
+ */
+static
+PWND
+MsqMouseInputWindow(
+    _In_ const MSG *Msg,
+    _In_ ULONG_PTR ExtraInfo,
+    _Out_ PULONG ViewId)
+{
+    ULONG Button = MsqButtonOfMessage(Msg);
+    BOOL Down = (Msg->message == WM_LBUTTONDOWN || Msg->message == WM_RBUTTONDOWN ||
+                 Msg->message == WM_MBUTTONDOWN || Msg->message == WM_XBUTTONDOWN);
+    PUSER_MESSAGE_QUEUE CaptureQueue;
+    PWND pwndCapture = NULL;
+    PWND pwndHit = NULL;
+    PWND pwndOwner;
+    HWND hwndCapture;
+    ULONG HitView = 0;
+    MSG Click;
+
+    *ViewId = 0;
+
+    if (Button && gfPressOwnerButtons)
+    {
+        pwndOwner = ValidateHwndNoErr(ghwndPressOwner);
+
+        /* A second press of a held button means its release was never seen */
+        if (pwndOwner && !(Down && (gfPressOwnerButtons & Button)))
+        {
+            if (Down)
+                gfPressOwnerButtons |= Button;
+            else
+                gfPressOwnerButtons &= ~Button;
+            if (!gfPressOwnerButtons)
+                ghwndPressOwner = NULL;
+            return pwndOwner;
+        }
+        ghwndPressOwner = NULL;
+        gfPressOwnerButtons = 0;
+    }
+
+    hwndCapture = IntGetCaptureWindow();
+    if (hwndCapture)
+        pwndCapture = ValidateHwndNoErr(hwndCapture);
+
+    if (!pwndCapture || Down)
+    {
+        pwndHit = IntTopLevelWindowFromPoint(Msg->pt.x, Msg->pt.y);
+
+        /* Input a composition input sink sends to a window of another thread is queued for that thread */
+        if (pwndHit)
+            pwndHit = IntCompInputQueueWindowFromPoint(pwndHit, Msg->pt, &HitView);
+    }
+
+    if (!pwndCapture)
+    {
+        *ViewId = HitView;
+        return pwndHit;
+    }
+
+    CaptureQueue = pwndCapture->head.pti->MessageQueue;
+    if (!Down || !pwndHit || pwndHit->head.pti->MessageQueue == CaptureQueue)
+        return pwndCapture;
+
+    /* The capture sees the click outside it as a press and a release */
+    Click = *Msg;
+    MsqPostMouseToWindow(pwndCapture, &Click, ExtraInfo);
+    Click.message = Msg->message + 1;
+    MsqPostMouseToWindow(pwndCapture, &Click, ExtraInfo);
+
+    if (CaptureQueue->MoveSize && !CaptureQueue->MenuOwner)
+    {
+        ERR("Press past capture %p dropped, its queue is in move or size\n", hwndCapture);
+        return NULL;
+    }
+
+    ERR("Press past capture %p goes to %p\n", hwndCapture, UserHMGetHandle(pwndHit));
+    ghwndPressOwner = UserHMGetHandle(pwndHit);
+    gfPressOwnerButtons = Button;
+    *ViewId = HitView;
+    return pwndHit;
+}
+
 VOID FASTCALL
 co_MsqInsertMouseMessage(MSG* Msg, DWORD flags, ULONG_PTR dwExtraInfo, BOOL Hook)
 {
@@ -634,21 +779,9 @@ co_MsqInsertMouseMessage(MSG* Msg, DWORD flags, ULONG_PTR dwExtraInfo, BOOL Hook
    if (!pwndDesktop) return;
 //   pDesk = pwndDesktop->head.rpdesk;
 
-   /* Check if the mouse is captured */
-   Msg->hwnd = IntGetCaptureWindow();
-   if (Msg->hwnd != NULL)
-   {
-       pwnd = UserGetWindowObject(Msg->hwnd);
-   }
-   else
-   {
-       pwnd = IntTopLevelWindowFromPoint(Msg->pt.x, Msg->pt.y);
-
-       /* Input a composition input sink sends to a window of another thread is queued for that thread */
-       if (pwnd)
-           pwnd = IntCompInputQueueWindowFromPoint(pwnd, Msg->pt, &ViewId);
-       if (pwnd) Msg->hwnd = UserHMGetHandle(pwnd);
-   }
+   /* Capture or the window under the cursor */
+   pwnd = MsqMouseInputWindow(Msg, dwExtraInfo, &ViewId);
+   Msg->hwnd = pwnd ? UserHMGetHandle(pwnd) : NULL;
 
    /* A button going down over a sink is an input attempt on its view */
    switch (Msg->message)
@@ -1494,6 +1627,86 @@ IntTrackMouseMove(PWND pwndTrack, PDESKTOP pDesk, PMSG msg, USHORT hittest)
    }
 }
 
+/**
+ * @brief Click activation for a button press the queue has accepted.
+ * @return TRUE when the press is to be eaten.
+ */
+static
+BOOL
+co_MsqMouseActivate(
+    _In_ PUSER_MESSAGE_QUEUE MessageQueue,
+    _In_ PWND pwndMsg,
+    _In_ PWND pwndDesktop,
+    _In_ USHORT HitTest,
+    _In_ UINT Message)
+{
+    USER_REFERENCE_ENTRY Ref;
+    PWND pwndTop;
+    LRESULT Answer;
+    BOOL DeactivateRemoved;
+    BOOL Eat = FALSE;
+
+    pwndTop = IntGetNonChildAncestor(pwndMsg);
+    if (!pwndTop || pwndTop == pwndDesktop)
+        return FALSE;
+
+    /* A removed deactivation leaves spwndActive set on a queue that was switched away from */
+    DeactivateRemoved = !!(MessageQueue->QF_flags & QF_EVENTDEACTIVATEREMOVED);
+
+    UserRefObjectCo(pwndTop, &Ref);
+
+    if (pwndMsg == MessageQueue->spwndActive && !DeactivateRemoved)
+    {
+        /* A press always brings its queue to the foreground, even on the window already active in it */
+        if (MessageQueue != gpqForeground && !(pwndTop->ExStyle & WS_EX_NOACTIVATE))
+        {
+            ERR("Click on active %p of a background queue\n", UserHMGetHandle(pwndTop));
+            co_IntMouseActivateWindow(pwndTop);
+        }
+        UserDerefObjectCo(pwndTop);
+        return FALSE;
+    }
+
+    Answer = co_IntSendMessage(UserHMGetHandle(pwndMsg),
+                               WM_MOUSEACTIVATE,
+                               (WPARAM)UserHMGetHandle(pwndTop),
+                               MAKELONG(HitTest, Message));
+    switch (Answer)
+    {
+        case MA_NOACTIVATEANDEAT:
+            Eat = TRUE;
+            break;
+
+        case MA_NOACTIVATE:
+            break;
+
+        case MA_ACTIVATEANDEAT:
+        case MA_ACTIVATE:
+        case 0:
+            Eat = (Answer == MA_ACTIVATEANDEAT);
+            if (pwndTop != MessageQueue->spwndActive ||
+                DeactivateRemoved ||
+                MessageQueue != gpqForeground)
+            {
+                if (!co_IntMouseActivateWindow(pwndTop))
+                {
+                    ERR("Click activation of %p refused\n", UserHMGetHandle(pwndTop));
+                    Eat = TRUE;
+                }
+            }
+            if (pwndTop->style & WS_DISABLED)
+                Eat = TRUE;
+            break;
+
+        default:
+            ERR("unknown WM_MOUSEACTIVATE code %d\n", (INT)Answer);
+            break;
+    }
+
+    UserDerefObjectCo(pwndTop);
+    return Eat;
+}
+
 BOOL co_IntProcessMouseMessage(MSG* msg, BOOL* RemoveMessages, BOOL* NotForUs, LONG_PTR ExtraInfo, UINT first, UINT last)
 {
     MSG clk_msg;
@@ -1755,40 +1968,7 @@ BOOL co_IntProcessMouseMessage(MSG* msg, BOOL* RemoveMessages, BOOL* NotForUs, L
         MsqSendParentNotify(pwndMsg, msg->message, 0, msg->pt );
 
         /* Activate the window if needed */
-
-        if (pwndMsg != MessageQueue->spwndActive)
-        {
-            PWND pwndTop = pwndMsg;
-            pwndTop = IntGetNonChildAncestor(pwndTop);
-
-            TRACE("Mouse pti %p pwndMsg pti %p pwndTop pti %p\n",MessageQueue->ptiMouse,pwndMsg->head.pti,pwndTop->head.pti);
-
-            if (pwndTop && pwndTop != pwndDesktop)
-            {
-                LONG ret = co_IntSendMessage( msg->hwnd,
-                                              WM_MOUSEACTIVATE,
-                                              (WPARAM)UserHMGetHandle(pwndTop),
-                                              MAKELONG( hittest, msg->message));
-                switch(ret)
-                {
-                case MA_NOACTIVATEANDEAT:
-                    eatMsg = TRUE;
-                    /* fall through */
-                case MA_NOACTIVATE:
-                    break;
-                case MA_ACTIVATEANDEAT:
-                    eatMsg = TRUE;
-                    /* fall through */
-                case MA_ACTIVATE:
-                case 0:
-                    if (!co_IntMouseActivateWindow( pwndTop )) eatMsg = TRUE;
-                    break;
-                default:
-                    ERR( "unknown WM_MOUSEACTIVATE code %d\n", ret );
-                    break;
-                }
-            }
-        }
+        eatMsg = co_MsqMouseActivate(MessageQueue, pwndMsg, pwndDesktop, hittest, msg->message);
     }
 
     /* send the WM_SETCURSOR message */

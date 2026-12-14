@@ -1124,21 +1124,7 @@ co_IntPeekMessage( PMSG Msg,
             goto GotMessage;
         }
 
-        /* Check for hardware events. */
-        if ((ProcessMask & QS_INPUT || ProcessMask & QS_RAWINPUT) &&
-            co_MsqPeekHardwareMessage( pti,
-                                       RemoveMessages,
-                                       Window,
-                                       MsgFilterMin,
-                                       MsgFilterMax,
-                                       ProcessMask,
-                                       Msg))
-        {
-            FromHardware = TRUE;
-            goto GotMessage;
-        }
-
-        /* Now check for System Event messages. */
+        /* System events go before hardware input: an activation change queued ahead of a click must be seen by it */
         {
            LONG_PTR eExtraInfo;
            MSG eMsg;
@@ -1156,6 +1142,20 @@ co_IntPeekMessage( PMSG Msg,
               handle_internal_events( pti, Window, dwQEvent, eExtraInfo, &eMsg);
               continue;
            }
+        }
+
+        /* Check for hardware events. */
+        if ((ProcessMask & QS_INPUT || ProcessMask & QS_RAWINPUT) &&
+            co_MsqPeekHardwareMessage( pti,
+                                       RemoveMessages,
+                                       Window,
+                                       MsgFilterMin,
+                                       MsgFilterMax,
+                                       ProcessMask,
+                                       Msg))
+        {
+            FromHardware = TRUE;
+            goto GotMessage;
         }
 
         /* Check for sent messages again. */

@@ -1364,10 +1364,12 @@ IntSetFocusMessageQueue(PUSER_MESSAGE_QUEUE NewQueue)
         (void)InterlockedExchangePointer((PVOID*)&NewQueue->Desktop, pdo);
     }
     Old = (PUSER_MESSAGE_QUEUE)InterlockedExchangePointer((PVOID*)&pdo->ActiveMessageQueue, NewQueue);
+
+    /* The previous queue is recorded even when it is NULL, so a switch out of no foreground counts as a change */
+    gpqForegroundPrev = Old;
     if (Old != NULL)
     {
         (void)InterlockedExchangePointer((PVOID*)&Old->Desktop, 0);
-        gpqForegroundPrev = Old;
         IntDereferenceMessageQueue(Old);
     }
     // Only one Q can have active foreground even when there are more than one desktop.

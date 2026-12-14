@@ -782,6 +782,9 @@ co_IntSetForegroundMessageQueue(
       return FALSE;
    }
 
+   /* Any foreground switch ends a LockSetForegroundWindow lock */
+   gppiLockSFW = NULL;
+
    if ( !gptiForeground || gptiForeground->TIF_flags & TIF_INCLEANUP )
       ptiPrev = NULL;
    else
@@ -976,6 +979,10 @@ co_IntSetForegroundAndFocusWindow(
       }
    }
 
+   /* A click is user input; like Windows it ends a LockSetForegroundWindow lock */
+   if (MouseActivate)
+      gppiLockSFW = NULL;
+
    if ( (( !IsFGLocked() || pti->ppi == gppiInputProvider ) &&
          ( CanForceFG(pti->ppi) || pti->TIF_flags & (TIF_SYSTEMTHREAD|TIF_CSRSSTHREAD|TIF_ALLOWFOREGROUNDACTIVATE) )) ||
         pti->ppi == ppiScrnSaver
@@ -1075,7 +1082,8 @@ co_IntSetActiveWindow(
 
    if ( Wnd == pWndChg )
    {
-      //ERR("ISAW : Nothing to do\n");
+      /* Activating the window that is already active settles a removed deactivation */
+      ThreadQueue->QF_flags &= ~QF_EVENTDEACTIVATEREMOVED;
       return TRUE; // Fix CORE-8780 and CORE-11979. See CORE-11324 for breakage.
    }
 

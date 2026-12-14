@@ -1074,7 +1074,9 @@ IntDefWindowProc(
          pti->MessageQueue->QF_flags &= ~(QF_FMENUSTATUS|QF_FMENUSTATUSBREAK);
 
          MENU_EndMenu( Wnd );
-         if (IntGetCaptureWindow() == UserHMGetHandle(Wnd))
+
+         /* The capture of this thread's queue, not the foreground one, which has already moved on during a deactivation */
+         if (pti->MessageQueue->spwndCapture == Wnd)
          {
             IntReleaseCapture();
          }

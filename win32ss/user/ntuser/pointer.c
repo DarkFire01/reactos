@@ -1624,27 +1624,44 @@ co_PointerActivate(
     _In_ PMSG Msg)
 {
     USER_REFERENCE_ENTRY Ref;
+    PUSER_MESSAGE_QUEUE Queue = pti->MessageQueue;
     PWND Window;
     PWND Top;
     USHORT HitTest;
     LRESULT Result;
+    BOOL DeactivateRemoved;
 
     Window = ValidateHwndNoErr(Msg->hwnd);
-    if (!Window || Window == pti->MessageQueue->spwndActive)
+    if (!Window)
         return;
 
     Top = IntGetNonChildAncestor(Window);
-    if (!Top || Top == UserGetDesktopWindow() || Top == pti->MessageQueue->spwndActive)
+    if (!Top || Top == UserGetDesktopWindow())
         return;
+
+    DeactivateRemoved = !!(Queue->QF_flags & QF_EVENTDEACTIVATEREMOVED);
+
+    UserRefObjectCo(Top, &Ref);
+
+    if (Window == Queue->spwndActive && !DeactivateRemoved)
+    {
+        /* Same as a click: the press brings a background queue to the foreground */
+        if (Queue != gpqForeground && !(Top->ExStyle & WS_EX_NOACTIVATE))
+            co_IntMouseActivateWindow(Top);
+        UserDerefObjectCo(Top);
+        return;
+    }
 
     HitTest = (Msg->message == WM_NCPOINTERDOWN) ? HIWORD(Msg->wParam) : HTCLIENT;
 
-    UserRefObjectCo(Top, &Ref);
     Result = co_IntSendMessage(Msg->hwnd, WM_POINTERACTIVATE,
                                MAKEWPARAM(LOWORD(Msg->wParam), HitTest),
                                (LPARAM)UserHMGetHandle(Top));
-    if (Result == PA_ACTIVATE || Result == 0)
+    if ((Result == PA_ACTIVATE || Result == 0) &&
+        (Top != Queue->spwndActive || DeactivateRemoved || Queue != gpqForeground))
+    {
         co_IntMouseActivateWindow(Top);
+    }
     UserDerefObjectCo(Top);
 }
 
