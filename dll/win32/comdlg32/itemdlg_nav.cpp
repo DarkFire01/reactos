@@ -9,6 +9,7 @@
 #include "itemdlg.h"
 #include <strsafe.h>
 #include <uxtheme.h>
+#include <appdark.h>
 
 WINE_DEFAULT_DEBUG_CHANNEL(commdlg);
 
@@ -444,6 +445,10 @@ CFileOpenSave::OnNavigationComplete(
     _pidlCurrent = pidl;
     ILFree(_pidlPending);
     _pidlPending = NULL;
+
+    /* Each folder gets a new view window that starts out light */
+    if (_fDarkControls)
+        AppDarkRefreshWindow(_hwnd);
 
     if (_fTraveling)
     {

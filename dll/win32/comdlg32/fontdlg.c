@@ -627,6 +627,9 @@ static LRESULT CFn_WMInitDialog(HWND hDlg, LPARAM lParam, LPCHOOSEFONTW lpcf)
         EndDialog (hDlg, 0);
         return FALSE;
     }
+#ifdef __REACTOS__
+    COMDLG32_AllowDarkMode(hDlg);
+#endif
     if (!himlTT)
         himlTT = ImageList_LoadImageW( COMDLG32_hInstance, MAKEINTRESOURCEW(38),
                 TTBITMAP_XSIZE, 0, CLR_DEFAULT, IMAGE_BITMAP, 0);

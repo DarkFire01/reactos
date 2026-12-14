@@ -2093,6 +2093,9 @@ static INT_PTR CALLBACK PrintDlgProcA(HWND hDlg, UINT uMsg, WPARAM wParam,
             EndDialog(hDlg,FALSE);
             return FALSE;
         }
+#ifdef __REACTOS__
+        COMDLG32_AllowDarkMode(hDlg);
+#endif
 	res = PRINTDLG_WMInitDialog(hDlg, PrintStructures);
 
 	if(PrintStructures->lpPrintDlg->Flags & PD_ENABLEPRINTHOOK)
@@ -2142,6 +2145,9 @@ static INT_PTR CALLBACK PrintDlgProcW(HWND hDlg, UINT uMsg, WPARAM wParam,
             EndDialog(hDlg,FALSE);
             return FALSE;
         }
+#ifdef __REACTOS__
+        COMDLG32_AllowDarkMode(hDlg);
+#endif
 	res = PRINTDLG_WMInitDialogW(hDlg, PrintStructures);
 
 	if(PrintStructures->lpPrintDlg->Flags & PD_ENABLEPRINTHOOK)
@@ -3737,6 +3743,9 @@ static INT_PTR CALLBACK pagesetup_dlg_proc(HWND hDlg, UINT uMsg, WPARAM wParam, 
     if (uMsg == WM_INITDIALOG) { /*Init dialog*/
         data = (pagesetup_data *)lParam;
         data->hDlg = hDlg;
+#ifdef __REACTOS__
+        COMDLG32_AllowDarkMode(hDlg);
+#endif
 
 	hDrawWnd = GetDlgItem(hDlg, rct1); 
         TRACE("set property to %p\n", data);

@@ -37,6 +37,9 @@
 WINE_DEFAULT_DEBUG_CHANNEL(commdlg);
 
 #include "cdlg.h"
+#ifdef __REACTOS__
+#include <appdark.h>
+#endif
 
 
 HINSTANCE COMDLG32_hInstance = 0;
@@ -115,6 +118,17 @@ void *COMDLG32_AllocMem(int size)
     return ptr;
 }
 
+
+#ifdef __REACTOS__
+/* Classic dialogs go dark only in processes that opted into dark mode */
+void
+COMDLG32_AllowDarkMode(
+    _In_ HWND hDlg)
+{
+    if (AppDarkIsAppOptedIn())
+        AppDarkAttachWindow(hDlg);
+}
+#endif
 
 /***********************************************************************
  *	COMDLG32_SetCommDlgExtendedError	(internal)

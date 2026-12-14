@@ -33,6 +33,9 @@ extern CRITICAL_SECTION COMDLG32_OpenFileLock DECLSPEC_HIDDEN;
 EXTERN_C HANDLE COMDLG32_hActCtx;
 
 EXTERN_C void COMDLG32_SetCommDlgExtendedError(DWORD err);
+#ifdef __REACTOS__
+EXTERN_C void COMDLG32_AllowDarkMode(HWND hDlg);
+#endif
 LPVOID	COMDLG32_AllocMem(int size) __WINE_ALLOC_SIZE(1);
 
 /* Find/Replace local definitions */

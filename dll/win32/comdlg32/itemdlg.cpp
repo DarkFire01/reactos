@@ -10,6 +10,7 @@
 #include "itemdlg.h"
 #include <strsafe.h>
 #include <uxtheme.h>
+#include <appdark.h>
 #include <windowsx.h>
 
 WINE_DEFAULT_DEBUG_CHANNEL(commdlg);
@@ -48,6 +49,9 @@ WINE_DEFAULT_DEBUG_CHANNEL(commdlg);
 #define CX_MAX_WIDTH            1200
 #define CY_MAX_HEIGHT           900
 #define CY_MINI_PANEL           182
+
+/* Field color of the dark dialog */
+#define ITEMDLG_DARK_FIELD      RGB(0x38, 0x38, 0x38)
 
 HRESULT
 WINAPI
@@ -1176,6 +1180,7 @@ CFileOpenSave::Show(
     ULONG_PTR ulCookie = 0;
     BOOL fActivated = FALSE;
     INT_PTR iResult;
+    LONG lPrevMode;
 
     if (_fShowing)
         return E_UNEXPECTED;
@@ -1194,8 +1199,11 @@ CFileOpenSave::Show(
     if (COMDLG32_hActCtx != INVALID_HANDLE_VALUE)
         fActivated = ActivateActCtx(COMDLG32_hActCtx, &ulCookie);
 
+    /* The dialog follows the system color mode whatever the host chose */
+    lPrevMode = AppDarkAllowForModal();
     iResult = DialogBoxParamW(COMDLG32_hInstance, MAKEINTRESOURCEW(NEWFILEOPENV3ORD), hwndOwner,
                               s_DlgProc, (LPARAM)this);
+    AppDarkRestoreAppMode(lPrevMode);
 
     if (fActivated)
         DeactivateActCtx(0, ulCookie);
@@ -1375,7 +1383,21 @@ CFileOpenSave::_DlgProc(
         case WM_CTLCOLORSTATIC:
         case WM_CTLCOLORBTN:
             SetBkMode((HDC)wParam, TRANSPARENT);
-            return (INT_PTR)GetSysColorBrush(COLOR_3DFACE);
+            if (_fDarkControls)
+                SetTextColor((HDC)wParam, AppDarkGetSysColor(COLOR_WINDOWTEXT));
+            return (INT_PTR)AppDarkGetSysColorBrush(COLOR_3DFACE);
+
+        case WM_CTLCOLOREDIT:
+        case WM_CTLCOLORLISTBOX:
+            if (!_fDarkControls)
+                break;
+            SetTextColor((HDC)wParam, AppDarkGetSysColor(COLOR_WINDOWTEXT));
+            SetBkColor((HDC)wParam, ITEMDLG_DARK_FIELD);
+            return (INT_PTR)_GetFieldBrush();
+
+        case WM_SETTINGCHANGE:
+            _OnSettingChange(lParam);
+            break;
 
         case WM_CLOSE:
             _EndDialog(HRESULT_FROM_WIN32(ERROR_CANCELLED));
@@ -1524,6 +1546,9 @@ CFileOpenSave::_OnInitDialog()
     if (_rgSpec)
         _FireTypeChange();
 
+    AppDarkAttachWindow(_hwnd);
+    _ApplyDarkControls();
+
     _hhook = SetWindowsHookExW(WH_MSGFILTER, s_MsgFilterProc, NULL, GetCurrentThreadId());
     PostMessageW(_hwnd, WM_ITEMDLG_INITNAV, 0, 0);
     return FALSE;
@@ -1537,6 +1562,13 @@ CFileOpenSave::_OnDestroy()
         UnhookWindowsHookEx(_hhook);
         _hhook = NULL;
     }
+
+    if (_hbrDarkField)
+    {
+        DeleteObject(_hbrDarkField);
+        _hbrDarkField = NULL;
+    }
+    _fDarkControls = FALSE;
 
     if (SUCCEEDED(_hrClose))
         _SaveLastVisitedFolder();
@@ -2058,22 +2090,85 @@ CFileOpenSave::_PaintBackground(
     RECT rc, rcBand;
 
     GetClientRect(_hwnd, &rc);
-    FillRect(hdc, &rc, GetSysColorBrush(COLOR_3DFACE));
+    FillRect(hdc, &rc, AppDarkGetSysColorBrush(COLOR_3DFACE));
 
     if (_fMini || IsRectEmpty(&_rcBrowser) || !_hwndCmdBar)
         return;
 
     /* The command bar and the splitter are drawn on the window color */
     rcBand = _rcBrowser;
-    FillRect(hdc, &rcBand, GetSysColorBrush(COLOR_WINDOW));
+    FillRect(hdc, &rcBand, AppDarkGetSysColorBrush(COLOR_WINDOW));
 
     rcBand.top = _rcBrowser.top + _Scale(CY_COMMANDBAR) - 1;
     rcBand.bottom = rcBand.top + 1;
-    FillRect(hdc, &rcBand, GetSysColorBrush(COLOR_3DLIGHT));
+    FillRect(hdc, &rcBand, AppDarkGetSysColorBrush(COLOR_3DLIGHT));
 
     rcBand = _rcBrowser;
     rcBand.top = rcBand.bottom - 1;
-    FillRect(hdc, &rcBand, GetSysColorBrush(COLOR_3DLIGHT));
+    FillRect(hdc, &rcBand, AppDarkGetSysColorBrush(COLOR_3DLIGHT));
+}
+
+HBRUSH
+CFileOpenSave::_GetFieldBrush()
+{
+    if (!_hbrDarkField)
+        _hbrDarkField = CreateSolidBrush(ITEMDLG_DARK_FIELD);
+    return _hbrDarkField;
+}
+
+static
+VOID
+ItemDlg_SetFieldTheme(
+    _In_opt_ HWND hwnd,
+    _In_ BOOL fDark)
+{
+    if (hwnd)
+        SetWindowTheme(hwnd, fDark ? L"CFD" : NULL, NULL);
+}
+
+/* Edits and combo boxes use the CFD dark classes only while the dialog is dark */
+void
+CFileOpenSave::_ApplyDarkControls()
+{
+    BOOL fDark = AppDarkIsActive();
+
+    if (fDark == _fDarkControls)
+        return;
+    _fDarkControls = fDark;
+
+    ItemDlg_SetFieldTheme(_hwndName, fDark);
+    if (_hwndNameEdit != _hwndName)
+        ItemDlg_SetFieldTheme(_hwndNameEdit, fDark);
+    ItemDlg_SetFieldTheme(_hwndType, fDark);
+    ItemDlg_SetFieldTheme(_hwndAddress, fDark);
+
+    for (UINT i = 0; i < _cControls; i++)
+    {
+        PCUSTOM_CONTROL pctl = &_rgControls[i];
+
+        if (pctl->Kind == CustomComboBox || pctl->Kind == CustomEditBox)
+            ItemDlg_SetFieldTheme(pctl->hwnd, fDark);
+    }
+}
+
+void
+CFileOpenSave::_OnSettingChange(
+    _In_ LPARAM lParam)
+{
+    HWND hwndView = NULL;
+
+    if (!AppDarkOnSettingChange(_hwnd, lParam))
+        return;
+
+    _ApplyDarkControls();
+
+    /* The view and the panes repaint themselves for the new mode */
+    if (_psv && SUCCEEDED(_psv->GetWindow(&hwndView)) && hwndView)
+        SendMessageW(hwndView, WM_SETTINGCHANGE, 0, lParam);
+    if (_hwndTree)
+        SendMessageW(_hwndTree, WM_SETTINGCHANGE, 0, lParam);
+    if (_hwndNavBar)
+        SendMessageW(_hwndNavBar, WM_SETTINGCHANGE, 0, lParam);
 }
 
 void

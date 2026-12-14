@@ -872,6 +872,9 @@ static LRESULT CC_WMInitDialog( HWND hDlg, WPARAM wParam, LPARAM lParam )
        EndDialog(hDlg, 0);
        return FALSE;
    }
+#ifdef __REACTOS__
+   COMDLG32_AllowDarkMode(hDlg);
+#endif
 
    lpp = heap_alloc_zero(sizeof(*lpp));
    lpp->lpcc = cc;

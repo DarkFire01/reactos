@@ -702,6 +702,10 @@ private:
     void _UpdateToggle();
     void _PaintBackground(
         _In_ HDC hdc);
+    void _ApplyDarkControls();
+    void _OnSettingChange(
+        _In_ LPARAM lParam);
+    HBRUSH _GetFieldBrush();
     int _BottomPanelHeight();
 
     /* Standard controls */
@@ -949,6 +953,8 @@ private:
     UINT _iStartCandidate;
     SIZE _sizeMin;
     RECT _rcBrowser;
+    HBRUSH _hbrDarkField;
+    BOOL _fDarkControls;
 
     /* Shell objects */
     IExplorerBrowser *_peb;

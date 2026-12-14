@@ -8,6 +8,7 @@
 #include "precomp.h"
 #include "itemdlg.h"
 #include <strsafe.h>
+#include <uxtheme.h>
 
 WINE_DEFAULT_DEBUG_CHANNEL(commdlg);
 
@@ -256,6 +257,10 @@ CFileOpenSave::_CreateControlWindow(
             pctl->hwnd = NULL;
             break;
     }
+
+    /* Controls added while the dialog is dark take the dark field theme */
+    if (_fDarkControls && pctl->hwnd && (pctl->Kind == CustomComboBox || pctl->Kind == CustomEditBox))
+        SetWindowTheme(pctl->hwnd, L"CFD", NULL);
 
     _SyncControlItems(pctl);
     if (pctl->Kind == CustomCheckButton)
