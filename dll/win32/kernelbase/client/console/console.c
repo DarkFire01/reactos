@@ -25,12 +25,21 @@ static LPCWSTR BaseConFileName       = CONSOLE_FILE_NAME;
 static LPCWSTR BaseConInputFileName  = CONSOLE_INPUT_FILE_NAME;
 static LPCWSTR BaseConOutputFileName = CONSOLE_OUTPUT_FILE_NAME;
 
-/* Console Control handling */
-static PHANDLER_ROUTINE InitialHandler[1];
-static PHANDLER_ROUTINE* CtrlHandlers;
+/* Console control handling. The list holds encoded handlers, the default one first. */
+static PVOID InitialHandler[1];
+static PVOID* CtrlHandlers;
 static ULONG NrCtrlHandlers;
 static ULONG NrAllocatedHandlers;
 static BOOLEAN LastCloseNotify = FALSE;
+
+/* Event code a console server sends to end the process at once */
+#define CONSOLE_CTRL_EXIT_PROCESS   4
+
+/* High bit of the event parameter: a system process, left running on logoff and shutdown */
+#define CONSOLE_CTRL_KEEP_PROCESS   0x80000000
+
+/* RTL_USER_PROCESS_PARAMETERS::ConsoleFlags bit set by SetConsoleCtrlHandler(NULL, TRUE) */
+#define CONSOLE_IGNORE_CTRL_C       0x1
 
 extern BOOL WINAPI IsDebuggerPresent(VOID);
 
@@ -48,165 +57,152 @@ static USHORT StartDirLength;   // Count in number of characters without NULL
 
 /* Default Console Control Handler ********************************************/
 
-static BOOL
+/* Bottom of the handler list: ends the process for any event that reaches it */
+static
+BOOL
 WINAPI
-DefaultConsoleCtrlHandler(DWORD Event)
+DefaultConsoleCtrlHandler(
+    _In_ DWORD Event)
 {
-    DPRINT("Default handler called: %lx\n", Event);
-    switch(Event)
-    {
-        case CTRL_C_EVENT:
-            DPRINT("Ctrl-C Event\n");
-            break;
-
-        case CTRL_BREAK_EVENT:
-            DPRINT("Ctrl-Break Event\n");
-            break;
-
-        case CTRL_CLOSE_EVENT:
-            DPRINT("Ctrl Close Event\n");
-            break;
-
-        case CTRL_LAST_CLOSE_EVENT:
-            DPRINT("Ctrl Last Close Event\n");
-            break;
-
-        case CTRL_LOGOFF_EVENT:
-            DPRINT("Ctrl Logoff Event\n");
-            break;
-
-        case CTRL_SHUTDOWN_EVENT:
-            DPRINT("Ctrl Shutdown Event\n");
-            break;
-    }
+    UNREFERENCED_PARAMETER(Event);
 
     ExitProcess(CONTROL_C_EXIT);
     return TRUE;
 }
 
+/**
+ * @brief Offers an event to the registered handlers, newest first, until one claims it.
+ *
+ * @param[in] SkipDefault
+ * Leaves out the default handler so the process keeps running.
+ *
+ * @return TRUE when a handler claimed the event.
+ */
+static
+BOOLEAN
+CallConsoleCtrlHandlers(
+    _In_ DWORD Event,
+    _In_ BOOLEAN SkipDefault)
+{
+    PHANDLER_ROUTINE Handler;
+    BOOLEAN Claimed = FALSE;
+    ULONG Remaining;
+
+    RtlEnterCriticalSection(&ConsoleLock);
+
+    _SEH2_TRY
+    {
+        if ((Event != CTRL_C_EVENT) ||
+            !(NtCurrentPeb()->ProcessParameters->ConsoleFlags & CONSOLE_IGNORE_CTRL_C))
+        {
+            for (Remaining = NrCtrlHandlers; Remaining > 0; Remaining--)
+            {
+                if ((Remaining == 1) && SkipDefault)
+                    break;
+
+                Handler = (PHANDLER_ROUTINE)RtlDecodePointer(CtrlHandlers[Remaining - 1]);
+                if (Handler(Event))
+                {
+                    Claimed = TRUE;
+                    break;
+                }
+            }
+        }
+    }
+    _SEH2_FINALLY
+    {
+        RtlLeaveCriticalSection(&ConsoleLock);
+    }
+    _SEH2_END;
+
+    return Claimed;
+}
+
+/**
+ * @brief Start of the thread a console server creates in this process to deliver a control event.
+ *
+ * @param[in] lpThreadParameter
+ * The CTRL_*_EVENT code, with CONSOLE_CTRL_KEEP_PROCESS for a system process.
+ *
+ * @return The event code when a handler claimed a close, logoff or shutdown
+ * event, which tells the server the process handled it.
+ */
 DWORD
 WINAPI
-ConsoleControlDispatcher(IN LPVOID lpThreadParameter)
+CtrlRoutine(
+    _In_ LPVOID lpThreadParameter)
 {
-    DWORD nExitCode = 0;
-    DWORD CodeAndFlag = PtrToUlong(lpThreadParameter);
-    DWORD nCode = CodeAndFlag & MAXLONG;
-    UINT i;
-    EXCEPTION_RECORD erException;
+    ULONG Parameter = PtrToUlong(lpThreadParameter);
+    DWORD Event = Parameter & ~CONSOLE_CTRL_KEEP_PROCESS;
+    BOOLEAN SkipDefault = FALSE;
+    EXCEPTION_RECORD Record;
 
-    DPRINT1("Console Dispatcher Active: %lx %lx\n", CodeAndFlag, nCode);
     SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_HIGHEST);
 
-    switch(nCode)
+    switch (Event)
     {
         case CTRL_C_EVENT:
         case CTRL_BREAK_EVENT:
         {
-            if (IsDebuggerPresent())
+            if (!NtCurrentPeb()->BeingDebugged)
+                break;
+
+            /* A debugger sees the event first and may swallow it */
+            RtlZeroMemory(&Record, sizeof(Record));
+            Record.ExceptionCode = (Event == CTRL_C_EVENT) ? DBG_CONTROL_C : DBG_CONTROL_BREAK;
+            Record.ExceptionAddress = (PVOID)DefaultConsoleCtrlHandler;
+
+            _SEH2_TRY
             {
-                erException.ExceptionCode = (nCode == CTRL_C_EVENT ?
-                                             DBG_CONTROL_C : DBG_CONTROL_BREAK);
-                erException.ExceptionFlags = 0;
-                erException.ExceptionRecord = NULL;
-                erException.ExceptionAddress = DefaultConsoleCtrlHandler;
-                erException.NumberParameters = 0;
-
-                _SEH2_TRY
-                {
-                    RtlRaiseException(&erException);
-                }
-                _SEH2_EXCEPT(EXCEPTION_EXECUTE_HANDLER)
-                {
-                    RtlEnterCriticalSection(&ConsoleLock);
-
-                    if ((nCode != CTRL_C_EVENT) ||
-                        (NtCurrentPeb()->ProcessParameters->ConsoleFlags != 1))
-                    {
-                        for (i = NrCtrlHandlers; i > 0; i--)
-                        {
-                            if (CtrlHandlers[i - 1](nCode)) break;
-                        }
-                    }
-
-                    RtlLeaveCriticalSection(&ConsoleLock);
-                }
-                _SEH2_END;
-
-                ExitThread(0);
+                RtlRaiseException(&Record);
             }
-            break;
+            _SEH2_EXCEPT(EXCEPTION_EXECUTE_HANDLER)
+            {
+                CallConsoleCtrlHandlers(Event, FALSE);
+            }
+            _SEH2_END;
+
+            ExitThread(0);
         }
 
         case CTRL_CLOSE_EVENT:
-        case CTRL_LOGOFF_EVENT:
-        case CTRL_SHUTDOWN_EVENT:
             break;
 
         case CTRL_LAST_CLOSE_EVENT:
-            /*
-             * In case the console app hasn't register for last close notification,
-             * just kill this console handler thread. We don't want that such apps
-             * get killed for unexpected reasons. On the contrary apps that registered
-             * can be killed because they expect to be.
-             */
-            if (!LastCloseNotify) ExitThread(0);
+            /* Only a process that asked through SetLastConsoleEventActive hears it */
+            if (!LastCloseNotify)
+                ExitThread(0);
             break;
 
-        case 4:
+        case CONSOLE_CTRL_EXIT_PROCESS:
             ExitProcess(CONTROL_C_EXIT);
+
+        case CTRL_LOGOFF_EVENT:
+        case CTRL_SHUTDOWN_EVENT:
+            SkipDefault = (Parameter & CONSOLE_CTRL_KEEP_PROCESS) != 0;
             break;
 
         default:
-            ASSERT(FALSE);
-            break;
+            return STATUS_UNSUCCESSFUL;
     }
 
-    ASSERT(ConsoleInitialized);
+    if (!CallConsoleCtrlHandlers(Event, SkipDefault))
+        return 0;
 
-    RtlEnterCriticalSection(&ConsoleLock);
-
-    nExitCode = 0;
-    if ((nCode != CTRL_C_EVENT) || (NtCurrentPeb()->ProcessParameters->ConsoleFlags != 1))
-    {
-        for (i = NrCtrlHandlers; i > 0; i--)
-        {
-            if ((i == 1) &&
-                (CodeAndFlag & MINLONG) &&
-                ((nCode == CTRL_LOGOFF_EVENT) || (nCode == CTRL_SHUTDOWN_EVENT)))
-            {
-                DPRINT("Skipping system/service apps\n");
-                break;
-            }
-
-            if (CtrlHandlers[i - 1](nCode))
-            {
-                switch(nCode)
-                {
-                    case CTRL_CLOSE_EVENT:
-                    case CTRL_LAST_CLOSE_EVENT:
-                    case CTRL_LOGOFF_EVENT:
-                    case CTRL_SHUTDOWN_EVENT:
-                        nExitCode = CodeAndFlag;
-                        break;
-                }
-                break;
-            }
-        }
-    }
-
-    RtlLeaveCriticalSection(&ConsoleLock);
-
-    ExitThread(nExitCode);
-    return STATUS_SUCCESS;
+    return (Event == CTRL_C_EVENT || Event == CTRL_BREAK_EVENT) ? 0 : Event;
 }
 
 VOID
 InitializeCtrlHandling(VOID)
 {
-    /* Initialize Console Ctrl Handler */
-    NrAllocatedHandlers = NrCtrlHandlers = 1;
+    /* A list grown for an earlier console is dropped, only the default handler stays */
+    if ((CtrlHandlers != NULL) && (CtrlHandlers != InitialHandler))
+        RtlFreeHeap(RtlGetProcessHeap(), 0, CtrlHandlers);
+
+    InitialHandler[0] = RtlEncodePointer((PVOID)DefaultConsoleCtrlHandler);
     CtrlHandlers = InitialHandler;
-    CtrlHandlers[0] = DefaultConsoleCtrlHandler;
+    NrCtrlHandlers = 1;
+    NrAllocatedHandlers = 1;
 }
 
 
@@ -499,6 +495,9 @@ GetConsoleDisplayMode(LPDWORD lpModeFlags)
     CONSOLE_API_MESSAGE ApiMessage;
     PCONSOLE_GETDISPLAYMODE GetDisplayModeRequest = &ApiMessage.Data.GetDisplayModeRequest;
 
+    if (ConDrvActive)
+        return ConDrvGetConsoleDisplayMode(lpModeFlags);
+
     if (lpModeFlags == NULL)
     {
         SetLastError(ERROR_INVALID_PARAMETER);
@@ -588,6 +587,9 @@ GetConsoleFontSize(IN HANDLE hConsoleOutput,
     PCONSOLE_GETFONTSIZE GetFontSizeRequest = &ApiMessage.Data.GetFontSizeRequest;
     COORD Empty = {0, 0};
 
+    if (ConDrvActive)
+        return ConDrvGetConsoleFontSize(hConsoleOutput, nFont);
+
     GetFontSizeRequest->ConsoleHandle = NtCurrentPeb()->ProcessParameters->ConsoleHandle;
     GetFontSizeRequest->OutputHandle  = hConsoleOutput;
     GetFontSizeRequest->FontIndex     = nFont;
@@ -668,6 +670,9 @@ GetCurrentConsoleFont(IN HANDLE hConsoleOutput,
 {
     CONSOLE_API_MESSAGE ApiMessage;
     PCONSOLE_GETCURRENTFONT GetCurrentFontRequest = &ApiMessage.Data.GetCurrentFontRequest;
+
+    if (ConDrvActive)
+        return ConDrvGetCurrentConsoleFont(hConsoleOutput, bMaximumWindow, lpConsoleCurrentFont);
 
     GetCurrentFontRequest->ConsoleHandle = NtCurrentPeb()->ProcessParameters->ConsoleHandle;
     GetCurrentFontRequest->OutputHandle  = hConsoleOutput;
@@ -768,6 +773,9 @@ OpenConsoleW(LPCWSTR wsName,
     PCONSOLE_OPENCONSOLE OpenConsoleRequest = &ApiMessage.Data.OpenConsoleRequest;
     CONSOLE_HANDLE_TYPE HandleType;
 
+    if (ConDrvActive)
+        return ConDrvOpenConsole(wsName, dwDesiredAccess, bInheritHandle, dwShareMode);
+
     if (wsName && (_wcsicmp(wsName, BaseConInputFileName) == 0))
     {
         HandleType = HANDLE_INPUT;
@@ -851,6 +859,9 @@ SetConsoleDisplayMode(HANDLE hConsoleOutput,
 {
     CONSOLE_API_MESSAGE ApiMessage;
     PCONSOLE_SETDISPLAYMODE SetDisplayModeRequest = &ApiMessage.Data.SetDisplayModeRequest;
+
+    if (ConDrvActive)
+        return ConDrvSetConsoleDisplayMode(hConsoleOutput, dwFlags, lpNewScreenBufferDimensions);
 
     SetDisplayModeRequest->ConsoleHandle = NtCurrentPeb()->ProcessParameters->ConsoleHandle;
     SetDisplayModeRequest->OutputHandle  = hConsoleOutput;
@@ -1348,6 +1359,9 @@ AllocConsole(VOID)
     ULONG AppNameLength = 128 * sizeof(WCHAR);
     ULONG CurDirLength  = (MAX_PATH + 1) * sizeof(WCHAR);
 
+    if (ConDrvActive)
+        return ConDrvAllocConsole();
+
     RtlEnterCriticalSection(&ConsoleLock);
 
     if (NtCurrentPeb()->ProcessParameters->ConsoleHandle)
@@ -1386,7 +1400,7 @@ AllocConsole(VOID)
                               CurDirLength,
                               AppName,
                               AppNameLength,
-                              ConsoleControlDispatcher,
+                              CtrlRoutine,
                               PropDialogHandler,
                               &ConsoleStartInfo);
     if (Success)
@@ -1420,6 +1434,9 @@ FreeConsole(VOID)
     CONSOLE_API_MESSAGE ApiMessage;
     PCONSOLE_FREECONSOLE FreeConsoleRequest = &ApiMessage.Data.FreeConsoleRequest;
     HANDLE ConsoleHandle = NtCurrentPeb()->ProcessParameters->ConsoleHandle;
+
+    if (ConDrvActive)
+        return ConDrvFreeConsole();
 
     RtlEnterCriticalSection(&ConsoleLock);
 
@@ -1472,6 +1489,9 @@ GetConsoleScreenBufferInfo(HANDLE hConsoleOutput,
     CONSOLE_API_MESSAGE ApiMessage;
     PCONSOLE_GETSCREENBUFFERINFO ScreenBufferInfoRequest = &ApiMessage.Data.ScreenBufferInfoRequest;
 
+    if (ConDrvActive)
+        return ConDrvGetConsoleScreenBufferInfo(hConsoleOutput, lpConsoleScreenBufferInfo);
+
     if (lpConsoleScreenBufferInfo == NULL)
     {
         SetLastError(ERROR_INVALID_PARAMETER);
@@ -1516,6 +1536,9 @@ SetConsoleCursorPosition(HANDLE hConsoleOutput,
     CONSOLE_API_MESSAGE ApiMessage;
     PCONSOLE_SETCURSORPOSITION SetCursorPositionRequest = &ApiMessage.Data.SetCursorPositionRequest;
 
+    if (ConDrvActive)
+        return ConDrvSetConsoleCursorPosition(hConsoleOutput, dwCursorPosition);
+
     SetCursorPositionRequest->ConsoleHandle = NtCurrentPeb()->ProcessParameters->ConsoleHandle;
     SetCursorPositionRequest->OutputHandle  = hConsoleOutput;
     SetCursorPositionRequest->Position      = dwCursorPosition;
@@ -1544,6 +1567,9 @@ GetConsoleMode(HANDLE hConsoleHandle,
 {
     CONSOLE_API_MESSAGE ApiMessage;
     PCONSOLE_GETSETCONSOLEMODE ConsoleModeRequest = &ApiMessage.Data.ConsoleModeRequest;
+
+    if (ConDrvActive)
+        return ConDrvGetConsoleMode(hConsoleHandle, lpMode);
 
     if (lpMode == NULL)
     {
@@ -1582,6 +1608,9 @@ SetConsoleMode(HANDLE hConsoleHandle,
     CONSOLE_API_MESSAGE ApiMessage;
     PCONSOLE_GETSETCONSOLEMODE ConsoleModeRequest = &ApiMessage.Data.ConsoleModeRequest;
 
+    if (ConDrvActive)
+        return ConDrvSetConsoleMode(hConsoleHandle, dwMode);
+
     ConsoleModeRequest->ConsoleHandle = NtCurrentPeb()->ProcessParameters->ConsoleHandle;
     ConsoleModeRequest->Handle        = hConsoleHandle;
     ConsoleModeRequest->Mode          = dwMode;
@@ -1610,6 +1639,9 @@ GetNumberOfConsoleInputEvents(HANDLE hConsoleInput,
 {
     CONSOLE_API_MESSAGE ApiMessage;
     PCONSOLE_GETNUMINPUTEVENTS GetNumInputEventsRequest = &ApiMessage.Data.GetNumInputEventsRequest;
+
+    if (ConDrvActive)
+        return ConDrvGetNumberOfConsoleInputEvents(hConsoleInput, lpNumberOfEvents);
 
     GetNumInputEventsRequest->ConsoleHandle  = NtCurrentPeb()->ProcessParameters->ConsoleHandle;
     GetNumInputEventsRequest->InputHandle    = hConsoleInput;
@@ -1648,6 +1680,9 @@ GetLargestConsoleWindowSize(HANDLE hConsoleOutput)
     CONSOLE_API_MESSAGE ApiMessage;
     PCONSOLE_GETLARGESTWINDOWSIZE GetLargestWindowSizeRequest = &ApiMessage.Data.GetLargestWindowSizeRequest;
 
+    if (ConDrvActive)
+        return ConDrvGetLargestConsoleWindowSize(hConsoleOutput);
+
     GetLargestWindowSizeRequest->ConsoleHandle = NtCurrentPeb()->ProcessParameters->ConsoleHandle;
     GetLargestWindowSizeRequest->OutputHandle  = hConsoleOutput;
     GetLargestWindowSizeRequest->Size.X = 0;
@@ -1677,6 +1712,9 @@ GetConsoleCursorInfo(HANDLE hConsoleOutput,
 {
     CONSOLE_API_MESSAGE ApiMessage;
     PCONSOLE_GETSETCURSORINFO CursorInfoRequest = &ApiMessage.Data.CursorInfoRequest;
+
+    if (ConDrvActive)
+        return ConDrvGetConsoleCursorInfo(hConsoleOutput, lpConsoleCursorInfo);
 
     if (!lpConsoleCursorInfo)
     {
@@ -1718,6 +1756,9 @@ SetConsoleCursorInfo(HANDLE hConsoleOutput,
     CONSOLE_API_MESSAGE ApiMessage;
     PCONSOLE_GETSETCURSORINFO CursorInfoRequest = &ApiMessage.Data.CursorInfoRequest;
 
+    if (ConDrvActive)
+        return ConDrvSetConsoleCursorInfo(hConsoleOutput, lpConsoleCursorInfo);
+
     CursorInfoRequest->ConsoleHandle = NtCurrentPeb()->ProcessParameters->ConsoleHandle;
     CursorInfoRequest->OutputHandle  = hConsoleOutput;
     CursorInfoRequest->Info          = *lpConsoleCursorInfo;
@@ -1745,6 +1786,9 @@ GetNumberOfConsoleMouseButtons(LPDWORD lpNumberOfMouseButtons)
 {
     CONSOLE_API_MESSAGE ApiMessage;
     PCONSOLE_GETMOUSEINFO GetMouseInfoRequest = &ApiMessage.Data.GetMouseInfoRequest;
+
+    if (ConDrvActive)
+        return ConDrvGetNumberOfConsoleMouseButtons(lpNumberOfMouseButtons);
 
     GetMouseInfoRequest->ConsoleHandle = NtCurrentPeb()->ProcessParameters->ConsoleHandle;
 
@@ -1774,6 +1818,9 @@ SetConsoleActiveScreenBuffer(HANDLE hConsoleOutput)
     CONSOLE_API_MESSAGE ApiMessage;
     PCONSOLE_SETACTIVESCREENBUFFER SetScreenBufferRequest = &ApiMessage.Data.SetScreenBufferRequest;
 
+    if (ConDrvActive)
+        return ConDrvSetConsoleActiveScreenBuffer(hConsoleOutput);
+
     SetScreenBufferRequest->ConsoleHandle = NtCurrentPeb()->ProcessParameters->ConsoleHandle;
     SetScreenBufferRequest->OutputHandle  = hConsoleOutput;
 
@@ -1801,6 +1848,9 @@ FlushConsoleInputBuffer(HANDLE hConsoleInput)
 {
     CONSOLE_API_MESSAGE ApiMessage;
     PCONSOLE_FLUSHINPUTBUFFER FlushInputBufferRequest = &ApiMessage.Data.FlushInputBufferRequest;
+
+    if (ConDrvActive)
+        return ConDrvFlushConsoleInputBuffer(hConsoleInput);
 
     FlushInputBufferRequest->ConsoleHandle = NtCurrentPeb()->ProcessParameters->ConsoleHandle;
     FlushInputBufferRequest->InputHandle   = hConsoleInput;
@@ -1831,6 +1881,9 @@ SetConsoleScreenBufferSize(HANDLE hConsoleOutput,
     CONSOLE_API_MESSAGE ApiMessage;
     PCONSOLE_SETSCREENBUFFERSIZE SetScreenBufferSizeRequest = &ApiMessage.Data.SetScreenBufferSizeRequest;
 
+    if (ConDrvActive)
+        return ConDrvSetConsoleScreenBufferSize(hConsoleOutput, dwSize);
+
     SetScreenBufferSizeRequest->ConsoleHandle = NtCurrentPeb()->ProcessParameters->ConsoleHandle;
     SetScreenBufferSizeRequest->OutputHandle  = hConsoleOutput;
     SetScreenBufferSizeRequest->Size          = dwSize;
@@ -1860,6 +1913,16 @@ IntScrollConsoleScreenBuffer(HANDLE hConsoleOutput,
 {
     CONSOLE_API_MESSAGE ApiMessage;
     PCONSOLE_SCROLLSCREENBUFFER ScrollScreenBufferRequest = &ApiMessage.Data.ScrollScreenBufferRequest;
+
+    if (ConDrvActive)
+    {
+        return ConDrvScrollConsoleScreenBuffer(hConsoleOutput,
+                                               lpScrollRectangle,
+                                               lpClipRectangle,
+                                               dwDestinationOrigin,
+                                               lpFill,
+                                               (BOOLEAN)bUnicode);
+    }
 
     ScrollScreenBufferRequest->ConsoleHandle = NtCurrentPeb()->ProcessParameters->ConsoleHandle;
     ScrollScreenBufferRequest->OutputHandle  = hConsoleOutput;
@@ -1947,6 +2010,9 @@ SetConsoleWindowInfo(HANDLE hConsoleOutput,
     CONSOLE_API_MESSAGE ApiMessage;
     PCONSOLE_SETWINDOWINFO SetWindowInfoRequest = &ApiMessage.Data.SetWindowInfoRequest;
 
+    if (ConDrvActive)
+        return ConDrvSetConsoleWindowInfo(hConsoleOutput, bAbsolute, lpConsoleWindow);
+
     if (lpConsoleWindow == NULL)
     {
         SetLastError(ERROR_INVALID_PARAMETER);
@@ -1984,6 +2050,9 @@ SetConsoleTextAttribute(HANDLE hConsoleOutput,
     CONSOLE_API_MESSAGE ApiMessage;
     PCONSOLE_SETTEXTATTRIB SetTextAttribRequest = &ApiMessage.Data.SetTextAttribRequest;
 
+    if (ConDrvActive)
+        return ConDrvSetConsoleTextAttribute(hConsoleOutput, wAttributes);
+
     SetTextAttribRequest->ConsoleHandle = NtCurrentPeb()->ProcessParameters->ConsoleHandle;
     SetTextAttribRequest->OutputHandle  = hConsoleOutput;
     SetTextAttribRequest->Attributes    = wAttributes;
@@ -2004,68 +2073,59 @@ SetConsoleTextAttribute(HANDLE hConsoleOutput,
 
 static
 BOOL
-AddConsoleCtrlHandler(PHANDLER_ROUTINE HandlerRoutine)
+AddConsoleCtrlHandler(
+    _In_ PVOID EncodedHandler)
 {
-    PHANDLER_ROUTINE* NewCtrlHandlers = NULL;
-
-    if (HandlerRoutine == NULL)
-    {
-        NtCurrentPeb()->ProcessParameters->ConsoleFlags = TRUE;
-        return TRUE;
-    }
+    PVOID* NewHandlers;
+    ULONG NewCount;
 
     if (NrCtrlHandlers == NrAllocatedHandlers)
     {
-        NewCtrlHandlers = RtlAllocateHeap(RtlGetProcessHeap(),
-                                          0,
-                                          (NrCtrlHandlers + 4) * sizeof(PHANDLER_ROUTINE));
-        if (NewCtrlHandlers == NULL)
+        /* The list grows two slots at a time */
+        NewCount = NrAllocatedHandlers + 2;
+        if ((NewCount < NrAllocatedHandlers) || (NewCount > MAXULONG / sizeof(PVOID)))
         {
             SetLastError(ERROR_NOT_ENOUGH_MEMORY);
             return FALSE;
         }
 
-        memmove(NewCtrlHandlers, CtrlHandlers, sizeof(PHANDLER_ROUTINE) * NrCtrlHandlers);
+        NewHandlers = RtlAllocateHeap(RtlGetProcessHeap(), 0, NewCount * sizeof(PVOID));
+        if (NewHandlers == NULL)
+        {
+            SetLastError(ERROR_NOT_ENOUGH_MEMORY);
+            return FALSE;
+        }
 
-        if (NrAllocatedHandlers > 1) RtlFreeHeap(RtlGetProcessHeap(), 0, CtrlHandlers);
+        RtlCopyMemory(NewHandlers, CtrlHandlers, NrCtrlHandlers * sizeof(PVOID));
+        if (CtrlHandlers != InitialHandler)
+            RtlFreeHeap(RtlGetProcessHeap(), 0, CtrlHandlers);
 
-        CtrlHandlers = NewCtrlHandlers;
-        NrAllocatedHandlers += 4;
+        CtrlHandlers = NewHandlers;
+        NrAllocatedHandlers = NewCount;
     }
 
-    ASSERT(NrCtrlHandlers < NrAllocatedHandlers);
-
-    CtrlHandlers[NrCtrlHandlers++] = HandlerRoutine;
+    CtrlHandlers[NrCtrlHandlers++] = EncodedHandler;
     return TRUE;
 }
 
 
 static
 BOOL
-RemoveConsoleCtrlHandler(PHANDLER_ROUTINE HandlerRoutine)
+RemoveConsoleCtrlHandler(
+    _In_ PVOID EncodedHandler)
 {
     ULONG i;
 
-    if (HandlerRoutine == NULL)
-    {
-        NtCurrentPeb()->ProcessParameters->ConsoleFlags = FALSE;
-        return TRUE;
-    }
-
     for (i = 0; i < NrCtrlHandlers; i++)
     {
-        if (CtrlHandlers[i] == HandlerRoutine)
-        {
-            if (i < (NrCtrlHandlers - 1))
-            {
-                memmove(&CtrlHandlers[i],
-                        &CtrlHandlers[i+1],
-                        (NrCtrlHandlers - i + 1) * sizeof(PHANDLER_ROUTINE));
-            }
+        if (CtrlHandlers[i] != EncodedHandler)
+            continue;
 
-            NrCtrlHandlers--;
-            return TRUE;
-        }
+        RtlMoveMemory(&CtrlHandlers[i],
+                      &CtrlHandlers[i + 1],
+                      (NrCtrlHandlers - i - 1) * sizeof(PVOID));
+        NrCtrlHandlers--;
+        return TRUE;
     }
 
     SetLastError(ERROR_INVALID_PARAMETER);
@@ -2079,17 +2139,31 @@ RemoveConsoleCtrlHandler(PHANDLER_ROUTINE HandlerRoutine)
 BOOL
 WINAPI
 DECLSPEC_HOTPATCH
-SetConsoleCtrlHandler(PHANDLER_ROUTINE HandlerRoutine,
-                      BOOL Add)
+SetConsoleCtrlHandler(
+    _In_opt_ PHANDLER_ROUTINE HandlerRoutine,
+    _In_ BOOL Add)
 {
-    BOOL Ret;
+    PRTL_USER_PROCESS_PARAMETERS Parameters = NtCurrentPeb()->ProcessParameters;
+    BOOL Ret = TRUE;
 
     RtlEnterCriticalSection(&ConsoleLock);
 
-    if (Add)
-        Ret = AddConsoleCtrlHandler(HandlerRoutine);
+    if (HandlerRoutine != NULL)
+    {
+        if (Add)
+            Ret = AddConsoleCtrlHandler(RtlEncodePointer((PVOID)HandlerRoutine));
+        else
+            Ret = RemoveConsoleCtrlHandler(RtlEncodePointer((PVOID)HandlerRoutine));
+    }
+    else if (Add)
+    {
+        /* Child processes inherit the choice through their parameters */
+        Parameters->ConsoleFlags |= CONSOLE_IGNORE_CTRL_C;
+    }
     else
-        Ret = RemoveConsoleCtrlHandler(HandlerRoutine);
+    {
+        Parameters->ConsoleFlags &= ~CONSOLE_IGNORE_CTRL_C;
+    }
 
     RtlLeaveCriticalSection(&ConsoleLock);
     return Ret;
@@ -2107,6 +2181,9 @@ GenerateConsoleCtrlEvent(DWORD dwCtrlEvent,
 {
     CONSOLE_API_MESSAGE ApiMessage;
     PCONSOLE_GENERATECTRLEVENT GenerateCtrlEventRequest = &ApiMessage.Data.GenerateCtrlEventRequest;
+
+    if (ConDrvActive)
+        return ConDrvGenerateConsoleCtrlEvent(dwCtrlEvent, dwProcessGroupId);
 
     if (dwCtrlEvent != CTRL_C_EVENT && dwCtrlEvent != CTRL_BREAK_EVENT)
     {
@@ -2138,6 +2215,9 @@ IntGetConsoleTitle(LPVOID lpConsoleTitle, DWORD dwNumChars, BOOLEAN bUnicode)
     CONSOLE_API_MESSAGE ApiMessage;
     PCONSOLE_GETSETCONSOLETITLE TitleRequest = &ApiMessage.Data.TitleRequest;
     PCSR_CAPTURE_BUFFER CaptureBuffer;
+
+    if (ConDrvActive)
+        return ConDrvGetConsoleTitle(lpConsoleTitle, dwNumChars * (bUnicode ? sizeof(WCHAR) : sizeof(CHAR)), bUnicode, FALSE);
 
     if (dwNumChars == 0) return 0;
 
@@ -2221,6 +2301,9 @@ IntSetConsoleTitle(CONST VOID *lpConsoleTitle, BOOLEAN bUnicode)
 
     ULONG NumChars = (ULONG)(lpConsoleTitle ? (bUnicode ? wcslen(lpConsoleTitle) : strlen(lpConsoleTitle)) : 0);
 
+    if (ConDrvActive)
+        return ConDrvSetConsoleTitle(lpConsoleTitle, NumChars * (bUnicode ? sizeof(WCHAR) : sizeof(CHAR)), bUnicode);
+
     TitleRequest->ConsoleHandle = NtCurrentPeb()->ProcessParameters->ConsoleHandle;
     TitleRequest->Length        = NumChars * (bUnicode ? sizeof(WCHAR) : sizeof(CHAR));
     TitleRequest->Unicode       = bUnicode;
@@ -2294,6 +2377,15 @@ CreateConsoleScreenBuffer(DWORD dwDesiredAccess,
     PCSR_CAPTURE_BUFFER CaptureBuffer = NULL;
     PCONSOLE_GRAPHICS_BUFFER_INFO GraphicsBufferInfo = lpScreenBufferData;
 
+    if (ConDrvActive)
+    {
+        return ConDrvCreateConsoleScreenBuffer(dwDesiredAccess,
+                                               dwShareMode,
+                                               lpSecurityAttributes,
+                                               dwFlags,
+                                               lpScreenBufferData);
+    }
+
     if ( (dwDesiredAccess & ~(GENERIC_READ | GENERIC_WRITE))    ||
          (dwShareMode & ~(FILE_SHARE_READ | FILE_SHARE_WRITE))  ||
          (dwFlags != CONSOLE_TEXTMODE_BUFFER && dwFlags != CONSOLE_GRAPHICS_BUFFER) )
@@ -2366,6 +2458,9 @@ GetConsoleCP(VOID)
     CONSOLE_API_MESSAGE ApiMessage;
     PCONSOLE_GETINPUTOUTPUTCP GetConsoleCPRequest = &ApiMessage.Data.GetConsoleCPRequest;
 
+    if (ConDrvActive)
+        return ConDrvGetConsoleCP(FALSE);
+
     /* Get the Input Code Page */
     GetConsoleCPRequest->ConsoleHandle = NtCurrentPeb()->ProcessParameters->ConsoleHandle;
     GetConsoleCPRequest->OutputCP      = FALSE;
@@ -2394,6 +2489,9 @@ SetConsoleCP(UINT wCodePageID)
 {
     CONSOLE_API_MESSAGE ApiMessage;
     PCONSOLE_SETINPUTOUTPUTCP SetConsoleCPRequest = &ApiMessage.Data.SetConsoleCPRequest;
+
+    if (ConDrvActive)
+        return ConDrvSetConsoleCP(wCodePageID, FALSE);
 
     /* Set the Input Code Page */
     SetConsoleCPRequest->ConsoleHandle = NtCurrentPeb()->ProcessParameters->ConsoleHandle;
@@ -2426,6 +2524,9 @@ GetConsoleOutputCP(VOID)
     CONSOLE_API_MESSAGE ApiMessage;
     PCONSOLE_GETINPUTOUTPUTCP GetConsoleCPRequest = &ApiMessage.Data.GetConsoleCPRequest;
 
+    if (ConDrvActive)
+        return ConDrvGetConsoleCP(TRUE);
+
     /* Get the Output Code Page */
     GetConsoleCPRequest->ConsoleHandle = NtCurrentPeb()->ProcessParameters->ConsoleHandle;
     GetConsoleCPRequest->OutputCP      = TRUE;
@@ -2454,6 +2555,9 @@ SetConsoleOutputCP(UINT wCodePageID)
 {
     CONSOLE_API_MESSAGE ApiMessage;
     PCONSOLE_SETINPUTOUTPUTCP SetConsoleCPRequest = &ApiMessage.Data.SetConsoleCPRequest;
+
+    if (ConDrvActive)
+        return ConDrvSetConsoleCP(wCodePageID, TRUE);
 
     /* Set the Output Code Page */
     SetConsoleCPRequest->ConsoleHandle = NtCurrentPeb()->ProcessParameters->ConsoleHandle;
@@ -2490,6 +2594,9 @@ GetConsoleProcessList(LPDWORD lpdwProcessList,
     PCONSOLE_GETPROCESSLIST GetProcessListRequest = &ApiMessage.Data.GetProcessListRequest;
     PCSR_CAPTURE_BUFFER CaptureBuffer;
     ULONG nProcesses = 0;
+
+    if (ConDrvActive)
+        return ConDrvGetConsoleProcessList(lpdwProcessList, dwProcessCount);
 
     if (lpdwProcessList == NULL || dwProcessCount == 0)
     {
@@ -2543,6 +2650,9 @@ GetConsoleSelectionInfo(PCONSOLE_SELECTION_INFO lpConsoleSelectionInfo)
 {
     CONSOLE_API_MESSAGE ApiMessage;
     PCONSOLE_GETSELECTIONINFO GetSelectionInfoRequest = &ApiMessage.Data.GetSelectionInfoRequest;
+
+    if (ConDrvActive)
+        return ConDrvGetConsoleSelectionInfo(lpConsoleSelectionInfo);
 
     if (lpConsoleSelectionInfo == NULL)
     {
@@ -2652,6 +2762,9 @@ AttachConsole(DWORD dwProcessId)
     CONSOLE_START_INFO ConsoleStartInfo;
     DWORD dummy;
 
+    if (ConDrvActive)
+        return ConDrvAttachConsole(dwProcessId);
+
     RtlEnterCriticalSection(&ConsoleLock);
 
     if (NtCurrentPeb()->ProcessParameters->ConsoleHandle)
@@ -2671,7 +2784,7 @@ AttachConsole(DWORD dwProcessId)
                      &ConsoleStartInfo);
 
     Success = IntAttachConsole(dwProcessId,
-                               ConsoleControlDispatcher,
+                               CtrlRoutine,
                                PropDialogHandler,
                                &ConsoleStartInfo);
     if (Success)
@@ -2703,6 +2816,9 @@ GetConsoleWindow(VOID)
 {
     CONSOLE_API_MESSAGE ApiMessage;
     PCONSOLE_GETWINDOW GetWindowRequest = &ApiMessage.Data.GetWindowRequest;
+
+    if (ConDrvActive)
+        return ConDrvGetConsoleWindow();
 
     GetWindowRequest->ConsoleHandle = NtCurrentPeb()->ProcessParameters->ConsoleHandle;
 
@@ -3150,6 +3266,12 @@ SetTEBLangID(VOID)
     CONSOLE_API_MESSAGE ApiMessage;
     PCONSOLE_GETLANGID LangIdRequest = &ApiMessage.Data.LangIdRequest;
 
+    if (ConDrvActive)
+    {
+        ConDrvSetThreadLangId();
+        return;
+    }
+
     /* Retrieve the "best-suited" language ID corresponding
      * to the active console output code page. */
     LangIdRequest->ConsoleHandle = NtCurrentPeb()->ProcessParameters->ConsoleHandle;
@@ -3260,6 +3382,9 @@ SetLastConsoleEventActive(VOID)
 
     /* Set the flag used by the console control dispatcher */
     LastCloseNotify = TRUE;
+
+    if (ConDrvActive)
+        return ConDrvNotifyLastClose();
 
     /* Set up the input arguments */
     NotifyLastCloseRequest->ConsoleHandle = NtCurrentPeb()->ProcessParameters->ConsoleHandle;

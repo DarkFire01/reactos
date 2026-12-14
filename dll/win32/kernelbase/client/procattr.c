@@ -61,6 +61,10 @@ ValidateProcThreadAttribute(
             if (Size != sizeof(HANDLE)) return ERROR_BAD_LENGTH;
             break;
 
+        case PROC_THREAD_ATTRIBUTE_PSEUDOCONSOLE:
+            if (Size != sizeof(HPCON)) return ERROR_BAD_LENGTH;
+            break;
+
         case PROC_THREAD_ATTRIBUTE_HANDLE_LIST:
             if ((Size / sizeof(HANDLE)) * sizeof(HANDLE) != Size) return ERROR_BAD_LENGTH;
             break;

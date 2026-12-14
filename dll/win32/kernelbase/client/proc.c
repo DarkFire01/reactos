@@ -4156,6 +4156,14 @@ StartScan:
         goto Quickie;
     }
 
+    /* Console driver references are real handles, give the child its own */
+    ConDrvPrepareChildConsole(ProcessHandle,
+                              RemotePeb,
+                              (ImageInformation.SubSystemType == IMAGE_SUBSYSTEM_WINDOWS_CUI),
+                              BasepFindProcThreadAttribute(AttributeList,
+                                                           PROC_THREAD_ATTRIBUTE_PSEUDOCONSOLE,
+                                                           NULL));
+
     /* Free the VDM command line string as it's no longer needed */
     RtlFreeUnicodeString(&VdmString);
     VdmString.Buffer = NULL;

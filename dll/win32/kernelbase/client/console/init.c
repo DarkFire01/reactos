@@ -588,6 +588,25 @@ ConDllInitialize(IN ULONG Reason,
     if (!NT_SUCCESS(Status)) return FALSE;
     ConsoleInitialized = TRUE;
 
+    /* The console driver replaces the CSR console server when the registry selects it */
+    if (!BaseRunningInServerProcess && ConDrvIsSelected())
+    {
+        if (ConDrvProcessAttach())
+        {
+            /*
+             * The user server still runs CtrlRoutine for end task, logoff and
+             * shutdown. Connecting as a non console process only records it.
+             */
+            RtlZeroMemory(&ConnectInfo, sizeof(ConnectInfo));
+            ConnectInfo.CtrlRoutine = CtrlRoutine;
+            ConnectConsole(SessionDir, &ConnectInfo, &InServerProcess);
+            return TRUE;
+        }
+
+        DPRINT1("Console driver unavailable, using the CSR console server\n");
+        ConDrvAbandonInheritedConsole();
+    }
+
     /* Show by default the console window when applicable */
     ConnectInfo.IsWindowVisible = TRUE;
     /* If this is a console app, a console will be created/opened */
@@ -652,7 +671,7 @@ ConDllInitialize(IN ULONG Reason,
     ConnectInfo.ConsoleStartInfo.ConsoleHandle = Parameters->ConsoleHandle;
 
     /* Initialize the console dispatchers */
-    ConnectInfo.CtrlRoutine = ConsoleControlDispatcher;
+    ConnectInfo.CtrlRoutine = CtrlRoutine;
     ConnectInfo.PropRoutine = PropDialogHandler;
     ConnectInfo.ImeRoutine  = ConsoleIMERoutine;
 

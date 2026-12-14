@@ -27,7 +27,8 @@ InitializeCtrlHandling(VOID);
 
 DWORD
 WINAPI
-ConsoleControlDispatcher(IN LPVOID lpThreadParameter);
+CtrlRoutine(
+    _In_ LPVOID lpThreadParameter);
 
 DWORD
 WINAPI

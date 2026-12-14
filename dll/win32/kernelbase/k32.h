@@ -74,6 +74,9 @@
 /* Console API Client Definitions */
 #include "include/console.h"
 
+/* Console Driver Client Definitions */
+#include "include/conclient.h"
+
 /* Virtual DOS Machines (VDM) Support Definitions */
 #include "include/vdm.h"
 

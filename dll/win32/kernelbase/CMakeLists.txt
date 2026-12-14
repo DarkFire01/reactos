@@ -67,6 +67,7 @@ list(APPEND SOURCE
     client/virtmem.c
     client/vista.c
     client/console/alias.c
+    client/console/condrv.c
     client/console/console.c
     client/console/history.c
     client/console/init.c

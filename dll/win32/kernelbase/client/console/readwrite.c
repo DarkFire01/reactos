@@ -46,6 +46,16 @@ IntReadConsole(IN HANDLE hConsoleInput,
     PCSR_CAPTURE_BUFFER CaptureBuffer = NULL;
     ULONG CharSize, SizeBytes;
 
+    if (ConDrvActive)
+    {
+        return ConDrvReadConsole(hConsoleInput,
+                                 lpBuffer,
+                                 nNumberOfCharsToRead,
+                                 lpNumberOfCharsRead,
+                                 bUnicode ? pInputControl : NULL,
+                                 bUnicode);
+    }
+
     DPRINT("IntReadConsole\n");
 
     /* Set up the data to send to the Console Server */
@@ -240,6 +250,9 @@ IntGetConsoleInput(IN HANDLE hConsoleInput,
     PCONSOLE_GETINPUT GetInputRequest = &ApiMessage.Data.GetInputRequest;
     PCSR_CAPTURE_BUFFER CaptureBuffer = NULL;
 
+    if (ConDrvActive)
+        return ConDrvGetConsoleInput(hConsoleInput, lpBuffer, nLength, lpNumberOfEventsRead, wFlags, bUnicode);
+
     if (!IsConsoleHandle(hConsoleInput))
     {
         _SEH2_TRY
@@ -352,6 +365,9 @@ IntReadConsoleOutput(IN HANDLE hConsoleOutput,
 
     SHORT SizeX, SizeY;
     ULONG NumCells;
+
+    if (ConDrvActive)
+        return ConDrvReadConsoleOutput(hConsoleOutput, lpBuffer, dwBufferSize, dwBufferCoord, lpReadRegion, bUnicode);
 
     /* Set up the data to send to the Console Server */
     ReadOutputRequest->ConsoleHandle = NtCurrentPeb()->ProcessParameters->ConsoleHandle;
@@ -487,6 +503,9 @@ IntReadConsoleOutputCode(IN HANDLE hConsoleOutput,
     PCSR_CAPTURE_BUFFER CaptureBuffer = NULL;
     ULONG CodeSize, SizeBytes;
 
+    if (ConDrvActive)
+        return ConDrvReadConsoleOutputString(hConsoleOutput, CodeType, pCode, nLength, dwReadCoord, lpNumberOfCodesRead);
+
     DPRINT("IntReadConsoleOutputCode\n");
 
     if ( (CodeType != CODE_ASCII    ) &&
@@ -608,6 +627,9 @@ IntWriteConsole(IN HANDLE hConsoleOutput,
     PCSR_CAPTURE_BUFFER CaptureBuffer = NULL;
     ULONG CharSize, SizeBytes;
 
+    if (ConDrvActive)
+        return ConDrvWriteConsole(hConsoleOutput, lpBuffer, nNumberOfCharsToWrite, lpNumberOfCharsWritten, bUnicode);
+
     DPRINT("IntWriteConsole\n");
 
     /* Set up the data to send to the Console Server */
@@ -719,6 +741,9 @@ IntWriteConsoleInput(IN HANDLE hConsoleInput,
     PCONSOLE_WRITEINPUT WriteInputRequest = &ApiMessage.Data.WriteInputRequest;
     PCSR_CAPTURE_BUFFER CaptureBuffer = NULL;
 
+    if (ConDrvActive)
+        return ConDrvWriteConsoleInput(hConsoleInput, lpBuffer, nLength, lpNumberOfEventsWritten, bUnicode, bAppendToEnd);
+
     DPRINT("IntWriteConsoleInput: %lx %p\n", nLength, lpNumberOfEventsWritten);
 
     /* Set up the data to send to the Console Server */
@@ -821,6 +846,9 @@ IntWriteConsoleOutput(IN HANDLE hConsoleOutput,
 
     SHORT SizeX, SizeY;
     ULONG NumCells;
+
+    if (ConDrvActive)
+        return ConDrvWriteConsoleOutput(hConsoleOutput, lpBuffer, dwBufferSize, dwBufferCoord, lpWriteRegion, bUnicode);
 
     /* Set up the data to send to the Console Server */
     WriteOutputRequest->ConsoleHandle = NtCurrentPeb()->ProcessParameters->ConsoleHandle;
@@ -991,6 +1019,9 @@ IntWriteConsoleOutputCode(IN HANDLE hConsoleOutput,
     PCSR_CAPTURE_BUFFER CaptureBuffer = NULL;
     ULONG CodeSize, SizeBytes;
 
+    if (ConDrvActive)
+        return ConDrvWriteConsoleOutputString(hConsoleOutput, CodeType, pCode, nLength, dwWriteCoord, lpNumberOfCodesWritten);
+
     if ( (CodeType != CODE_ASCII    ) &&
          (CodeType != CODE_UNICODE  ) &&
          (CodeType != CODE_ATTRIBUTE) )
@@ -1111,6 +1142,16 @@ IntFillConsoleOutputCode(IN HANDLE hConsoleOutput,
     BOOL Success;
     CONSOLE_API_MESSAGE ApiMessage;
     PCONSOLE_FILLOUTPUTCODE FillOutputRequest = &ApiMessage.Data.FillOutputRequest;
+
+    if (ConDrvActive)
+    {
+        return ConDrvFillConsoleOutput(hConsoleOutput,
+                                       CodeType,
+                                       (CodeType == CODE_ASCII) ? (USHORT)Code.AsciiChar : Code.Attribute,
+                                       nLength,
+                                       dwWriteCoord,
+                                       lpNumberOfCodesWritten);
+    }
 
     DPRINT("IntFillConsoleOutputCode\n");
 

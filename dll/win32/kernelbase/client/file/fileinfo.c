@@ -314,6 +314,7 @@ GetFileType(HANDLE hFile)
       case FILE_DEVICE_SCREEN:
       case FILE_DEVICE_SOUND:
       case FILE_DEVICE_MODEM:
+      case FILE_DEVICE_CONSOLE:
 	return FILE_TYPE_CHAR;
 
       case FILE_DEVICE_NAMED_PIPE:

@@ -32,6 +32,7 @@
 @ stdcall AdjustTokenGroups(long long ptr long ptr ptr)
 @ stdcall AdjustTokenPrivileges(long long ptr long ptr ptr)
 @ stdcall AllocConsole()
+@ stdcall -version=0xA00+ AllocConsoleWithOptions(ptr ptr)
 @ stdcall AllocateAndInitializeSid(ptr long long long long long long long long long ptr)
 @ stdcall AllocateLocallyUniqueId(ptr)
 @ stdcall AllocateUserPhysicalPages(long ptr ptr)
@@ -78,6 +79,7 @@
 @ stdcall BaseDumpAppcompatCache() 
 @ stdcall BaseFlushAppcompatCache()
 @ stdcall BaseFormatObjectAttributes(ptr ptr wstr)
+@ stdcall BaseGetConsoleReference()
 # @ stub BaseFreeAppCompatDataForProcess
 @ stdcall -version=0x600+ BaseGetNamedObjectDirectory(ptr)
 @ stdcall BaseInitAppcompatCacheSupport()
@@ -142,7 +144,7 @@
 @ stdcall ClosePrivateNamespace(ptr long) kernel32.ClosePrivateNamespace
 # @ stub ClosePackageInfo
 # @ stub ClosePrivateNamespace
-@ stdcall -stub -version=0xA00+ ClosePseudoConsole(ptr)
+@ stdcall -version=0xA00+ ClosePseudoConsole(ptr)
 # @ stub CloseState
 # @ stub CloseStateAtom
 # @ stub CloseStateChangeNotification
@@ -221,7 +223,8 @@
 @ stdcall CreateProcessInternalA(long str str ptr ptr long long ptr str ptr ptr ptr)
 @ stdcall CreateProcessInternalW(long wstr wstr ptr ptr long long ptr wstr ptr ptr ptr)
 @ stdcall CreateProcessW(wstr wstr ptr ptr long long ptr wstr ptr ptr)
-@ stdcall -stub -version=0xA00+ CreatePseudoConsole(long long long long ptr)
+@ stdcall -version=0xA00+ CreatePseudoConsole(long ptr ptr long ptr)
+@ stdcall -version=0xA00+ CreatePseudoConsoleAsUser(ptr long ptr ptr long ptr)
 @ stdcall CreateRemoteThread(long ptr long ptr long long ptr)
 @ stdcall -version=0x600+ CreateRemoteThreadEx(long ptr long ptr long long ptr ptr)
 @ stdcall CreateRestrictedToken(long long long ptr long ptr long ptr ptr)
@@ -245,7 +248,7 @@
 @ stdcall -version=0x600+ CreateWaitableTimerExW(ptr wstr long long)
 @ stdcall CreateWaitableTimerW(ptr long wstr)
 @ stdcall CreateWellKnownSid(long ptr ptr ptr)
-;@ stdcall -arch=x86_64 CtrlRoutine()
+@ stdcall CtrlRoutine(ptr)
 # @ stub CveEventWrite
 @ stdcall DeactivateActCtx(long long)
 @ stdcall DebugActiveProcess(long)
@@ -1389,6 +1392,7 @@
 @ stdcall RegisterWaitForSingleObjectEx(long ptr ptr long long)
 @ stdcall ReleaseActCtx(ptr)
 @ stdcall ReleaseMutex(long)
+@ stdcall -version=0xA00+ ReleasePseudoConsole(ptr)
 @ stdcall ReleaseMutexWhenCallbackReturns(ptr long) ntdll.TpCallbackReleaseMutexOnCompletion
 @ stdcall ReleaseSRWLockExclusive(ptr) ntdll.RtlReleaseSRWLockExclusive
 @ stdcall ReleaseSRWLockShared(ptr) ntdll.RtlReleaseSRWLockShared
@@ -1408,7 +1412,7 @@
 @ stdcall ResetEvent(long)
 # @ stub ResetState
 @ stdcall ResetWriteWatch(ptr long)
-@ stdcall -stub -version=0xA00+ ResizePseudoConsole(ptr long)
+@ stdcall -version=0xA00+ ResizePseudoConsole(ptr long)
 @ stdcall -version=0x602+ ResolveDelayLoadedAPI(ptr ptr ptr ptr ptr long) ntdll.LdrResolveDelayLoadedAPI
 @ stdcall -version=0x602+ ResolveDelayLoadsFromDll(ptr str long) ntdll.LdrResolveDelayLoadsFromDll
 @ stdcall -version=0x600+ ResolveLocaleName(wstr ptr long)
@@ -1489,7 +1493,7 @@
 @ stdcall SetConsoleTitleW(wstr)
 @ stdcall SetConsoleWindowInfo(long long ptr)
 @ stdcall SetCriticalSectionSpinCount(ptr long) ntdll.RtlSetCriticalSectionSpinCount
-@ stdcall -stub SetCurrentConsoleFontEx(long long ptr)
+@ stdcall SetCurrentConsoleFontEx(long long ptr)
 @ stdcall SetCurrentDirectoryA(str)
 @ stdcall SetCurrentDirectoryW(wstr)
 @ stdcall -version=0x602+ SetDefaultDllDirectories(long)
