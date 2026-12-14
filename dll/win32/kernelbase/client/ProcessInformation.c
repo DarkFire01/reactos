@@ -13,6 +13,90 @@
 #define NDEBUG
 #include <debug.h>
 
+/* Process class the DDK enumeration does not list */
+#define KbpProcessJobMemoryInformation ((PROCESSINFOCLASS)69)
+
+/*
+ * Commit use of a process and the commit still open to it. A process in a job is measured
+ * against the job limits, any other against the system commit limit.
+ */
+static
+NTSTATUS
+KbpQueryAppMemoryInformation(
+    _In_ HANDLE hProcess,
+    _Out_ PAPP_MEMORY_INFORMATION MemoryInfo)
+{
+    SYSTEM_BASIC_PERFORMANCE_INFORMATION Performance;
+    PROCESS_JOB_MEMORY_INFO JobMemory;
+    VM_COUNTERS_EX2 Counters;
+    ULONG64 PrivateCommit;
+    ULONG64 PeakCommit;
+    ULONG64 TotalCommit;
+    ULONG64 Available;
+    NTSTATUS Status;
+
+    RtlZeroMemory(&JobMemory, sizeof(JobMemory));
+    Status = NtQueryInformationProcess(hProcess,
+                                       KbpProcessJobMemoryInformation,
+                                       &JobMemory,
+                                       sizeof(JobMemory),
+                                       NULL);
+    if (NT_SUCCESS(Status))
+    {
+        PrivateCommit = JobMemory.PrivateCommitUsage;
+        PeakCommit = JobMemory.PeakPrivateCommitUsage;
+        TotalCommit = PrivateCommit + JobMemory.SharedCommitUsage;
+    }
+    else if (Status == STATUS_ERROR_PROCESS_NOT_IN_JOB)
+    {
+        RtlZeroMemory(&Counters, sizeof(Counters));
+        Status = NtQueryInformationProcess(hProcess,
+                                           ProcessVmCounters,
+                                           &Counters,
+                                           sizeof(Counters),
+                                           NULL);
+        if (!NT_SUCCESS(Status))
+            return Status;
+
+        PrivateCommit = Counters.CountersEx.PagefileUsage;
+        PeakCommit = Counters.CountersEx.PeakPagefileUsage;
+        TotalCommit = PrivateCommit + Counters.SharedCommitUsage;
+    }
+    else
+    {
+        return Status;
+    }
+
+    /* The total limit wins over the private one; with neither the system limit applies */
+    if (JobMemory.TotalCommitLimit != 0)
+    {
+        Available = JobMemory.TotalCommitLimit - TotalCommit;
+    }
+    else if (JobMemory.PrivateCommitLimit != 0)
+    {
+        Available = JobMemory.PrivateCommitLimit - PrivateCommit;
+    }
+    else
+    {
+        RtlZeroMemory(&Performance, sizeof(Performance));
+        Status = NtQuerySystemInformation(SystemBasicPerformanceInformation,
+                                          &Performance,
+                                          sizeof(Performance),
+                                          NULL);
+        if (!NT_SUCCESS(Status))
+            return Status;
+
+        Available = (ULONG64)BaseStaticServerData->SysInfo.PageSize *
+                    (Performance.CommitLimit - Performance.CommittedPages);
+    }
+
+    MemoryInfo->AvailableCommit = Available;
+    MemoryInfo->PrivateCommitUsage = PrivateCommit;
+    MemoryInfo->PeakPrivateCommitUsage = PeakCommit;
+    MemoryInfo->TotalCommitUsage = TotalCommit;
+    return STATUS_SUCCESS;
+}
+
 /*
  * @implemented
  */
@@ -127,6 +211,18 @@ GetProcessInformation(
                                                ProcessInformation,
                                                ProcessInformationSize,
                                                NULL);
+            break;
+        }
+
+        case ProcessAppMemoryInfo:
+        {
+            if (ProcessInformationSize != sizeof(APP_MEMORY_INFORMATION))
+            {
+                SetLastError(ERROR_BAD_LENGTH);
+                return FALSE;
+            }
+
+            Status = KbpQueryAppMemoryInformation(hProcess, ProcessInformation);
             break;
         }
 
