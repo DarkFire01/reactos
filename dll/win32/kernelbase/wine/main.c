@@ -420,7 +420,8 @@ ULONG WINAPI PerfStopProvider(HANDLE handle)
  */
 BOOL WINAPI QuirkIsEnabled(void *arg)
 {
-    FIXME("(%p): stub\n", arg);
+    /* No compatibility quirks are ever turned on */
+    TRACE("(%p)\n", arg);
     return FALSE;
 }
 
