@@ -334,6 +334,7 @@ typedef struct _IOP_PASSIVE_INTERRUPT
     PVOID ServiceContext;
     IOP_VECTOR_CONNECTION Line;
     BOOLEAN Masked;
+    BOOLEAN Reported;
     KDPC Dpc;
     KEVENT Pending;
     KEVENT PassiveLock;
@@ -518,6 +519,12 @@ IopPassiveInterruptDpc(
     UNREFERENCED_PARAMETER(SystemArgument1);
     UNREFERENCED_PARAMETER(SystemArgument2);
 
+    if (!Passive->Reported)
+    {
+        Passive->Reported = TRUE;
+        DPRINT1("Passive interrupt on GSIV %lu fired\n", Passive->Line.Vector.Vectors[0].ControllerInput.Gsiv);
+    }
+
     KeSetEvent(&Passive->Pending, IO_NO_INCREMENT, FALSE);
 }
 
@@ -681,6 +688,10 @@ IopConnectPassiveVector(
         IopDisconnectPassiveInterrupt(Passive);
         return Status;
     }
+
+    DPRINT1("Passive interrupt: GSIV %lu, vector 0x%lx, IRQL %u, mode %u, polarity %u, %s\n",
+            VectorData->ControllerInput.Gsiv, VectorData->Vector, VectorData->Irql, VectorData->Mode,
+            VectorData->Polarity, IopIsSecondaryVector(VectorData) ? "secondary" : "primary");
 
     RtlZeroMemory(Connection, sizeof(*Connection));
     Connection->Interrupt = &Passive->Interrupt;
