@@ -62,4 +62,11 @@ extern ULONG_PTR ServicesProcessId;
 VOID FASTCALL
 GetTimeouts(IN PSHUTDOWN_SETTINGS ShutdownSettings);
 
+/* Implemented by the console server, used by the user server for console end task */
+NTSTATUS
+NTAPI
+ConSrvGetProcessCtrlRoutine(
+    _In_ PCSR_PROCESS CsrProcess,
+    _Out_ LPTHREAD_START_ROUTINE *CtrlRoutine);
+
 #endif /* __WINSRV_H__ */

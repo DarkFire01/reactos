@@ -396,6 +396,23 @@ ConSrvNewProcess(PCSR_PROCESS SourceProcess,
     return Status;
 }
 
+/**
+ * @brief Returns the control routine a process registered when it connected,
+ * NULL when it never did.
+ */
+NTSTATUS
+NTAPI
+ConSrvGetProcessCtrlRoutine(
+    _In_ PCSR_PROCESS CsrProcess,
+    _Out_ LPTHREAD_START_ROUTINE *CtrlRoutine)
+{
+    if ((CsrProcess == NULL) || (CtrlRoutine == NULL))
+        return STATUS_INVALID_PARAMETER;
+
+    *CtrlRoutine = ConsoleGetPerProcessData(CsrProcess)->CtrlRoutine;
+    return STATUS_SUCCESS;
+}
+
 NTSTATUS
 NTAPI
 ConSrvConnect(IN PCSR_PROCESS CsrProcess,

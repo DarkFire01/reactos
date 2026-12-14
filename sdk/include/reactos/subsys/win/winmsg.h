@@ -56,7 +56,11 @@ typedef struct _USER_END_TASK
 {
     DWORD LastError;
     HWND  WndHandle;
+    HANDLE ProcessId;       /* Console client to signal, NULL to close WndHandle */
+    ULONG ConsoleEventCode;
+    ULONG ConsoleFlags;
     BOOL  Force;
+    BOOL  ShutDown;
     BOOL  Success;
 } USER_END_TASK, *PUSER_END_TASK;
 

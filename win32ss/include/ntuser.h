@@ -867,6 +867,10 @@ typedef struct _WND
     ULONG ZBand;        /* the ZBID_ band the window sorts in among top level windows */
     ULONG ShellFlags;   /* WNDSF_ values */
     WNDCOMPOSITION Composition; /* what SetWindowCompositionAttribute stored */
+
+    /* Client a console host reports for its window, valid with WS_EX2_CONSOLEWINDOW */
+    ULONG ConsoleOwnerThreadId;
+    ULONG ConsoleOwnerProcessId;
 } WND, *PWND;
 
 #define PWND_BOTTOM ((PWND)1)
@@ -1921,14 +1925,64 @@ NTAPI
 NtUserCloseWindowStation(
     HWINSTA hWinSta);
 
-/* Console commands for NtUserConsoleControl */
+/*
+ * Console commands for NtUserConsoleControl. 0 to 7 are the Windows classes
+ * any console host uses. The classes private to the ReactOS console server
+ * start at ConsoleCtrlPrivateBase so they never alias a Windows class.
+ */
 typedef enum _CONSOLECONTROL
 {
-    ConsoleCtrlDesktopConsoleThread = 0,
-    GuiConsoleWndClassAtom = 1,
-    ConsoleMakePalettePublic = 5,
+    ConsoleCtrlReserved1 = 0,
+    ConsoleNotifyConsoleApplication = 1,
+    ConsoleCtrlReserved2 = 2,
+    ConsoleSetCaretInfo = 3,
+    ConsoleCtrlReserved3 = 4,
+    ConsoleSetForeground = 5,
+    ConsoleSetWindowOwner = 6,
+    ConsoleEndTask = 7,         /* Handled by user32 through the user server */
+
+    ConsoleCtrlPrivateBase = 0x100,
+    ConsoleCtrlDesktopConsoleThread = ConsoleCtrlPrivateBase,
+    GuiConsoleWndClassAtom,
+    ConsoleMakePalettePublic,
     ConsoleAcquireDisplayOwnership,
 } CONSOLECONTROL, *PCONSOLECONTROL;
+
+/* CONSOLE_PROCESS_INFO::dwFlags: the host opened a window for the new process */
+#define CPI_NEWPROCESSWINDOW 0x0001
+
+typedef struct _CONSOLE_PROCESS_INFO
+{
+    DWORD dwProcessID;
+    DWORD dwFlags;
+} CONSOLE_PROCESS_INFO, *PCONSOLE_PROCESS_INFO;
+
+typedef struct _CONSOLE_CARET_INFO
+{
+    HWND hwnd;
+    RECT rc;
+} CONSOLE_CARET_INFO, *PCONSOLE_CARET_INFO;
+
+typedef struct _CONSOLESETFOREGROUND
+{
+    HANDLE hProcess;
+    BOOL bForeground;
+} CONSOLESETFOREGROUND, *PCONSOLESETFOREGROUND;
+
+typedef struct _CONSOLEWINDOWOWNER
+{
+    HWND hwnd;
+    ULONG ProcessId;
+    ULONG ThreadId;
+} CONSOLEWINDOWOWNER, *PCONSOLEWINDOWOWNER;
+
+typedef struct _CONSOLEENDTASK
+{
+    HANDLE ProcessId;
+    HWND hwnd;
+    ULONG ConsoleEventCode;
+    ULONG ConsoleFlags;
+} CONSOLEENDTASK, *PCONSOLEENDTASK;
 
 typedef struct _DESKTOP_CONSOLE_THREAD
 {

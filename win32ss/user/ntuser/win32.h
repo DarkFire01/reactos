@@ -171,6 +171,7 @@ typedef struct _THREADINFO
     ULONG IamGeneration;        /* that desktop's IamGeneration at the time */
     struct _USER_CM_PORT *CmPort; /* CoreMessaging completion port, created by the first Init */
     PWND CmWindows[2];          /* CoreMessaging windows that own each completion slot */
+    ULONG ConsoleReserveKeys;   /* system keys a console host asked to receive itself */
 #if DBG
     USHORT acExclusiveLockCount[GDIObjTypeTotal + 1];
     UINT cRefObjectCo;

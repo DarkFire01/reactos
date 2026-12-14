@@ -12,6 +12,8 @@
 
 #include <commctrl.h>
 #include <psapi.h>
+#include <wincon.h>
+#include <ndk/sefuncs.h>
 
 #include "resource.h"
 
@@ -815,6 +817,380 @@ UserClientShutdown(IN PCSR_PROCESS CsrProcess,
 }
 
 
+/* CONSOLE END TASK ***********************************************************/
+
+/* USER_END_TASK::ConsoleFlags bits a host adds to its CTRL_*_FLAG bits */
+#define CONSOLE_END_TASK_NO_WAIT        0x08    /* never wait on the user */
+#define CONSOLE_END_TASK_CRITICAL       0x80    /* use the short critical app timeout */
+
+/* Event parameter bit that makes CtrlRoutine leave a system process running */
+#define CONSOLE_CTRL_KEEP_PROCESS       0x80000000
+
+#define DEFAULT_CRITICAL_APP_TIMEOUT    500
+
+/* NtQueryInformationProcess class giving the console host pid of a process, low bit set */
+#define CONSOLE_HOST_PROCESS_CLASS      ((PROCESSINFOCLASS)49)
+
+/* How long a client whose handler claimed the event gets to exit by itself */
+#define CONSOLE_CLIENT_EXIT_GRACE       1000
+
+/* What the user server needs from the CSR process once it is unlocked */
+typedef struct _CONSOLE_END_TASK_TARGET
+{
+    HANDLE ProcessHandle;
+    LPTHREAD_START_ROUTINE CtrlRoutine;
+    ULONG ShutdownFlags;
+} CONSOLE_END_TASK_TARGET, *PCONSOLE_END_TASK_TARGET;
+
+/**
+ * @brief Reads a number stored as REG_DWORD or REG_SZ, DefaultValue when absent.
+ */
+static
+ULONG
+UserQueryNumberValue(
+    _In_opt_ HANDLE Root,
+    _In_ PCWSTR KeyPath,
+    _In_ PCWSTR ValueName,
+    _In_ ULONG DefaultValue)
+{
+    UCHAR Buffer[FIELD_OFFSET(KEY_VALUE_PARTIAL_INFORMATION, Data) + 16 * sizeof(WCHAR)];
+    PKEY_VALUE_PARTIAL_INFORMATION Data = (PKEY_VALUE_PARTIAL_INFORMATION)Buffer;
+    OBJECT_ATTRIBUTES ObjectAttributes;
+    UNICODE_STRING String;
+    ULONG Value = DefaultValue;
+    ULONG Length;
+    HANDLE Key;
+
+    RtlInitUnicodeString(&String, KeyPath);
+    InitializeObjectAttributes(&ObjectAttributes, &String, OBJ_CASE_INSENSITIVE, Root, NULL);
+    if (!NT_SUCCESS(NtOpenKey(&Key, KEY_QUERY_VALUE, &ObjectAttributes)))
+        return DefaultValue;
+
+    RtlZeroMemory(Buffer, sizeof(Buffer));
+    RtlInitUnicodeString(&String, ValueName);
+    if (NT_SUCCESS(NtQueryValueKey(Key, &String, KeyValuePartialInformation, Data,
+                                   sizeof(Buffer) - sizeof(WCHAR), &Length)))
+    {
+        if ((Data->Type == REG_DWORD) && (Data->DataLength == sizeof(ULONG)))
+        {
+            Value = *(PULONG)Data->Data;
+        }
+        else if (Data->Type == REG_SZ)
+        {
+            RtlInitUnicodeString(&String, (PCWSTR)Data->Data);
+            if (!NT_SUCCESS(RtlUnicodeStringToInteger(&String, 10, &Value)))
+                Value = DefaultValue;
+        }
+    }
+
+    NtClose(Key);
+    return Value;
+}
+
+/* Policy that lets a client that does not respond hold the request until the user decides */
+static
+BOOLEAN
+UserAllowBlockingApps(VOID)
+{
+    return UserQueryNumberValue(NULL,
+                                L"\\Registry\\Machine\\Software\\Policies\\Microsoft\\Windows\\System",
+                                L"AllowBlockingAppsAtShutdown",
+                                0) != 0;
+}
+
+static
+ULONG
+UserCriticalAppTimeout(VOID)
+{
+    ULONG Timeout = DEFAULT_CRITICAL_APP_TIMEOUT;
+    HANDLE UserKey;
+
+    if (NT_SUCCESS(RtlOpenCurrentUser(KEY_READ, &UserKey)))
+    {
+        Timeout = UserQueryNumberValue(UserKey,
+                                       L"Control Panel\\Desktop",
+                                       L"CriticalAppShutdownTimeout",
+                                       DEFAULT_CRITICAL_APP_TIMEOUT);
+        NtClose(UserKey);
+    }
+
+    return (Timeout != 0) ? Timeout : DEFAULT_CRITICAL_APP_TIMEOUT;
+}
+
+/**
+ * @brief Starts CtrlRoutine in the client, protected by the client's own default DACL.
+ */
+static
+HANDLE
+UserStartConsoleCtrlThread(
+    _In_ PCONSOLE_END_TASK_TARGET Target,
+    _In_ ULONG Parameter)
+{
+    SECURITY_DESCRIPTOR SecurityDescriptor;
+    SECURITY_ATTRIBUTES Attributes;
+    PTOKEN_DEFAULT_DACL DefaultDacl = NULL;
+    HANDLE Thread = NULL;
+    HANDLE Token;
+    ULONG Length = 0;
+    NTSTATUS Status;
+
+    Status = NtOpenProcessToken(Target->ProcessHandle, TOKEN_QUERY, &Token);
+    if (!NT_SUCCESS(Status))
+        return NULL;
+
+    NtQueryInformationToken(Token, TokenDefaultDacl, NULL, 0, &Length);
+    if (Length != 0)
+        DefaultDacl = RtlAllocateHeap(UserServerHeap, 0, Length);
+
+    if ((DefaultDacl != NULL) &&
+        NT_SUCCESS(NtQueryInformationToken(Token, TokenDefaultDacl, DefaultDacl, Length, &Length)) &&
+        NT_SUCCESS(RtlCreateSecurityDescriptor(&SecurityDescriptor, SECURITY_DESCRIPTOR_REVISION)))
+    {
+        RtlSetDaclSecurityDescriptor(&SecurityDescriptor, TRUE, DefaultDacl->DefaultDacl, TRUE);
+
+        Attributes.nLength = sizeof(Attributes);
+        Attributes.lpSecurityDescriptor = &SecurityDescriptor;
+        Attributes.bInheritHandle = FALSE;
+
+        Thread = CreateRemoteThread(Target->ProcessHandle,
+                                    &Attributes,
+                                    0,
+                                    Target->CtrlRoutine,
+                                    UlongToPtr(Parameter),
+                                    0,
+                                    NULL);
+        if (Thread != NULL)
+            SetThreadPriority(Thread, THREAD_PRIORITY_HIGHEST);
+    }
+
+    if (DefaultDacl != NULL)
+        RtlFreeHeap(UserServerHeap, 0, DefaultDacl);
+    NtClose(Token);
+    return Thread;
+}
+
+/**
+ * @brief Shows the end now dialog for a client that does not respond, until
+ * the user answers or Waitable is signaled.
+ *
+ * @return FALSE when the user cancelled.
+ */
+static
+BOOLEAN
+UserAskEndConsoleTask(
+    _In_opt_ HWND ConsoleWnd,
+    _In_ HANDLE Waitable)
+{
+    NOTIFY_CONTEXT Context;
+    HANDLE Handles[2];
+    DWORD Wait;
+
+    RtlZeroMemory(&Context, sizeof(Context));
+    Context.ShutdownSettings = &ShutdownSettings;
+    Context.WndClient = ConsoleWnd;
+    Context.StartTime = GetTickCount() - ShutdownSettings.HungAppTimeout;
+
+    /* Stays like this when the dialog cannot be shown */
+    Context.EndNowResult = QUERY_RESULT_FORCE;
+
+    Handles[0] = Waitable;
+    Handles[1] = CreateThread(NULL, 0, EndNowThreadProc, &Context, 0, NULL);
+    if (Handles[1] == NULL)
+        return TRUE;
+
+    Wait = WaitForMultipleObjects(ARRAYSIZE(Handles), Handles, FALSE, INFINITE);
+    if (Wait != WAIT_OBJECT_0 + 1)
+    {
+        /* The client finished first, the question is moot */
+        if (Context.Dlg != NULL)
+            SendMessageW(Context.Dlg, WM_CLOSE, 0, 0);
+        if (WaitForSingleObject(Handles[1], CONSOLE_CLIENT_EXIT_GRACE) != WAIT_OBJECT_0)
+            TerminateThread(Handles[1], QUERY_RESULT_ERROR);
+        Context.EndNowResult = QUERY_RESULT_FORCE;
+    }
+
+    CloseHandle(Handles[1]);
+    return (Context.EndNowResult != QUERY_RESULT_ABORT);
+}
+
+/**
+ * @brief Delivers a console control event to a client and, for close, logoff
+ * and shutdown, ends it once its handlers are done or ran out of time.
+ */
+static
+NTSTATUS
+UserSignalConsoleClient(
+    _In_ PCONSOLE_END_TASK_TARGET Target,
+    _In_opt_ HWND ConsoleWnd,
+    _In_ ULONG EventCode,
+    _In_ ULONG ConsoleFlags)
+{
+    PROCESS_SESSION_INFORMATION Session;
+    BOOLEAN SystemProcess;
+    BOOLEAN NoPrompt;
+    BOOLEAN Terminate;
+    BOOLEAN Proceed = TRUE;
+    BOOLEAN Wait = TRUE;
+    HANDLE Thread = NULL;
+    DWORD ThreadExit = 0;
+    DWORD ProcessExit = 0;
+    ULONG Timeout;
+    DWORD Result;
+
+    SystemProcess = (Target->ShutdownFlags & (SHUTDOWN_SYSTEMCONTEXT | SHUTDOWN_OTHERCONTEXT)) != 0;
+    NoPrompt = SystemProcess ||
+               (ConsoleFlags & CONSOLE_END_TASK_NO_WAIT) ||
+               (Target->ShutdownFlags & SHUTDOWN_NORETRY) ||
+               !UserAllowBlockingApps();
+
+    /* A system process is left running, any other client ends unless it exits by itself */
+    Terminate = !SystemProcess;
+
+    if (!NT_SUCCESS(NtQueryInformationProcess(Target->ProcessHandle,
+                                              ProcessSessionInformation,
+                                              &Session,
+                                              sizeof(Session),
+                                              NULL)))
+    {
+        Session.SessionId = MAXULONG;
+    }
+
+    if (Target->CtrlRoutine != NULL)
+    {
+        Thread = UserStartConsoleCtrlThread(Target,
+                                            EventCode | (SystemProcess ? CONSOLE_CTRL_KEEP_PROCESS : 0));
+    }
+
+    if (Thread != NULL)
+    {
+        Timeout = ShutdownSettings.WaitToKillAppTimeout;
+        if (ConsoleFlags & CONSOLE_END_TASK_CRITICAL)
+            Timeout = min(Timeout, UserCriticalAppTimeout());
+
+        switch (EventCode)
+        {
+            case CTRL_CLOSE_EVENT:
+                Timeout = ShutdownSettings.HungAppTimeout;
+                break;
+
+            case CTRL_LOGOFF_EVENT:
+                break;
+
+            case CTRL_SHUTDOWN_EVENT:
+                if (Session.SessionId == 0)
+                    Timeout = ShutdownSettings.WaitToKillServiceTimeout;
+                break;
+
+            default:
+                /* Ctrl+C, Ctrl+Break and the last close event are not waited on */
+                Wait = FALSE;
+                Terminate = FALSE;
+                break;
+        }
+
+        Result = Wait ? WaitForSingleObject(Thread, Timeout) : WAIT_FAILED;
+        if (Result == WAIT_TIMEOUT)
+        {
+            if (!NoPrompt)
+                Proceed = UserAskEndConsoleTask(ConsoleWnd, Thread);
+        }
+        else if (Result == WAIT_OBJECT_0)
+        {
+            GetExitCodeThread(Thread, &ThreadExit);
+            GetExitCodeProcess(Target->ProcessHandle, &ProcessExit);
+
+            if ((ThreadExit != EventCode) || (ProcessExit != STILL_ACTIVE))
+            {
+                /* No handler kept the process alive, or it is gone already */
+                Terminate = FALSE;
+            }
+            else if (!NoPrompt)
+            {
+                Result = WaitForSingleObject(Target->ProcessHandle, CONSOLE_CLIENT_EXIT_GRACE);
+                if (Result == WAIT_OBJECT_0)
+                    Terminate = FALSE;
+                else if (Result == WAIT_TIMEOUT)
+                    Proceed = UserAskEndConsoleTask(ConsoleWnd, Target->ProcessHandle);
+            }
+        }
+
+        CloseHandle(Thread);
+    }
+
+    if ((EventCode == CTRL_C_EVENT) || (EventCode == CTRL_BREAK_EVENT) || SystemProcess)
+        return Proceed ? STATUS_SUCCESS : STATUS_UNSUCCESSFUL;
+
+    if (!Proceed)
+        return STATUS_UNSUCCESSFUL;
+
+    if (Terminate)
+    {
+        NtTerminateProcess(Target->ProcessHandle, STATUS_CONTROL_C_EXIT);
+        WaitForSingleObject(Target->ProcessHandle, ShutdownSettings.ProcessTerminateTimeout);
+    }
+
+    return STATUS_SUCCESS;
+}
+
+/**
+ * @brief ConsoleControl(ConsoleEndTask): a console host asks for one of its
+ * clients to receive a control event.
+ */
+static
+NTSTATUS
+UserConsoleEndTask(
+    _In_ PUSER_END_TASK EndTaskRequest)
+{
+    CONSOLE_END_TASK_TARGET Target;
+    PCSR_PROCESS CsrProcess;
+    ULONG_PTR ConsoleHost = 0;
+    NTSTATUS Status;
+
+    Status = CsrLockProcessByClientId(EndTaskRequest->ProcessId, &CsrProcess);
+    if (!NT_SUCCESS(Status))
+        return Status;
+
+    /* Requests from anyone but the console host of the client are dropped */
+    Status = NtQueryInformationProcess(CsrProcess->ProcessHandle,
+                                       CONSOLE_HOST_PROCESS_CLASS,
+                                       &ConsoleHost,
+                                       sizeof(ConsoleHost),
+                                       NULL);
+    if (!NT_SUCCESS(Status) ||
+        !(ConsoleHost & 1) ||
+        (UlongToHandle((ULONG)(ConsoleHost & ~(ULONG_PTR)1)) != CsrGetClientThread()->ClientId.UniqueProcess))
+    {
+        CsrUnlockProcess(CsrProcess);
+        return STATUS_SUCCESS;
+    }
+
+    RtlZeroMemory(&Target, sizeof(Target));
+    Target.ShutdownFlags = EndTaskRequest->ShutDown ? CsrProcess->ShutdownFlags : 0;
+    if (!NT_SUCCESS(ConSrvGetProcessCtrlRoutine(CsrProcess, &Target.CtrlRoutine)))
+        Target.CtrlRoutine = NULL;
+
+    /* Our own handle keeps the process usable once the CSR lock is gone */
+    Status = NtDuplicateObject(NtCurrentProcess(),
+                               CsrProcess->ProcessHandle,
+                               NtCurrentProcess(),
+                               &Target.ProcessHandle,
+                               0,
+                               0,
+                               DUPLICATE_SAME_ACCESS);
+    CsrUnlockProcess(CsrProcess);
+    if (!NT_SUCCESS(Status))
+        return Status;
+
+    Status = UserSignalConsoleClient(&Target,
+                                     EndTaskRequest->WndHandle,
+                                     EndTaskRequest->ConsoleEventCode,
+                                     EndTaskRequest->ConsoleFlags);
+
+    NtClose(Target.ProcessHandle);
+    return Status;
+}
+
+
 /* PUBLIC SERVER APIS *********************************************************/
 
 /* API_NUMBER: UserpExitWindowsEx */
@@ -847,6 +1223,10 @@ CSR_API(SrvEndTask)
 {
     PUSER_END_TASK EndTaskRequest = &((PUSER_API_MESSAGE)ApiMessage)->Data.EndTaskRequest;
     NTSTATUS Status;
+
+    /* A console host signaling one of its clients */
+    if (EndTaskRequest->ProcessId != NULL)
+        return UserConsoleEndTask(EndTaskRequest);
 
     // FIXME: This is HACK-plemented!!
     DPRINT1("SrvEndTask is HACKPLEMENTED!!\n");

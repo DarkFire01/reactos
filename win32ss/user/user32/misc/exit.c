@@ -211,11 +211,11 @@ EndTask(HWND hWnd,
     USER_API_MESSAGE ApiMessage;
     PUSER_END_TASK EndTaskRequest = &ApiMessage.Data.EndTaskRequest;
 
-    UNREFERENCED_PARAMETER(fShutDown);
-
-    // EndTaskRequest->LastError = ERROR_SUCCESS;
+    /* No ProcessId: the server closes the window rather than signal a console client */
+    RtlZeroMemory(EndTaskRequest, sizeof(*EndTaskRequest));
     EndTaskRequest->WndHandle = hWnd;
     EndTaskRequest->Force = fForce;
+    EndTaskRequest->ShutDown = fShutDown;
 
     CsrClientCallServer((PCSR_API_MESSAGE)&ApiMessage,
                         NULL,
@@ -231,6 +231,40 @@ EndTask(HWND hWnd,
         UserSetLastError(EndTaskRequest->LastError);
 
     return EndTaskRequest->Success;
+}
+
+/**
+ * @brief Console host requests. ConsoleEndTask goes to the user server,
+ * which runs the control handler of the client, every other class to win32k.
+ */
+NTSTATUS
+WINAPI
+ConsoleControl(
+    _In_ CONSOLECONTROL Command,
+    _In_reads_bytes_opt_(ConsoleInformationLength) PVOID ConsoleInformation,
+    _In_ DWORD ConsoleInformationLength)
+{
+    USER_API_MESSAGE ApiMessage;
+    PUSER_END_TASK EndTaskRequest = &ApiMessage.Data.EndTaskRequest;
+    PCONSOLEENDTASK EndTask;
+
+    if (Command != ConsoleEndTask)
+        return NtUserConsoleControl(Command, ConsoleInformation, ConsoleInformationLength);
+
+    EndTask = (PCONSOLEENDTASK)ConsoleInformation;
+
+    RtlZeroMemory(EndTaskRequest, sizeof(*EndTaskRequest));
+    EndTaskRequest->ProcessId = EndTask->ProcessId;
+    EndTaskRequest->WndHandle = EndTask->hwnd;
+    EndTaskRequest->ConsoleEventCode = EndTask->ConsoleEventCode;
+    EndTaskRequest->ConsoleFlags = EndTask->ConsoleFlags;
+
+    CsrClientCallServer((PCSR_API_MESSAGE)&ApiMessage,
+                        NULL,
+                        CSR_CREATE_API_NUMBER(USERSRV_SERVERDLL_INDEX, UserpEndTask),
+                        sizeof(*EndTaskRequest));
+
+    return ApiMessage.Status;
 }
 
 /* EOF */

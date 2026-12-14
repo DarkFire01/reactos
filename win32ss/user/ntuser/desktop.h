@@ -49,6 +49,7 @@ typedef struct _DESKTOP
     BOOLEAN IamKeyAvailable;
     HWND hwndShellWndManagement; /* the shell's window arrangement callout */
     ULONG ShellWndBehavior;     /* what EnableShellWindowManagementBehavior turned on */
+    CONSOLE_CARET_INFO ConsoleCaret; /* last caret a console host reported on this desktop */
 } DESKTOP, *PDESKTOP;
 
 // Desktop flags
