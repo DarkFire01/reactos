@@ -10,6 +10,9 @@
 #define NDEBUG
 #include <debug.h>
 
+/* Input reports and drops traced one by one before tracing thins out */
+#define HIDI2C_LOGGED_REPORTS   8
+
 /**
  * @brief
  * An empty report answers a reset. Ours releases the default queue, one the
@@ -92,10 +95,22 @@ HidI2cEvtInterruptIsr(
         return TRUE;
     }
 
+    Context->InputReports++;
+    if ((Context->InputReports <= HIDI2C_LOGGED_REPORTS) || ((Context->InputReports % 1024) == 0))
+    {
+        DPRINT1("hidi2c: input report %lu, %lu bytes, report ID %u\n",
+                Context->InputReports, (ULONG)(Length - sizeof(USHORT)), Buffer[sizeof(USHORT)]);
+    }
+
     /* With no read outstanding the report is dropped */
     Status = WdfIoQueueRetrieveNextRequest(Context->ReadQueue, &Request);
     if (!NT_SUCCESS(Status))
+    {
+        Context->DroppedReports++;
+        if ((Context->DroppedReports <= HIDI2C_LOGGED_REPORTS) || ((Context->DroppedReports % 1024) == 0))
+            DPRINT1("hidi2c: no read pending, report %lu dropped\n", Context->InputReports);
         return TRUE;
+    }
 
     /* A read whose buffer cannot take the report still completes, just empty */
     ReportLength = Length - sizeof(USHORT);

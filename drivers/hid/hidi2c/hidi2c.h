@@ -98,6 +98,10 @@ typedef struct _HIDI2C_DEVICE
 
     WDFTIMER ResetTimer;
     BOOLEAN ResetPending;
+
+    /* Input reports read and dropped since start, for the bring-up log */
+    ULONG InputReports;
+    ULONG DroppedReports;
 } HIDI2C_DEVICE, *PHIDI2C_DEVICE;
 
 WDF_DECLARE_CONTEXT_TYPE_WITH_NAME(HIDI2C_DEVICE, HidI2cGetDevice)
