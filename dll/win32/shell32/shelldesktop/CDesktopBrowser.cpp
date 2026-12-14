@@ -40,6 +40,13 @@ static const CLSID CLSID_DesktopFrameAuto =
 static const IID IID_DesktopShellService =
     {0x5836fb00, 0x8187, 0x11cf, {0xa1, 0x2b, 0x00, 0xaa, 0x00, 0x4a, 0xe8, 0x37}};
 
+/* Startup handshake with the tray, as the Windows desktop browser does it */
+#define WM_TRAY_DESKTOPVIEWREADY     (WM_USER + 345) /* 0x559 */
+#define WM_TRAY_STARTUPPROGRESS      (WM_USER + 372) /* 0x574 */
+#define WM_DESKTOP_FINALINIT         (WM_USER + 91)  /* 0x45B */
+#define WM_DESKTOP_SHOWVISUALS       (WM_USER + 92)  /* 0x45C */
+#define WM_DESKTOP_CREATEAPISURFACE  (WM_USER + 94)  /* 0x45E */
+
 static const WCHAR szProgmanClassName[]  = L"Progman";
 static const WCHAR szProgmanWindowName[] = L"Program Manager";
 
@@ -141,6 +148,7 @@ public:
     LRESULT OnShowOptionsDlg(UINT uMsg, WPARAM wParam, LPARAM lParam, BOOL &bHandled);
     LRESULT OnSaveState(UINT uMsg, WPARAM wParam, LPARAM lParam, BOOL &bHandled);
     LRESULT OnLocalServer(UINT uMsg, WPARAM wParam, LPARAM lParam, BOOL &bHandled);
+    LRESULT OnStartupStep(UINT uMsg, WPARAM wParam, LPARAM lParam, BOOL &bHandled);
     LRESULT OnDestroy(UINT uMsg, WPARAM wParam, LPARAM lParam, BOOL &bHandled);
 
 DECLARE_WND_CLASS_EX(szProgmanClassName, CS_DBLCLKS, COLOR_DESKTOP)
@@ -158,6 +166,9 @@ BEGIN_MSG_MAP(CBaseBar)
     MESSAGE_HANDLER(WM_PROGMAN_OPENSHELLSETTINGS, OnShowOptionsDlg)
     MESSAGE_HANDLER(WM_PROGMAN_SAVESTATE, OnSaveState)
     MESSAGE_HANDLER(WM_DESKTOP_LOCAL_SERVER, OnLocalServer)
+    MESSAGE_HANDLER(WM_DESKTOP_FINALINIT, OnStartupStep)
+    MESSAGE_HANDLER(WM_DESKTOP_SHOWVISUALS, OnStartupStep)
+    MESSAGE_HANDLER(WM_DESKTOP_CREATEAPISURFACE, OnStartupStep)
     MESSAGE_HANDLER(WM_DESTROY, OnDestroy)
 END_MSG_MAP()
 
@@ -293,6 +304,9 @@ HRESULT CDesktopBrowser::Initialize(IShellDesktopTray *ShellDesk)
     hRet = m_ShellView->CreateViewWindow(NULL, &fs, (IShellBrowser *)this, &rcShellView, &m_hWndShellView);
     if (FAILED_UNEXPECTEDLY(hRet))
         return hRet;
+
+    /* The view is the shell window now, so the tray may run its startup steps */
+    _NotifyTray(WM_TRAY_DESKTOPVIEWREADY, 0, 0);
 
     _Resize();
 
@@ -829,6 +843,32 @@ CDesktopBrowser::OnLocalServer(
     _Inout_ BOOL &bHandled)
 {
     return SHELL32_DesktopLocalServer((BOOL)wParam, lParam);
+}
+
+/**
+ * Startup steps the tray hands the desktop. The desktop is already shown and registered
+ * by then, so each step only reports back; a visuals request without a token expects no reply.
+ */
+LRESULT
+CDesktopBrowser::OnStartupStep(
+    _In_ UINT uMsg,
+    _In_ WPARAM wParam,
+    _In_ LPARAM lParam,
+    _Inout_ BOOL &bHandled)
+{
+    switch (uMsg)
+    {
+        case WM_DESKTOP_CREATEAPISURFACE:
+            return _NotifyTray(WM_TRAY_STARTUPPROGRESS, wParam, lParam);
+
+        case WM_DESKTOP_SHOWVISUALS:
+            if (!lParam)
+                return 0;
+            return _NotifyTray(WM_TRAY_STARTUPPROGRESS, 0, lParam);
+
+        default:
+            return _NotifyTray(WM_TRAY_STARTUPPROGRESS, 0, lParam);
+    }
 }
 
 LRESULT
