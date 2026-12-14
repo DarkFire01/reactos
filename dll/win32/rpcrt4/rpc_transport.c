@@ -428,6 +428,54 @@ Quit:
 
     return ErrCode;
 }
+
+/**
+ * @brief
+ * Copies the security an ncacn_np server gave its endpoint, which already
+ * is pipe security, into a self-relative descriptor for its pipe instances.
+ *
+ * @param[in] EndpointSd
+ * The security descriptor given to RpcServerUseProtseqEp.
+ *
+ * @param[out] SecDesc
+ * A pointer to an allocated self-relative security descriptor.
+ *
+ * @return
+ * ERROR_SUCCESS, or a Win32 error code.
+ */
+static DWORD
+rpcrt4_copy_np_pipe_security(PSECURITY_DESCRIPTOR EndpointSd, PSECURITY_DESCRIPTOR *SecDesc)
+{
+    SECURITY_DESCRIPTOR_CONTROL Control;
+    PSECURITY_DESCRIPTOR RelSD;
+    DWORD Revision, Size = 0, ErrCode;
+
+    if (!GetSecurityDescriptorControl(EndpointSd, &Control, &Revision))
+        return GetLastError();
+
+    if (Control & SE_SELF_RELATIVE)
+        Size = GetSecurityDescriptorLength(EndpointSd);
+    else
+        MakeSelfRelativeSD(EndpointSd, NULL, &Size);
+
+    RelSD = HeapAlloc(GetProcessHeap(), 0, Size);
+    if (!RelSD)
+        return ERROR_OUTOFMEMORY;
+
+    if (Control & SE_SELF_RELATIVE)
+    {
+        memcpy(RelSD, EndpointSd, Size);
+    }
+    else if (!MakeSelfRelativeSD(EndpointSd, RelSD, &Size))
+    {
+        ErrCode = GetLastError();
+        HeapFree(GetProcessHeap(), 0, RelSD);
+        return ErrCode;
+    }
+
+    *SecDesc = RelSD;
+    return ERROR_SUCCESS;
+}
 #endif
 
 static RPC_STATUS rpcrt4_conn_create_pipe(RpcConnection *conn)
@@ -722,6 +770,15 @@ static RPC_STATUS rpcrt4_protseq_ncacn_np_open_endpoint(RpcServerProtseq *protse
 
 #ifdef __REACTOS__
   ((RpcConnection_np*)Connection)->listen_pipe = ncacn_pipe_name(NULL, Connection->Endpoint);
+
+  /* Pipe instances of the endpoint get the security the server asked for */
+  if (protseq->endpoint_sd && IsValidSecurityDescriptor(protseq->endpoint_sd))
+  {
+    PSECURITY_DESCRIPTOR PipeSd = NULL;
+
+    if (rpcrt4_copy_np_pipe_security(protseq->endpoint_sd, &PipeSd) == ERROR_SUCCESS)
+      ((RpcConnection_np*)Connection)->listen_sd = PipeSd;
+  }
 #else
   ((RpcConnection_np*)Connection)->listen_pipe = ncacn_pipe_name(Connection->Endpoint);
 #endif

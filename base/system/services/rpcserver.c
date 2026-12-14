@@ -13,6 +13,7 @@
 #include "services.h"
 
 #include <winnls.h>
+#include <sddl.h>
 #include <strsafe.h>
 
 #include <pseh/pseh2.h>
@@ -106,14 +107,28 @@ DWORD g_dwServiceBits = 0;
 VOID
 ScmStartRpcServer(VOID)
 {
+    PSECURITY_DESCRIPTOR PipeSd = NULL;
     RPC_STATUS Status;
 
     DPRINT("ScmStartRpcServer() called\n");
 
+    /* The default pipe security, plus app containers, which may connect to the manager as on Windows */
+    if (!ConvertStringSecurityDescriptorToSecurityDescriptorW(
+            L"O:BAG:BAD:(A;;0xc0120000;;;WD)(A;;0xc0120000;;;AN)(A;;GA;;;BA)(A;;0xc0120000;;;AC)",
+            SDDL_REVISION_1,
+            &PipeSd,
+            NULL))
+    {
+        DPRINT1("Pipe security failed (Error %lu)\n", GetLastError());
+        PipeSd = NULL;
+    }
+
     Status = RpcServerUseProtseqEpW(L"ncacn_np",
                                     10,
                                     L"\\pipe\\ntsvcs",
-                                    NULL);
+                                    PipeSd);
+    if (PipeSd)
+        LocalFree(PipeSd);
     if (Status != RPC_S_OK)
     {
         DPRINT1("RpcServerUseProtseqEpW() failed (Status %lx)\n", Status);
