@@ -38,4 +38,7 @@ set_module_type(explorer win32gui UNICODE)
 add_importlibs(explorer setupapi advapi32 gdi32 user32 comctl32 ole32 oleaut32 shell32 browseui shlwapi shdocvw version uxtheme msvcrt kernel32 ntdll)
 add_delay_importlibs(explorer psapi)
 add_pch(explorer precomp.h SOURCE)
-add_cd_file(TARGET explorer DESTINATION reactos FOR all)
+# The ModernUI explorer ships as explorer.exe when the modules tree is present
+if(NOT EXISTS "${REACTOS_SOURCE_DIR}/DarkFiresReactOSModules/ModernUI/explorer")
+    add_cd_file(TARGET explorer DESTINATION reactos FOR all)
+endif()
