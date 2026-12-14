@@ -16,6 +16,7 @@ INT_PTR CALLBACK OptionsProc(HWND hwndDlg, UINT uMsg, WPARAM wParam, LPARAM lPar
 INT_PTR CALLBACK FontProc(HWND hwndDlg, UINT uMsg, WPARAM wParam, LPARAM lParam);
 INT_PTR CALLBACK LayoutProc(HWND hwndDlg, UINT uMsg, WPARAM wParam, LPARAM lParam);
 INT_PTR CALLBACK ColorsProc(HWND hwndDlg, UINT uMsg, WPARAM wParam, LPARAM lParam);
+INT_PTR CALLBACK HostProc(HWND hwndDlg, UINT uMsg, WPARAM wParam, LPARAM lParam);
 
 HINSTANCE hApplet = NULL;
 
@@ -158,7 +159,7 @@ InitApplet(HANDLE hSectionOrWnd)
     INT_PTR Result;
     PCONSOLE_STATE_INFO pSharedInfo = NULL;
     WCHAR szTitle[MAX_PATH + 1];
-    PROPSHEETPAGEW psp[4];
+    PROPSHEETPAGEW psp[5];
     PROPSHEETHEADERW psh;
     INT i = 0;
 
@@ -260,7 +261,6 @@ InitApplet(HANDLE hSectionOrWnd)
     psh.hInstance = hApplet;
     // psh.hIcon = LoadIcon(hApplet, MAKEINTRESOURCEW(IDC_CPLICON));
     psh.pszIcon = MAKEINTRESOURCEW(IDC_CPLICON);
-    psh.nPages = ARRAYSIZE(psp);
     psh.nStartPage = 0;
     psh.ppsp = psp;
     psh.pfnCallback = PropSheetProc;
@@ -269,6 +269,12 @@ InitApplet(HANDLE hSectionOrWnd)
     InitPropSheetPage(&psp[i++], IDD_PROPPAGEFONT   , FontProc   );
     InitPropSheetPage(&psp[i++], IDD_PROPPAGELAYOUT , LayoutProc );
     InitPropSheetPage(&psp[i++], IDD_PROPPAGECOLORS , ColorsProc );
+
+    /* The console host is a machine setting, so only offer it with the default settings */
+    if (ConInfo->hWnd == NULL)
+        InitPropSheetPage(&psp[i++], IDD_PROPPAGEHOST, HostProc);
+
+    psh.nPages = i;
 
     /* Display the property sheet */
     RegisterWinPrevClass(hApplet);

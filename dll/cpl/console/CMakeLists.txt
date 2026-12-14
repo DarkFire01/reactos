@@ -7,6 +7,7 @@ list(APPEND SOURCE
     font.c
     layout.c
     colors.c
+    host.c
     utils.c
     console.h)
 

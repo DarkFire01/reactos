@@ -14,6 +14,7 @@
 #define IDD_PROPPAGELAYOUT  102
 #define IDD_PROPPAGECOLORS  103
 #define IDD_APPLYOPTIONS    104
+#define IDD_PROPPAGEHOST    105
 
 /* Options dialog */
 #define IDC_CHECK_QUICK_EDIT            200
@@ -95,6 +96,16 @@
 #define IDC_STATIC_COLOR15  626
 #define IDC_STATIC_COLOR16  627
 
+/* Console host dialog */
+#define IDC_STATIC_HOST_CURRENT 800
+#define IDC_RADIO_HOST_LEGACY   801
+#define IDC_RADIO_HOST_DRIVER   802
+#define IDC_STATIC_HOST_ADMIN   803
+
 /* String IDs */
 #define IDS_RASTERFONTS         700
 #define IDS_GROUPBOX_FONT_NAME  701
+#define IDS_HOST_LEGACY         702
+#define IDS_HOST_DRIVER         703
+#define IDS_HOST_RESTART        704
+#define IDS_HOST_WRITE_FAILED   705

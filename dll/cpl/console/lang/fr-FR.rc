@@ -146,6 +146,20 @@ BEGIN
     PUSHBUTTON "Annuler", IDCANCEL, 114, 58, 50, 14, WS_VISIBLE
 END
 
+IDD_PROPPAGEHOST DIALOGEX 0, 0, 253, 220
+STYLE DS_SHELLFONT | WS_CHILD | WS_CAPTION
+CAPTION "Console Host"
+FONT 8, "MS Shell Dlg"
+BEGIN
+    GROUPBOX "Current Setting", IDC_STATIC, 7, 7, 238, 30
+    LTEXT "", IDC_STATIC_HOST_CURRENT, 14, 20, 224, 10
+    GROUPBOX "Use for New Consoles", IDC_STATIC, 7, 45, 238, 50
+    AUTORADIOBUTTON "&Legacy console server (CSRSS)", IDC_RADIO_HOST_LEGACY, 14, 58, 224, 10, WS_CHILD | WS_VISIBLE | WS_TABSTOP | WS_GROUP
+    AUTORADIOBUTTON "Console &driver with conhost", IDC_RADIO_HOST_DRIVER, 14, 76, 224, 10, WS_CHILD | WS_VISIBLE | WS_TABSTOP
+    LTEXT "This setting applies to all users. Programs read it when they start, so open a new console or restart the computer after changing it.", IDC_STATIC, 7, 103, 238, 30
+    LTEXT "You must be an administrator to change this setting.", IDC_STATIC_HOST_ADMIN, 7, 137, 238, 20
+END
+
 STRINGTABLE
 BEGIN
     IDS_CPLNAME "Console"
@@ -153,4 +167,8 @@ BEGIN
     IDS_APPLY_SHORTCUT_ALL "Modify &shortcut that started this window"
     IDS_RASTERFONTS "Polices Raster"
     IDS_GROUPBOX_FONT_NAME "Police sélectionnée : "
+    IDS_HOST_LEGACY "Legacy console server (CSRSS)"
+    IDS_HOST_DRIVER "Console driver with conhost"
+    IDS_HOST_RESTART "The console host setting was saved. Open a new console or restart the computer for it to take effect."
+    IDS_HOST_WRITE_FAILED "The console host setting could not be saved. You must be an administrator to change it."
 END
