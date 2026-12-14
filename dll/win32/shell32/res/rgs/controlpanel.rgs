@@ -99,3 +99,31 @@ HKCR
 		}
 	}
 }
+
+HKCR
+{
+	NoRemove CLSID
+	{
+		ForceRemove {5399E694-6CE5-4D6C-8FCE-1D8870FDCBA0} = s 'Control Panel command object for Start menu and desktop'
+		{
+			val InfoTip = e '@%%SystemRoot%%\system32\SHELL32.dll,-31361'
+			val LocalizedString = e '@%%SystemRoot%%\system32\SHELL32.dll,-148'
+			DefaultIcon = e '%%SystemRoot%%\System32\shell32.dll,-137'
+			Shell
+			{
+				Open
+				{
+					Command
+					{
+						val DelegateExecute = s '{06622D85-6856-4460-8DE1-A81921B41C4B}'
+					}
+				}
+			}
+			ShellFolder
+			{
+				val Attributes = d '32'
+				val FolderValueFlags = d '512'
+			}
+		}
+	}
+}

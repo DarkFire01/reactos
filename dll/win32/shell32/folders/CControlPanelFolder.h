@@ -119,13 +119,31 @@ public:
 class COpenControlPanel :
     public CComCoClass<COpenControlPanel, &CLSID_OpenControlPanel>,
     public CComObjectRootEx<CComMultiThreadModelNoCS>,
-    public IOpenControlPanel
+    public IOpenControlPanel,
+    public IExecuteCommand,
+    public IObjectWithSite
 {
+    private:
+        CComPtr<IUnknown> m_Site;
+
     public:
         // IOpenControlPanel
         STDMETHOD(Open)(LPCWSTR pszName, LPCWSTR pszPage, IUnknown *punkSite) override;
         STDMETHOD(GetPath)(LPCWSTR pszName, LPWSTR pszPath, UINT cchPath) override;
         STDMETHOD(GetCurrentView)(CPVIEW *pView) override;
+
+        // IExecuteCommand, the delegate of the Start menu Control Panel command object
+        STDMETHOD(SetKeyState)(DWORD grfKeyState) override { return S_OK; }
+        STDMETHOD(SetParameters)(LPCWSTR pszParameters) override { return S_OK; }
+        STDMETHOD(SetPosition)(POINT pt) override { return S_OK; }
+        STDMETHOD(SetShowWindow)(int nShow) override { return S_OK; }
+        STDMETHOD(SetNoShowUI)(BOOL fNoShowUI) override { return S_OK; }
+        STDMETHOD(SetDirectory)(LPCWSTR pszDirectory) override { return S_OK; }
+        STDMETHOD(Execute)() override;
+
+        // IObjectWithSite
+        STDMETHOD(SetSite)(IUnknown *punkSite) override;
+        STDMETHOD(GetSite)(REFIID riid, void **ppvSite) override;
 
         static HRESULT WINAPI UpdateRegistry(BOOL bRegister) { return S_OK; } // CControlPanelFolder does it for us
         DECLARE_NOT_AGGREGATABLE(COpenControlPanel)
@@ -134,6 +152,8 @@ class COpenControlPanel :
 
         BEGIN_COM_MAP(COpenControlPanel)
         COM_INTERFACE_ENTRY_IID(IID_IOpenControlPanel, IOpenControlPanel)
+        COM_INTERFACE_ENTRY_IID(IID_IExecuteCommand, IExecuteCommand)
+        COM_INTERFACE_ENTRY_IID(IID_IObjectWithSite, IObjectWithSite)
         END_COM_MAP()
 };
 

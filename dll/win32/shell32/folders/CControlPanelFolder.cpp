@@ -948,6 +948,34 @@ HRESULT WINAPI COpenControlPanel::GetPath(LPCWSTR pszName, LPWSTR pszPath, UINT 
     return hr;
 }
 
+HRESULT
+WINAPI
+COpenControlPanel::Execute()
+{
+    return Open(NULL, NULL, m_Site);
+}
+
+HRESULT
+WINAPI
+COpenControlPanel::SetSite(
+    _In_opt_ IUnknown *punkSite)
+{
+    m_Site = punkSite;
+    return S_OK;
+}
+
+HRESULT
+WINAPI
+COpenControlPanel::GetSite(
+    _In_ REFIID riid,
+    _Outptr_ void **ppvSite)
+{
+    *ppvSite = NULL;
+    if (!m_Site)
+        return E_FAIL;
+    return m_Site->QueryInterface(riid, ppvSite);
+}
+
 HRESULT WINAPI COpenControlPanel::GetCurrentView(CPVIEW *pView)
 {
     *pView = CPVIEW_CLASSIC;
