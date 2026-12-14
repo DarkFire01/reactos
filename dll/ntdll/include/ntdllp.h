@@ -20,6 +20,9 @@
 #define IMAGE_LOADER_FLAGS_COMPLUS 0x00000001
 #define IMAGE_LOADER_FLAGS_SYSTEM_GLOBAL 0x01000000
 
+/* User mode entry flag for managed images without native code (CorILOnly) */
+#define LDRP_COR_ILONLY 0x01000000
+
 /* Page heap flags */
 #define DPH_FLAG_DLL_NOTIFY 0x40
 
@@ -193,6 +196,21 @@ LdrpMapDll(IN PWSTR SearchPath OPTIONAL,
 
 PVOID NTAPI
 LdrpFetchAddressOfEntryPoint(PVOID ImageBase);
+
+ULONG
+NTAPI
+LdrpCorImageEntryFlags(
+    _In_ PVOID ImageBase);
+
+NTSTATUS
+NTAPI
+LdrpCorValidateILOnlyImage(
+    _In_ PVOID ImageBase);
+
+NTSTATUS
+NTAPI
+LdrpCorWidenImageHeaders(
+    _In_ PVOID ImageBase);
 
 VOID NTAPI
 LdrpFreeUnicodeString(PUNICODE_STRING String);

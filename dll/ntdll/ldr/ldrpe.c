@@ -919,9 +919,9 @@ LdrpLoadImportModule(IN PWSTR DllPath OPTIONAL,
         goto done;
     }
 
-    /* Walk its import descriptor table */
-    Status = LdrpWalkImportDescriptor(DllPath,
-                                      *DataTableEntry);
+    /* Walk its import descriptor table, IL only images have none to snap */
+    if (!((*DataTableEntry)->Flags & LDRP_COR_ILONLY))
+        Status = LdrpWalkImportDescriptor(DllPath, *DataTableEntry);
     if (!NT_SUCCESS(Status))
     {
         /* Add it to the in-init-order list in case of failure */

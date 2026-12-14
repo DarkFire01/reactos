@@ -990,6 +990,134 @@ LdrpSetProtection(PVOID ViewBase,
     return STATUS_SUCCESS;
 }
 
+/**
+ * @brief Gets the loader entry flags that describe a managed image.
+ *
+ * @param[in] ImageBase
+ * Base of the mapped image.
+ *
+ * @return LDRP_COR_IMAGE, optionally with LDRP_COR_ILONLY, or zero for native images.
+ */
+ULONG
+NTAPI
+LdrpCorImageEntryFlags(
+    _In_ PVOID ImageBase)
+{
+    PIMAGE_COR20_HEADER CorHeader;
+    ULONG CorHeaderSize;
+
+    CorHeader = RtlImageDirectoryEntryToData(ImageBase,
+                                             TRUE,
+                                             IMAGE_DIRECTORY_ENTRY_COM_DESCRIPTOR,
+                                             &CorHeaderSize);
+    if (!CorHeader)
+        return 0;
+
+    return (CorHeader->Flags & COMIMAGE_FLAGS_ILONLY) ? (LDRP_COR_IMAGE | LDRP_COR_ILONLY) : LDRP_COR_IMAGE;
+}
+
+/**
+ * @brief Rejects IL only images that carry a TLS directory.
+ *
+ * @param[in] ImageBase
+ * Base of the mapped image.
+ */
+NTSTATUS
+NTAPI
+LdrpCorValidateILOnlyImage(
+    _In_ PVOID ImageBase)
+{
+    ULONG TlsSize;
+
+    if (RtlImageDirectoryEntryToData(ImageBase, TRUE, IMAGE_DIRECTORY_ENTRY_TLS, &TlsSize))
+        return STATUS_INVALID_IMAGE_FORMAT;
+
+    return STATUS_SUCCESS;
+}
+
+/**
+ * @brief Rewrites the PE32 headers of a platform neutral IL only image as PE32+.
+ *
+ * The machine field is left alone. Images that are not platform neutral x86
+ * images are accepted only when their machine type runs natively.
+ *
+ * @param[in] ImageBase
+ * Base of the mapped image.
+ */
+NTSTATUS
+NTAPI
+LdrpCorWidenImageHeaders(
+    _In_ PVOID ImageBase)
+{
+    const ULONG Growth = FIELD_OFFSET(IMAGE_OPTIONAL_HEADER64, DataDirectory) -
+                         FIELD_OFFSET(IMAGE_OPTIONAL_HEADER32, DataDirectory);
+    PIMAGE_NT_HEADERS32 Narrow;
+    PIMAGE_NT_HEADERS64 Wide;
+    PIMAGE_COR20_HEADER CorHeader;
+    IMAGE_OPTIONAL_HEADER32 Saved;
+    ULONG CorHeaderSize, OldProtect;
+    PUCHAR TableStart, TableEnd;
+    PVOID ProtectBase;
+    SIZE_T ProtectSize;
+    USHORT Machine;
+    NTSTATUS Status;
+
+    Narrow = (PIMAGE_NT_HEADERS32)RtlImageNtHeader(ImageBase);
+    if (!Narrow)
+        return STATUS_INVALID_IMAGE_FORMAT;
+
+    CorHeader = RtlImageDirectoryEntryToData(ImageBase,
+                                             TRUE,
+                                             IMAGE_DIRECTORY_ENTRY_COM_DESCRIPTOR,
+                                             &CorHeaderSize);
+    Machine = Narrow->FileHeader.Machine;
+
+    if ((Narrow->OptionalHeader.Magic != IMAGE_NT_OPTIONAL_HDR32_MAGIC) ||
+        (Machine != IMAGE_FILE_MACHINE_I386) ||
+        !CorHeader ||
+        (CorHeader->Flags & COMIMAGE_FLAGS_32BITREQUIRED))
+    {
+        if ((Machine < SharedUserData->ImageNumberLow) || (Machine > SharedUserData->ImageNumberHigh))
+            return STATUS_INVALID_IMAGE_FORMAT;
+
+        return STATUS_SUCCESS;
+    }
+
+    /* The data directories and section table slide up and must stay inside the header page */
+    TableStart = (PUCHAR)Narrow->OptionalHeader.DataDirectory;
+    TableEnd = (PUCHAR)(IMAGE_FIRST_SECTION(Narrow) + Narrow->FileHeader.NumberOfSections);
+    if ((ULONG_PTR)(TableEnd - (PUCHAR)ImageBase) + Growth > PAGE_SIZE)
+        return STATUS_INVALID_IMAGE_FORMAT;
+
+    ProtectBase = ImageBase;
+    ProtectSize = PAGE_SIZE;
+    Status = NtProtectVirtualMemory(NtCurrentProcess(),
+                                    &ProtectBase,
+                                    &ProtectSize,
+                                    PAGE_READWRITE,
+                                    &OldProtect);
+    if (!NT_SUCCESS(Status))
+        return Status;
+
+    RtlCopyMemory(&Saved, &Narrow->OptionalHeader, FIELD_OFFSET(IMAGE_OPTIONAL_HEADER32, DataDirectory));
+    RtlMoveMemory(TableStart + Growth, TableStart, TableEnd - TableStart);
+
+    /* Fields up to DllCharacteristics share their offsets in both layouts */
+    Wide = (PIMAGE_NT_HEADERS64)Narrow;
+    Wide->OptionalHeader.ImageBase = Saved.ImageBase;
+    Wide->OptionalHeader.SizeOfStackReserve = Saved.SizeOfStackReserve;
+    Wide->OptionalHeader.SizeOfStackCommit = Saved.SizeOfStackCommit;
+    Wide->OptionalHeader.SizeOfHeapReserve = Saved.SizeOfHeapReserve;
+    Wide->OptionalHeader.SizeOfHeapCommit = Saved.SizeOfHeapCommit;
+    Wide->OptionalHeader.LoaderFlags = Saved.LoaderFlags;
+    Wide->OptionalHeader.NumberOfRvaAndSizes = Saved.NumberOfRvaAndSizes;
+    Wide->OptionalHeader.Magic = IMAGE_NT_OPTIONAL_HDR64_MAGIC;
+    Wide->FileHeader.SizeOfOptionalHeader += (USHORT)Growth;
+
+    NtProtectVirtualMemory(NtCurrentProcess(), &ProtectBase, &ProtectSize, OldProtect, &OldProtect);
+    return Status;
+}
+
 /* NOTE: Not yet reviewed */
 NTSTATUS
 NTAPI
@@ -1027,6 +1155,8 @@ LdrpMapDll(IN PWSTR SearchPath OPTIONAL,
     UNICODE_STRING IllegalDll;
     PVOID RelocData;
     ULONG RelocDataSize = 0;
+    ULONG CorFlags;
+    NTSTATUS CorStatus;
 
     // FIXME: AppCompat stuff is missing
 
@@ -1195,7 +1325,23 @@ SkipCheck:
         return STATUS_INVALID_IMAGE_FORMAT;
     }
 
-    // FIXME: .NET support is missing
+    /* IL only code never runs natively, so it is not foreign to this machine and is never relocated */
+    CorFlags = LdrpCorImageEntryFlags(ViewBase);
+    if (CorFlags & LDRP_COR_ILONLY)
+    {
+        CorStatus = LdrpCorValidateILOnlyImage(ViewBase);
+        if (NT_SUCCESS(CorStatus) && (Status == STATUS_IMAGE_MACHINE_TYPE_MISMATCH))
+            CorStatus = LdrpCorWidenImageHeaders(ViewBase);
+
+        if (!NT_SUCCESS(CorStatus))
+        {
+            NtUnmapViewOfSection(NtCurrentProcess(), ViewBase);
+            NtClose(SectionHandle);
+            return CorStatus;
+        }
+
+        Status = STATUS_SUCCESS;
+    }
 
     /* Allocate an entry */
     if (!(LdrEntry = LdrpAllocateDataTableEntry(ViewBase)))
@@ -1209,10 +1355,14 @@ SkipCheck:
     /* Setup the entry */
     LdrEntry->Flags = Static ? LDRP_STATIC_LINK : 0;
     if (Redirect) LdrEntry->Flags |= LDRP_REDIRECTED;
+    LdrEntry->Flags |= CorFlags;
     LdrEntry->LoadCount = 0;
     LdrEntry->FullDllName = FullDllName;
     LdrEntry->BaseDllName = BaseDllName;
-    LdrEntry->EntryPoint = LdrpFetchAddressOfEntryPoint(LdrEntry->DllBase);
+    if (CorFlags & LDRP_COR_ILONLY)
+        LdrEntry->EntryPoint = NULL;
+    else
+        LdrEntry->EntryPoint = LdrpFetchAddressOfEntryPoint(LdrEntry->DllBase);
 
     /* Show debug message */
     if (ShowSnaps)
@@ -1506,8 +1656,6 @@ NoRelocNeeded:
         }
     }
 
-    // FIXME: LdrpCheckCorImage() is missing
-
     /* Check if this is an SMP Machine and a DLL */
     if ((LdrpNumberOfProcessors > 1) &&
         (LdrEntry && (LdrEntry->Flags & LDRP_IMAGE_DLL)))
@@ -1515,8 +1663,6 @@ NoRelocNeeded:
         /* Validate the image for MP */
         LdrpValidateImageForMp(LdrEntry);
     }
-
-    // FIXME: LdrpCorUnloadImage() is missing
 
     /* Close section and return status */
     NtClose(SectionHandle);
@@ -2531,8 +2677,8 @@ LdrpLoadDll(IN BOOLEAN Redirected,
             /* Make sure it's a DLL */
             if (LdrEntry->Flags & LDRP_IMAGE_DLL)
             {
-                /* Check if this is a .NET Image */
-                if (!(LdrEntry->Flags & LDRP_COR_IMAGE))
+                /* IL only images have no native imports to snap */
+                if (!(LdrEntry->Flags & LDRP_COR_ILONLY))
                 {
                     /* Walk the Import Descriptor */
                     Status = LdrpWalkImportDescriptor(DllPath, LdrEntry);

@@ -2181,13 +2181,66 @@ LdrpSearchDllPath(
     return RtlDosSearchPath_U(DllPath ? DllPath : LdrpDefaultPath.Buffer, DllName, NULL, Size, Buffer, FilePart);
 }
 
+/**
+ * @brief Loads the runtime shim and finds where managed executables start.
+ *
+ * @param[out] CorExeMain
+ * Receives the address of _CorExeMain.
+ */
+static
+NTSTATUS
+LdrpCorLoadRuntimeShim(
+    _Out_ PVOID *CorExeMain)
+{
+    UNICODE_STRING InstallRootName = RTL_CONSTANT_STRING(L"COMPLUS_InstallRoot");
+    UNICODE_STRING VersionName = RTL_CONSTANT_STRING(L"COMPLUS_Version");
+    UNICODE_STRING ShimName = RTL_CONSTANT_STRING(L"MSCOREE.DLL");
+    ANSI_STRING ExeMainName = RTL_CONSTANT_STRING("_CorExeMain");
+    UNICODE_STRING Probe, ShimPath;
+    WCHAR ShimPathBuffer[MAX_PATH];
+    BOOLEAN Override;
+    PVOID ShimBase;
+    NTSTATUS Status;
+
+    /* An empty buffer is enough to learn whether a variable exists */
+    RtlInitEmptyUnicodeString(&Probe, NULL, 0);
+    Status = RtlQueryEnvironmentVariable_U(NULL, &InstallRootName, &Probe);
+    if (!NT_SUCCESS(Status) && (Status != STATUS_BUFFER_TOO_SMALL))
+        Status = RtlQueryEnvironmentVariable_U(NULL, &VersionName, &Probe);
+    Override = (NT_SUCCESS(Status) || (Status == STATUS_BUFFER_TOO_SMALL));
+
+    /* A runtime override pins the shim to System32, otherwise the normal search finds it */
+    if (Override)
+    {
+        RtlInitEmptyUnicodeString(&ShimPath, ShimPathBuffer, sizeof(ShimPathBuffer));
+        RtlAppendUnicodeToString(&ShimPath, SharedUserData->NtSystemRoot);
+        RtlAppendUnicodeToString(&ShimPath, L"\\System32\\");
+        Status = RtlAppendUnicodeStringToString(&ShimPath, &ShimName);
+        if (!NT_SUCCESS(Status))
+            return Status;
+    }
+    else
+    {
+        ShimPath = ShimName;
+    }
+
+    Status = LdrLoadDll(NULL, NULL, &ShimPath, &ShimBase);
+    if (!NT_SUCCESS(Status))
+        return Status;
+
+    Status = LdrGetProcedureAddress(ShimBase, &ExeMainName, 0, CorExeMain);
+    if (!NT_SUCCESS(Status))
+        LdrUnloadDll(ShimBase);
+
+    return Status;
+}
+
 NTSTATUS
 NTAPI
 LdrpInitializeProcess(IN PCONTEXT Context,
                       IN PVOID SystemArgument1)
 {
     RTL_HEAP_PARAMETERS HeapParameters;
-    ULONG ComSectionSize;
     ANSI_STRING BaseProcessInitPostImportName = RTL_CONSTANT_STRING("BaseProcessInitPostImport");
     ANSI_STRING BaseQueryModuleDataName = RTL_CONSTANT_STRING("BaseQueryModuleData");
     PVOID OldShimData;
@@ -2197,7 +2250,12 @@ LdrpInitializeProcess(IN PCONTEXT Context,
     //ULONG DebugHeapOnly;
     UNICODE_STRING CommandLine, NtSystemRoot, ImagePathName, FullPath, ImageFileName, KnownDllString;
     PPEB Peb = NtCurrentPeb();
-    BOOLEAN IsDotNetImage = FALSE;
+    ULONG ImageCorFlags = 0;
+    BOOLEAN CorHeadersWidened = FALSE;
+    PVOID CorExeMain;
+#ifdef _WIN64
+    ULONG_PTR Wow64Peb;
+#endif
     BOOLEAN FreeCurDir = FALSE;
     //HANDLE CompatKey;
     PRTL_USER_PROCESS_PARAMETERS ProcessParameters;
@@ -2253,14 +2311,31 @@ LdrpInitializeProcess(IN PCONTEXT Context,
     /* Get the execution options */
     Status = LdrpInitializeExecutionOptions(&ImagePathName, Peb, &OptionsKey);
 
-    /* Check if this is a .NET executable */
-    if (RtlImageDirectoryEntryToData(Peb->ImageBaseAddress,
-                                     TRUE,
-                                     IMAGE_DIRECTORY_ENTRY_COM_DESCRIPTOR,
-                                     &ComSectionSize))
+#ifdef _WIN64
+    /* A native 64 bit process only runs a PE32 executable when it is IL only */
+    Wow64Peb = 0;
+    if (NtHeader->OptionalHeader.Magic == IMAGE_NT_OPTIONAL_HDR32_MAGIC)
     {
-        /* Remember this for later */
-        IsDotNetImage = TRUE;
+        NtQueryInformationProcess(NtCurrentProcess(),
+                                  ProcessWow64Information,
+                                  &Wow64Peb,
+                                  sizeof(Wow64Peb),
+                                  NULL);
+    }
+
+    if ((NtHeader->OptionalHeader.Magic == IMAGE_NT_OPTIONAL_HDR32_MAGIC) && !Wow64Peb)
+    {
+        Status = LdrpCorWidenImageHeaders(Peb->ImageBaseAddress);
+        if (!NT_SUCCESS(Status))
+            return Status;
+
+        ImageCorFlags = LDRP_COR_IMAGE | LDRP_COR_ILONLY;
+        CorHeadersWidened = TRUE;
+    }
+    else
+#endif
+    {
+        ImageCorFlags = LdrpCorImageEntryFlags(Peb->ImageBaseAddress);
     }
 
     /* Save the NTDLL Base address */
@@ -2307,11 +2382,16 @@ LdrpInitializeProcess(IN PCONTEXT Context,
     /* Reset NLS Translations */
     RtlResetRtlTranslations(&NlsTable);
 
-    /* Get the Image Config Directory */
-    LoadConfig = RtlImageDirectoryEntryToData(Peb->ImageBaseAddress,
-                                              TRUE,
-                                              IMAGE_DIRECTORY_ENTRY_LOAD_CONFIG,
-                                              &ConfigSize);
+    /* Get the Image Config Directory, rewritten PE32 headers have none worth reading */
+    ConfigSize = 0;
+    LoadConfig = NULL;
+    if (!CorHeadersWidened)
+    {
+        LoadConfig = RtlImageDirectoryEntryToData(Peb->ImageBaseAddress,
+                                                  TRUE,
+                                                  IMAGE_DIRECTORY_ENTRY_LOAD_CONFIG,
+                                                  &ConfigSize);
+    }
 
     /* Setup the Heap Parameters */
     RtlZeroMemory(&HeapParameters, sizeof(HeapParameters));
@@ -2627,15 +2707,15 @@ LdrpInitializeProcess(IN PCONTEXT Context,
     LdrpImageEntry = LdrpAllocateDataTableEntry(Peb->ImageBaseAddress);
 
     /* Set it up */
-    LdrpImageEntry->EntryPoint = LdrpFetchAddressOfEntryPoint(LdrpImageEntry->DllBase);
+    if (ImageCorFlags & LDRP_COR_ILONLY)
+        LdrpImageEntry->EntryPoint = NULL;
+    else
+        LdrpImageEntry->EntryPoint = LdrpFetchAddressOfEntryPoint(LdrpImageEntry->DllBase);
     LdrpImageEntry->LoadCount = -1;
     LdrpImageEntry->EntryPointActivationContext = 0;
     LdrpImageEntry->FullDllName = ImageFileName;
 
-    if (IsDotNetImage)
-        LdrpImageEntry->Flags = LDRP_COR_IMAGE;
-    else
-        LdrpImageEntry->Flags = 0;
+    LdrpImageEntry->Flags = ImageCorFlags;
 
     /* Check if the name is empty */
     if (!ImageFileName.Buffer[0])
@@ -2747,12 +2827,6 @@ LdrpInitializeProcess(IN PCONTEXT Context,
 
     }
 
-    if (IsDotNetImage)
-    {
-        /* FIXME */
-        DPRINT1("We don't support .NET applications yet\n");
-    }
-
     if (NtHeader->OptionalHeader.Subsystem == IMAGE_SUBSYSTEM_WINDOWS_GUI ||
         NtHeader->OptionalHeader.Subsystem == IMAGE_SUBSYSTEM_WINDOWS_CUI)
     {
@@ -2795,11 +2869,39 @@ LdrpInitializeProcess(IN PCONTEXT Context,
         Kernel32BaseQueryModuleData = FunctionAddress;
     }
 
-    /* Walk the IAT and load all the DLLs */
-    ImportStatus = LdrpWalkImportDescriptor(LdrpDefaultPath.Buffer, LdrpImageEntry);
+    /* Managed executables start in the runtime instead of their entry stub */
+    if (ImageCorFlags & LDRP_COR_IMAGE)
+    {
+        Status = LdrpCorLoadRuntimeShim(&CorExeMain);
+        if (!NT_SUCCESS(Status))
+            return Status;
 
-    /* Check if relocation is needed */
-    if (Peb->ImageBaseAddress != (PVOID)NtHeader->OptionalHeader.ImageBase)
+        if (ImageCorFlags & LDRP_COR_ILONLY)
+        {
+            Status = LdrpCorValidateILOnlyImage(Peb->ImageBaseAddress);
+            if (!NT_SUCCESS(Status))
+                return Status;
+        }
+
+        if (Context)
+        {
+#if defined(_M_AMD64)
+            Context->Rcx = (ULONG_PTR)CorExeMain;
+#elif defined(_M_IX86)
+            Context->Eax = (ULONG)CorExeMain;
+#endif
+        }
+    }
+
+    /* Walk the IAT and load all the DLLs, IL only images have nothing to snap */
+    if (ImageCorFlags & LDRP_COR_ILONLY)
+        ImportStatus = STATUS_SUCCESS;
+    else
+        ImportStatus = LdrpWalkImportDescriptor(LdrpDefaultPath.Buffer, LdrpImageEntry);
+
+    /* Check if relocation is needed, IL only images run unrelocated */
+    if (!(ImageCorFlags & LDRP_COR_ILONLY) &&
+        (Peb->ImageBaseAddress != (PVOID)NtHeader->OptionalHeader.ImageBase))
     {
         DPRINT1("LDR: Performing EXE relocation\n");
 
