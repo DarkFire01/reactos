@@ -85,7 +85,6 @@ CanDoNewFolderForItem(
     return (sfgao & (sfgaoWanted | SFGAO_READONLY)) == sfgaoWanted;
 }
 
-static
 BOOL
 CanDoNewFolderForItemFromSite(
     _In_opt_ IUnknown *punkSite)

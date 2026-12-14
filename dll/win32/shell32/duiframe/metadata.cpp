@@ -1030,9 +1030,6 @@ CPreviewMetadataInner::Create(
     _Outptr_ DirectUI::Element **ppElement)
 {
     CPreviewMetadataInner *pe;
-    DirectUI::Element *peMarkup = NULL;
-    DirectUI::Layout *pLayout = NULL;
-    WCHAR szName[64];
     HRESULT hr;
 
     *ppElement = NULL;
@@ -1059,6 +1056,25 @@ CPreviewMetadataInner::Create(
     if (!pe)
         return E_OUTOFMEMORY;
 
+    hr = _InitializePane(pe, peParent, pdwDeferCookie);
+    if (SUCCEEDED(hr))
+        *ppElement = pe;
+    return hr;
+}
+
+/* Builds the markup and layout of a newly allocated pane; the pane is destroyed on failure */
+HRESULT
+WINAPI
+CPreviewMetadataInner::_InitializePane(
+    _In_ CPreviewMetadataInner *pe,
+    _In_opt_ DirectUI::Element *peParent,
+    _Inout_opt_ ULONG *pdwDeferCookie)
+{
+    DirectUI::Element *peMarkup = NULL;
+    DirectUI::Layout *pLayout = NULL;
+    WCHAR szName[64];
+    HRESULT hr;
+
     pe->_uNullSelectCacheCount = (UINT)-1;
     hr = pe->Initialize(0, peParent, pdwDeferCookie);
     if (SUCCEEDED(hr))
@@ -1082,7 +1098,6 @@ CPreviewMetadataInner::Create(
     pe->SetAccName(szName);
     pe->SetAccRole(35);
     pe->SetLayout(pLayout);
-    *ppElement = pe;
     return S_OK;
 }
 

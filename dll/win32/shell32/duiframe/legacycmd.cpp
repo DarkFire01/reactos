@@ -617,10 +617,251 @@ EnumCommonTasks(
     return hr;
 }
 
+/* A built-in task: strings and icon from shell32, state and action in code */
+typedef struct _BUILTIN_TASK
+{
+    const GUID *pguidCanonical;
+    UINT idsTitle;
+    UINT idsToolTip;
+    PCWSTR pszIcon;
+    PFNCOMMANDSTATE pfnState;
+    PFNCOMMANDEXECUTE pfnExecute;
+} BUILTIN_TASK;
+
+class CBuiltinTaskCommand : public IExplorerCommand, public CObjectWithSite, public CDUIFrameZeroAlloc
+{
+public:
+    CBuiltinTaskCommand(
+        _In_ const BUILTIN_TASK *pTask);
+
+    STDMETHODIMP QueryInterface(REFIID riid, void **ppv) override;
+    STDMETHODIMP_(ULONG) AddRef() override;
+    STDMETHODIMP_(ULONG) Release() override;
+
+    STDMETHODIMP GetTitle(IShellItemArray *psiItemArray, LPWSTR *ppszName) override;
+    STDMETHODIMP GetIcon(IShellItemArray *psiItemArray, LPWSTR *ppszIcon) override;
+    STDMETHODIMP GetToolTip(IShellItemArray *psiItemArray, LPWSTR *ppszInfotip) override;
+    STDMETHODIMP GetCanonicalName(GUID *pguidCommandName) override;
+    STDMETHODIMP GetState(IShellItemArray *psiItemArray, BOOL fOkToBeSlow, EXPCMDSTATE *pCmdState) override;
+    STDMETHODIMP Invoke(IShellItemArray *psiItemArray, IBindCtx *pbc) override;
+    STDMETHODIMP GetFlags(EXPCMDFLAGS *pFlags) override;
+    STDMETHODIMP EnumSubCommands(IEnumExplorerCommand **ppEnum) override;
+
+    STDMETHODIMP SetSite(IUnknown *punkSite) override { return CObjectWithSite::SetSite(punkSite); }
+    STDMETHODIMP GetSite(REFIID riid, void **ppvSite) override { return CObjectWithSite::GetSite(riid, ppvSite); }
+
+private:
+    virtual ~CBuiltinTaskCommand() {}
+
+    LONG _cRef;
+    const BUILTIN_TASK *_pTask;
+};
+
+/* The view control shows while the frame shows a list and a folder view is there */
+static
+HRESULT
+WINAPI
+_CanShowView(
+    _In_opt_ IUnknown *punkSite,
+    _In_opt_ IShellItemArray *psia,
+    _In_ BOOL fOkToBeSlow,
+    _Out_ EXPCMDSTATE *pState)
+{
+    IPropertyBag *ppb;
+    IFolderView *pfv;
+    BOOL fListHidden;
+
+    *pState = ECS_ENABLED;
+    if (SUCCEEDED(IUnknown_QueryService(punkSite, IID_IFrameManager, IID_PPV_ARGS(&ppb))))
+    {
+        /* A frame that never recorded the state counts as hiding the list */
+        if (FAILED(SHPropertyBag_ReadBOOL(ppb, L"ListViewHiddenState", &fListHidden)) || fListHidden)
+            *pState = ECS_HIDDEN;
+        ppb->Release();
+    }
+
+    if (SUCCEEDED(IUnknown_QueryService(punkSite, IID_IFolderView, IID_PPV_ARGS(&pfv))))
+        pfv->Release();
+    else
+        *pState = ECS_HIDDEN;
+    return S_OK;
+}
+
+static
+HRESULT
+WINAPI
+_OnToggleView(
+    _In_opt_ IUnknown *punkSite,
+    _In_opt_ IShellItemArray *psia,
+    _In_opt_ IBindCtx *pbc)
+{
+    IFolderView2 *pfv2;
+    HRESULT hr;
+
+    hr = IUnknown_QueryService(punkSite, IID_IFolderView, IID_PPV_ARGS(&pfv2));
+    if (SUCCEEDED(hr))
+    {
+        ViewControlClick(pfv2);
+        pfv2->Release();
+    }
+    return hr;
+}
+
+static
+HRESULT
+WINAPI
+_CanTaskNewFolder(
+    _In_opt_ IUnknown *punkSite,
+    _In_opt_ IShellItemArray *psia,
+    _In_ BOOL fOkToBeSlow,
+    _Out_ EXPCMDSTATE *pState)
+{
+    *pState = CanDoNewFolderForItemFromSite(punkSite) ? ECS_ENABLED : ECS_HIDDEN;
+    return S_OK;
+}
+
+/* The view's background menu makes the folder */
+static
+HRESULT
+WINAPI
+_OnNewFolder(
+    _In_opt_ IUnknown *punkSite,
+    _In_opt_ IShellItemArray *psia,
+    _In_opt_ IBindCtx *pbc)
+{
+    return SHInvokeCommandOnSelection(punkSite, NULL, 4, "NewFolder");
+}
+
+static const BUILTIN_TASK c_taskViewControl =
+{
+    &UICID_ViewControl, 31296, 31297, L"shell32.dll,-182", _CanShowView, _OnToggleView
+};
+
+static const BUILTIN_TASK c_taskNewFolder =
+{
+    &UICID_NewFolder, 31236, 31237, L"shell32.dll,-319", _CanTaskNewFolder, _OnNewFolder
+};
+
+CBuiltinTaskCommand::CBuiltinTaskCommand(
+    _In_ const BUILTIN_TASK *pTask) :
+    _cRef(1),
+    _pTask(pTask)
+{
+}
+
+STDMETHODIMP
+CBuiltinTaskCommand::QueryInterface(
+    REFIID riid,
+    void **ppv)
+{
+    static const QITAB qit[] =
+    {
+        QITABENT(CBuiltinTaskCommand, IExplorerCommand),
+        QITABENT(CBuiltinTaskCommand, IObjectWithSite),
+        {0},
+    };
+    return QISearch(this, qit, riid, ppv);
+}
+
+STDMETHODIMP_(ULONG)
+CBuiltinTaskCommand::AddRef()
+{
+    return InterlockedIncrement(&_cRef);
+}
+
+STDMETHODIMP_(ULONG)
+CBuiltinTaskCommand::Release()
+{
+    ULONG cRef = InterlockedDecrement(&_cRef);
+
+    if (!cRef)
+        delete this;
+    return cRef;
+}
+
+static
+HRESULT
+LoadStringDup(
+    _In_ UINT ids,
+    _Outptr_ LPWSTR *ppsz)
+{
+    WCHAR szText[MAX_PATH];
+
+    *ppsz = NULL;
+    if (!LoadStringW(DUIFRAME_HINST, ids, szText, _countof(szText)))
+        return HRESULT_FROM_WIN32(ERROR_RESOURCE_NAME_NOT_FOUND);
+    return SHStrDupW(szText, ppsz);
+}
+
+STDMETHODIMP
+CBuiltinTaskCommand::GetTitle(
+    IShellItemArray *psiItemArray,
+    LPWSTR *ppszName)
+{
+    return LoadStringDup(_pTask->idsTitle, ppszName);
+}
+
+STDMETHODIMP
+CBuiltinTaskCommand::GetIcon(
+    IShellItemArray *psiItemArray,
+    LPWSTR *ppszIcon)
+{
+    return SHStrDupW(_pTask->pszIcon, ppszIcon);
+}
+
+STDMETHODIMP
+CBuiltinTaskCommand::GetToolTip(
+    IShellItemArray *psiItemArray,
+    LPWSTR *ppszInfotip)
+{
+    return LoadStringDup(_pTask->idsToolTip, ppszInfotip);
+}
+
+STDMETHODIMP
+CBuiltinTaskCommand::GetCanonicalName(
+    GUID *pguidCommandName)
+{
+    *pguidCommandName = *_pTask->pguidCanonical;
+    return S_OK;
+}
+
+STDMETHODIMP
+CBuiltinTaskCommand::GetState(
+    IShellItemArray *psiItemArray,
+    BOOL fOkToBeSlow,
+    EXPCMDSTATE *pCmdState)
+{
+    return _pTask->pfnState(_punkSite, psiItemArray, fOkToBeSlow, pCmdState);
+}
+
+STDMETHODIMP
+CBuiltinTaskCommand::Invoke(
+    IShellItemArray *psiItemArray,
+    IBindCtx *pbc)
+{
+    return _pTask->pfnExecute(_punkSite, psiItemArray, pbc);
+}
+
+STDMETHODIMP
+CBuiltinTaskCommand::GetFlags(
+    EXPCMDFLAGS *pFlags)
+{
+    *pFlags = ECF_DEFAULT;
+    return S_OK;
+}
+
+STDMETHODIMP
+CBuiltinTaskCommand::EnumSubCommands(
+    IEnumExplorerCommand **ppEnum)
+{
+    *ppEnum = NULL;
+    return E_NOTIMPL;
+}
+
 /*
- * Special tasks by folder kind (print, e-mail, burn, slide show, play and the view control).
- * They are web view task definitions with their own state and invoke code; shell32 does not
- * have that table yet.
+ * Special tasks by kind: 6 is the right side of the command bar, 7 the file dialog's bar.
+ * The folder kind lists (1 to 5) need print, e-mail, burn, slide show and play tasks
+ * shell32 does not have yet.
  */
 HRESULT
 WINAPI
@@ -628,8 +869,41 @@ LegacyEnumSpecialTasksByType(
     _In_ UINT uType,
     _COM_Outptr_ IEnumUICommand **ppenum)
 {
+    static const struct
+    {
+        UINT uType;
+        const BUILTIN_TASK *pTask;
+    } c_rgSpecialTasks[] =
+    {
+        { 6, &c_taskViewControl },
+        { 7, &c_taskNewFolder },
+    };
+    const BUILTIN_TASK *pTask = NULL;
+    CBuiltinTaskCommand *pCommand;
+    IUnknown *punk;
+    HRESULT hr;
+
     *ppenum = NULL;
-    return E_NOTIMPL;
+    for (UINT i = 0; i < _countof(c_rgSpecialTasks); i++)
+    {
+        if (c_rgSpecialTasks[i].uType == uType)
+        {
+            pTask = c_rgSpecialTasks[i].pTask;
+            break;
+        }
+    }
+
+    if (!pTask)
+        return E_INVALIDARG;
+
+    pCommand = new CBuiltinTaskCommand(pTask);
+    if (!pCommand)
+        return E_OUTOFMEMORY;
+
+    punk = static_cast<IExplorerCommand *>(pCommand);
+    hr = Create_IEnumUICommandWithArray(&punk, 1, IID_IEnumUICommand, (void **)ppenum);
+    pCommand->Release();
+    return hr;
 }
 
 /* SFVM_GET_WEBVIEW_TASKS of file system folders, called from shell32's folder view callback */

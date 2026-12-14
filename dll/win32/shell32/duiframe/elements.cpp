@@ -406,6 +406,17 @@ InitializeDUIFrameClasses(VOID)
         CMetadataElement::Register,
         CDisplayElement::Register,
         CPreviewMetadataInner::Register,
+        HWNDFloat::Register,
+        CEditElement::Register,
+        CAppControlsModule::Register,
+        CAppControlsModuleInner::Register,
+        CAppControlHost::Register,
+        CCIDGroupControl::Register,
+        CSaveDialogPreviewMetadata::Register,
+        CSaveDialogPreviewMetadataInner::Register,
+        CSaveControlsModule::Register,
+        CSaveControlsModuleInner::Register,
+        CSearchPageText::Register,
     };
     HRESULT hr = S_OK;
     SIZE_T i;

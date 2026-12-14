@@ -47,4 +47,5 @@
 #include "detailspane.h"
 #include "panes.h"
 #include "cidlabel.h"
+#include "dlgelements.h"
 #include "duiframe_res.h"

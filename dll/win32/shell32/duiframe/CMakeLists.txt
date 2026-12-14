@@ -7,11 +7,13 @@ list(APPEND SOURCE
     cmdguids.cpp
     cmdhandlers.cpp
     cmdutil.cpp
+    dlgelements.cpp
     commandfolder.cpp
     commandmodule.cpp
     commonlayout.cpp
     duihelp.cpp
     elements.cpp
+    hwndfloat.cpp
     hwndview.cpp
     infopane.cpp
     librarypane.cpp

@@ -258,7 +258,6 @@ InitSliderMetrics(
  * Clicking the button walks the views: icons, list, details, tiles, content, then large icons
  * and round again.
  */
-static
 void
 ViewControlClick(
     _In_ IFolderView2 *pfv2)

@@ -423,3 +423,67 @@ CReadingPaneModule::Notify(
     }
     return S_OK;
 }
+
+/* Common item dialog modules: the frame site goes to the inner element once the layout is up */
+
+#define IMPLEMENT_DIALOG_MODULE(ClassName, InnerClass, MarkupName, InnerID)                     \
+DirectUI::IClassInfo *ClassName::Class = NULL;                                                 \
+HRESULT WINAPI ClassName::Create(                                                              \
+    _In_opt_ DirectUI::Element *peParent,                                                      \
+    _Inout_opt_ ULONG *pdwDeferCookie,                                                         \
+    _Outptr_ DirectUI::Element **ppElement)                                                    \
+{                                                                                              \
+    return CreateModuleElement<ClassName>(peParent, pdwDeferCookie, 0, ppElement);             \
+}                                                                                              \
+HRESULT WINAPI ClassName::Register()                                                           \
+{                                                                                              \
+    return RegisterModuleClass<ClassName>(MarkupName, NULL, 0);                                \
+}                                                                                              \
+STDMETHODIMP ClassName::CreateInnerObject(IUnknown **ppunkInner)                               \
+{                                                                                              \
+    return FrameModule_CreateInner(InnerClass::Create, InnerID, ppunkInner);                   \
+}                                                                                              \
+STDMETHODIMP ClassName::LayoutInitialized()                                                    \
+{                                                                                              \
+    DirectUI::Element *peInner = FindDescendent(StrToID(InnerID));                             \
+    if (!peInner)                                                                              \
+        return S_OK;                                                                           \
+    return static_cast<InnerClass *>(peInner)->SetSite(_punkSite);                             \
+}
+
+IMPLEMENT_DIALOG_MODULE(CAppControlsModule, CAppControlsModuleInner, L"AppControlsModule",
+                        L"AppControlsModuleInner")
+IMPLEMENT_DIALOG_MODULE(CSaveControlsModule, CSaveControlsModuleInner, L"SaveControlsModule",
+                        L"SaveControlsModuleInner")
+
+/* CSaveDialogPreviewMetadata */
+
+DirectUI::IClassInfo *CSaveDialogPreviewMetadata::Class = NULL;
+
+HRESULT
+WINAPI
+CSaveDialogPreviewMetadata::Create(
+    _In_opt_ DirectUI::Element *peParent,
+    _Inout_opt_ ULONG *pdwDeferCookie,
+    _Outptr_ DirectUI::Element **ppElement)
+{
+    return CreateModuleElement<CSaveDialogPreviewMetadata>(peParent, pdwDeferCookie, MODULE_ACTIVE_MOUSE,
+                                                           ppElement);
+}
+
+HRESULT
+WINAPI
+CSaveDialogPreviewMetadata::Register()
+{
+    return DirectUI::ClassInfo<CSaveDialogPreviewMetadata, CPreviewMetadata,
+                               DirectUI::StandardCreator<CSaveDialogPreviewMetadata>>::Register(
+        DUIFRAME_HINST, L"SaveDialogPreviewMetadata", NULL, 0, false);
+}
+
+STDMETHODIMP
+CSaveDialogPreviewMetadata::CreateInnerObject(
+    IUnknown **ppunkInner)
+{
+    return FrameModule_CreateInner(CSaveDialogPreviewMetadataInner::Create, L"SaveDialogPreviewMetadataInner",
+                                   ppunkInner);
+}

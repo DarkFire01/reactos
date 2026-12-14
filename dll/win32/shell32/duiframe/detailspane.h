@@ -450,6 +450,12 @@ public:
 
     static DirectUI::IClassInfo *Class;
 
+protected:
+    static HRESULT WINAPI _InitializePane(
+        _In_ CPreviewMetadataInner *pe,
+        _In_opt_ DirectUI::Element *peParent,
+        _Inout_opt_ ULONG *pdwDeferCookie);
+
 private:
     friend class CMetadataExtractorWorkItem;
 

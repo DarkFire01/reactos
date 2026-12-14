@@ -81,6 +81,7 @@ EXTERN_C const GUID SID_CommandsPropertyBag;
 EXTERN_C const GUID SID_CommandModuleSite;
 EXTERN_C const GUID TOID_DVGetCommandState;
 EXTERN_C const GUID UICID_ViewControl;
+EXTERN_C const GUID UICID_NewFolder;
 EXTERN_C const GUID UICID_DefaultVerb;
 EXTERN_C const GUID UICID_ExplorerOptions;
 EXTERN_C const GUID POLID_NoReadingPane;
@@ -515,6 +516,16 @@ WINAPI
 LegacyEnumSpecialTasksByType(
     _In_ UINT uType,
     _COM_Outptr_ IEnumUICommand **ppenum);
+
+/* Helpers the built-in tasks share with the command handlers and the view control */
+
+BOOL
+CanDoNewFolderForItemFromSite(
+    _In_opt_ IUnknown *punkSite);
+
+void
+ViewControlClick(
+    _In_ IFolderView2 *pfv2);
 
 /* Command folder (commandfolder.cpp) */
 
