@@ -147,6 +147,12 @@ static void WINAPI NdrRangeFree(PMIDL_STUB_MESSAGE, unsigned char *, PFORMAT_STR
 
 static ULONG WINAPI NdrByteCountPointerMemorySize(PMIDL_STUB_MESSAGE, PFORMAT_STRING);
 
+static unsigned char *WINAPI SystemHandleMarshall(PMIDL_STUB_MESSAGE, unsigned char *, PFORMAT_STRING);
+static unsigned char *WINAPI SystemHandleUnmarshall(PMIDL_STUB_MESSAGE, unsigned char **, PFORMAT_STRING, unsigned char);
+static void WINAPI SystemHandleBufferSize(PMIDL_STUB_MESSAGE, unsigned char *, PFORMAT_STRING);
+static ULONG WINAPI SystemHandleMemorySize(PMIDL_STUB_MESSAGE, PFORMAT_STRING);
+static void WINAPI SystemHandleFree(PMIDL_STUB_MESSAGE, unsigned char *, PFORMAT_STRING);
+
 static unsigned char * ComplexBufferSize(PMIDL_STUB_MESSAGE pStubMsg,
                                          unsigned char *pMemory,
                                          PFORMAT_STRING pFormat,
@@ -210,7 +216,11 @@ const NDR_MARSHALL NdrMarshaller[NDR_TABLE_SIZE] = {
   /* 0xb7 */
   NdrRangeMarshall,
   NdrBaseTypeMarshall,
-  NdrBaseTypeMarshall
+  NdrBaseTypeMarshall,
+  /* 0x3a */
+  0, 0,
+  /* 0x3c */
+  SystemHandleMarshall
 };
 const NDR_UNMARSHALL NdrUnmarshaller[NDR_TABLE_SIZE] = {
   0,
@@ -254,7 +264,11 @@ const NDR_UNMARSHALL NdrUnmarshaller[NDR_TABLE_SIZE] = {
   /* 0xb7 */
   NdrRangeUnmarshall,
   NdrBaseTypeUnmarshall,
-  NdrBaseTypeUnmarshall
+  NdrBaseTypeUnmarshall,
+  /* 0x3a */
+  0, 0,
+  /* 0x3c */
+  SystemHandleUnmarshall
 };
 const NDR_BUFFERSIZE NdrBufferSizer[NDR_TABLE_SIZE] = {
   0,
@@ -298,7 +312,11 @@ const NDR_BUFFERSIZE NdrBufferSizer[NDR_TABLE_SIZE] = {
   /* 0xb7 */
   NdrRangeBufferSize,
   NdrBaseTypeBufferSize,
-  NdrBaseTypeBufferSize
+  NdrBaseTypeBufferSize,
+  /* 0x3a */
+  0, 0,
+  /* 0x3c */
+  SystemHandleBufferSize
 };
 const NDR_MEMORYSIZE NdrMemorySizer[NDR_TABLE_SIZE] = {
   0,
@@ -342,7 +360,11 @@ const NDR_MEMORYSIZE NdrMemorySizer[NDR_TABLE_SIZE] = {
   /* 0xb7 */
   NdrRangeMemorySize,
   NdrBaseTypeMemorySize,
-  NdrBaseTypeMemorySize
+  NdrBaseTypeMemorySize,
+  /* 0x3a */
+  0, 0,
+  /* 0x3c */
+  SystemHandleMemorySize
 };
 const NDR_FREE NdrFreer[NDR_TABLE_SIZE] = {
   0,
@@ -385,7 +407,11 @@ const NDR_FREE NdrFreer[NDR_TABLE_SIZE] = {
   /* 0xb7 */
   NdrRangeFree,
   NdrBaseTypeFree,
-  NdrBaseTypeFree
+  NdrBaseTypeFree,
+  /* 0x3a */
+  0, 0,
+  /* 0x3c */
+  SystemHandleFree
 };
 
 typedef struct _NDR_MEMORY_LIST
@@ -6955,6 +6981,130 @@ static void WINAPI NdrBaseTypeFree(PMIDL_STUB_MESSAGE pStubMsg,
    TRACE("pStubMsg %p pMemory %p type 0x%02x\n", pStubMsg, pMemory, *pFormat);
 
    /* nothing to do */
+}
+
+/* Our transports carry no handles, so the sender parks a private copy that the receiver pulls across */
+typedef struct _SYSTEM_HANDLE_TRANSFER
+{
+    ULONG OwnerProcessId;
+    ULONG OwnerHandle;
+} SYSTEM_HANDLE_TRANSFER;
+
+static unsigned char *WINAPI SystemHandleMarshall(
+    _Inout_ PMIDL_STUB_MESSAGE pStubMsg,
+    _In_ unsigned char *pMemory,
+    _In_ PFORMAT_STRING pFormat)
+{
+    SYSTEM_HANDLE_TRANSFER Transfer;
+    HANDLE Parked = NULL;
+    HANDLE Value = *(HANDLE *)pMemory;
+
+    TRACE("pStubMsg %p, handle %p, kind %u\n", pStubMsg, Value, pFormat[1]);
+
+    if (Value &&
+        !DuplicateHandle(GetCurrentProcess(), Value, GetCurrentProcess(), &Parked, 0, FALSE, DUPLICATE_SAME_ACCESS))
+    {
+        WARN("handle %p cannot be sent, error %lu\n", Value, GetLastError());
+        RpcRaiseException(GetLastError());
+    }
+
+    Transfer.OwnerProcessId = GetCurrentProcessId();
+    Transfer.OwnerHandle = HandleToULong(Parked);
+
+    align_pointer_clear(&pStubMsg->Buffer, 4);
+    safe_copy_to_buffer(pStubMsg, &Transfer, sizeof(Transfer));
+    return NULL;
+}
+
+static unsigned char *WINAPI SystemHandleUnmarshall(
+    _Inout_ PMIDL_STUB_MESSAGE pStubMsg,
+    _Inout_ unsigned char **ppMemory,
+    _In_ PFORMAT_STRING pFormat,
+    _In_ unsigned char fMustAlloc)
+{
+    SYSTEM_HANDLE_TRANSFER Transfer;
+    ULONG Access = *(const ULONG *)(pFormat + 2);
+    HANDLE Owner;
+    HANDLE Received = NULL;
+    DWORD Error = ERROR_SUCCESS;
+
+    align_pointer(&pStubMsg->Buffer, 4);
+    safe_copy_from_buffer(pStubMsg, &Transfer, sizeof(Transfer));
+
+    TRACE("pStubMsg %p, pid %lu, handle 0x%lx, access 0x%lx\n",
+          pStubMsg, Transfer.OwnerProcessId, Transfer.OwnerHandle, Access);
+
+    if (fMustAlloc || !*ppMemory)
+        *ppMemory = NdrAllocate(pStubMsg, sizeof(HANDLE));
+
+    if (Transfer.OwnerHandle)
+    {
+        Owner = OpenProcess(PROCESS_DUP_HANDLE, FALSE, Transfer.OwnerProcessId);
+        if (!Owner)
+        {
+            Error = GetLastError();
+        }
+        else
+        {
+            /* An access mask of zero keeps the access the sender had */
+            if (!DuplicateHandle(Owner,
+                                 ULongToHandle(Transfer.OwnerHandle),
+                                 GetCurrentProcess(),
+                                 &Received,
+                                 Access,
+                                 FALSE,
+                                 DUPLICATE_CLOSE_SOURCE | (Access ? 0 : DUPLICATE_SAME_ACCESS)))
+            {
+                Error = GetLastError();
+                Received = NULL;
+            }
+            CloseHandle(Owner);
+        }
+    }
+
+    *(HANDLE *)*ppMemory = Received;
+
+    if (Error != ERROR_SUCCESS)
+    {
+        WARN("handle from process %lu not received, error %lu\n", Transfer.OwnerProcessId, Error);
+        RpcRaiseException(Error);
+    }
+    return NULL;
+}
+
+static void WINAPI SystemHandleBufferSize(
+    _Inout_ PMIDL_STUB_MESSAGE pStubMsg,
+    _In_ unsigned char *pMemory,
+    _In_ PFORMAT_STRING pFormat)
+{
+    align_length(&pStubMsg->BufferLength, 4);
+    safe_buffer_length_increment(pStubMsg, sizeof(SYSTEM_HANDLE_TRANSFER));
+}
+
+static ULONG WINAPI SystemHandleMemorySize(
+    _Inout_ PMIDL_STUB_MESSAGE pStubMsg,
+    _In_ PFORMAT_STRING pFormat)
+{
+    align_pointer(&pStubMsg->Buffer, 4);
+    safe_buffer_increment(pStubMsg, sizeof(SYSTEM_HANDLE_TRANSFER));
+    align_length(&pStubMsg->MemorySize, sizeof(HANDLE));
+    pStubMsg->MemorySize += sizeof(HANDLE);
+    return sizeof(HANDLE);
+}
+
+static void WINAPI SystemHandleFree(
+    _Inout_ PMIDL_STUB_MESSAGE pStubMsg,
+    _Inout_opt_ unsigned char *pMemory,
+    _In_ PFORMAT_STRING pFormat)
+{
+    HANDLE *Slot = (HANDLE *)pMemory;
+
+    /* The stub owns what it received or returned, so it is closed once the call is done */
+    if (Slot && *Slot)
+    {
+        CloseHandle(*Slot);
+        *Slot = NULL;
+    }
 }
 
 /***********************************************************************

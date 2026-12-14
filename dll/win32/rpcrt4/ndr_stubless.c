@@ -223,6 +223,7 @@ static DWORD calc_arg_size(MIDL_STUB_MESSAGE *pStubMsg, PFORMAT_STRING pFormat)
     case FC_OP:
     case FC_FP:
     case FC_IP:
+    case FC_SYSTEM_HANDLE:
         size = sizeof(void *);
         break;
     }
