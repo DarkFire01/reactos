@@ -18,3 +18,6 @@ UserVideoPortCalloutThread(
 
 VOID
 UserSignalVideoPortCalloutReady(VOID);
+
+VOID
+UserPickUpLateDisplayDevices(VOID);

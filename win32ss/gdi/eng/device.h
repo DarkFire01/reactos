@@ -102,10 +102,19 @@ NTAPI
 EngpRegisterGraphicsDevice(
     _In_ PUNICODE_STRING pustrDeviceName,
     _In_ PUNICODE_STRING pustrDiplayDrivers,
-    _In_ PUNICODE_STRING pustrDescription);
+    _In_ PUNICODE_STRING pustrDescription,
+    _Out_opt_ PNTSTATUS pOpenStatus);
 
 NTSTATUS
 EngpUpdateGraphicsDeviceList(VOID);
+
+BOOLEAN
+NTAPI
+EngpRescanGraphicsDevices(VOID);
+
+BOOLEAN
+NTAPI
+EngpHasUnreadyGraphicsDevices(VOID);
 
 /* Turns the output of every display device on or off */
 VOID

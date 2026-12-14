@@ -346,6 +346,10 @@ co_IntInitializeDesktopGraphics(VOID)
     ASSERT(pdesk);
     co_IntShowDesktop(pdesk, gpsi->aiSysMet[SM_CXVIRTUALSCREEN], gpsi->aiSysMet[SM_CYVIRTUALSCREEN], TRUE);
 
+    /* A display configuration that failed or a callout that was missed is replayed on the callout thread */
+    if (UserIsEnteredExclusive())
+        UserPickUpLateDisplayDevices();
+
     return TRUE;
 }
 

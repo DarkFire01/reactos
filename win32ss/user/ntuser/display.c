@@ -93,8 +93,9 @@ RegReadDisplaySettings(HKEY hkey, PDEVMODEW pdm)
 PGRAPHICS_DEVICE
 NTAPI
 InitDisplayDriver(
-    IN PWSTR pwszDeviceName,
-    IN PWSTR pwszRegKey)
+    _In_ PWSTR pwszDeviceName,
+    _In_ PWSTR pwszRegKey,
+    _Out_opt_ PNTSTATUS pOpenStatus)
 {
     PGRAPHICS_DEVICE pGraphicsDevice;
     UNICODE_STRING ustrDeviceName, ustrDisplayDrivers, ustrDescription;
@@ -158,7 +159,8 @@ InitDisplayDriver(
     RtlInitUnicodeString(&ustrDeviceName, pwszDeviceName);
     pGraphicsDevice = EngpRegisterGraphicsDevice(&ustrDeviceName,
                                                  &ustrDisplayDrivers,
-                                                 &ustrDescription);
+                                                 &ustrDescription,
+                                                 pOpenStatus);
     if (pGraphicsDevice && dwVga)
     {
         pGraphicsDevice->StateFlags |= DISPLAY_DEVICE_VGA_COMPATIBLE;
@@ -170,6 +172,8 @@ InitDisplayDriver(
 /* WDDM bootstrap (win32ss/gdi/eng/dxgkrnl.c) - loads dxgkrnl + acquires the D3DKMT callback table. */
 NTSTATUS NTAPI DlInitDxgkrnl(VOID);
 NTSTATUS NTAPI DlApplyDisplayConfig(_Out_ PMDEVOBJ *ppmdev);
+BOOLEAN NTAPI DlIsDisplayConfigPending(VOID);
+VOID NTAPI DlConnectConsoleSession(VOID);
 
 /**
  * @brief
@@ -205,6 +209,10 @@ UserpCreateDesktopMdev(VOID)
         ERR("PDEVOBJ_lChangeDisplaySettings() failed %ld\n", lRet);
         return STATUS_UNSUCCESSFUL;
     }
+
+    /* The first desktop exists, whatever it was built from */
+    if (DlIsDisplayConfigPending())
+        DlConnectConsoleSession();
 
     return STATUS_SUCCESS;
 }
@@ -1334,10 +1342,111 @@ static
 NTSTATUS
 UserpSetDisplayConfig(VOID);
 
+/* An arrival or display switch callout that could not run, which makes the next check rescan */
+static LONG glVideoArrivalMissed = FALSE;
+
+/* The arrival callout win32k queues for itself, as dxgkrnl would have */
+static USER_VIDEO_CALLOUT gLateArrivalRequest;
+static VIDEO_WIN32K_CALLBACKS_PARAMS gLateArrivalParams;
+static SMGR_GDI_CALLOUT_PARAM gLateArrivalParam;
+static BOOLEAN gbLateArrivalQueued = FALSE;
+
+/**
+ * @brief
+ * Remembers an adapter arrival or display switch callout that was turned away, so the device
+ * list and a configuration that is still pending get another look once callouts can run.
+ *
+ * @param[in] CallbackParams
+ * The callout as watchdog passed it, Param still pointing at its wrapper.
+ *
+ * @param[in] pszWhy
+ * Why it did not run, for the log.
+ */
+static
+VOID
+UserpNoteMissedVideoCallout(
+    _In_ PVIDEO_WIN32K_CALLBACKS_PARAMS CallbackParams,
+    _In_z_ PCSTR pszWhy)
+{
+    PSMGR_GDI_CALLOUT_PARAM pWrapped = (PSMGR_GDI_CALLOUT_PARAM)CallbackParams->Param;
+    ULONG_PTR Param = (pWrapped != NULL) ? pWrapped->Param : 0;
+
+    if (((CallbackParams->CalloutType == VideoPnpNotifyCallout) && Param) ||
+        ((CallbackParams->CalloutType == VideoDxgkDisplaySwitchCallout) && !Param))
+    {
+        DPRINT1("win32k: display callout %d %s, handled once the desktop is up\n",
+                CallbackParams->CalloutType, pszWhy);
+        InterlockedExchange(&glVideoArrivalMissed, TRUE);
+    }
+}
+
+/**
+ * @brief
+ * Picks up what the desktop was built without: a display device that was still starting, or a
+ * display configuration whose first apply failed because the adapter could not take it yet.
+ * The configuration is applied on the callout thread, and only once desktop graphics are up, so
+ * the rebuild never makes the desktop thread the first GUI user.
+ */
+_Requires_exclusive_lock_held_(UserLock)
+static
+VOID
+UserpPickUpLateDisplayDevices(VOID)
+{
+    BOOLEAN bMissed;
+    BOOLEAN bPending;
+    BOOLEAN bAdded;
+
+    if (!gbVideoInitialized || (ScreenDeviceContext == NULL))
+        return;
+
+    bPending = DlIsDisplayConfigPending();
+    if (!bPending && !glVideoArrivalMissed && !EngpHasUnreadyGraphicsDevices())
+        return;
+
+    /* A replay still in flight covers this one too */
+    if (gbLateArrivalQueued && !KeReadStateEvent(&gLateArrivalRequest.Done))
+        return;
+
+    bMissed = (InterlockedExchange(&glVideoArrivalMissed, FALSE) != FALSE);
+    bAdded = EngpRescanGraphicsDevices();
+
+    /* A missed callout alone never reapplies, a pending configuration or a new device does */
+    if (!bPending && !(bAdded && EngpIsDisplayConfigApplied()))
+        return;
+
+    DPRINT1("win32k: applying the display configuration again (pending %u, device added %u, missed callout %u)\n",
+            bPending, bAdded, bMissed);
+
+    RtlZeroMemory(&gLateArrivalParams, sizeof(gLateArrivalParams));
+    gLateArrivalParam.Param = TRUE;
+    gLateArrivalParam.ScenarioContext = NULL;
+    gLateArrivalParams.CalloutType = VideoPnpNotifyCallout;
+    gLateArrivalParams.Param = (ULONG_PTR)&gLateArrivalParam;
+    gLateArrivalRequest.Params = &gLateArrivalParams;
+    KeInitializeEvent(&gLateArrivalRequest.Done, NotificationEvent, FALSE);
+
+    gbLateArrivalQueued = NT_SUCCESS(UserQueueSystemThread(ST_VIDEO_CALLOUT, &gLateArrivalRequest));
+    if (!gbLateArrivalQueued)
+        InterlockedExchange(&glVideoArrivalMissed, bMissed);
+}
+
+/**
+ * @brief
+ * Desktop graphics just came up, so what the desktop was built without can be picked up now.
+ */
+_Requires_exclusive_lock_held_(UserLock)
+VOID
+UserPickUpLateDisplayDevices(VOID)
+{
+    UserpPickUpLateDisplayDevices();
+}
+
+_Requires_exclusive_lock_held_(UserLock)
 VOID
 UserSignalVideoPortCalloutReady(VOID)
 {
     KeSetEvent(&gVideoPortCalloutReady, IO_NO_INCREMENT, FALSE);
+    UserpPickUpLateDisplayDevices();
 }
 
 /**
@@ -1359,6 +1468,57 @@ UserpWaitForVideoPortCalloutReady(
     UserLeave();
     KeWaitForSingleObject(&gVideoPortCalloutReady, WrUserRequest, KernelMode, FALSE, NULL);
     UserEnterExclusive();
+}
+
+extern PUSER_MESSAGE_QUEUE gpqCursor;
+
+/**
+ * @brief
+ * Takes the pointer off the screen before the live PDEV changes driver instance. UserSetCursor
+ * cannot do it from a callout thread, whose queue does not own the pointer.
+ */
+static
+VOID
+UserpHidePointerForSwitch(VOID)
+{
+    HDC hdcScreen = IntGetScreenDC();
+
+    if (hdcScreen != NULL)
+        GreMovePointer(hdcScreen, -1, -1);
+    IntGetSysCursorInfo()->CurrentCursorObject = NULL;
+}
+
+/**
+ * @brief
+ * Gives the new driver instance the pointer shape again, the way Windows resets the pointer
+ * after a display change.
+ */
+static
+VOID
+UserpResetPointerAfterSwitch(VOID)
+{
+    PCURICON_OBJECT pCursor;
+    PCURICON_OBJECT pFrame;
+    HDC hdcScreen;
+
+    if ((gpqCursor == NULL) || (gpqCursor->CursorObject == NULL) || (gpqCursor->iCursorLevel < 0))
+        return;
+
+    hdcScreen = IntGetScreenDC();
+    if (hdcScreen == NULL)
+        return;
+
+    pCursor = gpqCursor->CursorObject;
+    pFrame = (pCursor->CURSORF_flags & CURSORF_ACON) ? ((PACON)pCursor)->aspcur[0] : pCursor;
+    GreSetPointerShape(hdcScreen,
+                       pFrame->hbmAlpha ? NULL : pFrame->hbmMask,
+                       pFrame->hbmAlpha ? pFrame->hbmAlpha : pFrame->hbmColor,
+                       pFrame->xHotspot,
+                       pFrame->yHotspot,
+                       gpsi->ptCursor.x,
+                       gpsi->ptCursor.y,
+                       pFrame->hbmAlpha ? SPS_ALPHA : 0);
+    IntGetSysCursorInfo()->CurrentCursorObject = pCursor;
 }
 
 /**
@@ -1386,6 +1546,9 @@ UserpInstallMdev(
 
     TRACE("Desktop moves from %lu to %lu display(s)\n", pmdevOld->cDev, pmdevNew->cDev);
 
+    /* The save-under bits and pointer surfaces belong to the old driver instance's screen */
+    UserpHidePointerForSwitch();
+
     MDEVOBJ_vSwitch(pmdevOld, pmdevNew);
     gpmdev = pmdevNew;
     EngpBumpDisplayUniqueness();
@@ -1395,6 +1558,7 @@ UserpInstallMdev(
     MDEVOBJ_vDestroy(pmdevOld);
 
     PDEVOBJ_vGetDeviceCaps(gpmdev->ppdevGlobal, &GdiHandleTable->DevCaps);
+    UserpResetPointerAfterSwitch();
     return STATUS_SUCCESS;
 }
 
@@ -1762,6 +1926,7 @@ VideoPortCallout(
      * CSRSS thread whose session open made dxgkrnl start the adapter */
     if (!gbVideoInitialized)
     {
+        UserpNoteMissedVideoCallout(CallbackParams, "came before the desktop was built");
         CallbackParams->Status = STATUS_UNSUCCESSFUL;
         return;
     }
@@ -1789,6 +1954,7 @@ VideoPortCallout(
 
     if (!NT_SUCCESS(Status))
     {
+        UserpNoteMissedVideoCallout(CallbackParams, "could not be queued");
         CallbackParams->Status = Status;
         return;
     }

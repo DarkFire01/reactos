@@ -21,10 +21,17 @@ static PGRAPHICS_DEVICE gpGraphicsDeviceLast = NULL;
 static HSEMAPHORE ghsemGraphicsDeviceList;
 static ULONG giDevNum = 1;
 
-/* \Device\VideoN numbers that failed to open. They are not tried again, the way Windows skips them */
+/* \Device\VideoN numbers that opened but could not be set up. They are not tried again, the way Windows skips them */
 #define ENGP_MAX_VIDEO_NUMBERS  256
 static RTL_BITMAP gFailedVideoNumbers;
 static ULONG gFailedVideoNumberBits[ENGP_MAX_VIDEO_NUMBERS / 32];
+
+/* \Device\VideoN numbers whose adapter had not started yet, tried again on every update */
+static RTL_BITMAP gUnreadyVideoNumbers;
+static ULONG gUnreadyVideoNumberBits[ENGP_MAX_VIDEO_NUMBERS / 32];
+
+/* giDevNum when the display configuration last saw the device list */
+static ULONG giDevNumConfigured = 1;
 
 /* TRUE once dxgkrnl applied a display configuration, which then decides the desktop's displays */
 static BOOLEAN gbDisplayConfigApplied;
@@ -39,6 +46,9 @@ InitDeviceImpl(VOID)
 
     RtlInitializeBitMap(&gFailedVideoNumbers, gFailedVideoNumberBits, ENGP_MAX_VIDEO_NUMBERS);
     RtlClearAllBits(&gFailedVideoNumbers);
+
+    RtlInitializeBitMap(&gUnreadyVideoNumbers, gUnreadyVideoNumberBits, ENGP_MAX_VIDEO_NUMBERS);
+    RtlClearAllBits(&gUnreadyVideoNumbers);
 
     return STATUS_SUCCESS;
 }
@@ -197,6 +207,7 @@ EngpUpdateGraphicsDeviceList(VOID)
     UNICODE_STRING ustrDeviceName;
     WCHAR awcBuffer[256];
     NTSTATUS Status;
+    NTSTATUS OpenStatus;
     PGRAPHICS_DEVICE pGraphicsDevice, pNewPrimaryGraphicsDevice = NULL;
     ULONG cbValue;
     HKEY hkey;
@@ -242,12 +253,40 @@ EngpUpdateGraphicsDeviceList(VOID)
         }
 
         /* Initialize the driver for this device */
-        pGraphicsDevice = InitDisplayDriver(awcDeviceName, awcBuffer);
+        OpenStatus = STATUS_SUCCESS;
+        pGraphicsDevice = InitDisplayDriver(awcDeviceName, awcBuffer, &OpenStatus);
         if (!pGraphicsDevice)
         {
-            if (iDevNum < ENGP_MAX_VIDEO_NUMBERS)
-                RtlSetBit(&gFailedVideoNumbers, iDevNum);
+            if (iDevNum >= ENGP_MAX_VIDEO_NUMBERS)
+                continue;
+
+            /*
+             * dxgkrnl fails the open of a display device with STATUS_UNSUCCESSFUL until its
+             * adapter has started. Windows only enumerates once the adapters are up, here a second
+             * GPU can still be starting, so that number is tried again instead of skipped for good.
+             */
+            if (OpenStatus == STATUS_UNSUCCESSFUL)
+            {
+                if (!RtlCheckBit(&gUnreadyVideoNumbers, iDevNum))
+                {
+                    ERR("%wZ refused the open (0x%lx), trying it again later\n",
+                        &ustrDeviceName, OpenStatus);
+                    RtlSetBit(&gUnreadyVideoNumbers, iDevNum);
+                }
+                continue;
+            }
+
+            if (!NT_SUCCESS(OpenStatus))
+                ERR("Could not open device %wZ, 0x%lx\n", &ustrDeviceName, OpenStatus);
+
+            RtlSetBit(&gFailedVideoNumbers, iDevNum);
             continue;
+        }
+
+        if ((iDevNum < ENGP_MAX_VIDEO_NUMBERS) && RtlCheckBit(&gUnreadyVideoNumbers, iDevNum))
+        {
+            ERR("%wZ opened on a later try\n", &ustrDeviceName);
+            RtlClearBit(&gUnreadyVideoNumbers, iDevNum);
         }
     }
 
@@ -342,6 +381,37 @@ EngpUpdateGraphicsDeviceList(VOID)
     }
 
     return STATUS_SUCCESS;
+}
+
+/**
+ * @brief
+ * Updates the device list and tells whether it holds a device the display configuration has not
+ * seen yet. Each such change is reported once.
+ *
+ * @return
+ * TRUE when a display device was registered since the configuration was last applied.
+ */
+BOOLEAN
+NTAPI
+EngpRescanGraphicsDevices(VOID)
+{
+    ULONG iDevNum;
+
+    EngpUpdateGraphicsDeviceList();
+
+    iDevNum = giDevNum;
+    return (InterlockedExchange((LONG *)&giDevNumConfigured, (LONG)iDevNum) != (LONG)iDevNum);
+}
+
+/**
+ * @brief
+ * Is a \Device\VideoN still refusing the open, so that a later update may pick it up?
+ */
+BOOLEAN
+NTAPI
+EngpHasUnreadyGraphicsDevices(VOID)
+{
+    return (RtlFindSetBits(&gUnreadyVideoNumbers, 1, 0) != MAXULONG);
 }
 
 /* Open display settings registry key
@@ -852,7 +922,8 @@ NTAPI
 EngpRegisterGraphicsDevice(
     _In_ PUNICODE_STRING pustrDeviceName,
     _In_ PUNICODE_STRING pustrDiplayDrivers,
-    _In_ PUNICODE_STRING pustrDescription)
+    _In_ PUNICODE_STRING pustrDescription,
+    _Out_opt_ PNTSTATUS pOpenStatus)
 {
     /* A REG_MULTI_SZ list, so it ends with a second NUL */
     UNICODE_STRING ustrCddDriver = RTL_CONSTANT_STRING(L"cdd\0\0");
@@ -885,9 +956,11 @@ EngpRegisterGraphicsDevice(
                                       FILE_READ_DATA | FILE_WRITE_DATA,
                                       &pFileObject,
                                       &pDeviceObject);
+    if (pOpenStatus != NULL)
+        *pOpenStatus = Status;
     if (!NT_SUCCESS(Status))
     {
-        ERR("Could not open device %wZ, 0x%lx\n", pustrDeviceName, Status);
+        TRACE("Could not open device %wZ, 0x%lx\n", pustrDeviceName, Status);
         ExFreePoolWithTag(pGraphicsDevice, GDITAG_GDEVICE);
         return NULL;
     }
@@ -935,7 +1008,9 @@ EngpRegisterGraphicsDevice(
     /* A WDDM adapter names no display driver of its own, the CDD drives it */
     if (EngpQueryWddmAdapter(pDeviceObject, &ViewInformation))
     {
-        TRACE("%wZ is WDDM, adapter %p\n", pustrDeviceName, ViewInformation.Adapter);
+        ERR("%wZ is source %lu of WDDM adapter %lx:%lx\n",
+            pustrDeviceName, ViewInformation.VidPnSourceId,
+            ViewInformation.AdapterLuid.HighPart, ViewInformation.AdapterLuid.LowPart);
         pGraphicsDevice->DxgAdapter = ViewInformation.Adapter;
         pGraphicsDevice->DxgAdapterLuid = ViewInformation.AdapterLuid;
         pGraphicsDevice->VidPnSourceId = ViewInformation.VidPnSourceId;
@@ -1445,6 +1520,7 @@ EngpSetDisplayConfig(
     EngpMoveGraphicsDeviceToFront(pPrimary);
 
     gbDisplayConfigApplied = TRUE;
+    InterlockedExchange((LONG *)&giDevNumConfigured, (LONG)giDevNum);
 
     EngReleaseSemaphore(ghsemGraphicsDeviceList);
 

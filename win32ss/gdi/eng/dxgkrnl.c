@@ -709,6 +709,9 @@ static BOOLEAN           gbDlSessionOpenDeferred = FALSE;
 static BOOLEAN           gbDlGdiCalloutRegistered = FALSE;
 static BOOLEAN           gbDlLateAdapterWatch = FALSE;
 
+/* The first apply failed, so the configuration still has to be applied once dxgkrnl can */
+static BOOLEAN           gbDlDisplayConfigPending = FALSE;
+
 VOID NTAPI DlNotifySessionOpen(VOID);
 
 /**
@@ -2520,13 +2523,34 @@ DlApplyDisplayConfig(
     Status = DlpApplyDisplayConfig(NULL, ppmdev);
     if (!NT_SUCCESS(Status))
     {
-        DPRINT1("win32k: DlpApplyDisplayConfig failed 0x%lX\n", Status);
+        DPRINT1("win32k: DlpApplyDisplayConfig failed 0x%lX, applying it again once the adapter can\n", Status);
+        gbDlDisplayConfigPending = TRUE;
         return Status;
     }
 
+    gbDlDisplayConfigPending = FALSE;
     DlpConnectConsoleSession();
 
     return Status;
+}
+
+/**
+ * @brief Has the display configuration still not been applied since the first try failed?
+ */
+BOOLEAN NTAPI
+DlIsDisplayConfigPending(VOID)
+{
+    return gbDlDisplayConfigPending;
+}
+
+/**
+ * @brief Connect the console session once the first desktop is up, even when it had to be built
+ *        without a display configuration. Windows connects whatever the desktop was built from.
+ */
+VOID NTAPI
+DlConnectConsoleSession(VOID)
+{
+    DlpConnectConsoleSession();
 }
 
 /**
@@ -2553,7 +2577,12 @@ DlSetDisplayConfig(
 
     /* The first desktop may have come up on XDDM, then this is the first WDDM apply */
     if (NT_SUCCESS(Status))
+    {
+        if (gbDlDisplayConfigPending)
+            DPRINT1("win32k: the display configuration that failed at first is applied now\n");
+        gbDlDisplayConfigPending = FALSE;
         DlpConnectConsoleSession();
+    }
 
     return Status;
 }

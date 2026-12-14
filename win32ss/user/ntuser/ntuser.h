@@ -57,7 +57,8 @@ RegWriteUserSetting(
 PGRAPHICS_DEVICE
 NTAPI
 InitDisplayDriver(
-    IN PWSTR pwszDeviceName,
-    IN PWSTR pwszRegKey);
+    _In_ PWSTR pwszDeviceName,
+    _In_ PWSTR pwszRegKey,
+    _Out_opt_ PNTSTATUS pOpenStatus);
 
 /* EOF */
