@@ -17,6 +17,9 @@ DBG_DEFAULT_CHANNEL(WARNING);
 #define EXIT_STACK_SIZE 0x1000
 #define UNUSED_MAX_DESCRIPTOR_COUNT 10000
 
+/* Top of the memory real mode code can reach */
+#define UEFI_LOW_MEMORY_LIMIT 0x100000ULL
+
 ULONG
 AddMemoryDescriptor(
     _Inout_ PFREELDR_MEMORY_DESCRIPTOR List,
@@ -236,6 +239,18 @@ UefiMemGetMemoryMap(ULONG *MemoryMapSize)
                           MapEntry->PhysicalStart,
                           MapEntry->NumberOfPages,
                           MemoryType);
+        }
+
+        /* Free memory under 1MB stays out of our allocations, the HAL starts processors from it */
+        if (MemoryType == LoaderFree && MapEntry->PhysicalStart < UEFI_LOW_MEMORY_LIMIT)
+        {
+            ULONGLONG LowEnd = min(MapEntry->PhysicalStart + MapEntry->NumberOfPages * EFI_PAGE_SIZE,
+                                   UEFI_LOW_MEMORY_LIMIT);
+
+            UefiSetMemory(FreeldrMem,
+                          MapEntry->PhysicalStart,
+                          (PFN_COUNT)((LowEnd - MapEntry->PhysicalStart) / EFI_PAGE_SIZE),
+                          LoaderFirmwareTemporary);
         }
 
         MapEntry = NEXT_MEMORY_DESCRIPTOR(MapEntry, DescriptorSize);
