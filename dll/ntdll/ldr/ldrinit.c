@@ -2040,6 +2040,84 @@ LdrpInitializePackagePaths(
     return TRUE;
 }
 
+/*
+ * A process started without a DLL path, as NtCreateUserProcess callers and
+ * RtlCreateProcessParametersEx leave it, searches the application folder,
+ * System32, System, Windows, the current directory and then PATH.
+ */
+static
+BOOLEAN
+NTAPI
+LdrpInitializeDefaultDllPath(
+    _In_ PRTL_USER_PROCESS_PARAMETERS ProcessParameters)
+{
+    PPEB Peb = NtCurrentPeb();
+    PUNICODE_STRING ImagePath = &ProcessParameters->ImagePathName;
+    UNICODE_STRING PathName = RTL_CONSTANT_STRING(L"PATH");
+    UNICODE_STRING SystemRoot, PathValue, SearchPath;
+    SIZE_T Bytes;
+    USHORT Folder;
+
+    Folder = ImagePath->Length;
+    while (Folder >= sizeof(WCHAR) && ImagePath->Buffer[Folder / sizeof(WCHAR) - 1] != OBJ_NAME_PATH_SEPARATOR)
+        Folder -= sizeof(WCHAR);
+    if (Folder > 3 * sizeof(WCHAR))
+        Folder -= sizeof(WCHAR);
+
+    RtlInitUnicodeString(&SystemRoot, SharedUserData->NtSystemRoot);
+
+    /* An empty query reports the length PATH needs */
+    RtlInitEmptyUnicodeString(&PathValue, NULL, 0);
+    if (!ProcessParameters->Environment ||
+        RtlQueryEnvironmentVariable_U(ProcessParameters->Environment, &PathName, &PathValue) != STATUS_BUFFER_TOO_SMALL)
+    {
+        PathValue.Length = 0;
+    }
+
+    Bytes = Folder + 3 * SystemRoot.Length + sizeof(L";\\System32;\\system;;.;");
+    if (Bytes > UNICODE_STRING_MAX_BYTES)
+        return FALSE;
+    if (Bytes + PathValue.Length > UNICODE_STRING_MAX_BYTES)
+        PathValue.Length = 0;
+
+    SearchPath.Length = 0;
+    SearchPath.MaximumLength = (USHORT)(Bytes + PathValue.Length);
+    SearchPath.Buffer = RtlAllocateHeap(Peb->ProcessHeap, 0, SearchPath.MaximumLength);
+    if (!SearchPath.Buffer)
+        return FALSE;
+
+    if (Folder)
+    {
+        RtlCopyMemory(SearchPath.Buffer, ImagePath->Buffer, Folder);
+        SearchPath.Length = Folder;
+        RtlAppendUnicodeToString(&SearchPath, L";");
+    }
+    RtlAppendUnicodeStringToString(&SearchPath, &SystemRoot);
+    RtlAppendUnicodeToString(&SearchPath, L"\\System32;");
+    RtlAppendUnicodeStringToString(&SearchPath, &SystemRoot);
+    RtlAppendUnicodeToString(&SearchPath, L"\\system;");
+    RtlAppendUnicodeStringToString(&SearchPath, &SystemRoot);
+    RtlAppendUnicodeToString(&SearchPath, L";.;");
+
+    /* PATH goes last, read straight into the remaining space */
+    if (PathValue.Length)
+    {
+        PathValue.Buffer = SearchPath.Buffer + SearchPath.Length / sizeof(WCHAR);
+        PathValue.MaximumLength = SearchPath.MaximumLength - SearchPath.Length;
+        PathValue.Length = 0;
+        if (NT_SUCCESS(RtlQueryEnvironmentVariable_U(ProcessParameters->Environment, &PathName, &PathValue)))
+            SearchPath.Length += PathValue.Length;
+    }
+
+    /* RtlDosSearchPath_U takes the buffer as a terminated string */
+    if (SearchPath.Length + sizeof(WCHAR) > SearchPath.MaximumLength)
+        SearchPath.Length = SearchPath.MaximumLength - sizeof(WCHAR);
+    SearchPath.Buffer[SearchPath.Length / sizeof(WCHAR)] = UNICODE_NULL;
+
+    LdrpDefaultPath = SearchPath;
+    return TRUE;
+}
+
 /* Package search path set through LdrUpdatePackageSearchPath, owned by the loader */
 static BOOLEAN LdrpPackageDirectoriesOwned;
 
@@ -2494,11 +2572,10 @@ LdrpInitializeProcess(IN PCONTEXT Context,
             /* Get the path */
             LdrpDefaultPath = *(PUNICODE_STRING)&ProcessParameters->DllPath;
         }
-        else
+        else if (!LdrpInitializeDefaultDllPath(ProcessParameters))
         {
-            /* We need a valid path */
-            DPRINT1("No valid DllPath was given!\n");
-            LdrpInitFailure(STATUS_INVALID_PARAMETER);
+            DPRINT1("No DllPath was given and no default one could be built\n");
+            LdrpInitFailure(STATUS_NO_MEMORY);
         }
 
         /* Set the current directory */
