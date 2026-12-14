@@ -10,4 +10,34 @@ HKCR
 			}
 		}
 	}
+	NoRemove '*'
+	{
+		NoRemove shellex
+		{
+			NoRemove ContextMenuHandlers
+			{
+				ForceRemove {a2a9545d-a0c2-42b4-9708-a0b2badd77c8} = s 'Start Menu Pin'
+			}
+		}
+	}
+	NoRemove Folder
+	{
+		NoRemove shellex
+		{
+			NoRemove ContextMenuHandlers
+			{
+				ForceRemove {a2a9545d-a0c2-42b4-9708-a0b2badd77c8} = s 'Start Menu Pin'
+			}
+		}
+	}
+	NoRemove AllFilesystemObjects
+	{
+		NoRemove shellex
+		{
+			NoRemove ContextMenuHandlers
+			{
+				ForceRemove {a2a9545d-a0c2-42b4-9708-a0b2badd77c8} = s 'Start Menu Pin'
+			}
+		}
+	}
 }
