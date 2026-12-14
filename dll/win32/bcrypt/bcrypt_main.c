@@ -4305,6 +4305,9 @@ static NTSTATUS key_derivation_pbkdf2( const struct key *key, BCryptBufferDesc *
                 mac = get_hmac_from_hash( desc->pBuffers[i].pvBuffer );
                 break;
             case KDF_SALT:
+#ifdef __REACTOS__
+            case KDF_GENERIC_PARAMETER:
+#endif
                 salt = desc->pBuffers[i].pvBuffer;
                 salt_len = desc->pBuffers[i].cbBuffer;
                 break;

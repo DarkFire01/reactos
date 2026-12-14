@@ -385,6 +385,7 @@ typedef struct _BCRYPT_KEY_DATA_BLOB_HEADER
 #define KDF_CONTEXT             0x0e
 #define KDF_SALT                0x0f
 #define KDF_ITERATION_COUNT     0x10
+#define KDF_GENERIC_PARAMETER   0x11
 #define KDF_HKDF_INFO           0x14
 
 typedef struct _BCryptBuffer
