@@ -534,8 +534,8 @@ NtQueryInformationProcess(
         return Status;
     }
 
-    if (((ProcessInformationClass == ProcessCookie) ||
-         (ProcessInformationClass == ProcessImageInformation)) &&
+    /* Image information of other processes is allowed, as CSR needs it for its clients */
+    if ((ProcessInformationClass == ProcessCookie) &&
         (ProcessHandle != NtCurrentProcess()))
     {
         /*
@@ -1488,6 +1488,8 @@ NtQueryInformationProcess(
         }
 
         case ProcessImageInformation:
+        {
+            SECTION_IMAGE_INFORMATION ImageInfo;
 
             if (ProcessInformationLength != sizeof(SECTION_IMAGE_INFORMATION))
             {
@@ -1499,13 +1501,23 @@ NtQueryInformationProcess(
             /* Set the length required and validate it */
             Length = sizeof(SECTION_IMAGE_INFORMATION);
 
-            /* Indicate success */
-            Status = STATUS_SUCCESS;
+            /* The target process, not the caller, as CSR asks about its clients */
+            Status = ObReferenceObjectByHandle(ProcessHandle,
+                                               PROCESS_QUERY_LIMITED_INFORMATION,
+                                               PsProcessType,
+                                               PreviousMode,
+                                               (PVOID*)&Process,
+                                               NULL);
+            if (!NT_SUCCESS(Status))
+                break;
+
+            MmGetProcessImageInformation(Process, &ImageInfo);
+            ObDereferenceObject(Process);
 
             /* Enter SEH to protect write */
             _SEH2_TRY
             {
-                MmGetImageInformation((PSECTION_IMAGE_INFORMATION)ProcessInformation);
+                *(PSECTION_IMAGE_INFORMATION)ProcessInformation = ImageInfo;
             }
             _SEH2_EXCEPT(EXCEPTION_EXECUTE_HANDLER)
             {
@@ -1514,6 +1526,7 @@ NtQueryInformationProcess(
             }
             _SEH2_END;
             break;
+        }
 
         case ProcessDebugObjectHandle:
         {

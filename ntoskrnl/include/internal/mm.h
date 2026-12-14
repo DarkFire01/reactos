@@ -743,6 +743,12 @@ MmGetImageInformation(
     OUT PSECTION_IMAGE_INFORMATION ImageInformation
 );
 
+VOID
+NTAPI
+MmGetProcessImageInformation(
+    _In_ PEPROCESS Process,
+    _Out_ PSECTION_IMAGE_INFORMATION ImageInformation);
+
 PFILE_OBJECT
 NTAPI
 MmGetFileObjectForSection(

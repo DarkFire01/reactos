@@ -2554,24 +2554,32 @@ MiGetFileObjectForVad(
     return ControlArea->FilePointer;
 }
 
+/**
+ * @brief Copies the image information of the section a process was created from.
+ */
 VOID
 NTAPI
-MmGetImageInformation (OUT PSECTION_IMAGE_INFORMATION ImageInformation)
+MmGetProcessImageInformation(
+    _In_ PEPROCESS Process,
+    _Out_ PSECTION_IMAGE_INFORMATION ImageInformation)
 {
-    PSECTION SectionObject;
+    PSECTION SectionObject = Process->SectionObject;
 
-    /* Get the section object of this process*/
-    SectionObject = PsGetCurrentProcess()->SectionObject;
-    ASSERT(SectionObject != NULL);
-
-    if (SectionObject->u.Flags.Image == 0)
+    if ((SectionObject == NULL) || (SectionObject->u.Flags.Image == 0))
     {
         RtlZeroMemory(ImageInformation, sizeof(*ImageInformation));
         return;
     }
 
-    /* Return the image information */
     *ImageInformation = *SectionObject->Segment->u2.ImageInformation;
+}
+
+VOID
+NTAPI
+MmGetImageInformation (OUT PSECTION_IMAGE_INFORMATION ImageInformation)
+{
+    ASSERT(PsGetCurrentProcess()->SectionObject != NULL);
+    MmGetProcessImageInformation(PsGetCurrentProcess(), ImageInformation);
 }
 
 static
