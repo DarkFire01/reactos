@@ -13,6 +13,7 @@
 #include <strsafe.h>
 #include <stdlib.h>
 
+#include <appdark.h>
 #include "main.h"
 #include "hexedit.h"
 #include "security.h"

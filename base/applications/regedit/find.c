@@ -692,6 +692,7 @@ static INT_PTR CALLBACK FindDialogProc(HWND hDlg, UINT uMsg, WPARAM wParam, LPAR
     switch(uMsg)
     {
     case WM_INITDIALOG:
+        AppDarkAttachWindow(hDlg);
         dwFlags = GetFindFlags();
 
         hControl = GetDlgItem(hDlg, IDC_LOOKAT_KEYS);

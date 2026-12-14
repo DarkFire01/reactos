@@ -322,6 +322,7 @@ static INT_PTR CALLBACK LoadHive_KeyNameInHookProc(HWND hWndDlg, UINT uMsg, WPAR
     switch(uMsg)
     {
     case WM_INITDIALOG:
+        AppDarkAttachWindow(hWndDlg);
         sKey = (LPWSTR)lParam;
         break;
     case WM_COMMAND:
@@ -853,6 +854,8 @@ static INT_PTR CALLBACK AddToFavoritesDlgProc(HWND hWnd, UINT uMsg, WPARAM wPara
         case WM_INITDIALOG:
         {
             TVITEM tvi;
+
+            AppDarkAttachWindow(hWnd);
             tvi.mask = TVIF_HANDLE | TVIF_TEXT;
             tvi.hItem = TreeView_GetSelection(g_pChildWnd->hTreeWnd);
             tvi.pszText = name;
@@ -1463,6 +1466,11 @@ static BOOL _CmdWndProc(HWND hWnd, UINT message, WPARAM wParam, LPARAM lParam)
 LRESULT CALLBACK FrameWndProc(HWND hWnd, UINT message, WPARAM wParam, LPARAM lParam)
 {
     RECT rc;
+    LRESULT lResult;
+
+    if (AppDarkHandleMessage(hWnd, message, wParam, lParam, &lResult))
+        return lResult;
+
     switch (message)
     {
     case WM_CREATE:

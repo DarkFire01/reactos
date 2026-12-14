@@ -183,8 +183,8 @@ HEXEDIT_PaintLines(PHEXEDIT_DATA hed, HDC hDC, DWORD ScrollPos, DWORD First, DWO
     WCHAR hex[3], addr[17];
     RECT rct, rct2;
 
-    FillRect(hDC, rc, (HBRUSH)(COLOR_WINDOW + 1));
-    SetTextColor(hDC, GetSysColor(COLOR_WINDOWTEXT));
+    FillRect(hDC, rc, AppDarkGetSysColorBrush(COLOR_WINDOW));
+    SetTextColor(hDC, AppDarkGetSysColor(COLOR_WINDOWTEXT));
 
     if (hed->SelStart < hed->SelEnd)
     {
@@ -263,7 +263,7 @@ HEXEDIT_PaintLines(PHEXEDIT_DATA hed, HDC hDC, DWORD ScrollPos, DWORD First, DWO
                     FillRect(hDC, &rct2, (HBRUSH)(COLOR_HIGHLIGHT + 1));
                     SetTextColor(hDC, GetSysColor(COLOR_HIGHLIGHTTEXT));
                     ExtTextOutW(hDC, dx, dy, 0, &rct, hex, 2, NULL);
-                    SetTextColor(hDC, GetSysColor(COLOR_WINDOWTEXT));
+                    SetTextColor(hDC, AppDarkGetSysColor(COLOR_WINDOWTEXT));
                 }
                 else
                     ExtTextOutW(hDC, dx, dy, ETO_OPAQUE, &rct, hex, 2, NULL);
@@ -288,7 +288,7 @@ HEXEDIT_PaintLines(PHEXEDIT_DATA hed, HDC hDC, DWORD ScrollPos, DWORD First, DWO
                     FillRect(hDC, &rct2, (HBRUSH)(COLOR_HIGHLIGHT + 1));
                     SetTextColor(hDC, GetSysColor(COLOR_HIGHLIGHTTEXT));
                     TextOutW(hDC, dx, dy, hex, 1);
-                    SetTextColor(hDC, GetSysColor(COLOR_WINDOWTEXT));
+                    SetTextColor(hDC, AppDarkGetSysColor(COLOR_WINDOWTEXT));
                 }
                 else
                     TextOutW(hDC, dx, dy, hex, 1);
@@ -867,12 +867,12 @@ HEXEDIT_WM_PAINT(PHEXEDIT_DATA hed)
         BeginPaint(hed->hWndSelf, &ps);
         if(!(hTempDC = CreateCompatibleDC(ps.hdc)))
         {
-            FillRect(ps.hdc, &rc, (HBRUSH)(COLOR_WINDOW + 1));
+            FillRect(ps.hdc, &rc, AppDarkGetSysColorBrush(COLOR_WINDOW));
             goto epaint;
         }
         if(!(hbmp = CreateCompatibleBitmap(ps.hdc, ps.rcPaint.right, ps.rcPaint.bottom)))
         {
-            FillRect(ps.hdc, &rc, (HBRUSH)(COLOR_WINDOW + 1));
+            FillRect(ps.hdc, &rc, AppDarkGetSysColorBrush(COLOR_WINDOW));
             DeleteDC(hTempDC);
             goto epaint;
         }

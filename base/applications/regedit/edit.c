@@ -93,6 +93,7 @@ INT_PTR CALLBACK modify_string_dlgproc(HWND hwndDlg, UINT uMsg, WPARAM wParam, L
     switch(uMsg)
     {
     case WM_INITDIALOG:
+        AppDarkAttachWindow(hwndDlg);
         if (editValueName && wcscmp(editValueName, L""))
         {
             SetDlgItemTextW(hwndDlg, IDC_VALUE_NAME, editValueName);
@@ -161,6 +162,7 @@ INT_PTR CALLBACK modify_multi_string_dlgproc(HWND hwndDlg, UINT uMsg, WPARAM wPa
     switch(uMsg)
     {
     case WM_INITDIALOG:
+        AppDarkAttachWindow(hwndDlg);
         if (editValueName && wcscmp(editValueName, L""))
         {
             SetDlgItemTextW(hwndDlg, IDC_VALUE_NAME, editValueName);
@@ -271,6 +273,7 @@ INT_PTR CALLBACK modify_dword_dlgproc(HWND hwndDlg, UINT uMsg, WPARAM wParam, LP
     switch(uMsg)
     {
     case WM_INITDIALOG:
+        AppDarkAttachWindow(hwndDlg);
         dwordEditMode = EDIT_MODE_HEX;
 
         /* subclass the edit control */
@@ -380,6 +383,7 @@ INT_PTR CALLBACK modify_binary_dlgproc(HWND hwndDlg, UINT uMsg, WPARAM wParam, L
     switch(uMsg)
     {
     case WM_INITDIALOG:
+        AppDarkAttachWindow(hwndDlg);
         if (editValueName && wcscmp(editValueName, L""))
         {
             SetDlgItemTextW(hwndDlg, IDC_VALUE_NAME, editValueName);
@@ -903,6 +907,7 @@ static INT_PTR CALLBACK modify_resource_dlgproc(HWND hwndDlg, UINT uMsg, WPARAM 
     switch(uMsg)
     {
     case WM_INITDIALOG:
+        AppDarkAttachWindow(hwndDlg);
         CreateResourceColumns(hwndDlg);
         ParseResources(hwndDlg);
         return FALSE;
@@ -1023,6 +1028,7 @@ static INT_PTR CALLBACK modify_resource_list_dlgproc(HWND hwndDlg, UINT uMsg, WP
     switch(uMsg)
     {
     case WM_INITDIALOG:
+        AppDarkAttachWindow(hwndDlg);
         CreateResourceListColumns(GetDlgItem(hwndDlg, IDC_RESOURCE_LIST));
         AddFullResourcesToList(GetDlgItem(hwndDlg, IDC_RESOURCE_LIST));
         return FALSE;
@@ -1261,6 +1267,7 @@ static INT_PTR CALLBACK show_requirements_port_dlgproc(HWND hwndDlg, UINT uMsg, 
     switch(uMsg)
     {
     case WM_INITDIALOG:
+        AppDarkAttachWindow(hwndDlg);
         pDescriptor = (PIO_RESOURCE_DESCRIPTOR)lParam;
 
         GetPortType(pDescriptor->Flags, Buffer, 80);
@@ -1310,6 +1317,7 @@ static INT_PTR CALLBACK show_requirements_memory_dlgproc(HWND hwndDlg, UINT uMsg
     switch(uMsg)
     {
     case WM_INITDIALOG:
+        AppDarkAttachWindow(hwndDlg);
         pDescriptor = (PIO_RESOURCE_DESCRIPTOR)lParam;
 
         GetMemoryAccess(pDescriptor->Flags, Buffer, 80);
@@ -1359,6 +1367,7 @@ static INT_PTR CALLBACK show_requirements_interrupt_dlgproc(HWND hwndDlg, UINT u
     switch(uMsg)
     {
     case WM_INITDIALOG:
+        AppDarkAttachWindow(hwndDlg);
         pDescriptor = (PIO_RESOURCE_DESCRIPTOR)lParam;
 
         GetInterruptType(pDescriptor->Flags, Buffer, 80);
@@ -1396,6 +1405,7 @@ static INT_PTR CALLBACK show_requirements_dma_dlgproc(HWND hwndDlg, UINT uMsg, W
     switch(uMsg)
     {
     case WM_INITDIALOG:
+        AppDarkAttachWindow(hwndDlg);
         pDescriptor = (PIO_RESOURCE_DESCRIPTOR)lParam;
         wsprintf(Buffer, L"0x%lx", pDescriptor->u.Dma.MinimumChannel);
         SetDlgItemTextW(hwndDlg, IDC_REQ_DMA_MIN, Buffer);
@@ -1494,6 +1504,7 @@ static INT_PTR CALLBACK modify_requirements_list_dlgproc(HWND hwndDlg, UINT uMsg
     switch(uMsg)
     {
     case WM_INITDIALOG:
+        AppDarkAttachWindow(hwndDlg);
         CreateRequirementsListColumns(GetDlgItem(hwndDlg, IDC_REQUIREMENTS_LIST));
         AddRequirementsToList(hwndDlg, GetDlgItem(hwndDlg, IDC_REQUIREMENTS_LIST));
         return FALSE;

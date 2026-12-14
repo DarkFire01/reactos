@@ -385,6 +385,39 @@ UpdateAddress(HTREEITEM hItem, HKEY hRootKey, LPCWSTR pszPath, BOOL bSelectNone)
     }
 }
 
+/* The address bar edit lives in the toolbar, which keeps WM_CTLCOLOR* to itself */
+static
+LRESULT
+CALLBACK
+AddressToolBarSubclassProc(
+    _In_ HWND hwnd,
+    _In_ UINT uMsg,
+    _In_ WPARAM wParam,
+    _In_ LPARAM lParam,
+    _In_ UINT_PTR uIdSubclass,
+    _In_ DWORD_PTR dwRefData)
+{
+    HBRUSH hbr;
+
+    UNREFERENCED_PARAMETER(dwRefData);
+
+    switch (uMsg)
+    {
+        case WM_CTLCOLOREDIT:
+        case WM_CTLCOLORSTATIC:
+            hbr = AppDarkOnCtlColor(uMsg, (HDC)wParam);
+            if (hbr)
+                return (LRESULT)hbr;
+            break;
+
+        case WM_NCDESTROY:
+            RemoveWindowSubclass(hwnd, AddressToolBarSubclassProc, uIdSubclass);
+            break;
+    }
+
+    return DefSubclassProc(hwnd, uMsg, wParam, lParam);
+}
+
 /**
  * PURPOSE: Processes messages for the child windows.
  *
@@ -428,6 +461,7 @@ LRESULT CALLBACK ChildWndProc(HWND hWnd, UINT message, WPARAM wParam, LPARAM lPa
         g_pChildWnd->hAddressToolBarWnd = CreateWindowExW(0, TOOLBARCLASSNAMEW, NULL, style,
                                                           0, 0, 0, 0,
                                                           hWnd, NULL, hInst, NULL);
+        SetWindowSubclass(g_pChildWnd->hAddressToolBarWnd, AddressToolBarSubclassProc, 0, 0);
 
         g_pChildWnd->hGoButtonNormal = ImageList_LoadImageW(hInst, MAKEINTRESOURCEW(IDB_GO_NORMAL),
                                                             20, 0, RGB(255, 0, 255), IMAGE_BITMAP, LR_CREATEDIBSECTION);
@@ -764,6 +798,15 @@ LRESULT CALLBACK ChildWndProc(HWND hWnd, UINT message, WPARAM wParam, LPARAM lPa
         }
         break;
     }
+
+    case WM_ERASEBKGND:
+        if (!AppDarkIsActive())
+            goto def;
+
+        /* The splitter gap and the address bar strip show the class brush */
+        GetClientRect(hWnd, &rc);
+        FillRect((HDC)wParam, &rc, AppDarkGetSysColorBrush(COLOR_3DFACE));
+        return TRUE;
 
     case WM_SIZE:
         if (wParam != SIZE_MINIMIZED && g_pChildWnd != NULL)
