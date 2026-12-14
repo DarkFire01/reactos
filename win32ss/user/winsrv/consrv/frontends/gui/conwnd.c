@@ -719,6 +719,84 @@ OnNcCreate(HWND hWnd, LPCREATESTRUCTW Create)
     return (BOOL)DefWindowProcW(GuiData->hWindow, WM_NCCREATE, 0, (LPARAM)Create);
 }
 
+/* The public DWM attribute that asks for a dark title bar */
+#ifndef DWMWA_USE_IMMERSIVE_DARK_MODE
+#define DWMWA_USE_IMMERSIVE_DARK_MODE 20
+#endif
+
+typedef HRESULT (WINAPI *PFN_DWM_SET_WINDOW_ATTRIBUTE)(HWND, DWORD, LPCVOID, DWORD);
+
+static
+BOOL
+ConWndUserWantsDarkTitle(
+    _In_ PGUI_CONSOLE_DATA GuiData)
+{
+    HIGHCONTRASTW HighContrast;
+    DWORD dwLight = TRUE;
+    DWORD cbData = sizeof(dwLight);
+    DWORD dwType;
+    HKEY hKey;
+
+    if (!GuiData->hUserKey)
+        return FALSE;
+
+    HighContrast.cbSize = sizeof(HighContrast);
+    if (SystemParametersInfoW(SPI_GETHIGHCONTRAST, sizeof(HighContrast), &HighContrast, 0) &&
+        (HighContrast.dwFlags & HCF_HIGHCONTRASTON))
+    {
+        return FALSE;
+    }
+
+    if (RegOpenKeyExW(GuiData->hUserKey,
+                      L"Software\\Microsoft\\Windows\\CurrentVersion\\Themes\\Personalize",
+                      0,
+                      KEY_QUERY_VALUE,
+                      &hKey) != ERROR_SUCCESS)
+    {
+        return FALSE;
+    }
+
+    if (RegQueryValueExW(hKey, L"AppsUseLightTheme", NULL, &dwType, (LPBYTE)&dwLight, &cbData) != ERROR_SUCCESS ||
+        dwType != REG_DWORD)
+    {
+        dwLight = TRUE;
+    }
+
+    RegCloseKey(hKey);
+    return !dwLight;
+}
+
+VOID
+GuiConsoleUpdateDarkTitle(
+    _In_ PGUI_CONSOLE_DATA GuiData)
+{
+    static PFN_DWM_SET_WINDOW_ATTRIBUTE s_pfnSetAttribute;
+    HMODULE hDwmApi;
+    BOOL bDark;
+
+    if (!GuiData->IsWindowVisible)
+        return;
+
+    /* A light console that was never dark keeps its untouched frame */
+    bDark = ConWndUserWantsDarkTitle(GuiData);
+    if (!bDark && !GuiData->IsDarkTitle)
+        return;
+
+    if (!s_pfnSetAttribute)
+    {
+        hDwmApi = LoadLibraryW(L"dwmapi.dll");
+        if (hDwmApi)
+            s_pfnSetAttribute = (PFN_DWM_SET_WINDOW_ATTRIBUTE)GetProcAddress(hDwmApi, "DwmSetWindowAttribute");
+        if (!s_pfnSetAttribute)
+            return;
+    }
+
+    GuiData->IsDarkTitle = bDark;
+    s_pfnSetAttribute(GuiData->hWindow, DWMWA_USE_IMMERSIVE_DARK_MODE, &bDark, sizeof(bDark));
+    SetWindowPos(GuiData->hWindow, NULL, 0, 0, 0, 0,
+                 SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE | SWP_FRAMECHANGED);
+}
+
 static VOID
 OnActivate(PGUI_CONSOLE_DATA GuiData, WPARAM wParam)
 {
@@ -2335,6 +2413,16 @@ ConWndProc(HWND hWnd, UINT msg, WPARAM wParam, LPARAM lParam)
         case WM_TIMER:
             OnTimer(GuiData);
             break;
+
+        case WM_SETTINGCHANGE:
+        {
+            /* Only the title bar follows the light or dark switch, never the text colors */
+            if (lParam && !_wcsicmp((PCWSTR)lParam, L"ImmersiveColorSet"))
+                GuiConsoleUpdateDarkTitle(GuiData);
+
+            Result = DefWindowProcW(hWnd, msg, wParam, lParam);
+            break;
+        }
 
         case WM_PALETTECHANGED:
         {

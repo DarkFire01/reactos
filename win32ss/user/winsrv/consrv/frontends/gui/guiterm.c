@@ -50,6 +50,9 @@ extern HCURSOR ghDefaultCursor;
 
 VOID
 SetConWndConsoleLeaderCID(IN PGUI_CONSOLE_DATA GuiData);
+VOID
+GuiConsoleUpdateDarkTitle(
+    _In_ PGUI_CONSOLE_DATA GuiData);
 BOOLEAN
 RegisterConWndClass(IN HINSTANCE hInstance);
 BOOLEAN
@@ -195,6 +198,8 @@ GuiConsoleInputThread(PVOID Param)
 
                 // FIXME: HACK: Potential HACK for CORE-8129; see revision 63595.
                 CreateSysMenu(GuiData->hWindow);
+
+                GuiConsoleUpdateDarkTitle(GuiData);
 
                 if (GuiData->IsWindowVisible)
                 {
@@ -503,6 +508,15 @@ GuiInitFrontEnd(IN OUT PFRONTEND This,
     GuiData->hWindow = NULL;
     GuiData->IsWindowVisible = GuiInitInfo->IsWindowVisible;
 
+    /* Keep the console user's hive for the light or dark title bar */
+    if (GuiData->IsWindowVisible && CsrImpersonateClient(NULL))
+    {
+        if (RegOpenCurrentUser(KEY_QUERY_VALUE, &GuiData->hUserKey) != ERROR_SUCCESS)
+            GuiData->hUserKey = NULL;
+
+        CsrRevertToSelf();
+    }
+
     /* The console can be resized */
     Console->FixedSize = FALSE;
 
@@ -617,6 +631,9 @@ GuiDeinitFrontEnd(IN OUT PFRONTEND This)
         DPRINT("Destroy hIconSm\n");
         DestroyIcon(GuiData->hIconSm);
     }
+
+    if (GuiData->hUserKey)
+        RegCloseKey(GuiData->hUserKey);
 
     This->Context = NULL;
     DeleteCriticalSection(&GuiData->Lock);

@@ -95,4 +95,7 @@ typedef struct _GUI_CONSOLE_DATA
     BOOL  LineSelection;                    /* TRUE if line-oriented selection (a la *nix terminals), FALSE if block-oriented selection (default on Windows) */
 
     GUI_CONSOLE_INFO GuiInfo;   /* GUI terminal settings */
+
+    HKEY hUserKey;              /* Console user's hive, for the light or dark title bar */
+    BOOL IsDarkTitle;           /* The title bar was last set dark */
 } GUI_CONSOLE_DATA, *PGUI_CONSOLE_DATA;
