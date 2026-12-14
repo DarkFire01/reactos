@@ -156,6 +156,23 @@ CsrApiHandleConnectionRequest(IN PCSR_API_MESSAGE ApiMessage)
     /* Lookup the CSR Thread */
     CsrThread = CsrLocateThreadByClientId(NULL, &ApiMessage->Header.ClientId);
 
+    /* A client CSR never saw is registered now: its thread, or its whole process */
+    if (!CsrThread)
+    {
+        Status = CsrpRegisterClientThread(&ApiMessage->Header.ClientId, &CsrThread);
+        if (NT_SUCCESS(Status) && !CsrThread)
+        {
+            Status = CsrpLazyRegisterProcess(&ApiMessage->Header.ClientId);
+            if (NT_SUCCESS(Status))
+                CsrThread = CsrLocateThreadByClientId(NULL, &ApiMessage->Header.ClientId);
+            else
+                DPRINT1("CSRSS: Lazy registration of %lx.%lx failed, Status %lx\n",
+                        ApiMessage->Header.ClientId.UniqueProcess,
+                        ApiMessage->Header.ClientId.UniqueThread,
+                        Status);
+        }
+    }
+
     /* Check if we have a thread */
     if (CsrThread)
     {
@@ -214,7 +231,10 @@ CsrApiHandleConnectionRequest(IN PCSR_API_MESSAGE ApiMessage)
                     RemotePortView.ViewSize);
         }
 
-        /* Set some Port Data in the Process */
+        /* Set some Port Data in the Process; the connection now keeps it alive */
+        CsrAcquireProcessLock();
+        CsrProcess->Flags |= CsrProcessConnected;
+        CsrReleaseProcessLock();
         CsrProcess->ClientPort = ServerPort;
         CsrProcess->ClientViewBase = (ULONG_PTR)RemotePortView.ViewBase;
         CsrProcess->ClientViewBounds = (ULONG_PTR)((ULONG_PTR)RemotePortView.ViewBase +
@@ -459,6 +479,17 @@ CsrApiRequestThread(
         /* It's some other kind of request. Get the lock for the lookup */
         CsrAcquireProcessLock();
 
+        /* A closed connection no longer keeps its process alive */
+        if (MessageType == LPC_PORT_CLOSED)
+        {
+            CsrpReleaseConnection(PortContext);
+            CsrReleaseProcessLock();
+
+            ReplyMsg = NULL;
+            ReplyPort = CsrApiPort;
+            continue;
+        }
+
         /* Now do the lookup to get the CSR_THREAD */
         CsrThread = CsrLocateThreadByClientId(&CsrProcess,
                                               &ReceiveMsg.Header.ClientId);
@@ -544,6 +575,11 @@ CsrApiRequestThread(
                 ReplyMsg = &ReceiveMsg;
                 ReplyPort = CsrApiPort;
                 ReplyMsg->Status = NT_SUCCESS(RegisterStatus) ? STATUS_ILLEGAL_FUNCTION : RegisterStatus;
+                DPRINT1("CSRSS: Api %lx from unknown thread %lx.%lx, register status %lx\n",
+                        ReceiveMsg.ApiNumber,
+                        ReceiveMsg.Header.ClientId.UniqueProcess,
+                        ReceiveMsg.Header.ClientId.UniqueThread,
+                        RegisterStatus);
             }
             else if (MessageType == LPC_DATAGRAM)
             {
@@ -646,15 +682,8 @@ CsrApiRequestThread(
                     /* Reference the thread */
                     CsrLockedReferenceThread(CsrThread);
 
-                    /* Destroy the thread in the API Message */
+                    /* Destroy the thread in the API Message; the process ends with its connection */
                     CsrDestroyThread(&ReceiveMsg.Header.ClientId);
-
-                    /* Check if the thread was actually ourselves */
-                    if (CsrProcess->ThreadCount == 1)
-                    {
-                        /* Kill the process manually here */
-                        CsrDestroyProcess(&CsrThread->ClientId, 0);
-                    }
 
                     /* Remove our extra reference */
                     CsrLockedDereferenceThread(CsrThread);

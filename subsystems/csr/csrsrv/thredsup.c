@@ -383,8 +383,9 @@ CsrRemoveThread(IN PCSR_THREAD CsrThread)
     /* Remove it from the Hash List as well */
     if (CsrThread->HashLinks.Flink) RemoveEntryList(&CsrThread->HashLinks);
 
-    /* Check if this is the last Thread */
-    if (CsrThread->Process->ThreadCount == 0)
+    /* Check if this is the last Thread; an open connection keeps the process */
+    if (CsrThread->Process->ThreadCount == 0 &&
+        !(CsrThread->Process->Flags & CsrProcessConnected))
     {
         /* Check if it's not already been marked for deletion */
         if ((CsrThread->Process->Flags & CsrProcessLastThreadTerminated) == 0)

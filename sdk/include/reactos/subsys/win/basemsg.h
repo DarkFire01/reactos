@@ -49,6 +49,7 @@ typedef enum _BASESRV_API_NUMBER
     BasepDebugProcessStop, // Alias to BasepDebugProcess, deprecated
     BasepRegisterThread,
     BasepNlsGetUserInfo,
+    BasepDeferredCreateProcess, // Server only, for processes CSR registers on connect
 
     BasepMaxApiNumber
 } BASESRV_API_NUMBER, *PBASESRV_API_NUMBER;
@@ -270,6 +271,15 @@ typedef struct _BASE_NLS_GET_USER_INFO
     ULONG Size;
 } BASE_NLS_GET_USER_INFO, *PBASE_NLS_GET_USER_INFO;
 
+/* Set in BASE_DEFERRED_CREATE_PROCESS::Flags for a Windows GUI image */
+#define BASE_DEFERRED_PROCESS_GUI   0x02
+
+typedef struct _BASE_DEFERRED_CREATE_PROCESS
+{
+    PCLIENT_ID ClientId;
+    ULONG Flags;
+} BASE_DEFERRED_CREATE_PROCESS, *PBASE_DEFERRED_CREATE_PROCESS;
+
 typedef struct _BASE_API_MESSAGE
 {
     PORT_MESSAGE Header;
@@ -300,6 +310,7 @@ typedef struct _BASE_API_MESSAGE
         BASE_DEFINE_DOS_DEVICE DefineDosDeviceRequest;
         BASE_NLS_CREATE_SECTION NlsCreateSection;
         BASE_NLS_GET_USER_INFO NlsGetUserInfo;
+        BASE_DEFERRED_CREATE_PROCESS DeferredCreateProcessRequest;
     } Data;
 } BASE_API_MESSAGE, *PBASE_API_MESSAGE;
 

@@ -20,6 +20,7 @@ CSR_API(BaseSrvDefineDosDevice);
 /* proc.c */
 CSR_API(BaseSrvGetTempFile);
 CSR_API(BaseSrvCreateProcess);
+CSR_API(BaseSrvDeferredCreateProcess);
 CSR_API(BaseSrvCreateThread);
 CSR_API(BaseSrvExitProcess);
 CSR_API(BaseSrvGetProcessShutdownParam);

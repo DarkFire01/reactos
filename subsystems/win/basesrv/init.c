@@ -70,6 +70,7 @@ PCSR_API_ROUTINE BaseServerApiDispatchTable[BasepMaxApiNumber - BASESRV_FIRST_AP
     BaseSrvDebugProcess,
     BaseSrvRegisterThread,
     BaseSrvNlsGetUserInfo,
+    BaseSrvDeferredCreateProcess,
 };
 
 BOOLEAN BaseServerApiServerValidTable[BasepMaxApiNumber - BASESRV_FIRST_API_NUMBER] =
@@ -105,6 +106,7 @@ BOOLEAN BaseServerApiServerValidTable[BasepMaxApiNumber - BASESRV_FIRST_API_NUMB
     FALSE,  // BaseSrvDebugProcess
     TRUE,   // BaseSrvRegisterThread
     TRUE,   // BaseSrvNlsGetUserInfo
+    FALSE,  // BaseSrvDeferredCreateProcess
 };
 
 /*
@@ -145,6 +147,7 @@ PCHAR BaseServerApiNameTable[BasepMaxApiNumber - BASESRV_FIRST_API_NUMBER] =
     "BaseSrvDebugProcessStop",
     "BaseRegisterThread",
     "BaseNlsGetUserInfo",
+    "BaseDeferredCreateProcess",
 };
 #endif
 

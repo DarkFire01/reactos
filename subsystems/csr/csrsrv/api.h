@@ -60,6 +60,8 @@ extern UNICODE_STRING CsrApiPortName;
 extern RTL_CRITICAL_SECTION CsrProcessLock;
 extern RTL_CRITICAL_SECTION CsrWaitListsLock;
 extern HANDLE CsrObjectDirectory;
+extern RTL_CRITICAL_SECTION CsrNtSessionLock;
+extern LIST_ENTRY CsrNtSessionList;
 /****************************************************/
 
 
@@ -171,6 +173,16 @@ NTAPI
 CsrpRegisterClientThread(
     _In_ PCLIENT_ID ClientId,
     _Out_ PCSR_THREAD *CsrThread);
+
+VOID
+NTAPI
+CsrpReleaseConnection(
+    _In_opt_ PVOID Context);
+
+NTSTATUS
+NTAPI
+CsrpLazyRegisterProcess(
+    _In_ PCLIENT_ID ClientId);
 
 NTSTATUS
 NTAPI

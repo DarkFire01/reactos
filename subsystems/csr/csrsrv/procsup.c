@@ -12,6 +12,7 @@
 #include <srv.h>
 
 #include <winuser.h>
+#include <win/basemsg.h>
 
 #define NDEBUG
 #include <debug.h>
@@ -119,6 +120,10 @@ NTAPI
 CsrProcessRefcountZero(IN PCSR_PROCESS CsrProcess)
 {
     ASSERT(ProcessStructureListLocked());
+
+    DPRINT1("CSRSS: Last reference to process %lx dropped from %p\n",
+            CsrProcess->ClientId.UniqueProcess,
+            _ReturnAddress());
 
     /* Remove the Process from the list */
     CsrRemoveProcess(CsrProcess);
@@ -427,6 +432,7 @@ CsrCreateProcess(IN HANDLE hProcess,
                  IN PCLIENT_ID DebugCid)
 {
     PCSR_THREAD CurrentThread = CsrGetClientThread();
+    PCSR_THREAD CallerThread = CurrentThread;
     CLIENT_ID CurrentCid;
     PCSR_PROCESS CurrentProcess;
     PCSR_SERVER_DLL ServerDll;
@@ -443,6 +449,13 @@ CsrCreateProcess(IN HANDLE hProcess,
 
     /* Get the current CSR Thread */
     CurrentThread = CsrLocateThreadByClientId(&CurrentProcess, &CurrentCid);
+    /* Server threads are not hashed, and create a client registered on connect */
+    if (!CurrentThread &&
+        (CallerThread->Process == CsrRootProcess) &&
+        (CallerThread->Flags & CsrThreadIsServerThread))
+    {
+        CurrentThread = CallerThread;
+    }
     if (!CurrentThread)
     {
         /* We've failed to locate the thread */
@@ -623,6 +636,231 @@ CsrCreateProcess(IN HANDLE hProcess,
     return Status;
 }
 
+/**
+ * @brief Notifies the Base server about a process registered on connect.
+ *
+ * @param[in] ClientId
+ * Client ID of the thread that connected.
+ *
+ * @param[in] Flags
+ * BASE_DEFERRED_PROCESS_GUI for a Windows GUI image, otherwise zero.
+ *
+ * @return Status of the Base server API.
+ */
+static
+NTSTATUS
+NTAPI
+CsrpNotifyDeferredProcess(
+    _In_ PCLIENT_ID ClientId,
+    _In_ ULONG Flags)
+{
+    PCSR_SERVER_DLL BaseServer = CsrLoadedServerDll[BASESRV_SERVERDLL_INDEX];
+    BASE_API_MESSAGE Message;
+    CSR_REPLY_CODE ReplyCode = CsrReplyImmediately;
+    ULONG ApiId;
+
+    if (!BaseServer)
+        return STATUS_SUCCESS;
+
+    ApiId = BasepDeferredCreateProcess - BaseServer->ApiBase;
+    if (ApiId >= BaseServer->HighestApiSupported || !BaseServer->DispatchTable[ApiId])
+        return STATUS_SUCCESS;
+
+    /* The request comes from the server itself, which is what Base checks for */
+    RtlZeroMemory(&Message, sizeof(Message));
+    Message.Header.ClientId = NtCurrentTeb()->ClientId;
+    Message.ApiNumber = CSR_CREATE_API_NUMBER(BASESRV_SERVERDLL_INDEX, BasepDeferredCreateProcess);
+    Message.Data.DeferredCreateProcessRequest.ClientId = ClientId;
+    Message.Data.DeferredCreateProcessRequest.Flags = Flags;
+
+    return BaseServer->DispatchTable[ApiId]((PCSR_API_MESSAGE)&Message, &ReplyCode);
+}
+
+/**
+ * @brief Gives a CSR process to a client that connects without one, such as a
+ *        process the kernel started with NtCreateUserProcess.
+ *
+ * @param[in] ClientId
+ * Client ID of the thread that connected.
+ *
+ * @return STATUS_SUCCESS when the process and its thread are registered.
+ *
+ * @remarks Called with the process lock held. The lock is dropped while the
+ *          Base server is notified.
+ */
+NTSTATUS
+NTAPI
+CsrpLazyRegisterProcess(
+    _In_ PCLIENT_ID ClientId)
+{
+    PTEB Teb = NtCurrentTeb();
+    OBJECT_ATTRIBUTES ObjectAttributes;
+    PROCESS_SESSION_INFORMATION SessionInfo;
+    SECTION_IMAGE_INFORMATION ImageInfo;
+    PCSR_THREAD ServerThread = NULL;
+    PCSR_PROCESS CsrProcess = NULL;
+    PCSR_NT_SESSION NtSession;
+    HANDLE ProcessHandle, ThreadHandle;
+    ULONG CreateFlags = 0;
+    ULONG NotifyFlags = 0;
+    PLIST_ENTRY Entry;
+    NTSTATUS Status;
+
+    ASSERT(ProcessStructureListLocked());
+
+    /* The new process is created on behalf of this server thread */
+    for (Entry = CsrRootProcess->ThreadList.Flink;
+         Entry != &CsrRootProcess->ThreadList;
+         Entry = Entry->Flink)
+    {
+        PCSR_THREAD Thread = CONTAINING_RECORD(Entry, CSR_THREAD, Link);
+
+        if (Thread->ClientId.UniqueThread == Teb->ClientId.UniqueThread)
+        {
+            ServerThread = Thread;
+            break;
+        }
+    }
+
+    if (!ServerThread)
+        return STATUS_UNSUCCESSFUL;
+    Teb->CsrClientThread = ServerThread;
+
+    /* Opening by full client ID ties the process to the thread that connected */
+    InitializeObjectAttributes(&ObjectAttributes, NULL, 0, NULL, NULL);
+    Status = NtOpenProcess(&ProcessHandle, MAXIMUM_ALLOWED, &ObjectAttributes, ClientId);
+    if (!NT_SUCCESS(Status))
+        return Status;
+
+    Status = NtQueryInformationProcess(ProcessHandle,
+                                       ProcessSessionInformation,
+                                       &SessionInfo,
+                                       sizeof(SessionInfo),
+                                       NULL);
+    if (NT_SUCCESS(Status))
+    {
+        Status = NtQueryInformationProcess(ProcessHandle,
+                                           ProcessImageInformation,
+                                           &ImageInfo,
+                                           sizeof(ImageInfo),
+                                           NULL);
+    }
+    if (!NT_SUCCESS(Status))
+    {
+        NtClose(ProcessHandle);
+        return Status;
+    }
+
+    /* Only Windows images of the session this server runs */
+    if (SessionInfo.SessionId != NtCurrentPeb()->SessionId ||
+        (ImageInfo.SubSystemType != IMAGE_SUBSYSTEM_WINDOWS_GUI &&
+         ImageInfo.SubSystemType != IMAGE_SUBSYSTEM_WINDOWS_CUI))
+    {
+        NtClose(ProcessHandle);
+        return STATUS_ACCESS_DENIED;
+    }
+
+    Status = NtOpenThread(&ThreadHandle, MAXIMUM_ALLOWED, &ObjectAttributes, ClientId);
+    if (!NT_SUCCESS(Status))
+    {
+        NtClose(ProcessHandle);
+        return Status;
+    }
+
+    if (ImageInfo.SubSystemType == IMAGE_SUBSYSTEM_WINDOWS_GUI)
+        NotifyFlags = BASE_DEFERRED_PROCESS_GUI;
+    else
+        CreateFlags = CsrProcessIsConsoleApp;
+
+    /* The process joins the newest session */
+    CsrAcquireNtSessionLock();
+    if (IsListEmpty(&CsrNtSessionList))
+    {
+        CsrReleaseNtSessionLock();
+        NtClose(ThreadHandle);
+        NtClose(ProcessHandle);
+        return STATUS_ACCESS_DENIED;
+    }
+    NtSession = CONTAINING_RECORD(CsrNtSessionList.Flink, CSR_NT_SESSION, SessionLink);
+    CsrReferenceNtSession(NtSession);
+    CsrReleaseNtSessionLock();
+
+    Status = CsrCreateProcess(ProcessHandle,
+                              ThreadHandle,
+                              ClientId,
+                              NtSession,
+                              CreateFlags,
+                              NULL);
+    CsrDereferenceNtSession(NtSession, STATUS_SUCCESS);
+    if (!NT_SUCCESS(Status))
+    {
+        UnProtectHandle(ThreadHandle);
+        NtClose(ThreadHandle);
+        NtClose(ProcessHandle);
+        return Status;
+    }
+
+    CsrLocateThreadByClientId(&CsrProcess, ClientId);
+    if (!CsrProcess)
+        return STATUS_UNSUCCESSFUL;
+
+    /* Keep the process alive while Base runs without the lock */
+    CsrLockedReferenceProcess(CsrProcess);
+    CsrReleaseProcessLock();
+
+    Status = CsrpNotifyDeferredProcess(ClientId, NotifyFlags);
+
+    CsrAcquireProcessLock();
+    if (NT_SUCCESS(Status) && (CsrProcess->Flags & CsrProcessTerminating))
+        Status = STATUS_PROCESS_IS_TERMINATING;
+    CsrLockedDereferenceProcess(CsrProcess);
+
+    return Status;
+}
+
+/**
+ * @brief Drops the hold a client connection has on its process once its port closes.
+ *
+ * @param[in] Context
+ * Port context of the connection, the sequence number of its process.
+ *
+ * @remarks Called with the process lock held.
+ */
+VOID
+NTAPI
+CsrpReleaseConnection(
+    _In_opt_ PVOID Context)
+{
+    PCSR_PROCESS CsrProcess;
+    PLIST_ENTRY Entry;
+
+    ASSERT(ProcessStructureListLocked());
+
+    for (Entry = CsrRootProcess->ListLink.Flink;
+         Entry != &CsrRootProcess->ListLink;
+         Entry = Entry->Flink)
+    {
+        CsrProcess = CONTAINING_RECORD(Entry, CSR_PROCESS, ListLink);
+
+        if (CsrProcess->SequenceNumber != PtrToUlong(Context) ||
+            !(CsrProcess->Flags & CsrProcessConnected))
+        {
+            continue;
+        }
+
+        CsrProcess->Flags &= ~CsrProcessConnected;
+
+        /* Its threads are already gone, so the connection held the last claim */
+        if (IsListEmpty(&CsrProcess->ThreadList) &&
+            !(CsrProcess->Flags & CsrProcessLastThreadTerminated))
+        {
+            CsrProcess->Flags |= CsrProcessLastThreadTerminated;
+            CsrLockedDereferenceProcess(CsrProcess);
+        }
+        break;
+    }
+}
+
 /*++
  * @name CsrDebugProcess
  * @implemented NT4
@@ -753,6 +991,13 @@ CsrDestroyProcess(IN PCLIENT_ID Cid,
         CsrReleaseProcessLock();
         return STATUS_THREAD_IS_TERMINATING;
     }
+
+    DPRINT1("CSRSS: Destroying process %lx for thread %lx.%lx from %p, status %lx\n",
+            CsrProcess->ClientId.UniqueProcess,
+            ClientId.UniqueProcess,
+            ClientId.UniqueThread,
+            _ReturnAddress(),
+            ExitStatus);
 
     /* Set the terminated flag */
     CsrProcess->Flags |= CsrProcessTerminating;

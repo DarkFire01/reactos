@@ -16,6 +16,9 @@
 
 /* GLOBALS ********************************************************************/
 
+/* Added to the User notification flags of a process registered on connect */
+#define BASESRV_NOTIFY_DEFERRED     0x20
+
 /* User notification procedure to be called when a process is created */
 static BASE_PROCESS_CREATE_NOTIFY_ROUTINE UserNotifyProcessCreate = NULL;
 
@@ -208,6 +211,33 @@ CSR_API(BaseSrvCreateProcess)
 
     /* Return the result of this operation */
     return Status;
+}
+
+/**
+ * @brief Tells User about a process CSR registered when it first connected,
+ *        one that was not created through BaseSrvCreateProcess.
+ *
+ * @remarks Only CSRSRV may send this, from inside the server process.
+ */
+CSR_API(BaseSrvDeferredCreateProcess)
+{
+    PBASE_DEFERRED_CREATE_PROCESS DeferredRequest = &((PBASE_API_MESSAGE)ApiMessage)->Data.DeferredCreateProcessRequest;
+
+    UNREFERENCED_PARAMETER(ReplyCode);
+
+    if (ApiMessage->Header.ClientId.UniqueProcess != NtCurrentTeb()->ClientId.UniqueProcess)
+        return STATUS_ACCESS_DENIED;
+
+    /* There is no parent thread, and User learns the process was registered late */
+    if (UserNotifyProcessCreate)
+    {
+        UserNotifyProcessCreate(DeferredRequest->ClientId->UniqueProcess,
+                                NULL,
+                                0,
+                                DeferredRequest->Flags | BASESRV_NOTIFY_DEFERRED);
+    }
+
+    return STATUS_SUCCESS;
 }
 
 CSR_API(BaseSrvCreateThread)
