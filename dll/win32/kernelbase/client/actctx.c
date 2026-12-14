@@ -206,4 +206,125 @@ HANDLE WINAPI CreateActCtxW(PCACTCTXW pActCtx)
     return hActCtx;
 }
 
+/**
+ * @brief
+ * Queries an activation context. The Win32 query flags are translated to the
+ * Rtl ones, which use different bits.
+ */
+BOOL
+WINAPI
+QueryActCtxW(
+    _In_ DWORD dwFlags,
+    _In_opt_ HANDLE hActCtx,
+    _In_opt_ PVOID pvSubInstance,
+    _In_ ULONG ulInfoClass,
+    _Out_writes_bytes_to_opt_(cbBuffer, *pcbWrittenOrRequired) PVOID pvBuffer,
+    _In_ SIZE_T cbBuffer,
+    _Out_opt_ SIZE_T *pcbWrittenOrRequired)
+{
+    /* Win32 form of a native selector passed in the low two bits */
+    static const DWORD NativeSelectorToWin32[4] =
+    {
+        0,
+        QUERY_ACTCTX_FLAG_USE_ACTIVE_ACTCTX,
+        QUERY_ACTCTX_FLAG_ACTCTX_IS_HMODULE,
+        QUERY_ACTCTX_FLAG_ACTCTX_IS_ADDRESS
+    };
+    NTSTATUS Status = STATUS_SUCCESS;
+    ULONG NativeFlags = 0;
+
+    if (pcbWrittenOrRequired)
+        *pcbWrittenOrRequired = 0;
+
+    dwFlags = (dwFlags & ~3) | NativeSelectorToWin32[dwFlags & 3];
+    if (dwFlags & ~QUERY_ACTCTX_FLAG_VALID)
+    {
+        BaseSetLastNTError(STATUS_INVALID_PARAMETER_1);
+        return FALSE;
+    }
+
+    switch (ulInfoClass)
+    {
+        case ActivationContextBasicInformation:
+        case ActivationContextDetailedInformation:
+            break;
+
+        /* These name one assembly, or a file of one */
+        case AssemblyDetailedInformationInActivationContext:
+        case FileInformationInAssemblyOfAssemblyInActivationContext:
+            if (!pvSubInstance)
+                Status = STATUS_INVALID_PARAMETER_3;
+            break;
+
+        /* These describe the whole context */
+        case RunlevelInformationInActivationContext:
+        case CompatibilityInformationInActivationContext:
+            if (pvSubInstance)
+                Status = STATUS_INVALID_PARAMETER_3;
+            break;
+
+        default:
+            Status = STATUS_INVALID_PARAMETER_2;
+            break;
+    }
+
+    if (NT_SUCCESS(Status) && !pvBuffer)
+    {
+        if (cbBuffer)
+            Status = STATUS_INVALID_PARAMETER_4;
+        else if (!pcbWrittenOrRequired)
+            Status = STATUS_INVALID_PARAMETER_5;
+    }
+
+    if (NT_SUCCESS(Status))
+    {
+        /* At most one selector may be given */
+        switch (dwFlags & ~QUERY_ACTCTX_FLAG_NO_ADDREF)
+        {
+            case 0:
+                break;
+
+            case QUERY_ACTCTX_FLAG_USE_ACTIVE_ACTCTX:
+                NativeFlags = RTL_QUERY_ACTIVATION_CONTEXT_FLAG_USE_ACTIVE_ACTIVATION_CONTEXT;
+                break;
+
+            case QUERY_ACTCTX_FLAG_ACTCTX_IS_HMODULE:
+                NativeFlags = RTL_QUERY_ACTIVATION_CONTEXT_FLAG_IS_HMODULE;
+                break;
+
+            case QUERY_ACTCTX_FLAG_ACTCTX_IS_ADDRESS:
+                NativeFlags = RTL_QUERY_ACTIVATION_CONTEXT_FLAG_IS_ADDRESS;
+                break;
+
+            default:
+                Status = STATUS_INVALID_PARAMETER_1;
+                break;
+        }
+    }
+
+    if (!NT_SUCCESS(Status))
+    {
+        BaseSetLastNTError(Status);
+        return FALSE;
+    }
+
+    if (dwFlags & QUERY_ACTCTX_FLAG_NO_ADDREF)
+        NativeFlags |= RTL_QUERY_ACTIVATION_CONTEXT_FLAG_NO_ADDREF;
+
+    Status = RtlQueryInformationActivationContext(NativeFlags,
+                                                  hActCtx,
+                                                  pvSubInstance,
+                                                  ulInfoClass,
+                                                  pvBuffer,
+                                                  cbBuffer,
+                                                  pcbWrittenOrRequired);
+    if (!NT_SUCCESS(Status))
+    {
+        BaseSetLastNTError(Status);
+        return FALSE;
+    }
+
+    return TRUE;
+}
+
 /* EOF */
