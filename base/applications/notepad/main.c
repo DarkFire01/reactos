@@ -329,6 +329,12 @@ static LRESULT
 WINAPI
 NOTEPAD_WndProc(HWND hWnd, UINT msg, WPARAM wParam, LPARAM lParam)
 {
+    LRESULT lResult;
+
+    /* Edit and status bar colors, and the live light or dark switch */
+    if (AppDarkHandleMessage(hWnd, msg, wParam, lParam, &lResult))
+        return lResult;
+
     switch (msg)
     {
 
@@ -341,6 +347,7 @@ NOTEPAD_WndProc(HWND hWnd, UINT msg, WPARAM wParam, LPARAM lParam)
         /* Create controls */
         DoCreateEditWindow();
         DoShowHideStatusBar();
+        AppDarkAttachWindow(hWnd);
 
         DIALOG_FileNew(); /* Initialize file info */
 
@@ -574,6 +581,7 @@ int WINAPI _tWinMain(HINSTANCE hInstance, HINSTANCE prev, LPTSTR cmdline, int sh
     UNREFERENCED_PARAMETER(prev);
 
     aFINDMSGSTRING = (ATOM)RegisterWindowMessage(FINDMSGSTRING);
+    AppDarkInitialize();
 
     NOTEPAD_InitData(hInstance);
     NOTEPAD_LoadSettingsFromRegistry(&wp);

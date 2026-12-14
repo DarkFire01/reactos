@@ -25,6 +25,7 @@
 #include <tchar.h>
 #include <stdlib.h>
 #include <malloc.h>
+#include <appdark.h>
 
 #include "dialog.h"
 #include "notepad_res.h"

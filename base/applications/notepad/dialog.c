@@ -856,6 +856,7 @@ DIALOG_GoTo_DialogProc(HWND hwndDialog, UINT uMsg, WPARAM wParam, LPARAM lParam)
     {
         case WM_INITDIALOG:
             s_pGotoData = (PGOTO_DATA)lParam;
+            AppDarkAttachWindow(hwndDialog);
             SetDlgItemInt(hwndDialog, ID_LINENUMBER, s_pGotoData->iLine, FALSE);
             return TRUE; /* Set focus */
 

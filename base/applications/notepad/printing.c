@@ -502,6 +502,7 @@ DIALOG_Printing_DialogProc(HWND hwnd, UINT uMsg, WPARAM wParam, LPARAM lParam)
         case WM_INITDIALOG:
             s_pData = (PPRINT_DATA)lParam;
             s_pData->hwndDlg = hwnd;
+            AppDarkAttachWindow(hwnd);
             SetDlgItemText(hwnd, IDC_PRINTING_FILENAME, Globals.szFileTitle);
             GetDlgItemText(hwnd, IDC_PRINTING_PAGE, s_szPage, _countof(s_szPage));
             SetDlgItemText(hwnd, IDC_PRINTING_PAGE, NULL);
