@@ -2398,6 +2398,14 @@ HKLM,"SYSTEM\CurrentControlSet\Services\Browser","Start",0x00010001,0x00000002
 HKLM,"SYSTEM\CurrentControlSet\Services\Browser","Type",0x00010001,0x00000020
 HKLM,"SYSTEM\CurrentControlSet\Services\Browser\Parameters","ServiceDll",0x00020000,"%SystemRoot%\system32\browser.dll"
 
+; Console driver
+HKLM,"SYSTEM\CurrentControlSet\Services\condrv","DisplayName",0x00000000,"Console Driver"
+HKLM,"SYSTEM\CurrentControlSet\Services\condrv","ErrorControl",0x00010001,0x00000001
+HKLM,"SYSTEM\CurrentControlSet\Services\condrv","Group",0x00000000,"Base"
+HKLM,"SYSTEM\CurrentControlSet\Services\condrv","ImagePath",0x00020000,"system32\drivers\condrv.sys"
+HKLM,"SYSTEM\CurrentControlSet\Services\condrv","Start",0x00010001,0x00000003
+HKLM,"SYSTEM\CurrentControlSet\Services\condrv","Type",0x00010001,0x00000001
+
 ; EMS Serial Administration Console Driver
 HKLM,"SYSTEM\CurrentControlSet\Services\sacdrv","ErrorControl",0x00010001,0x00000000
 HKLM,"SYSTEM\CurrentControlSet\Services\sacdrv","Group",0x00000000,"EMS"
