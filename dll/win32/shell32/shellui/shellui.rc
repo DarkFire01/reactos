@@ -1,0 +1,79 @@
+/*
+ * PROJECT:     shell32
+ * LICENSE:     LGPL-2.1-or-later (https://spdx.org/licenses/LGPL-2.1-or-later)
+ * PURPOSE:     Progress dialog and shell folder band resources
+ * COPYRIGHT:   Copyright 2026 Justin Miller <justin.miller@reactos.org>
+ */
+
+/* UTF-8 */
+#pragma code_page(65001)
+
+#ifdef LANGUAGE_BG_BG
+    #include "shellui/lang/bg-BG.rc"
+#endif
+#ifdef LANGUAGE_DE_DE
+    #include "shellui/lang/de-DE.rc"
+#endif
+#ifdef LANGUAGE_EN_US
+    #include "shellui/lang/en-US.rc"
+#endif
+#ifdef LANGUAGE_ES_ES
+    #include "shellui/lang/es-ES.rc"
+#endif
+#ifdef LANGUAGE_ET_EE
+    #include "shellui/lang/et-EE.rc"
+#endif
+#ifdef LANGUAGE_EU_ES
+    #include "shellui/lang/eu-ES.rc"
+#endif
+#ifdef LANGUAGE_FR_FR
+    #include "shellui/lang/fr-FR.rc"
+#endif
+#ifdef LANGUAGE_HE_IL
+    #include "shellui/lang/he-IL.rc"
+#endif
+#ifdef LANGUAGE_HI_IN
+    #include "shellui/lang/hi-IN.rc"
+#endif
+#ifdef LANGUAGE_HU_HU
+    #include "shellui/lang/hu-HU.rc"
+#endif
+#ifdef LANGUAGE_ID_ID
+    #include "shellui/lang/id-ID.rc"
+#endif
+#ifdef LANGUAGE_IT_IT
+    #include "shellui/lang/it-IT.rc"
+#endif
+#ifdef LANGUAGE_JA_JP
+    #include "shellui/lang/ja-JP.rc"
+#endif
+#ifdef LANGUAGE_PL_PL
+    #include "shellui/lang/pl-PL.rc"
+#endif
+#ifdef LANGUAGE_PT_BR
+    #include "shellui/lang/pt-BR.rc"
+#endif
+#ifdef LANGUAGE_PT_PT
+    #include "shellui/lang/pt-PT.rc"
+#endif
+#ifdef LANGUAGE_RO_RO
+    #include "shellui/lang/ro-RO.rc"
+#endif
+#ifdef LANGUAGE_RU_RU
+    #include "shellui/lang/ru-RU.rc"
+#endif
+#ifdef LANGUAGE_SQ_AL
+    #include "shellui/lang/sq-AL.rc"
+#endif
+#ifdef LANGUAGE_TR_TR
+    #include "shellui/lang/tr-TR.rc"
+#endif
+#ifdef LANGUAGE_UK_UA
+    #include "shellui/lang/uk-UA.rc"
+#endif
+#ifdef LANGUAGE_ZH_CN
+    #include "shellui/lang/zh-CN.rc"
+#endif
+#ifdef LANGUAGE_ZH_TW
+    #include "shellui/lang/zh-TW.rc"
+#endif

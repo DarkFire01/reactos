@@ -1,0 +1,13 @@
+; Address bar parsing, travel log and folder set classes, as the shell32 registration writes them
+; For the live image, which never runs DllRegisterServer
+[AddReg]
+HKCR,"CLSID",,0x00000010
+HKCR,"CLSID\{4BEC2015-BFA1-42FA-9C0C-59431BBE880E}","",0x00000000,"Shell Url"
+HKCR,"CLSID\{4BEC2015-BFA1-42FA-9C0C-59431BBE880E}\InprocServer32","",0x00020000,"%SystemRoot%\system32\shell32.dll"
+HKCR,"CLSID\{4BEC2015-BFA1-42FA-9C0C-59431BBE880E}\InprocServer32","ThreadingModel",0x00000000,"Apartment"
+HKCR,"CLSID\{D58960BA-2EF3-4910-9E34-C911B1710180}","",0x00000000,"Shell Travel Log"
+HKCR,"CLSID\{D58960BA-2EF3-4910-9E34-C911B1710180}\InprocServer32","",0x00020000,"%SystemRoot%\system32\shell32.dll"
+HKCR,"CLSID\{D58960BA-2EF3-4910-9E34-C911B1710180}\InprocServer32","ThreadingModel",0x00000000,"Apartment"
+HKCR,"CLSID\{AD974AE2-E292-4083-A280-0342D68DAF55}","",0x00000000,"Shell Folder Set"
+HKCR,"CLSID\{AD974AE2-E292-4083-A280-0342D68DAF55}\InprocServer32","",0x00020000,"%SystemRoot%\system32\shell32.dll"
+HKCR,"CLSID\{AD974AE2-E292-4083-A280-0342D68DAF55}\InprocServer32","ThreadingModel",0x00000000,"Apartment"

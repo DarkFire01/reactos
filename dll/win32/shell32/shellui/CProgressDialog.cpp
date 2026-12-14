@@ -19,7 +19,7 @@
  * Foundation, Inc., 51 Franklin St, Fifth Floor, Boston, MA 02110-1301, USA
  */
 
-#include <precomp.h>
+#include "shellui.h"
 
 #define COBJMACROS
 
@@ -102,7 +102,7 @@ static void load_string(LPWSTR *buffer, HINSTANCE hInstance, UINT uiResourceId)
 
 void CProgressDialog::set_progress_marquee()
 {
-    HWND hProgress = GetDlgItem(this->hwnd, IDC_PROGRESS_BAR);
+    HWND hProgress = GetDlgItem(this->hwnd, IDC_SHPROGRESS_BAR);
     SetWindowLongW(hProgress, GWL_STYLE,
         GetWindowLongW(hProgress, GWL_STYLE)|PBS_MARQUEE);
 }
@@ -115,11 +115,11 @@ void CProgressDialog::update_dialog(DWORD dwUpdate)
         SetWindowTextW(this->hwnd, this->title);
 
     if (dwUpdate & UPDATE_LINE1)
-        SetDlgItemTextW(this->hwnd, IDC_TEXT_LINE, (this->isCancelled ? empty : this->lines[0]));
+        SetDlgItemTextW(this->hwnd, IDC_SHPROGRESS_TEXT, (this->isCancelled ? empty : this->lines[0]));
     if (dwUpdate & UPDATE_LINE2)
-        SetDlgItemTextW(this->hwnd, IDC_TEXT_LINE+1, (this->isCancelled ? empty : this->lines[1]));
+        SetDlgItemTextW(this->hwnd, IDC_SHPROGRESS_TEXT+1, (this->isCancelled ? empty : this->lines[1]));
     if (dwUpdate & UPDATE_LINE3)
-        SetDlgItemTextW(this->hwnd, IDC_TEXT_LINE+2, (this->isCancelled ? this->cancelMsg : this->lines[2]));
+        SetDlgItemTextW(this->hwnd, IDC_SHPROGRESS_TEXT+2, (this->isCancelled ? this->cancelMsg : this->lines[2]));
 
     if (dwUpdate & UPDATE_PROGRESS)
     {
@@ -133,8 +133,8 @@ void CProgressDialog::update_dialog(DWORD dwUpdate)
             ullCompleted >>= 1;
         }
 
-        SendDlgItemMessageW(this->hwnd, IDC_PROGRESS_BAR, PBM_SETRANGE32, 0, (DWORD)ullTotal);
-        SendDlgItemMessageW(this->hwnd, IDC_PROGRESS_BAR, PBM_SETPOS, (DWORD)ullCompleted, 0);
+        SendDlgItemMessageW(this->hwnd, IDC_SHPROGRESS_BAR, PBM_SETRANGE32, 0, (DWORD)ullTotal);
+        SendDlgItemMessageW(this->hwnd, IDC_SHPROGRESS_BAR, PBM_SETPOS, (DWORD)ullCompleted, 0);
     }
 }
 
@@ -164,7 +164,7 @@ static INT_PTR CALLBACK dialog_proc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM l
             This->hwnd = hwnd;
 
             if (This->dwFlags & PROGDLG_NOPROGRESSBAR)
-                ShowWindow(GetDlgItem(hwnd, IDC_PROGRESS_BAR), SW_HIDE);
+                ShowWindow(GetDlgItem(hwnd, IDC_SHPROGRESS_BAR), SW_HIDE);
             if (This->dwFlags & PROGDLG_NOCANCEL)
                 ShowWindow(GetDlgItem(hwnd, IDCANCEL), SW_HIDE);
             if (This->dwFlags & PROGDLG_MARQUEEPROGRESS)
@@ -204,7 +204,7 @@ static INT_PTR CALLBACK dialog_proc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM l
                 This->isCancelled = TRUE;
 
                 if (!This->cancelMsg[0]) {
-                    load_string(&This->cancelMsg, _AtlBaseModule.GetResourceInstance(), IDS_CANCELLING);
+                    load_string(&This->cancelMsg, _AtlBaseModule.GetResourceInstance(), IDS_SHPROGRESS_CANCELLING);
                 }
 
                 This->set_progress_marquee();
@@ -250,7 +250,7 @@ static DWORD WINAPI dialog_thread(LPVOID lpParameter)
     MSG msg;
 
     hwnd = CreateDialogParamW(_AtlBaseModule.GetResourceInstance(),
-                              MAKEINTRESOURCEW(IDD_PROGRESS_DLG),
+                              MAKEINTRESOURCEW(IDD_SHPROGRESS),
                               params->hwndParent,
                               dialog_proc,
                              (LPARAM)params);
@@ -344,7 +344,7 @@ HRESULT WINAPI CProgressDialog::SetTitle(LPCWSTR pwzTitle)
 
 HRESULT WINAPI CProgressDialog::SetAnimation(HINSTANCE hInstance, UINT uiResourceId)
 {
-    HWND hAnimation = GetDlgItem(this->hwnd, IDD_PROGRESS_DLG);
+    HWND hAnimation = GetDlgItem(this->hwnd, IDC_SHPROGRESS_ANIMATION);
     SetWindowLongW(hAnimation, GWL_STYLE,
         GetWindowLongW(hAnimation, GWL_STYLE)|ACS_TRANSPARENT|ACS_CENTER|ACS_AUTOPLAY);
 

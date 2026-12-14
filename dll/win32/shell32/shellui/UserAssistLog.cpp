@@ -5,7 +5,7 @@
  * COPYRIGHT:   Copyright 2026 Justin Miller <justin.miller@reactos.org>
  */
 
-#include "precomp.h"
+#include "shellui.h"
 #include <initguid.h>
 #include <knownfolders.h>
 

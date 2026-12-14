@@ -6,7 +6,7 @@
  */
 // See http://www.geoffchappell.com/studies/windows/ie/browseui/interfaces/iuserassist.htm
 
-#include "precomp.h"
+#include "shellui.h"
 #include <comctl32_undoc.h>
 
 const IID IID_IShellUserAssist =

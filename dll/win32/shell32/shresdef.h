@@ -406,6 +406,13 @@
 #define IDS_NAV_RESTRICTED_TITLE                    51504
 #define IDS_NAV_RESTRICTED_TEXT                     51505
 #define IDS_NAV_RESTRICTED_ORG                      51506
+#define IDS_TRAVEL_BACKTO                           49856
+#define IDS_TRAVEL_FORWARDTO                        49857
+#define IDS_TRAVEL_BACK                             49858
+#define IDS_TRAVEL_FORWARD                          49859
+#define IDS_SHURL_NOTFOUND                          51510
+#define IDS_SHURL_TITLE                             51511
+#define IDS_SHURL_RESTRICTED                        51512
 
 /* Dialogs */
 
@@ -1005,3 +1012,31 @@
 #define IDR_EXPLORERBROWSER     192
 #define IDR_FAVORITESFOLDER     193
 #define IDR_FILEOPERATION       194
+#define IDR_AUTOCOMPLETE        195
+#define IDR_ACLISTISF           196
+#define IDR_ACLMULTI            197
+#define IDR_ACLHISTORY          198
+#define IDR_ACLCUSTOMMRU        199
+#define IDR_PROGRESSDIALOG      200
+#define IDR_REGTREEOPTIONS      201
+#define IDR_USERASSIST          202
+#define IDR_ISFBAND             203
+#define IDR_BANDPROXY           204
+#define IDR_SHELLURL            205
+#define IDR_SHELLTRAVELLOG      206
+
+/* Progress dialog (CLSID_ProgressDialog) */
+#define IDD_SHPROGRESS              7100
+#define IDC_SHPROGRESS_ANIMATION    100
+#define IDC_SHPROGRESS_BAR          102
+#define IDC_SHPROGRESS_TEXT         103
+#define IDS_SHPROGRESS_CANCELLING   7101
+#define IDS_SHPROGRESS_REMAINING    7102
+
+/* Shell folder band context menu (CLSID_ISFBand) */
+#define IDM_ISFBAND_POPUP           7110
+#define IDM_ISFBAND_LARGE_ICONS     2002
+#define IDM_ISFBAND_SMALL_ICONS     2003
+#define IDM_ISFBAND_SHOW_TEXT       2004
+#define IDM_ISFBAND_VIEW            2005
+#define IDM_ISFBAND_OPEN_FOLDER     2006

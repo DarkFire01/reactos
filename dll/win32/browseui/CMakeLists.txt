@@ -6,11 +6,6 @@ add_subdirectory(shellfind)
 spec2def(browseui.dll browseui.spec ADD_IMPORTLIB)
 
 list(APPEND SOURCE
-    ACLCustomMRU.cpp
-    ACLCustomMRU.h
-    aclhistory.cpp
-    aclistisf.cpp
-    aclmulti.cpp
     addressband.cpp
     addresseditbox.cpp
     bandproxy.cpp
@@ -18,7 +13,6 @@ list(APPEND SOURCE
     brandband.cpp
     browseui.cpp
     browseuiord.cpp
-    CAutoComplete.cpp
     CShellTaskScheduler.cpp
     CShellTaskScheduler.h
     CTaskbarList.cpp
@@ -28,16 +22,10 @@ list(APPEND SOURCE
     globalfoldersettings.cpp
     internettoolbar.cpp
     parsecmdline.cpp
-    regtreeoptions.cpp
     settings.cpp
     shellbrowser.cpp
     toolsband.cpp
-    travellog.cpp
-    CProgressDialog.cpp
-    CUserAssist.cpp
-    CUserAssist.h
-    UserAssistLog.cpp
-    UserAssistLog.h)
+    travellog.cpp)
 
 list(APPEND PCH_SKIP_SOURCE
     dllinstall.c)
@@ -52,7 +40,6 @@ set_module_type(browseui win32dll UNICODE)
 target_link_libraries(browseui shellbars shellfind uuid wine cpprt atl_classes)
 add_importlibs(browseui uxtheme shdocvw shlwapi shell32 comctl32 gdi32 ole32 oleaut32 user32 advapi32 mpr msvcrt kernel32 ntdll)
 add_pch(browseui precomp.h "${PCH_SKIP_SOURCE}")
-add_cd_file(TARGET browseui DESTINATION reactos/system32 FOR all)
 
 if(CMAKE_C_COMPILER_ID STREQUAL "GNU")
     target_compile_options(browseui PRIVATE -Wno-unused-but-set-variable)

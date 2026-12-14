@@ -205,3 +205,5 @@ END
 #ifdef LANGUAGE_ZH_TW
     #include "lang/zh-TW.rc"
 #endif
+
+#include "shellui/shellui.rc"

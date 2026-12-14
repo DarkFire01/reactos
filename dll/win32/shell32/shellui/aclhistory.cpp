@@ -5,7 +5,7 @@
  * COPYRIGHT:   Copyright 2021 Katayama Hirofumi MZ <katayama.hirofumi.mz@gmail.com>
  */
 
-#include "precomp.h"
+#include "shellui.h"
 
 CACLHistory::CACLHistory()
 {

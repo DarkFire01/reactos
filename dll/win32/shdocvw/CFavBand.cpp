@@ -70,16 +70,7 @@ BOOL CFavBand::_WantsRootItem()
 
 HRESULT CFavBand::_CreateToolbar(HWND hwndParent)
 {
-#define IDB_SHELL_EXPLORER_SM 216 // Borrowed from browseui.dll
-    HINSTANCE hinstBrowseUI = LoadLibraryExW(L"browseui.dll", NULL, LOAD_LIBRARY_AS_DATAFILE);
-    ATLASSERT(hinstBrowseUI);
-    HBITMAP hbmToolbar = NULL;
-    if (hinstBrowseUI)
-    {
-        hbmToolbar = LoadBitmapW(hinstBrowseUI, MAKEINTRESOURCEW(IDB_SHELL_EXPLORER_SM));
-        FreeLibrary(hinstBrowseUI);
-    }
-#undef IDB_SHELL_EXPLORER_SM
+    HBITMAP hbmToolbar = LoadBitmapW(instance, MAKEINTRESOURCEW(IDB_FAVTOOLBAR));
     ATLASSERT(hbmToolbar);
     if (!hbmToolbar)
         return E_FAIL;

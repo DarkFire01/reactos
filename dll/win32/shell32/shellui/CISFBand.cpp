@@ -7,7 +7,7 @@
  *              Copyright 2023-2025 Katayama Hirofumi MZ <katayama.hirofumi.mz@gmail.com>
  */
 
-#include "shellbars.h"
+#include "shellui.h"
 
 #include <commoncontrols.h>
 #include <shellapi.h>
@@ -649,21 +649,21 @@ STDMETHODIMP CISFBand::InvokeCommand(LPCMINVOKECOMMANDINFO pici)
     {
         switch (LOWORD(pici->lpVerb))
         {
-            case IDM_LARGE_ICONS:
+            case IDM_ISFBAND_LARGE_ICONS:
             {
                 HRESULT hr = SetImageListIconSize(FALSE);
                 if (FAILED(hr))
                     return hr;
                 return BandInfoChanged();
             }
-            case IDM_SMALL_ICONS:
+            case IDM_ISFBAND_SMALL_ICONS:
             {
                 HRESULT hr = SetImageListIconSize(TRUE);
                 if (FAILED(hr))
                     return hr;
                 return BandInfoChanged();
             }
-            case IDM_OPEN_FOLDER:
+            case IDM_ISFBAND_OPEN_FOLDER:
             {
                 SHELLEXECUTEINFOW shexinfo = { sizeof(shexinfo) };
                 shexinfo.fMask = SEE_MASK_IDLIST;
@@ -674,7 +674,7 @@ STDMETHODIMP CISFBand::InvokeCommand(LPCMINVOKECOMMANDINFO pici)
                     return E_FAIL;
                 break;
             }
-            case IDM_SHOW_TEXT:
+            case IDM_ISFBAND_SHOW_TEXT:
             {
                 ShowHideText(!m_bShowText);
                 return BandInfoChanged();
@@ -689,23 +689,23 @@ STDMETHODIMP CISFBand::InvokeCommand(LPCMINVOKECOMMANDINFO pici)
 
 STDMETHODIMP CISFBand::QueryContextMenu(HMENU hmenu, UINT indexMenu, UINT idCmdFirst, UINT idCmdLast, UINT uFlags)
 {
-    HMENU qMenu = LoadMenu(GetModuleHandleW(L"browseui.dll"), MAKEINTRESOURCE(IDM_POPUPMENU));
+    HMENU qMenu = LoadMenuW(_AtlBaseModule.GetResourceInstance(), MAKEINTRESOURCEW(IDM_ISFBAND_POPUP));
 
-    CheckMenuItem(qMenu, IDM_SHOW_TEXT, (m_bShowText ? MF_CHECKED : MF_UNCHECKED));
+    CheckMenuItem(qMenu, IDM_ISFBAND_SHOW_TEXT, (m_bShowText ? MF_CHECKED : MF_UNCHECKED));
 
     if (m_bSmallIcon)
     {
-        CheckMenuItem(qMenu, IDM_SMALL_ICONS, MF_CHECKED);
-        CheckMenuItem(qMenu, IDM_LARGE_ICONS, MF_UNCHECKED);
+        CheckMenuItem(qMenu, IDM_ISFBAND_SMALL_ICONS, MF_CHECKED);
+        CheckMenuItem(qMenu, IDM_ISFBAND_LARGE_ICONS, MF_UNCHECKED);
     }
     else
     {
-        CheckMenuItem(qMenu, IDM_LARGE_ICONS, MF_CHECKED);
-        CheckMenuItem(qMenu, IDM_SMALL_ICONS, MF_UNCHECKED);
+        CheckMenuItem(qMenu, IDM_ISFBAND_LARGE_ICONS, MF_CHECKED);
+        CheckMenuItem(qMenu, IDM_ISFBAND_SMALL_ICONS, MF_UNCHECKED);
     }
 
     if (_ILIsDesktop(m_pidl))
-        DeleteMenu(qMenu, IDM_OPEN_FOLDER, MF_BYCOMMAND);
+        DeleteMenu(qMenu, IDM_ISFBAND_OPEN_FOLDER, MF_BYCOMMAND);
 
     UINT idMax = Shell_MergeMenus(hmenu, GetSubMenu(qMenu, 0), indexMenu, idCmdFirst, idCmdLast, MM_SUBMENUSHAVEIDS);
     DestroyMenu(qMenu);

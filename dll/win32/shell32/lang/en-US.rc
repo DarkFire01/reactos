@@ -1113,4 +1113,11 @@ BEGIN
     IDS_NAV_RESTRICTED_TITLE "Can't open this location"
     IDS_NAV_RESTRICTED_TEXT "We can't open '%s'. To help keep your data safe, the location is blocked."
     IDS_NAV_RESTRICTED_ORG "We can't open '%s'. Your organization has restricted it."
+    IDS_TRAVEL_BACKTO "Back to %s"
+    IDS_TRAVEL_FORWARDTO "Forward to %s"
+    IDS_TRAVEL_BACK "Back"
+    IDS_TRAVEL_FORWARD "Forward"
+    IDS_SHURL_NOTFOUND "ReactOS can't find '%1'. Check the spelling and try again."
+    IDS_SHURL_TITLE "File Explorer"
+    IDS_SHURL_RESTRICTED "This operation has been cancelled due to restrictions in effect on this computer. Please contact your system administrator."
 END

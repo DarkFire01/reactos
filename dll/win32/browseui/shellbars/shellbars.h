@@ -29,9 +29,8 @@ WINE_DEFAULT_DEBUG_CHANNEL(browseui);
 
 #include "CBandSite.h"
 #include "CBandSiteMenu.h"
-#include "CISFBand.h"
 
-#define USE_SYSTEM_ISFBAND 0
+#define USE_SYSTEM_ISFBAND 1
 
 #if USE_SYSTEM_ISFBAND
 #define CISFBand_CreateInstance(riid, ppv) (CoCreateInstance(CLSID_ISFBand, NULL, CLSCTX_INPROC_SERVER,riid, ppv))

@@ -7,7 +7,6 @@ list(APPEND SOURCE
     CBandSite.cpp
     CBandSiteMenu.cpp
     CBaseBar.cpp
-    CISFBand.cpp
     CSHEnumClassesOfCategories.cpp
     shellbars.h)
 

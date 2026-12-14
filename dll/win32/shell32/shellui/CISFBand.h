@@ -13,7 +13,7 @@
 
 class CISFBand :
     public CWindowImpl<CISFBand, CWindow>,
-    public CComCoClass<CBandSiteMenu, &CLSID_ISFBand>,
+    public CComCoClass<CISFBand, &CLSID_ISFBand>,
     public CComObjectRootEx<CComMultiThreadModelNoCS>,
     public IObjectWithSite,
     public IDeskBand,

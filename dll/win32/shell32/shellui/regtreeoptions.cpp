@@ -5,7 +5,7 @@
  * COPYRIGHT:   Copyright 2024 Whindmar Saksit <whindsaks@proton.me>
  */
 
-#include "precomp.h"
+#include "shellui.h"
 
 #define HKEY_GRAYED HKEY_REGTREEOPTION_GRAYED
 #define MAXVALUEDATA 100 // Max size for CheckedValue/UncheckedValue/DefaultValue

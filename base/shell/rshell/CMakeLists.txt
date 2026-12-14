@@ -34,6 +34,7 @@ add_importlibs(rshell
     comctl32
     gdi32
     ole32
+    oleaut32
     user32
     msvcrt
     kernel32

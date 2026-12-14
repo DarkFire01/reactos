@@ -121,6 +121,8 @@
 #include "pinning/CPinnedList.h"
 #include "pinning/CAppResolver.h"
 #include "CShellFolderSet.h"
+#include "CShellTravelLog.h"
+#include "CShellUrl.h"
 #include "CExplorerBrowser.h"
 #include "CDUIViewFrame.h"
 #include "CUserNotification.h"
