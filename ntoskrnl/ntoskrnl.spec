@@ -2070,6 +2070,7 @@
 @ stdcall RtlGetNtSystemRoot()
 @ stdcall RtlGetSuiteMask()
 @ stdcall RtlGetSystemGlobalData(long ptr long)
+@ stdcall RtlSetSystemGlobalData(long ptr long)
 @ cdecl RtlInitializeSidEx(ptr ptr long)
 @ stdcall -arch=x86_64,arm64 RtlIntersectBitMapsEx(ptr ptr)
 @ stdcall RtlIsZeroMemory(ptr long)

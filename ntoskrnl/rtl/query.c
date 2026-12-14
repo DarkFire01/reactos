@@ -79,6 +79,117 @@ RtlGetSystemGlobalData(
     }
 }
 
+/*
+ * Values RtlSetSystemGlobalData may change. The RNG seed version (1) and the
+ * QPC bypass data (16, 17) have no place in the shared page this kernel
+ * publishes, so those ids are refused like unknown ones.
+ */
+#define RTL_GLOBAL_TIME_ZONE_ID         6
+#define RTL_GLOBAL_DEBUGGER_ENABLED     10
+#define RTL_GLOBAL_LAST_RIT_EVENT       13
+#define RTL_GLOBAL_SHARED_FLAGS         14
+#define RTL_GLOBAL_SYSTEM_ROOT_DRIVE    15
+
+/* RTL_GLOBAL_SHARED_FLAGS values name a bit of SharedDataFlags and what to do with it */
+#define RTL_GLOBAL_FLAG_SET             0x40000000
+#define RTL_GLOBAL_FLAG_CLEAR           0x80000000
+
+/**
+ * @brief Changes a value the system keeps in the shared user data page.
+ *
+ * @param[in] DataId
+ * Which value.
+ *
+ * @param[in] Buffer
+ * The new value.
+ *
+ * @param[in] Size
+ * Size of the buffer, it must be the size of the value.
+ */
+NTSTATUS
+NTAPI
+RtlSetSystemGlobalData(
+    _In_ ULONG DataId,
+    _In_reads_bytes_(Size) PVOID Buffer,
+    _In_ ULONG Size)
+{
+    ULONG Expected;
+    ULONG Flag;
+
+    switch (DataId)
+    {
+        case RTL_GLOBAL_QPC_BIAS:
+            Expected = sizeof(ULONG64);
+            break;
+
+        case RTL_GLOBAL_IMAGE_NUMBER_LOW:
+        case RTL_GLOBAL_IMAGE_NUMBER_HIGH:
+        case RTL_GLOBAL_SYSTEM_ROOT_DRIVE:
+            Expected = sizeof(USHORT);
+            break;
+
+        case RTL_GLOBAL_TIME_ZONE_ID:
+        case RTL_GLOBAL_LAST_RIT_EVENT:
+        case RTL_GLOBAL_SHARED_FLAGS:
+            Expected = sizeof(ULONG);
+            break;
+
+        case RTL_GLOBAL_DEBUGGER_ENABLED:
+            Expected = sizeof(UCHAR);
+            break;
+
+        default:
+            return STATUS_INVALID_PARAMETER;
+    }
+
+    if (Size != Expected)
+        return STATUS_INVALID_BUFFER_SIZE;
+
+    switch (DataId)
+    {
+        case RTL_GLOBAL_QPC_BIAS:
+            SharedUserData->QpcBias = *(PULONG64)Buffer;
+            break;
+
+        case RTL_GLOBAL_IMAGE_NUMBER_LOW:
+            SharedUserData->ImageNumberLow = *(PUSHORT)Buffer;
+            break;
+
+        case RTL_GLOBAL_IMAGE_NUMBER_HIGH:
+            SharedUserData->ImageNumberHigh = *(PUSHORT)Buffer;
+            break;
+
+        case RTL_GLOBAL_SYSTEM_ROOT_DRIVE:
+            SharedUserData->NtSystemRoot[0] = *(PWCHAR)Buffer;
+            break;
+
+        case RTL_GLOBAL_TIME_ZONE_ID:
+            /* Server silos keep their own time zone in Windows, there are none here */
+            SharedUserData->TimeZoneId = *(PULONG)Buffer;
+            break;
+
+        case RTL_GLOBAL_LAST_RIT_EVENT:
+            SharedUserData->LastSystemRITEventTickCount = *(PULONG)Buffer;
+            break;
+
+        case RTL_GLOBAL_SHARED_FLAGS:
+            Flag = *(PULONG)Buffer;
+            if (Flag & RTL_GLOBAL_FLAG_SET)
+                InterlockedBitTestAndSet((PLONG)&SharedUserData->SharedDataFlags, Flag & ~RTL_GLOBAL_FLAG_SET);
+            else if (Flag & RTL_GLOBAL_FLAG_CLEAR)
+                InterlockedBitTestAndReset((PLONG)&SharedUserData->SharedDataFlags, Flag & ~RTL_GLOBAL_FLAG_CLEAR);
+            else
+                return STATUS_INVALID_BUFFER_SIZE;
+            break;
+
+        case RTL_GLOBAL_DEBUGGER_ENABLED:
+            SharedUserData->KdDebuggerEnabled = *(PUCHAR)Buffer;
+            break;
+    }
+
+    return STATUS_SUCCESS;
+}
+
 /**
  * @brief Gets the product suites of the system.
  */
