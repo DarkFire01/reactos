@@ -27,6 +27,9 @@
 #include "winuser.h"
 #include "comctl32.h"
 #include "uxtheme.h"
+#ifdef __REACTOS__
+#include "vssym32.h"
+#endif
 #include "wine/debug.h"
 
 WINE_DEFAULT_DEBUG_CHANNEL(theming);
@@ -212,3 +215,73 @@ LRESULT THEMING_CallOriginalClass (HWND wnd, UINT msg, WPARAM wParam, LPARAM lPa
     WNDPROC oldProc = originalProcs[subclass];
     return CallWindowProcW (oldProc, wnd, msg, wParam, lParam);
 }
+
+#ifdef __REACTOS__
+/**
+ * @brief Paints a themed client edge and fills the gap between the theme border and the client area.
+ *
+ * @return TRUE if the frame was painted, FALSE if the caller should use the default handler.
+ */
+BOOL
+COMCTL32_PaintThemedClientEdge(
+    _In_ HTHEME hTheme,
+    _In_ HWND hwnd,
+    _In_opt_ HRGN hUpdateRgn,
+    _In_opt_ HBRUSH hbrFill,
+    _In_ INT iPartId,
+    _In_ INT iStateId,
+    _In_ INT cxEdge,
+    _In_ INT cyEdge)
+{
+    RECT rcFrame, rcInner;
+    HRGN hClipRgn;
+    HDC hdc;
+    INT cxBorder, cyBorder;
+
+    hdc = GetWindowDC(hwnd);
+    if (!hdc)
+        return FALSE;
+
+    cxBorder = GetSystemMetrics(SM_CXBORDER);
+    cyBorder = GetSystemMetrics(SM_CYBORDER);
+    if (SUCCEEDED(GetThemeInt(hTheme, iPartId, iStateId, TMT_SIZINGBORDERWIDTH, &cxBorder)))
+        cyBorder = cxBorder;
+
+    GetWindowRect(hwnd, &rcFrame);
+    hClipRgn = CreateRectRgn(rcFrame.left + cxEdge,
+                             rcFrame.top + cyEdge,
+                             rcFrame.right - cxEdge,
+                             rcFrame.bottom - cyEdge);
+    if (!hClipRgn)
+    {
+        ReleaseDC(hwnd, hdc);
+        return TRUE;
+    }
+
+    if (hUpdateRgn)
+        CombineRgn(hClipRgn, hUpdateRgn, hClipRgn, RGN_AND);
+
+    OffsetRect(&rcFrame, -rcFrame.left, -rcFrame.top);
+    rcInner = rcFrame;
+    InflateRect(&rcInner, -cxEdge, -cyEdge);
+    ExcludeClipRect(hdc, rcInner.left, rcInner.top, rcInner.right, rcInner.bottom);
+
+    if (IsThemeBackgroundPartiallyTransparent(hTheme, iPartId, iStateId))
+        DrawThemeParentBackground(hwnd, hdc, &rcFrame);
+    DrawThemeBackground(hTheme, hdc, iPartId, iStateId, &rcFrame, NULL);
+
+    /* A border thinner than the edge leaves an inner ring the theme did not paint */
+    if (hbrFill && cxBorder < cxEdge && cyBorder < cyEdge)
+    {
+        InflateRect(&rcFrame, cxBorder - cxEdge, cyBorder - cyEdge);
+        FillRect(hdc, &rcFrame, hbrFill);
+    }
+
+    ReleaseDC(hwnd, hdc);
+
+    /* Scroll bars and the rest of the frame */
+    DefWindowProcW(hwnd, WM_NCPAINT, (WPARAM)hClipRgn, 0);
+    DeleteObject(hClipRgn);
+    return TRUE;
+}
+#endif

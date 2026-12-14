@@ -250,6 +250,9 @@ extern void FLATSB_Register(void) DECLSPEC_HIDDEN;
 extern void FLATSB_Unregister(void) DECLSPEC_HIDDEN;
 extern void HEADER_Register(void) DECLSPEC_HIDDEN;
 extern void HEADER_Unregister(void) DECLSPEC_HIDDEN;
+#ifdef __REACTOS__
+VOID HEADER_SetOwnerBkColor(_In_ HWND hwnd, _In_ COLORREF clrBk) DECLSPEC_HIDDEN;
+#endif
 extern void HOTKEY_Register(void) DECLSPEC_HIDDEN;
 extern void HOTKEY_Unregister(void) DECLSPEC_HIDDEN;
 extern void IPADDRESS_Register(void) DECLSPEC_HIDDEN;
@@ -305,6 +308,9 @@ extern void THEMING_Initialize(void) DECLSPEC_HIDDEN;
 #endif
 extern void THEMING_Uninitialize(void) DECLSPEC_HIDDEN;
 extern LRESULT THEMING_CallOriginalClass(HWND, UINT, WPARAM, LPARAM) DECLSPEC_HIDDEN;
+#ifdef __REACTOS__
+BOOL COMCTL32_PaintThemedClientEdge(_In_ HANDLE hTheme, _In_ HWND hwnd, _In_opt_ HRGN hUpdateRgn, _In_opt_ HBRUSH hbrFill, _In_ INT iPartId, _In_ INT iStateId, _In_ INT cxEdge, _In_ INT cyEdge) DECLSPEC_HIDDEN;
+#endif
 
 #ifdef __REACTOS__
 #define IDI_SHIELD  32518

@@ -90,6 +90,10 @@ typedef struct
     HEADER_ITEM *items;		/* pointer to array of HEADER_ITEM's */
     INT         *order;         /* array of item IDs indexed by order */
     BOOL	bRectsValid;	/* validity flag for bounding rectangles */
+#ifdef __REACTOS__
+    HTHEME      hTheme;         /* theme opened for the control */
+    COLORREF    clrBk;          /* background set by the owning list view */
+#endif
 } HEADER_INFO;
 
 
@@ -290,13 +294,80 @@ static void HEADER_GetHotDividerRect(const HEADER_INFO *infoPtr, RECT *r)
     }
 }
 
+#ifdef __REACTOS__
+/* Smallest item height the theme asks for */
+static INT
+HEADER_ThemeMinHeight(
+    _In_ HTHEME theme)
+{
+    SIZE size = {0};
+    POINT minSize;
+
+    GetThemePartSize(theme, NULL, HP_HEADERITEM, 0, NULL, TS_TRUE, &size);
+    if (SUCCEEDED(GetThemePosition(theme, HP_HEADERITEM, 0, TMT_MINSIZE, &minSize)))
+        size.cy = max(size.cy, minSize.y);
+    return size.cy;
+}
+
+/* Item state, with the sorted variants for sorted columns */
+static INT
+HEADER_ThemeItemState(
+    _In_ const HEADER_ITEM *item,
+    _In_ BOOL hottrack)
+{
+    BOOL sorted = (item->fmt & (HDF_SORTUP | HDF_SORTDOWN)) != 0;
+
+    if (item->bDown)
+        return sorted ? HIS_SORTEDPRESSED : HIS_PRESSED;
+    if (hottrack)
+        return sorted ? HIS_SORTEDHOT : HIS_HOT;
+    return sorted ? HIS_SORTEDNORMAL : HIS_NORMAL;
+}
+
+/* The themed sort arrow sits centered on the top edge of the item */
+static VOID
+HEADER_DrawThemedSortArrow(
+    _In_ HTHEME theme,
+    _In_ HDC hdc,
+    _In_ const RECT *itemRect,
+    _In_ BOOL sortUp)
+{
+    SIZE size = {0};
+    INT height = itemRect->bottom - itemRect->top;
+    INT minHeight = HEADER_ThemeMinHeight(theme);
+    RECT rc;
+
+    GetThemePartSize(theme, NULL, HP_HEADERSORTARROW, 0, NULL, TS_TRUE, &size);
+    if (minHeight > 0 && height > minHeight)
+    {
+        size.cx = size.cx * height / minHeight;
+        size.cy = size.cy * height / minHeight;
+    }
+
+    rc.left = itemRect->left + (itemRect->right - itemRect->left) / 2 - size.cx / 2;
+    rc.right = rc.left + size.cx;
+    rc.top = itemRect->top;
+    rc.bottom = rc.top + size.cy;
+    DrawThemeBackground(theme, hdc, HP_HEADERSORTARROW,
+                        sortUp ? HSAS_SORTEDUP : HSAS_SORTEDDOWN, &rc, NULL);
+}
+#endif
+
 static void
 HEADER_FillItemFrame(HEADER_INFO *infoPtr, HDC hdc, RECT *r, const HEADER_ITEM *item, BOOL hottrack)
 {
+#ifdef __REACTOS__
+    HTHEME theme = infoPtr->hTheme;
+#else
     HTHEME theme = GetWindowTheme (infoPtr->hwndSelf);
+#endif
 
     if (theme) {
+#ifdef __REACTOS__
+        int state = HEADER_ThemeItemState(item, hottrack);
+#else
         int state = (item->bDown) ? HIS_PRESSED : (hottrack ? HIS_HOT : HIS_NORMAL);
+#endif
         DrawThemeBackground (theme, hdc, HP_HEADERITEM, state, r, NULL);
         GetThemeBackgroundContentRect (theme, hdc, HP_HEADERITEM, state, r, r);
     }
@@ -311,7 +382,11 @@ HEADER_FillItemFrame(HEADER_INFO *infoPtr, HDC hdc, RECT *r, const HEADER_ITEM *
 static void
 HEADER_DrawItemFrame(HEADER_INFO *infoPtr, HDC hdc, RECT *r, const HEADER_ITEM *item)
 {
+#ifdef __REACTOS__
+    if (infoPtr->hTheme) return;
+#else
     if (GetWindowTheme(infoPtr->hwndSelf)) return;
+#endif
 
     if (!(infoPtr->dwStyle & HDS_FLAT))
     {
@@ -374,7 +449,11 @@ HEADER_DrawItem (HEADER_INFO *infoPtr, HDC hdc, INT iItem, BOOL bHotTrack, LRESU
     HEADER_ITEM *phdi = &infoPtr->items[iItem];
     RECT r;
     INT  oldBkMode;
+#ifdef __REACTOS__
+    HTHEME theme = infoPtr->hTheme;
+#else
     HTHEME theme = GetWindowTheme (infoPtr->hwndSelf);
+#endif
     NMCUSTOMDRAW nmcd;
     int state = 0;
 
@@ -385,7 +464,11 @@ HEADER_DrawItem (HEADER_INFO *infoPtr, HDC hdc, INT iItem, BOOL bHotTrack, LRESU
 	return phdi->rect.right;
 
     if (theme)
+#ifdef __REACTOS__
+        state = HEADER_ThemeItemState(phdi, bHotTrack);
+#else
         state = (phdi->bDown) ? HIS_PRESSED : (bHotTrack ? HIS_HOT : HIS_NORMAL);
+#endif
 
     /* Set the colors before sending NM_CUSTOMDRAW so that it can change them */
     SetTextColor(hdc, (bHotTrack && !theme) ? comctl32_color.clrHighlight : comctl32_color.clrBtnText);
@@ -478,6 +561,12 @@ HEADER_DrawItem (HEADER_INFO *infoPtr, HDC hdc, INT iItem, BOOL bHotTrack, LRESU
 	    cw = textRect.right - textRect.left + 2 * infoPtr->iMargin;
 	}
 
+#ifdef __REACTOS__
+        /* The themed arrow is drawn above the text and takes no width */
+        if ((phdi->fmt & (HDF_SORTUP | HDF_SORTDOWN)) && theme) {
+            HEADER_DrawThemedSortArrow(theme, hdc, &phdi->rect, (phdi->fmt & HDF_SORTUP) != 0);
+        } else
+#endif
         if (phdi->fmt & (HDF_SORTUP | HDF_SORTDOWN)) {
             sort_h = MulDiv( infoPtr->nHeight - VERT_BORDER, 4, 13 );
             sort_w = 2 * sort_h - 1 + infoPtr->iMargin * 2;
@@ -546,9 +635,16 @@ HEADER_DrawItem (HEADER_INFO *infoPtr, HDC hdc, INT iItem, BOOL bHotTrack, LRESU
 	}
 
 	if (sort_w || iw || bw) {
+#ifdef __REACTOS__
+	    /* Draw into the paint DC so printing and double buffering keep the pictures */
+	    HDC hClipDC = hdc;
+	    INT savedDC = SaveDC(hClipDC);
+	    IntersectClipRect(hClipDC, r.left, r.top, r.right, r.bottom);
+#else
 	    HDC hClipDC = GetDC(infoPtr->hwndSelf);
 	    HRGN hClipRgn = CreateRectRgn(r.left, r.top, r.right, r.bottom);
 	    SelectClipRgn(hClipDC, hClipRgn);
+#endif
 	    
             if (sort_w) {
                 HRGN arrow = create_sort_arrow( sort_x, r.top + (rh - sort_h) / 2,
@@ -573,8 +669,12 @@ HEADER_DrawItem (HEADER_INFO *infoPtr, HDC hdc, INT iItem, BOOL bHotTrack, LRESU
 	                          img_cx, img_cy, CLR_DEFAULT, CLR_DEFAULT, 0);
 	    }
 
+#ifdef __REACTOS__
+	    RestoreDC(hClipDC, savedDC);
+#else
 	    DeleteObject(hClipRgn);
 	    ReleaseDC(infoPtr->hwndSelf, hClipDC);
+#endif
 	}
         
 	if (((phdi->fmt & HDF_STRING)
@@ -622,7 +722,11 @@ HEADER_Refresh (HEADER_INFO *infoPtr, HDC hdc)
     UINT i;
     INT x;
     LRESULT lCDFlags;
+#ifdef __REACTOS__
+    HTHEME theme = infoPtr->hTheme;
+#else
     HTHEME theme = GetWindowTheme (infoPtr->hwndSelf);
+#endif
 
     if (!infoPtr->bRectsValid)
         HEADER_SetItemBounds(infoPtr);
@@ -638,10 +742,27 @@ HEADER_Refresh (HEADER_INFO *infoPtr, HDC hdc)
     hOldFont = SelectObject (hdc, hFont);
 
     /* draw Background */
+#ifdef __REACTOS__
+    {
+        COLORREF clrBk = infoPtr->clrBk;
+        RECT rcClip;
+
+        if (clrBk == CLR_DEFAULT)
+            clrBk = GetSysColor(COLOR_3DFACE);
+        else if (clrBk == CLR_NONE)
+            clrBk = GetSysColor(COLOR_WINDOW);
+        if (GetClipBox(hdc, &rcClip) == ERROR || !IntersectRect(&rcClip, &rcClip, &rect))
+            rcClip = rect;
+        clrBk = SetBkColor(hdc, clrBk);
+        ExtTextOutW(hdc, 0, 0, ETO_OPAQUE, &rcClip, NULL, 0, NULL);
+        SetBkColor(hdc, clrBk);
+    }
+#else
     if (infoPtr->uNumItem == 0 && theme == NULL) {
         hbrBk = GetSysColorBrush(COLOR_3DFACE);
         FillRect(hdc, &rect, hbrBk);
     }
+#endif
 
     x = rect.left;
     for (i = 0; x <= rect.right && i < infoPtr->uNumItem; i++) {
@@ -655,7 +776,13 @@ HEADER_Refresh (HEADER_INFO *infoPtr, HDC hdc)
     rcRest.left = x;
     if ((x <= rect.right) && RectVisible(hdc, &rcRest) && (infoPtr->uNumItem > 0)) {
         if (theme != NULL) {
+#ifdef __REACTOS__
+            /* The space after the last item uses the control background part */
+            if (FAILED(DrawThemeBackground(theme, hdc, 0, 1, &rcRest, NULL)))
+                DrawThemeBackground(theme, hdc, HP_HEADERITEM, HIS_NORMAL, &rcRest, NULL);
+#else
             DrawThemeBackground(theme, hdc, HP_HEADERITEM, HIS_NORMAL, &rcRest, NULL);
+#endif
         }
         else if (infoPtr->dwStyle & HDS_FLAT) {
             hbrBk = GetSysColorBrush(COLOR_3DFACE);
@@ -1476,8 +1603,18 @@ HEADER_Layout (HEADER_INFO *infoPtr, LPHDLAYOUT lpLayout)
     if (infoPtr->dwStyle & HDS_HIDDEN)
         lpLayout->pwpos->cy = 0;
     else {
+#ifdef __REACTOS__
+        HTHEME theme = infoPtr->hTheme;
+        INT height = infoPtr->nHeight;
+
+        if (theme)
+            height = max(height, HEADER_ThemeMinHeight(theme));
+        lpLayout->pwpos->cy = height;
+        lpLayout->prc->top += height;
+#else
         lpLayout->pwpos->cy = infoPtr->nHeight;
         lpLayout->prc->top += infoPtr->nHeight;
+#endif
     }
     lpLayout->pwpos->flags = SWP_NOZORDER;
 
@@ -1611,7 +1748,12 @@ HEADER_Create (HWND hwnd, const CREATESTRUCTW *lpcs)
     SelectObject (hdc, hOldFont);
     ReleaseDC (0, hdc);
 
+#ifdef __REACTOS__
+    infoPtr->clrBk = CLR_DEFAULT;
+    infoPtr->hTheme = OpenThemeData(hwnd, themeClass);
+#else
     OpenThemeData(hwnd, themeClass);
+#endif
 
     return 0;
 }
@@ -1620,8 +1762,13 @@ HEADER_Create (HWND hwnd, const CREATESTRUCTW *lpcs)
 static LRESULT
 HEADER_Destroy (HEADER_INFO *infoPtr)
 {
+#ifdef __REACTOS__
+    CloseThemeData(infoPtr->hTheme);
+    infoPtr->hTheme = NULL;
+#else
     HTHEME theme = GetWindowTheme(infoPtr->hwndSelf);
     CloseThemeData(theme);
+#endif
     return 0;
 }
 
@@ -1877,7 +2024,11 @@ HEADER_MouseMove (HEADER_INFO *infoPtr, LPARAM lParam)
     /* With theming, hottracking is always enabled */
     BOOL  hotTrackEnabled =
         ((infoPtr->dwStyle & HDS_BUTTONS) && (infoPtr->dwStyle & HDS_HOTTRACK))
+#ifdef __REACTOS__
+        || (infoPtr->hTheme != NULL);
+#else
         || (GetWindowTheme (infoPtr->hwndSelf) != NULL);
+#endif
     INT oldHotItem = infoPtr->iHotItem;
 
     pt.x = (INT)(SHORT)LOWORD(lParam);
@@ -2115,6 +2266,35 @@ static INT HEADER_StyleChanged(HEADER_INFO *infoPtr, WPARAM wStyleType,
 }
 
 /* Update the theme handle after a theme change */
+#ifdef __REACTOS__
+static LRESULT HEADER_ThemeChanged(HEADER_INFO *infoPtr)
+{
+    CloseThemeData(infoPtr->hTheme);
+    infoPtr->hTheme = OpenThemeData(infoPtr->hwndSelf, themeClass);
+    if (!infoPtr->hTheme)
+        infoPtr->clrBk = CLR_DEFAULT;
+    infoPtr->bRectsValid = FALSE;
+    InvalidateRect(infoPtr->hwndSelf, NULL, FALSE);
+    return 0;
+}
+
+/**
+ * @brief Background color a list view gives its header, used only while themed.
+ */
+VOID
+HEADER_SetOwnerBkColor(
+    _In_ HWND hwnd,
+    _In_ COLORREF clrBk)
+{
+    HEADER_INFO *infoPtr = (HEADER_INFO *)GetWindowLongPtrW(hwnd, 0);
+
+    if (!infoPtr || !infoPtr->hTheme)
+        return;
+
+    infoPtr->clrBk = clrBk;
+    InvalidateRect(hwnd, NULL, TRUE);
+}
+#else
 static LRESULT HEADER_ThemeChanged(const HEADER_INFO *infoPtr)
 {
     HTHEME theme = GetWindowTheme(infoPtr->hwndSelf);
@@ -2123,6 +2303,7 @@ static LRESULT HEADER_ThemeChanged(const HEADER_INFO *infoPtr)
     InvalidateRect(infoPtr->hwndSelf, NULL, FALSE);
     return 0;
 }
+#endif
 
 static INT HEADER_SetFilterChangeTimeout(HEADER_INFO *infoPtr, INT timeout)
 {
