@@ -32,6 +32,31 @@ extern "C" {
 #ifndef NTOS_MODE_USER
 
 //
+// Process creation helpers
+//
+NTKERNELAPI
+NTSTATUS
+NTAPI
+PsCaptureUserProcessParameters(
+    _Outptr_ struct _RTL_USER_PROCESS_PARAMETERS **CapturedParameters,
+    _In_ struct _RTL_USER_PROCESS_PARAMETERS *UserParameters
+);
+
+NTKERNELAPI
+NTSTATUS
+NTAPI
+PsSuspendProcess(
+    _In_ PEPROCESS Process
+);
+
+NTKERNELAPI
+NTSTATUS
+NTAPI
+PsResumeProcess(
+    _In_ PEPROCESS Process
+);
+
+//
 // Win32K Process/Thread Functions
 //
 NTKERNELAPI
@@ -453,6 +478,23 @@ NtCreateThread(
     _In_ BOOLEAN CreateSuspended
 );
 
+NTSYSCALLAPI
+NTSTATUS
+NTAPI
+NtCreateUserProcess(
+    _Out_ PHANDLE ProcessHandle,
+    _Out_ PHANDLE ThreadHandle,
+    _In_ ACCESS_MASK ProcessDesiredAccess,
+    _In_ ACCESS_MASK ThreadDesiredAccess,
+    _In_opt_ POBJECT_ATTRIBUTES ProcessObjectAttributes,
+    _In_opt_ POBJECT_ATTRIBUTES ThreadObjectAttributes,
+    _In_ ULONG ProcessFlags,
+    _In_ ULONG ThreadFlags,
+    _In_opt_ struct _RTL_USER_PROCESS_PARAMETERS *ProcessParameters,
+    _Inout_ PPS_CREATE_INFO CreateInfo,
+    _In_opt_ PPS_ATTRIBUTE_LIST AttributeList
+);
+
 #define PROCESS_GET_NEXT_FLAGS_PREVIOUS_PROCESS 0x00000001
 
 NTSYSCALLAPI
@@ -772,6 +814,23 @@ ZwCreateThread(
     _In_ PCONTEXT ThreadContext,
     _In_ PINITIAL_TEB UserStack,
     _In_ BOOLEAN CreateSuspended
+);
+
+NTSYSAPI
+NTSTATUS
+NTAPI
+ZwCreateUserProcess(
+    _Out_ PHANDLE ProcessHandle,
+    _Out_ PHANDLE ThreadHandle,
+    _In_ ACCESS_MASK ProcessDesiredAccess,
+    _In_ ACCESS_MASK ThreadDesiredAccess,
+    _In_opt_ POBJECT_ATTRIBUTES ProcessObjectAttributes,
+    _In_opt_ POBJECT_ATTRIBUTES ThreadObjectAttributes,
+    _In_ ULONG ProcessFlags,
+    _In_ ULONG ThreadFlags,
+    _In_opt_ struct _RTL_USER_PROCESS_PARAMETERS *ProcessParameters,
+    _Inout_ PPS_CREATE_INFO CreateInfo,
+    _In_opt_ PPS_ATTRIBUTE_LIST AttributeList
 );
 
 NTSYSAPI

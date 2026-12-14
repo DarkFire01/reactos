@@ -306,6 +306,7 @@ list(APPEND SOURCE
     ${REACTOS_SOURCE_DIR}/ntoskrnl/po/voldope.c
     ${REACTOS_SOURCE_DIR}/ntoskrnl/po/wakesrc.c
     ${REACTOS_SOURCE_DIR}/ntoskrnl/ps/apphelp.c
+    ${REACTOS_SOURCE_DIR}/ntoskrnl/ps/create.c
     ${REACTOS_SOURCE_DIR}/ntoskrnl/ps/debug.c
     ${REACTOS_SOURCE_DIR}/ntoskrnl/ps/job.c
     ${REACTOS_SOURCE_DIR}/ntoskrnl/ps/kill.c

@@ -41,6 +41,7 @@ GENERIC_MAPPING PspThreadMapping =
 PVOID PspSystemDllBase;
 PVOID PspSystemDllSection;
 PVOID PspSystemDllEntryPoint;
+PVOID PspUserThreadStartRoutine;
 
 UNICODE_STRING PsNtDllPathName =
     RTL_CONSTANT_STRING(L"\\SystemRoot\\System32\\ntdll.dll");
@@ -112,6 +113,13 @@ PspLookupKernelUserEntryPoints(VOID)
     Status = PspLookupSystemDllEntryPoint("ExpInterlockedPopEntrySListResume",
                                           &KeUserPopEntrySListResume);
     if (!NT_SUCCESS(Status)) { DPRINT1("this not found\n"); return Status; }
+
+    /* Initial thread start thunk for NtCreateUserProcess, optional */
+    if (!NT_SUCCESS(PspLookupSystemDllEntryPoint("RtlUserThreadStart",
+                                                 &PspUserThreadStartRoutine)))
+    {
+        PspUserThreadStartRoutine = NULL;
+    }
 
     /* On x86, there are multiple ways to do a system call, find the right stubs */
 #if defined(_X86_)

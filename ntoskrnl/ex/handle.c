@@ -1072,15 +1072,20 @@ ExMapHandleToPointer(IN PHANDLE_TABLE HandleTable,
 
 PHANDLE_TABLE
 NTAPI
-ExDupHandleTable(IN PEPROCESS Process,
-                 IN PHANDLE_TABLE HandleTable,
-                 IN PEX_DUPLICATE_HANDLE_CALLBACK DupHandleProcedure,
-                 IN ULONG_PTR Mask)
+ExDupHandleTable(
+    IN PEPROCESS Process,
+    IN PHANDLE_TABLE HandleTable,
+    IN PEX_DUPLICATE_HANDLE_CALLBACK DupHandleProcedure,
+    IN ULONG_PTR Mask,
+    _In_reads_opt_(OnlyCount) PHANDLE OnlyHandles,
+    _In_ ULONG OnlyCount)
 {
     PHANDLE_TABLE NewTable;
     EXHANDLE Handle;
     PHANDLE_TABLE_ENTRY HandleTableEntry, NewEntry;
     BOOLEAN Failed = FALSE;
+    ULONG OnlyIndex = 0;
+    BOOLEAN Listed;
     PAGED_CODE();
 
     /* Allocate the duplicated copy */
@@ -1118,8 +1123,22 @@ ExDupHandleTable(IN PEPROCESS Process,
         /* Loop each entry */
         do
         {
+            /* OnlyHandles is sorted, so one forward walk covers the whole table */
+            Listed = TRUE;
+            if (OnlyHandles)
+            {
+                while (OnlyIndex < OnlyCount &&
+                       ((ULONG_PTR)OnlyHandles[OnlyIndex] & ~(ULONG_PTR)3) < Handle.Value)
+                {
+                    OnlyIndex++;
+                }
+
+                Listed = (OnlyIndex < OnlyCount &&
+                          ((ULONG_PTR)OnlyHandles[OnlyIndex] & ~(ULONG_PTR)3) == Handle.Value);
+            }
+
             /* Check if it doesn't match the audit mask */
-            if (!(HandleTableEntry->Value & Mask))
+            if (!Listed || !(HandleTableEntry->Value & Mask))
             {
                 /* Free it since we won't use it */
                 Failed = TRUE;

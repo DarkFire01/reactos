@@ -325,8 +325,10 @@ ObpDeleteSymbolicLinkName(
 NTSTATUS
 NTAPI
 ObInitProcess(
-    IN PEPROCESS Parent OPTIONAL,
-    IN PEPROCESS Process
+    _In_opt_ PEPROCESS Parent,
+    _In_ PEPROCESS Process,
+    _In_reads_opt_(InheritCount) PHANDLE InheritHandles,
+    _In_ ULONG InheritCount
 );
 
 PHANDLE_TABLE

@@ -185,6 +185,36 @@ PsSuspendProcess(IN PEPROCESS Process)
 
 /* PUBLIC FUNCTIONS **********************************************************/
 
+/**
+ * @brief Keeps a process from finishing its exit until released.
+ * @return STATUS_PROCESS_IS_TERMINATING when the process already runs down.
+ */
+NTSTATUS
+NTAPI
+PsAcquireProcessExitSynchronization(
+    _In_ PEPROCESS Process)
+{
+    PAGED_CODE();
+
+    if (!ExAcquireRundownProtection(&Process->RundownProtect))
+        return STATUS_PROCESS_IS_TERMINATING;
+
+    return STATUS_SUCCESS;
+}
+
+/**
+ * @brief Drops the hold PsAcquireProcessExitSynchronization took.
+ */
+VOID
+NTAPI
+PsReleaseProcessExitSynchronization(
+    _In_ PEPROCESS Process)
+{
+    PAGED_CODE();
+
+    ExReleaseRundownProtection(&Process->RundownProtect);
+}
+
 /*
  * @implemented
  */

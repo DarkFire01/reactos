@@ -252,6 +252,39 @@ PspCreateProcess(
     IN BOOLEAN InJob
 );
 
+NTSTATUS
+NTAPI
+PspCreateThread(
+    _Out_ PHANDLE ThreadHandle,
+    _In_ ACCESS_MASK DesiredAccess,
+    _In_opt_ POBJECT_ATTRIBUTES ObjectAttributes,
+    _In_opt_ HANDLE ProcessHandle,
+    _In_opt_ PEPROCESS TargetProcess,
+    _Out_opt_ PCLIENT_ID ClientId,
+    _In_opt_ PCONTEXT ThreadContext,
+    _In_opt_ PINITIAL_TEB InitialTeb,
+    _In_ BOOLEAN CreateSuspended,
+    _In_opt_ PKSTART_ROUTINE StartRoutine,
+    _In_opt_ PVOID StartContext
+);
+
+NTSTATUS
+NTAPI
+PspCreateProcessCore(
+    _Out_ PHANDLE ProcessHandle,
+    _In_ ACCESS_MASK DesiredAccess,
+    _In_opt_ POBJECT_ATTRIBUTES ObjectAttributes,
+    _In_opt_ PEPROCESS Parent,
+    _In_ ULONG Flags,
+    _In_opt_ PSECTION SectionObject,
+    _In_opt_ PDEBUG_OBJECT DebugObject,
+    _In_opt_ PVOID ExceptionPortObject,
+    _In_opt_ PACCESS_TOKEN BaseToken,
+    _In_reads_opt_(InheritCount) PHANDLE InheritHandles,
+    _In_ ULONG InheritCount,
+    _Outptr_opt_ PEPROCESS *CreatedProcess
+);
+
 //
 // Security Routines
 //
@@ -282,8 +315,9 @@ PspSetPrimaryToken(
 NTSTATUS
 NTAPI
 PspInitializeProcessSecurity(
-    IN PEPROCESS Process,
-    IN PEPROCESS Parent OPTIONAL
+    _In_ PEPROCESS Process,
+    _In_opt_ PEPROCESS Parent,
+    _In_opt_ PACCESS_TOKEN BaseToken
 );
 
 VOID
@@ -640,6 +674,7 @@ extern PKWIN32_PROCESS_CALLOUT PspW32ProcessCallout;
 extern PKWIN32_THREAD_CALLOUT PspW32ThreadCallout;
 extern PKWIN32_JOB_CALLOUT PspW32JobCallout;
 extern PVOID PspSystemDllEntryPoint;
+extern PVOID PspUserThreadStartRoutine;
 extern PVOID PspSystemDllBase;
 extern BOOLEAN PspUseJobSchedulingClasses;
 extern CHAR PspJobSchedulingClasses[PSP_JOB_SCHEDULING_CLASSES];

@@ -2108,6 +2108,12 @@ ObClearProcessHandleTable(IN PEPROCESS Process)
 * @param Process
 *        The process to initialize.
 *
+* @param InheritHandles
+*        Optional sorted list restricting which inheritable handles are copied.
+*
+* @param InheritCount
+*        Number of entries in InheritHandles.
+*
 * @return Success or failure.
 *
 * @remarks None.
@@ -2115,8 +2121,11 @@ ObClearProcessHandleTable(IN PEPROCESS Process)
 *--*/
 NTSTATUS
 NTAPI
-ObInitProcess(IN PEPROCESS Parent OPTIONAL,
-              IN PEPROCESS Process)
+ObInitProcess(
+    _In_opt_ PEPROCESS Parent,
+    _In_ PEPROCESS Process,
+    _In_reads_opt_(InheritCount) PHANDLE InheritHandles,
+    _In_ ULONG InheritCount)
 {
     PHANDLE_TABLE ParentTable, ObjectTable;
 
@@ -2131,7 +2140,9 @@ ObInitProcess(IN PEPROCESS Parent OPTIONAL,
         ObjectTable = ExDupHandleTable(Process,
                                        ParentTable,
                                        ObpDuplicateHandleCallback,
-                                       OBJ_INHERIT);
+                                       OBJ_INHERIT,
+                                       InheritHandles,
+                                       InheritCount);
     }
     else
     {

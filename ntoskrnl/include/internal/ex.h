@@ -623,7 +623,9 @@ ExDupHandleTable(
     IN PEPROCESS Process,
     IN PHANDLE_TABLE HandleTable,
     IN PEX_DUPLICATE_HANDLE_CALLBACK DupHandleProcedure,
-    IN ULONG_PTR Mask
+    IN ULONG_PTR Mask,
+    _In_reads_opt_(OnlyCount) PHANDLE OnlyHandles,
+    _In_ ULONG OnlyCount
 );
 
 BOOLEAN

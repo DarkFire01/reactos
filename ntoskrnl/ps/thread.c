@@ -239,8 +239,8 @@ PspCreateThread(OUT PHANDLE ThreadHandle,
     }
     else
     {
-        /* System thread inside System Process, or Normal Thread with a bug */
-        if (StartRoutine)
+        /* System thread inside System Process, or a user thread for a process being created */
+        if ((StartRoutine) || (TargetProcess))
         {
             /* Reference the Process by Pointer */
             ObReferenceObject(TargetProcess);

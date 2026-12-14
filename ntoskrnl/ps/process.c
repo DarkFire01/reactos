@@ -354,23 +354,33 @@ PsChangeQuantumTable(IN BOOLEAN Immediate,
     }
 }
 
+/**
+ * @brief Builds a process from already referenced objects.
+ *
+ * SectionObject, DebugObject and ExceptionPortObject references are consumed
+ * on every path. Parent stays owned by the caller. On success the handle is
+ * stored in the kernel variable ProcessHandle and, when requested, a
+ * referenced pointer to the new process is returned.
+ */
 NTSTATUS
 NTAPI
-PspCreateProcess(OUT PHANDLE ProcessHandle,
-                 IN ACCESS_MASK DesiredAccess,
-                 IN POBJECT_ATTRIBUTES ObjectAttributes OPTIONAL,
-                 IN HANDLE ParentProcess OPTIONAL,
-                 IN ULONG Flags,
-                 IN HANDLE SectionHandle OPTIONAL,
-                 IN HANDLE DebugPort OPTIONAL,
-                 IN HANDLE ExceptionPort OPTIONAL,
-                 IN BOOLEAN InJob)
+PspCreateProcessCore(
+    _Out_ PHANDLE ProcessHandle,
+    _In_ ACCESS_MASK DesiredAccess,
+    _In_opt_ POBJECT_ATTRIBUTES ObjectAttributes,
+    _In_opt_ PEPROCESS Parent,
+    _In_ ULONG Flags,
+    _In_opt_ PSECTION SectionObject,
+    _In_opt_ PDEBUG_OBJECT DebugObject,
+    _In_opt_ PVOID ExceptionPortObject,
+    _In_opt_ PACCESS_TOKEN BaseToken,
+    _In_reads_opt_(InheritCount) PHANDLE InheritHandles,
+    _In_ ULONG InheritCount,
+    _Outptr_opt_ PEPROCESS *CreatedProcess)
 {
     HANDLE hProcess;
-    PEPROCESS Process, Parent;
-    PVOID ExceptionPortObject;
-    PDEBUG_OBJECT DebugObject;
-    PSECTION SectionObject;
+    PEPROCESS Process;
+    BOOLEAN HasImage = (SectionObject != NULL);
     NTSTATUS Status, AccessStatus, NotifyStatus;
     ULONG_PTR DirectoryTableBase[2] = {0,0};
     KAFFINITY Affinity;
@@ -392,40 +402,13 @@ PspCreateProcess(OUT PHANDLE ProcessHandle,
     PAGED_CODE();
 
     PSTRACE(PS_PROCESS_DEBUG,
-            "ProcessHandle: %p Parent: %p\n", ProcessHandle, ParentProcess);
+            "ProcessHandle: %p Parent: %p\n", ProcessHandle, Parent);
 
-    /* Validate flags */
-    if (Flags & ~PROCESS_CREATE_FLAGS_LEGAL_MASK) return STATUS_INVALID_PARAMETER;
+    if (CreatedProcess)
+        *CreatedProcess = NULL;
 
-    /* Check for parent */
-    if (ParentProcess)
-    {
-        /* Reference it */
-        Status = ObReferenceObjectByHandle(ParentProcess,
-                                           PROCESS_CREATE_PROCESS,
-                                           PsProcessType,
-                                           PreviousMode,
-                                           (PVOID*)&Parent,
-                                           NULL);
-        if (!NT_SUCCESS(Status)) return Status;
-
-        /* If this process should be in a job but the parent isn't */
-        if ((InJob) && (!Parent->Job))
-        {
-            /* This is illegal. Dereference the parent and fail */
-            ObDereferenceObject(Parent);
-            return STATUS_INVALID_PARAMETER;
-        }
-
-        /* Inherit Parent process's Affinity. */
-        Affinity = Parent->Pcb.Affinity;
-    }
-    else
-    {
-        /* We have no parent */
-        Parent = NULL;
-        Affinity = KeActiveProcessors;
-    }
+    /* Inherit the parent affinity, or use every processor for the boot process */
+    Affinity = Parent ? Parent->Pcb.Affinity : KeActiveProcessors;
 
     /* Save working set data */
     MinWs = PsMinimumWorkingSet;
@@ -441,10 +424,24 @@ PspCreateProcess(OUT PHANDLE ProcessHandle,
                             0,
                             0,
                             (PVOID*)&Process);
-    if (!NT_SUCCESS(Status)) goto Cleanup;
+    if (!NT_SUCCESS(Status))
+    {
+        if (SectionObject)
+            ObDereferenceObject(SectionObject);
+        if (DebugObject)
+            ObDereferenceObject(DebugObject);
+        if (ExceptionPortObject)
+            ObDereferenceObject(ExceptionPortObject);
+        return Status;
+    }
 
     /* Clean up the Object */
     RtlZeroMemory(Process, sizeof(EPROCESS));
+
+    /* The process owns these references from here on */
+    Process->SectionObject = SectionObject;
+    Process->DebugPort = DebugObject;
+    Process->ExceptionPort = ExceptionPortObject;
 
     /* Initialize pushlock and rundown protection */
     ExInitializeRundownProtection(&Process->RundownProtect);
@@ -475,23 +472,9 @@ PspCreateProcess(OUT PHANDLE ProcessHandle,
         Process->DefaultHardErrorProcessing = SEM_FAILCRITICALERRORS;
     }
 
-    /* Check for a section handle */
-    if (SectionHandle)
+    /* Without an image section, clone the parent's */
+    if (!HasImage)
     {
-        /* Get a pointer to it */
-        Status = ObReferenceObjectByHandle(SectionHandle,
-                                           SECTION_MAP_EXECUTE,
-                                           MmSectionObjectType,
-                                           PreviousMode,
-                                           (PVOID*)&SectionObject,
-                                           NULL);
-        if (!NT_SUCCESS(Status)) goto CleanupWithRef;
-    }
-    else
-    {
-        /* Assume no section object */
-        SectionObject = NULL;
-
         /* Is the parent the initial process?
          * Check for NULL also, as at initialization PsInitialSystemProcess is NULL */
         if (Parent != PsInitialSystemProcess && (Parent != NULL))
@@ -521,20 +504,8 @@ PspCreateProcess(OUT PHANDLE ProcessHandle,
     Process->SectionObject = SectionObject;
 
     /* Check for the debug port */
-    if (DebugPort)
+    if (DebugObject)
     {
-        /* Reference it */
-        Status = ObReferenceObjectByHandle(DebugPort,
-                                           DEBUG_OBJECT_ADD_REMOVE_PROCESS,
-                                           DbgkDebugObjectType,
-                                           PreviousMode,
-                                           (PVOID*)&DebugObject,
-                                           NULL);
-        if (!NT_SUCCESS(Status)) goto CleanupWithRef;
-
-        /* Save the debug object */
-        Process->DebugPort = DebugObject;
-
         /* Check if the caller doesn't want the debug stuff inherited */
         if (Flags & PROCESS_CREATE_FLAGS_NO_DEBUG_INHERIT)
         {
@@ -547,25 +518,6 @@ PspCreateProcess(OUT PHANDLE ProcessHandle,
         /* Do we have a parent? Copy his debug port */
         if (Parent) DbgkCopyProcessDebugPort(Process, Parent);
     }
-
-    /* Now check for an exception port */
-    if (ExceptionPort)
-    {
-        /* Reference it */
-        Status = ObReferenceObjectByHandle(ExceptionPort,
-                                           PORT_ALL_ACCESS,
-                                           LpcPortObjectType,
-                                           PreviousMode,
-                                           (PVOID*)&ExceptionPortObject,
-                                           NULL);
-        if (!NT_SUCCESS(Status)) goto CleanupWithRef;
-
-        /* Save the exception port */
-        Process->ExceptionPort = ExceptionPortObject;
-    }
-
-    /* Save the pointer to the section object */
-    Process->SectionObject = SectionObject;
 
     /* Set default exit code */
     Process->ExitStatus = STATUS_PENDING;
@@ -606,7 +558,7 @@ PspCreateProcess(OUT PHANDLE ProcessHandle,
                                       SEM_NOALIGNMENTFAULTEXCEPT));
 
     /* Duplicate Parent Token */
-    Status = PspInitializeProcessSecurity(Process, Parent);
+    Status = PspInitializeProcessSecurity(Process, Parent, BaseToken);
     if (!NT_SUCCESS(Status)) goto CleanupWithRef;
 
     /* Set default priority class */
@@ -626,7 +578,9 @@ PspCreateProcess(OUT PHANDLE ProcessHandle,
         /* Initialize object manager for the process */
         Status = ObInitProcess(Flags & PROCESS_CREATE_FLAGS_INHERIT_HANDLES ?
                                Parent : NULL,
-                               Process);
+                               Process,
+                               InheritHandles,
+                               InheritCount);
         if (!NT_SUCCESS(Status)) goto CleanupWithRef;
     }
     else
@@ -640,7 +594,7 @@ PspCreateProcess(OUT PHANDLE ProcessHandle,
     Status = STATUS_SUCCESS;
 
     /* Check if this is a real user-mode process */
-    if (SectionHandle)
+    if (HasImage)
     {
         /* Initialize the address space */
         Status = MmInitializeProcessAddressSpace(Process,
@@ -778,7 +732,7 @@ PspCreateProcess(OUT PHANDLE ProcessHandle,
         //
         // Create it only if we have an image section
         //
-        if (SectionHandle)
+        if (HasImage)
         {
             //
             // Create it
@@ -904,25 +858,6 @@ PspCreateProcess(OUT PHANDLE ProcessHandle,
     /* Set the Creation Time */
     KeQuerySystemTime(&Process->CreateTime);
 
-    /* Protect against bad user-mode pointer */
-    _SEH2_TRY
-    {
-        /* Hacky way of returning the PEB to the user-mode creator */
-        if ((Process->Peb) && (CurrentThread->Tcb.Teb))
-        {
-            CurrentThread->Tcb.Teb->NtTib.ArbitraryUserPointer = Process->Peb;
-        }
-
-        /* Save the process handle */
-       *ProcessHandle = hProcess;
-    }
-    _SEH2_EXCEPT(EXCEPTION_EXECUTE_HANDLER)
-    {
-        /* Get the exception code */
-       Status = _SEH2_GetExceptionCode();
-    }
-    _SEH2_END;
-
     /* Run the Notification Routines, any of which may refuse the process */
     NotifyStatus = PspRunCreateProcessNotifyRoutines(Process, TRUE);
     if (!NT_SUCCESS(NotifyStatus))
@@ -930,10 +865,18 @@ PspCreateProcess(OUT PHANDLE ProcessHandle,
         ObCloseHandle(hProcess, PreviousMode);
         PsTerminateProcess(Process, NotifyStatus);
         Status = NotifyStatus;
+        goto CleanupWithRef;
     }
 
     /* If 12 processes have been created, enough of user-mode is ready */
     if (++ProcessCount == 12) Ki386PerfEnd();
+
+    *ProcessHandle = hProcess;
+    if (CreatedProcess)
+    {
+        ObReferenceObject(Process);
+        *CreatedProcess = Process;
+    }
 
 CleanupWithRef:
     /*
@@ -944,10 +887,135 @@ CleanupWithRef:
     ObDereferenceObject(Process);
 
 Cleanup:
-    /* Dereference the parent */
-    if (Parent) ObDereferenceObject(Parent);
-
     /* Return status to caller */
+    return Status;
+}
+
+NTSTATUS
+NTAPI
+PspCreateProcess(
+    _Out_ PHANDLE ProcessHandle,
+    _In_ ACCESS_MASK DesiredAccess,
+    _In_opt_ POBJECT_ATTRIBUTES ObjectAttributes,
+    _In_opt_ HANDLE ParentProcess,
+    _In_ ULONG Flags,
+    _In_opt_ HANDLE SectionHandle,
+    _In_opt_ HANDLE DebugPort,
+    _In_opt_ HANDLE ExceptionPort,
+    _In_ BOOLEAN InJob)
+{
+    KPROCESSOR_MODE PreviousMode = ExGetPreviousMode();
+    PETHREAD CurrentThread = PsGetCurrentThread();
+    PEPROCESS Parent = NULL, Process;
+    PSECTION SectionObject = NULL;
+    PDEBUG_OBJECT DebugObject = NULL;
+    PVOID ExceptionPortObject = NULL;
+    HANDLE hProcess;
+    NTSTATUS Status;
+
+    PAGED_CODE();
+
+    /* Validate flags */
+    if (Flags & ~PROCESS_CREATE_FLAGS_LEGAL_MASK) return STATUS_INVALID_PARAMETER;
+
+    if (ParentProcess)
+    {
+        Status = ObReferenceObjectByHandle(ParentProcess,
+                                           PROCESS_CREATE_PROCESS,
+                                           PsProcessType,
+                                           PreviousMode,
+                                           (PVOID*)&Parent,
+                                           NULL);
+        if (!NT_SUCCESS(Status)) return Status;
+
+        /* A process that must stay in a job needs a parent with one */
+        if ((InJob) && (!Parent->Job))
+        {
+            ObDereferenceObject(Parent);
+            return STATUS_INVALID_PARAMETER;
+        }
+    }
+
+    if (SectionHandle)
+    {
+        Status = ObReferenceObjectByHandle(SectionHandle,
+                                           SECTION_MAP_EXECUTE,
+                                           MmSectionObjectType,
+                                           PreviousMode,
+                                           (PVOID*)&SectionObject,
+                                           NULL);
+        if (!NT_SUCCESS(Status)) goto Quit;
+    }
+
+    if (DebugPort)
+    {
+        Status = ObReferenceObjectByHandle(DebugPort,
+                                           DEBUG_OBJECT_ADD_REMOVE_PROCESS,
+                                           DbgkDebugObjectType,
+                                           PreviousMode,
+                                           (PVOID*)&DebugObject,
+                                           NULL);
+        if (!NT_SUCCESS(Status)) goto Quit;
+    }
+
+    if (ExceptionPort)
+    {
+        Status = ObReferenceObjectByHandle(ExceptionPort,
+                                           PORT_ALL_ACCESS,
+                                           LpcPortObjectType,
+                                           PreviousMode,
+                                           &ExceptionPortObject,
+                                           NULL);
+        if (!NT_SUCCESS(Status)) goto Quit;
+    }
+
+    /* The core consumes the section, debug and exception port references */
+    Status = PspCreateProcessCore(&hProcess,
+                                  DesiredAccess,
+                                  ObjectAttributes,
+                                  Parent,
+                                  Flags,
+                                  SectionObject,
+                                  DebugObject,
+                                  ExceptionPortObject,
+                                  NULL,
+                                  NULL,
+                                  0,
+                                  &Process);
+    SectionObject = NULL;
+    DebugObject = NULL;
+    ExceptionPortObject = NULL;
+    if (!NT_SUCCESS(Status)) goto Quit;
+
+    /* Protect against bad user-mode pointer */
+    _SEH2_TRY
+    {
+        /* Hacky way of returning the PEB to the user-mode creator */
+        if ((Process->Peb) && (CurrentThread->Tcb.Teb))
+        {
+            CurrentThread->Tcb.Teb->NtTib.ArbitraryUserPointer = Process->Peb;
+        }
+
+        /* Save the process handle */
+        *ProcessHandle = hProcess;
+    }
+    _SEH2_EXCEPT(EXCEPTION_EXECUTE_HANDLER)
+    {
+        Status = _SEH2_GetExceptionCode();
+    }
+    _SEH2_END;
+
+    ObDereferenceObject(Process);
+
+Quit:
+    if (ExceptionPortObject)
+        ObDereferenceObject(ExceptionPortObject);
+    if (DebugObject)
+        ObDereferenceObject(DebugObject);
+    if (SectionObject)
+        ObDereferenceObject(SectionObject);
+    if (Parent)
+        ObDereferenceObject(Parent);
     return Status;
 }
 

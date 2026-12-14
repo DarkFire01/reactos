@@ -68,8 +68,10 @@ PspDeleteThreadSecurity(IN PETHREAD Thread)
 
 NTSTATUS
 NTAPI
-PspInitializeProcessSecurity(IN PEPROCESS Process,
-                             IN PEPROCESS Parent OPTIONAL)
+PspInitializeProcessSecurity(
+    _In_ PEPROCESS Process,
+    _In_opt_ PEPROCESS Parent,
+    _In_opt_ PACCESS_TOKEN BaseToken)
 {
     NTSTATUS Status = STATUS_SUCCESS;
     PTOKEN NewToken, ParentToken;
@@ -79,8 +81,8 @@ PspInitializeProcessSecurity(IN PEPROCESS Process,
     /* If we have a parent, then duplicate the Token */
     if (Parent)
     {
-        /* Get the Parent Token */
-        ParentToken = PsReferencePrimaryToken(Parent);
+        /* An explicit creation token replaces the parent's as the source */
+        ParentToken = BaseToken ? BaseToken : PsReferencePrimaryToken(Parent);
 
         /* Duplicate it */
         Status = SeSubProcessToken(ParentToken,
@@ -89,7 +91,8 @@ PspInitializeProcessSecurity(IN PEPROCESS Process,
                                    MmGetSessionId(Process));
 
         /* Dereference the Parent */
-        ObFastDereferenceObject(&Parent->Token, ParentToken);
+        if (!BaseToken)
+            ObFastDereferenceObject(&Parent->Token, ParentToken);
 
         /* Set the new Token */
         if (NT_SUCCESS(Status))
