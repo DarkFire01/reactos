@@ -40,7 +40,10 @@ HWND CMiniatureWindow::DoCreate(HWND hwndParent)
     ::LoadStringW(g_hinstExe, IDS_MINIATURETITLE, strTitle, _countof(strTitle));
 
     DWORD style = WS_OVERLAPPED | WS_CAPTION | WS_SYSMENU | WS_THICKFRAME;
-    return Create(hwndParent, rc, strTitle, style, WS_EX_PALETTEWINDOW);
+    HWND hwnd = Create(hwndParent, rc, strTitle, style, WS_EX_PALETTEWINDOW);
+    if (hwnd)
+        AppDarkAttachWindow(hwnd);
+    return hwnd;
 }
 
 LRESULT CMiniatureWindow::OnMove(UINT nMsg, WPARAM wParam, LPARAM lParam, BOOL& bHandled)
@@ -98,7 +101,7 @@ LRESULT CMiniatureWindow::OnPaint(UINT nMsg, WPARAM wParam, LPARAM lParam, BOOL&
     // FIXME: Consider aspect ratio
 
     // Fill the background
-    ::FillRect(hdcMem, &rc, (HBRUSH)(COLOR_BTNFACE + 1));
+    ::FillRect(hdcMem, &rc, AppDarkGetSysColorBrush(COLOR_BTNFACE));
 
     // Draw the image (hdcMem <-- imageModel)
     int cxImage = imageModel.GetWidth();

@@ -35,6 +35,7 @@ void ShowError(INT stringID, ...)
 
 LRESULT CMirrorRotateDialog::OnInitDialog(UINT nMsg, WPARAM wParam, LPARAM lParam, BOOL& bHandled)
 {
+    AppDarkAttachWindow(m_hWnd);
     CheckDlgButton(IDD_MIRRORROTATERB1, BST_CHECKED);
     CheckDlgButton(IDD_MIRRORROTATERB4, BST_CHECKED);
     return TRUE;
@@ -94,6 +95,7 @@ LRESULT CMirrorRotateDialog::OnRadioButton12(WORD wNotifyCode, WORD wID, HWND hW
 
 LRESULT CAttributesDialog::OnInitDialog(UINT nMsg, WPARAM wParam, LPARAM lParam, BOOL& bHandled)
 {
+    AppDarkAttachWindow(m_hWnd);
     newWidth = imageModel.GetWidth();
     newHeight = imageModel.GetHeight();
 
@@ -252,6 +254,7 @@ LRESULT CAttributesDialog::OnEdit2(WORD wNotifyCode, WORD wID, HWND hWndCtl, BOO
 
 LRESULT CStretchSkewDialog::OnInitDialog(UINT nMsg, WPARAM wParam, LPARAM lParam, BOOL& bHandled)
 {
+    AppDarkAttachWindow(m_hWnd);
     SetDlgItemInt(IDD_STRETCHSKEWEDITHSTRETCH, 100, FALSE);
     SetDlgItemInt(IDD_STRETCHSKEWEDITVSTRETCH, 100, FALSE);
     SetDlgItemInt(IDD_STRETCHSKEWEDITHSKEW, 0, FALSE);
@@ -402,6 +405,7 @@ void CFontsDialog::InitToolbar()
 
 LRESULT CFontsDialog::OnInitDialog(UINT nMsg, WPARAM wParam, LPARAM lParam, BOOL& bHandled)
 {
+    AppDarkAttachWindow(m_hWnd);
     // TODO: Tooltips
     InitFontNames();
     InitFontSizes();
@@ -605,8 +609,8 @@ LRESULT CFontsDialog::OnDrawItem(UINT nMsg, WPARAM wParam, LPARAM lParam, BOOL& 
         }
         else
         {
-            ::FillRect(pDrawItem->hDC, &rcItem, GetSysColorBrush(COLOR_WINDOW));
-            ::SetTextColor(pDrawItem->hDC, GetSysColor(COLOR_WINDOWTEXT));
+            ::FillRect(pDrawItem->hDC, &rcItem, AppDarkGetSysColorBrush(COLOR_WINDOW));
+            ::SetTextColor(pDrawItem->hDC, AppDarkGetSysColor(COLOR_WINDOWTEXT));
         }
 
         WCHAR szText[LF_FACESIZE];

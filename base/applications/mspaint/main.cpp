@@ -572,6 +572,8 @@ LRESULT CMainWindow::OnCreate(UINT nMsg, WPARAM wParam, LPARAM lParam, BOOL& bHa
         miniature.ShowWindow(SW_SHOWNOACTIVATE);
     }
 
+    AppDarkAttachWindow(m_hWnd);
+
     // Set icon
     SendMessage(WM_SETICON, ICON_BIG, (LPARAM)::LoadIconW(g_hinstExe, MAKEINTRESOURCEW(IDI_APPICON)));
     SendMessage(WM_SETICON, ICON_SMALL, (LPARAM)::LoadIconW(g_hinstExe, MAKEINTRESOURCEW(IDI_APPICON)));
@@ -807,6 +809,40 @@ LRESULT CMainWindow::OnKeyDown(UINT nMsg, WPARAM wParam, LPARAM lParam, BOOL& bH
         default:
             break;
     }
+    return 0;
+}
+
+BOOL
+DarkEraseBackground(
+    _In_ HWND hwnd,
+    _In_ HDC hdc)
+{
+    RECT rc;
+
+    /* Light mode keeps the class brush */
+    if (!AppDarkIsActive())
+        return FALSE;
+
+    ::GetClientRect(hwnd, &rc);
+    ::FillRect(hdc, &rc, AppDarkGetSysColorBrush(COLOR_3DFACE));
+    return TRUE;
+}
+
+LRESULT CMainWindow::OnEraseBkgnd(UINT nMsg, WPARAM wParam, LPARAM lParam, BOOL& bHandled)
+{
+    if (DarkEraseBackground(m_hWnd, (HDC)wParam))
+        return TRUE;
+
+    bHandled = FALSE;
+    return 0;
+}
+
+LRESULT CMainWindow::OnSettingChange(UINT nMsg, WPARAM wParam, LPARAM lParam, BOOL& bHandled)
+{
+    if (AppDarkOnSettingChange(m_hWnd, lParam) && miniature.m_hWnd)
+        miniature.Invalidate(TRUE);
+
+    bHandled = FALSE;
     return 0;
 }
 
@@ -1356,6 +1392,8 @@ wWinMain(HINSTANCE hInstance, HINSTANCE hPrevInstance, LPWSTR lpCmdLine, INT nCm
 
     // Load settings from registry
     registrySettings.Load(nCmdShow);
+
+    AppDarkInitialize();
 
     // Create the main window
     if (!mainWindow.DoCreate())

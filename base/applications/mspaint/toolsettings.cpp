@@ -105,7 +105,7 @@ VOID CToolSettingsWindow::drawRubber(HDC hdc, LPCRECT prc)
         rcRubber.top = yCenter - radius;
         rcRubber.right = rcRubber.left + radius * 2;
         rcRubber.bottom = rcRubber.top + radius * 2;
-        ::FillRect(hdc, &rcRubber, GetSysColorBrush(iColor));
+        ::FillRect(hdc, &rcRubber, AppDarkGetSysColorBrush(iColor));
     }
 }
 
@@ -150,7 +150,7 @@ VOID CToolSettingsWindow::drawBrush(HDC hdc, LPCRECT prc)
             iColor = COLOR_WINDOWTEXT;
         }
 
-        Brush(hdc, x, y, x, y, ::GetSysColor(iColor), data.style, data.width);
+        Brush(hdc, x, y, x, y, AppDarkGetSysColor(iColor), data.style, data.width);
     }
 }
 
@@ -178,7 +178,7 @@ VOID CToolSettingsWindow::drawLine(HDC hdc, LPCRECT prc)
         }
         else
         {
-            ::FillRect(hdc, &rcLine, ::GetSysColorBrush(COLOR_WINDOWTEXT));
+            ::FillRect(hdc, &rcLine, AppDarkGetSysColorBrush(COLOR_WINDOWTEXT));
         }
     }
 }
@@ -228,7 +228,7 @@ VOID CToolSettingsWindow::drawAirBrush(HDC hdc, LPCRECT prc)
         else
         {
             for (int k = 0; k < 3; ++k)
-                Airbrush(hdc, x, y, ::GetSysColor(COLOR_WINDOWTEXT), s_AirRadius[i]);
+                Airbrush(hdc, x, y, AppDarkGetSysColor(COLOR_WINDOWTEXT), s_AirRadius[i]);
         }
     }
 }
@@ -258,7 +258,7 @@ VOID CToolSettingsWindow::drawBox(HDC hdc, LPCRECT prc)
             if (toolsModel.GetShapeStyle() == iItem)
                 rgbPen = ::GetSysColor(COLOR_HIGHLIGHTTEXT);
             else
-                rgbPen = ::GetSysColor(COLOR_WINDOWTEXT);
+                rgbPen = AppDarkGetSysColor(COLOR_WINDOWTEXT);
             HGDIOBJ hOldBrush;
             if (iItem == 0)
                 hOldBrush = ::SelectObject(hdc, ::GetStockObject(NULL_BRUSH));
@@ -274,7 +274,7 @@ VOID CToolSettingsWindow::drawBox(HDC hdc, LPCRECT prc)
             if (toolsModel.GetShapeStyle() == iItem)
                 ::FillRect(hdc, &rcItem, ::GetSysColorBrush(COLOR_HIGHLIGHTTEXT));
             else
-                ::FillRect(hdc, &rcItem, ::GetSysColorBrush(COLOR_WINDOWTEXT));
+                ::FillRect(hdc, &rcItem, AppDarkGetSysColorBrush(COLOR_WINDOWTEXT));
         }
     }
 }
@@ -348,6 +348,50 @@ VOID CToolSettingsWindow::calculateTwoBoxes(CRect& rect1, CRect& rect2)
     rect2.InflateRect(-MARGIN2, -MARGIN2);
 }
 
+/* Sunken box; dark mode uses the dark palette for the edge and the fill */
+static
+VOID
+DrawSettingsBox(
+    _In_ HDC hdc,
+    _In_ LPCRECT prc)
+{
+    RECT rc = *prc;
+
+    if (!AppDarkIsActive())
+    {
+        ::DrawEdge(hdc, &rc, BDR_SUNKENOUTER, BF_RECT | BF_MIDDLE);
+        return;
+    }
+
+    ::FillRect(hdc, &rc, AppDarkGetSysColorBrush(COLOR_3DHILIGHT));
+    rc.right--;
+    rc.bottom--;
+    ::FillRect(hdc, &rc, AppDarkGetSysColorBrush(COLOR_3DSHADOW));
+    rc.left++;
+    rc.top++;
+    ::FillRect(hdc, &rc, AppDarkGetSysColorBrush(COLOR_3DFACE));
+}
+
+LRESULT CToolSettingsWindow::OnEraseBkgnd(UINT nMsg, WPARAM wParam, LPARAM lParam, BOOL& bHandled)
+{
+    if (DarkEraseBackground(m_hWnd, (HDC)wParam))
+        return TRUE;
+
+    bHandled = FALSE;
+    return 0;
+}
+
+LRESULT CToolSettingsWindow::OnCtlColorStatic(UINT nMsg, WPARAM wParam, LPARAM lParam, BOOL& bHandled)
+{
+    /* The zoom trackbar asks for its background here */
+    HBRUSH hbr = AppDarkOnCtlColor(nMsg, (HDC)wParam);
+    if (hbr)
+        return (LRESULT)hbr;
+
+    bHandled = FALSE;
+    return 0;
+}
+
 LRESULT CToolSettingsWindow::OnPaint(UINT nMsg, WPARAM wParam, LPARAM lParam, BOOL& bHandled)
 {
     CRect rect1, rect2;
@@ -357,10 +401,10 @@ LRESULT CToolSettingsWindow::OnPaint(UINT nMsg, WPARAM wParam, LPARAM lParam, BO
     HDC hdc = BeginPaint(&ps);
 
     if (toolsModel.GetActiveTool() != TOOL_ZOOM)
-        ::DrawEdge(hdc, &rect1, BDR_SUNKENOUTER, BF_RECT | BF_MIDDLE);
+        DrawSettingsBox(hdc, &rect1);
 
     if (toolsModel.GetActiveTool() >= TOOL_RECT)
-        ::DrawEdge(hdc, &rect2, BDR_SUNKENOUTER, BF_RECT | BF_MIDDLE);
+        DrawSettingsBox(hdc, &rect2);
 
     rect1.InflateRect(-MARGIN2, -MARGIN2);
     rect2.InflateRect(-MARGIN2, -MARGIN2);

@@ -97,6 +97,16 @@ LRESULT CToolBox::OnSysColorChange(UINT nMsg, WPARAM wParam, LPARAM lParam, BOOL
     return 0;
 }
 
+LRESULT CToolBox::OnEraseBkgnd(UINT nMsg, WPARAM wParam, LPARAM lParam, BOOL& bHandled)
+{
+    /* The flat tool bar draws over this background too */
+    if (DarkEraseBackground(m_hWnd, (HDC)wParam))
+        return TRUE;
+
+    bHandled = FALSE;
+    return 0;
+}
+
 struct COMMAND_TO_TOOL
 {
     UINT id;

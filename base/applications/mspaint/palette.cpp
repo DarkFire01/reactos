@@ -34,7 +34,7 @@ CPaletteWindow::~CPaletteWindow()
 static VOID drawColorBox(HDC hDC, LPCRECT prc, HBRUSH hbr, UINT nBorder)
 {
     RECT rc = *prc;
-    ::FillRect(hDC, &rc, (HBRUSH)(COLOR_3DFACE + 1));
+    ::FillRect(hDC, &rc, AppDarkGetSysColorBrush(COLOR_3DFACE));
     ::DrawEdge(hDC, &rc, nBorder, BF_RECT | BF_ADJUST);
     ::FillRect(hDC, &rc, hbr);
 }
@@ -87,12 +87,12 @@ LRESULT CPaletteWindow::OnPaint(UINT nMsg, WPARAM wParam, LPARAM lParam, BOOL& b
     HGDIOBJ hbmOld = ::SelectObject(hMemDC, m_hbmCached);
 
     /* Fill the background (since WM_ERASEBKGND handling is disabled) */
-    ::FillRect(hMemDC, &rcClient, (HBRUSH)(COLOR_3DFACE + 1));
+    ::FillRect(hMemDC, &rcClient, AppDarkGetSysColorBrush(COLOR_3DFACE));
 
     /* Draw the big box that contains the black box and the white box */
     rc = { X_MARGIN, Y_MARGIN, X_MARGIN + CXY_BIGBOX, Y_MARGIN + CXY_BIGBOX };
     ::DrawEdge(hMemDC, &rc, EDGE_SUNKEN, BF_RECT | BF_ADJUST);
-    COLORREF rgbLight = ::GetSysColor(COLOR_3DHIGHLIGHT);
+    COLORREF rgbLight = AppDarkGetSysColor(COLOR_3DHIGHLIGHT);
     for (INT y = rc.top; y < rc.bottom; ++y)
     {
         BOOL bLight = (y & 1);
