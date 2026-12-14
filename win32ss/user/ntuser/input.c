@@ -352,7 +352,20 @@ RITReadApc(
         static LONG TracedReads;
 
         if (InterlockedIncrement(&TracedReads) <= 16)
-            ERR("Touch read 0x%08lx, %Iu bytes\n", IoStatusBlock->Status, IoStatusBlock->Information);
+            ERR("Touch read 0x%08lx, %Iu bytes from %wZ\n",
+                IoStatusBlock->Status, IoStatusBlock->Information, &DeviceInfo->DeviceName);
+    }
+    else if (DeviceInfo->DeviceType == RIM_TYPEMOUSE)
+    {
+        static LONG TracedMouseReads;
+
+        if (InterlockedIncrement(&TracedMouseReads) <= 16)
+        {
+            ERR("Mouse read 0x%08lx, %Iu bytes from %wZ, flags 0x%x, buttons 0x%x, move %ld,%ld\n",
+                IoStatusBlock->Status, IoStatusBlock->Information, &DeviceInfo->DeviceName,
+                DeviceInfo->Mouse.Data.Flags, DeviceInfo->Mouse.Data.ButtonFlags,
+                DeviceInfo->Mouse.Data.LastX, DeviceInfo->Mouse.Data.LastY);
+        }
     }
 
     /* A failed read means the device went away, the next scan drops it */

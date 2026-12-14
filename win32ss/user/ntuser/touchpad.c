@@ -391,7 +391,11 @@ TouchpadSendMouse(
     _In_ LONG Dy,
     _In_ LONG Data)
 {
+    static LONG TracedSends;
     MOUSEINPUT Input;
+
+    if (InterlockedIncrement(&TracedSends) <= 16)
+        ERR("Touchpad sends mouse input 0x%lx, move %ld,%ld, data %ld\n", Flags, Dx, Dy, Data);
 
     RtlZeroMemory(&Input, sizeof(Input));
     Input.dx = Dx;
@@ -1786,15 +1790,21 @@ UserProcessTouchpadReport(
     ULONG Index;
     ULONG Usage;
     USHORT Link;
+    NTSTATUS Status;
+    static LONG TracedReports;
 
     if (!Tp)
         return;
 
-    if (HidP_GetUsageValue(HidP_Input, HID_PAGE_DIGITIZER, HIDP_LINK_COLLECTION_ROOT, HID_USAGE_CONTACT_COUNT,
-                           &ContactCount, Hid->PreparsedData, Report, Length) != HIDP_STATUS_SUCCESS)
+    Status = HidP_GetUsageValue(HidP_Input, HID_PAGE_DIGITIZER, HIDP_LINK_COLLECTION_ROOT, HID_USAGE_CONTACT_COUNT,
+                                &ContactCount, Hid->PreparsedData, Report, Length);
+    if (InterlockedIncrement(&TracedReports) <= 16)
     {
-        return;
+        ERR("Touchpad report of %lu bytes, ID %u, contact count %lu, status 0x%08lx\n",
+            Length, Length ? (UCHAR)Report[0] : 0, ContactCount, Status);
     }
+    if (Status != HIDP_STATUS_SUCCESS)
+        return;
 
     /* A nonzero count starts a frame, zero continues one or carries only the buttons */
     if (ContactCount != 0 || Tp->Collected >= Tp->Expected)
