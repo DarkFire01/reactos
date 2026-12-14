@@ -80,6 +80,8 @@ unsigned int __stdcall PropSheetThread(void* Param)
     hDlg = (HWND)PropertySheetW(&psh);
     if (hDlg)
     {
+        AppDarkAttachWindow(hDlg);
+
         /* Pump the message queue */
         while (GetMessageW(&Msg, NULL, 0, 0))
         {

@@ -44,6 +44,7 @@ wWinMain(HINSTANCE hThisInstance,
     icex.dwSize = sizeof(INITCOMMONCONTROLSEX);
     icex.dwICC = ICC_WIN95_CLASSES | ICC_COOL_CLASSES;
     InitCommonControlsEx(&icex);
+    AppDarkInitialize();
 
     if (!AllocAndLoadString(&lpAppName,
                             hInstance,

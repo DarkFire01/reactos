@@ -173,6 +173,8 @@ CreateHelpDialogProc(HWND hDlg,
     {
         case WM_INITDIALOG:
         {
+            AppDarkAttachWindow(hDlg);
+
             hIcon = (HICON) LoadImageW(hInstance,
                                        MAKEINTRESOURCE(IDI_SM_ICON),
                                        IMAGE_ICON,
@@ -226,6 +228,8 @@ CreateDialogProc(HWND hDlg,
     {
         case WM_INITDIALOG:
         {
+            AppDarkAttachWindow(hDlg);
+
             hIcon = (HICON)LoadImage(hInstance,
                                      MAKEINTRESOURCE(IDI_SM_ICON),
                                      IMAGE_ICON,

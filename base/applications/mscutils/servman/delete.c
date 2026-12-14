@@ -76,6 +76,8 @@ DeleteDialogProc(HWND hDlg,
         {
             LPWSTR lpDescription;
 
+            AppDarkAttachWindow(hDlg);
+
             Info = (PMAIN_WND_INFO)lParam;
             if (Info != NULL)
             {

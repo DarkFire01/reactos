@@ -287,6 +287,7 @@ ProgressDialogProc(HWND hDlg,
     {
         case WM_INITDIALOG:
         {
+            AppDarkAttachWindow(hDlg);
             return InitProgressDialog(hDlg, Message, wParam, lParam);
         }
 

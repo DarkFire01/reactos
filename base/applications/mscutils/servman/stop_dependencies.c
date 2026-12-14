@@ -265,6 +265,7 @@ StopDependsDialogProc(HWND hDlg,
     {
         case WM_INITDIALOG:
         {
+            AppDarkAttachWindow(hDlg);
             return InitDialog(hDlg,
                               Message,
                               wParam,

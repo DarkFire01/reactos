@@ -210,6 +210,9 @@ DependenciesPageProc(HWND hwndDlg,
                 pDependData->hDependsWnd = hwndDlg;
 
                 InitDependPage(pDependData);
+
+                /* Pages come up after the sheet was attached */
+                AppDarkRefreshWindow(hwndDlg);
             }
         }
         break;

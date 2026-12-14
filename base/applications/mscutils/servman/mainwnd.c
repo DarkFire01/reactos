@@ -644,6 +644,9 @@ MainWndProc(HWND hwnd,
     PMAIN_WND_INFO Info;
     LRESULT Ret = 0;
 
+    if (AppDarkHandleMessage(hwnd, msg, wParam, lParam, &Ret))
+        return Ret;
+
     /* Get the window context */
     Info = (PMAIN_WND_INFO)GetWindowLongPtr(hwnd,
                                             GWLP_USERDATA);
@@ -671,6 +674,8 @@ MainWndProc(HWND hwnd,
 
             /* Fill the list-view before showing the main window */
             RefreshServiceList(Info);
+
+            AppDarkAttachWindow(hwnd);
 
             /* Show the window */
             ShowWindow(hwnd,

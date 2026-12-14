@@ -16,6 +16,7 @@
 #include <commdlg.h>
 #include <strsafe.h>
 #include <process.h>
+#include <appdark.h>
 
 #include "resource.h"
 
