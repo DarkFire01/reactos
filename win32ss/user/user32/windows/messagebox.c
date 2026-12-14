@@ -245,6 +245,39 @@ static VOID MessageBoxTextToClipboard(HWND DialogWindow)
     RtlFreeHeap(GetProcessHeap(), 0, pMessageBoxText);
 }
 
+/* uxtheme exports the dark mode calls by ordinal only */
+#define MSGBOX_UXORD_ALLOWDARKWINDOW    133
+#define MSGBOX_UXORD_ISDARKAPP          139
+#define MSGBOX_UXORD_ALLOWDARKTREE      145
+
+typedef BOOL (WINAPI *PFN_MSGBOX_ISDARKAPP)(VOID);
+typedef BOOL (WINAPI *PFN_MSGBOX_ALLOWDARK)(HWND hwnd, BOOL fAllow);
+
+/* A process that opted into dark mode gets a dark message box; uxtheme colors the dialog */
+static
+VOID
+MSGBOX_AllowDarkMode(
+    _In_ HWND hwnd)
+{
+    HMODULE hUxTheme = GetModuleHandleW(L"uxtheme.dll");
+    PFN_MSGBOX_ISDARKAPP pfnIsDarkApp;
+    PFN_MSGBOX_ALLOWDARK pfnAllowWindow;
+    PFN_MSGBOX_ALLOWDARK pfnAllowTree;
+
+    if (!hUxTheme)
+        return;
+
+    pfnIsDarkApp = (PFN_MSGBOX_ISDARKAPP)GetProcAddress(hUxTheme, MAKEINTRESOURCEA(MSGBOX_UXORD_ISDARKAPP));
+    pfnAllowWindow = (PFN_MSGBOX_ALLOWDARK)GetProcAddress(hUxTheme, MAKEINTRESOURCEA(MSGBOX_UXORD_ALLOWDARKWINDOW));
+    pfnAllowTree = (PFN_MSGBOX_ALLOWDARK)GetProcAddress(hUxTheme, MAKEINTRESOURCEA(MSGBOX_UXORD_ALLOWDARKTREE));
+
+    if (!pfnIsDarkApp || !pfnAllowWindow || !pfnAllowTree || !pfnIsDarkApp())
+        return;
+
+    pfnAllowWindow(hwnd, TRUE);
+    pfnAllowTree(hwnd, TRUE);
+}
+
 static INT_PTR CALLBACK MessageBoxProc(
     HWND hwnd, UINT message,
     WPARAM wParam, LPARAM lParam)
@@ -292,6 +325,8 @@ static INT_PTR CALLBACK MessageBoxProc(
                     /* Fall through */
                 }
             }
+            MSGBOX_AllowDarkMode(hwnd);
+
             /* Send out the alert notifications */
             NotifyWinEvent(EVENT_SYSTEM_ALERT, hwnd, OBJID_ALERT, Alert);
 
