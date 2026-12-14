@@ -29,6 +29,9 @@ CFavoritesFolder::ParseDisplayName(
     _Outptr_ PIDLIST_RELATIVE *ppidl,
     _Inout_opt_ ULONG *pdwAttributes)
 {
+    if (!m_psfLinks)
+        return E_FAIL;
+
     return m_psfLinks->ParseDisplayName(hwndOwner, pbc, lpszDisplayName, pchEaten, ppidl, pdwAttributes);
 }
 
@@ -38,6 +41,16 @@ CFavoritesFolder::EnumObjects(
     _In_ DWORD dwFlags,
     _Outptr_ LPENUMIDLIST *ppEnumIDList)
 {
+    if (!m_psfLinks)
+    {
+        if (!ppEnumIDList)
+            return E_POINTER;
+
+        /* Without a Links folder there is nothing to list */
+        *ppEnumIDList = NULL;
+        return S_FALSE;
+    }
+
     return m_psfLinks->EnumObjects(hwndOwner, dwFlags, ppEnumIDList);
 }
 
@@ -48,6 +61,9 @@ CFavoritesFolder::BindToObject(
     _In_ REFIID riid,
     _Outptr_ LPVOID *ppvOut)
 {
+    if (!m_psfLinks)
+        return E_FAIL;
+
     return m_psfLinks->BindToObject(pidl, pbcReserved, riid, ppvOut);
 }
 
@@ -58,6 +74,9 @@ CFavoritesFolder::BindToStorage(
     _In_ REFIID riid,
     _Outptr_ LPVOID *ppvOut)
 {
+    if (!m_psfLinks)
+        return E_FAIL;
+
     return m_psfLinks->BindToStorage(pidl, pbcReserved, riid, ppvOut);
 }
 
@@ -67,6 +86,9 @@ CFavoritesFolder::CompareIDs(
     _In_ PCUIDLIST_RELATIVE pidl1,
     _In_ PCUIDLIST_RELATIVE pidl2)
 {
+    if (!m_psfLinks)
+        return E_FAIL;
+
     return m_psfLinks->CompareIDs(lParam, pidl1, pidl2);
 }
 
@@ -76,6 +98,9 @@ CFavoritesFolder::CreateViewObject(
     _In_ REFIID riid,
     _Outptr_ LPVOID *ppvOut)
 {
+    if (!m_psfLinks)
+        return E_FAIL;
+
     return m_psfLinks->CreateViewObject(hwndOwner, riid, ppvOut);
 }
 
@@ -89,7 +114,11 @@ CFavoritesFolder::GetAttributesOf(
     static const DWORD dwFolderAttributes = SFGAO_HASSUBFOLDER | SFGAO_FOLDER | SFGAO_STORAGEANCESTOR | SFGAO_DROPTARGET;
 
     if (cidl)
+    {
+        if (!m_psfLinks)
+            return E_FAIL;
         return m_psfLinks->GetAttributesOf(cidl, apidl, rgfInOut);
+    }
 
     if (!rgfInOut)
         return E_INVALIDARG;
@@ -109,6 +138,9 @@ CFavoritesFolder::GetUIObjectOf(
     _Inout_opt_ UINT *prgfInOut,
     _Outptr_ LPVOID *ppvOut)
 {
+    if (!m_psfLinks)
+        return E_FAIL;
+
     return m_psfLinks->GetUIObjectOf(hwndOwner, cidl, apidl, riid, prgfInOut, ppvOut);
 }
 
@@ -122,6 +154,9 @@ CFavoritesFolder::GetDisplayNameOf(
         return E_INVALIDARG;
 
     /* An empty pidl names the folder, which parses as the Links path */
+    if (!m_psfLinks)
+        return E_FAIL;
+
     return m_psfLinks->GetDisplayNameOf(pidl, dwFlags, strRet);
 }
 
@@ -133,6 +168,9 @@ CFavoritesFolder::SetNameOf(
     _In_ DWORD dwFlags,
     _Outptr_opt_ PITEMID_CHILD *pPidlOut)
 {
+    if (!m_psfLinks)
+        return E_FAIL;
+
     return m_psfLinks->SetNameOf(hwndOwner, pidl, lpName, dwFlags, pPidlOut);
 }
 
@@ -140,6 +178,9 @@ HRESULT WINAPI
 CFavoritesFolder::GetDefaultSearchGUID(
     _Out_ GUID *pguid)
 {
+    if (!m_psfLinks)
+        return E_FAIL;
+
     return m_psfLinks->GetDefaultSearchGUID(pguid);
 }
 
@@ -147,6 +188,9 @@ HRESULT WINAPI
 CFavoritesFolder::EnumSearches(
     _Outptr_ IEnumExtraSearch **ppenum)
 {
+    if (!m_psfLinks)
+        return E_FAIL;
+
     return m_psfLinks->EnumSearches(ppenum);
 }
 
@@ -156,6 +200,9 @@ CFavoritesFolder::GetDefaultColumn(
     _Out_ ULONG *pSort,
     _Out_ ULONG *pDisplay)
 {
+    if (!m_psfLinks)
+        return E_FAIL;
+
     return m_psfLinks->GetDefaultColumn(dwRes, pSort, pDisplay);
 }
 
@@ -164,6 +211,9 @@ CFavoritesFolder::GetDefaultColumnState(
     _In_ UINT iColumn,
     _Out_ DWORD *pcsFlags)
 {
+    if (!m_psfLinks)
+        return E_FAIL;
+
     return m_psfLinks->GetDefaultColumnState(iColumn, pcsFlags);
 }
 
@@ -173,6 +223,9 @@ CFavoritesFolder::GetDetailsEx(
     _In_ const SHCOLUMNID *pscid,
     _Out_ VARIANT *pv)
 {
+    if (!m_psfLinks)
+        return E_FAIL;
+
     return m_psfLinks->GetDetailsEx(pidl, pscid, pv);
 }
 
@@ -182,6 +235,9 @@ CFavoritesFolder::GetDetailsOf(
     _In_ UINT iColumn,
     _Out_ SHELLDETAILS *psd)
 {
+    if (!m_psfLinks)
+        return E_FAIL;
+
     return m_psfLinks->GetDetailsOf(pidl, iColumn, psd);
 }
 
@@ -190,6 +246,9 @@ CFavoritesFolder::MapColumnToSCID(
     _In_ UINT column,
     _Out_ SHCOLUMNID *pscid)
 {
+    if (!m_psfLinks)
+        return E_FAIL;
+
     return m_psfLinks->MapColumnToSCID(column, pscid);
 }
 
@@ -219,9 +278,15 @@ CFavoritesFolder::Initialize(
     if (!m_pidlRoot)
         return E_OUTOFMEMORY;
 
+    m_psfLinks.Release();
+
+    /* A read only profile has no Links folder; the root then stays empty */
     hr = SHGetKnownFolderPath(FOLDERID_Links, KF_FLAG_CREATE, NULL, &pszLinks);
-    if (FAILED_UNEXPECTEDLY(hr))
-        return hr;
+    if (FAILED(hr))
+    {
+        WARN("No Links folder, 0x%08lx\n", hr);
+        return S_OK;
+    }
 
     Target.csidl = -1;
     Target.dwAttributes = FILE_ATTRIBUTE_DIRECTORY;
@@ -230,7 +295,6 @@ CFavoritesFolder::Initialize(
     if (FAILED(hr))
         return hr;
 
-    m_psfLinks.Release();
     return SHELL32_CoCreateInitSF(m_pidlRoot, &Target, NULL, &CLSID_ShellFSFolder,
                                   IID_PPV_ARG(IShellFolder2, &m_psfLinks));
 }
