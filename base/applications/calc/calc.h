@@ -72,6 +72,7 @@ void HtmlHelp_Stop(void);
 #include <tmschema.h>
 #endif
 #include <uxtheme.h>
+#include <appdark.h>
 
 void Theme_Start(HINSTANCE hInstance);
 void Theme_Stop(void);

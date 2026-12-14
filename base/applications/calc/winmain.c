@@ -52,6 +52,11 @@
 #define CALC_CLR_BLUE       RGB(0x00, 0x00, 0xFF)
 #define CALC_CLR_PURP       RGB(0xFF, 0x00, 0xFF)
 
+/* Lighter key colors for dark buttons */
+#define CALC_CLR_DARK_RED   RGB(0xFF, 0x6B, 0x6B)
+#define CALC_CLR_DARK_BLUE  RGB(0x6B, 0xA8, 0xFF)
+#define CALC_CLR_DARK_PURP  RGB(0xF0, 0x8C, 0xF0)
+
 typedef struct {
     CHAR key; // Virtual key identifier
     WORD idc; // IDC for posting message
@@ -928,6 +933,7 @@ static INT_PTR CALLBACK DlgStatProc(HWND hWnd, UINT msg, WPARAM wp, LPARAM lp)
 
     switch (msg) {
     case WM_INITDIALOG:
+        AppDarkAttachWindow(hWnd);
         return TRUE;
     case WM_COMMAND:
         switch (LOWORD(wp)) {
@@ -1251,6 +1257,28 @@ static void run_lpar(calc_number_t *c)
     exec_infix2postfix(c, RPN_OPERATOR_PARENT);
 }
 
+static
+COLORREF
+CalcKeyTextColor(
+    _In_ COLORREF crKey,
+    _In_ BOOL fDark)
+{
+    if (!fDark)
+        return crKey;
+
+    switch (crKey)
+    {
+        case CALC_CLR_RED:
+            return CALC_CLR_DARK_RED;
+        case CALC_CLR_BLUE:
+            return CALC_CLR_DARK_BLUE;
+        case CALC_CLR_PURP:
+            return CALC_CLR_DARK_PURP;
+    }
+
+    return crKey;
+}
+
 static LRESULT CALLBACK SubclassButtonProc(HWND hWnd, WPARAM wp, LPARAM lp)
 {
     LPDRAWITEMSTRUCT dis = (LPDRAWITEMSTRUCT)lp;
@@ -1259,6 +1287,7 @@ static LRESULT CALLBACK SubclassButtonProc(HWND hWnd, WPARAM wp, LPARAM lp)
     int              dx, dy, len;
     SIZE             size;
     POINT            pt;
+    BOOL             fDark = FALSE;
 
     if(dis->CtlType == ODT_BUTTON)
     {
@@ -1271,6 +1300,11 @@ static LRESULT CALLBACK SubclassButtonProc(HWND hWnd, WPARAM wp, LPARAM lp)
         if (hTheme)
         {
             int iState = 0;
+
+            /* The dialog is opted in, so the button theme follows the dark mode */
+            fDark = AppDarkIsActive();
+            if (fDark)
+                SetTextColor(dis->hDC, AppDarkGetSysColor(COLOR_BTNTEXT));
 
             if ((dis->itemState & ODS_DISABLED))
                 iState |= PBS_DISABLED;
@@ -1313,11 +1347,11 @@ static LRESULT CALLBACK SubclassButtonProc(HWND hWnd, WPARAM wp, LPARAM lp)
         if ((calc.layout == CALC_LAYOUT_STANDARD ||
              calc.layout == CALC_LAYOUT_CONVERSION) &&
             IDC_BUTTON_RX == dis->CtlID) {
-            SetTextColor(dis->hDC, CALC_CLR_BLUE);
+            SetTextColor(dis->hDC, CalcKeyTextColor(CALC_CLR_BLUE, fDark));
         } else
         for (dx=0; dx<SIZEOF(key2code); dx++) {
             if (key2code[dx].idc == dis->CtlID) {
-                SetTextColor(dis->hDC, key2code[dx].col);
+                SetTextColor(dis->hDC, CalcKeyTextColor(key2code[dx].col, fDark));
                 break;
             }
         }
@@ -1484,10 +1518,16 @@ static INT_PTR CALLBACK DlgMainProc(HWND hWnd, UINT msg, WPARAM wp, LPARAM lp)
             if (calc.y_coord+h > sh) calc.y_coord = sh - h;
             MoveWindow(hWnd, calc.x_coord, calc.y_coord, w, h, FALSE);
         }
+        AppDarkAttachWindow(hWnd);
         break;
     case WM_CTLCOLORSTATIC:
         if ((HWND)lp == GetDlgItem(hWnd, IDC_TEXT_OUTPUT))
+        {
+            HBRUSH hbr = AppDarkOnCtlColor(WM_CTLCOLOREDIT, (HDC)wp);
+            if (hbr)
+                return (INT_PTR)hbr;
             return (LRESULT)GetStockObject(WHITE_BRUSH);
+        }
         break;
     case WM_HANDLE_CLIPBOARD:
         handle_sequence_input(hWnd, &calc.Clipboard);
@@ -1923,6 +1963,7 @@ static INT_PTR CALLBACK DlgMainProc(HWND hWnd, UINT msg, WPARAM wp, LPARAM lp)
         break;
 
     case WM_SETTINGCHANGE:
+        AppDarkOnSettingChange(hWnd, lp);
         return OnSettingChange(hWnd, wp, lp);
 
     case WM_THEMECHANGED:
@@ -1943,6 +1984,7 @@ int WINAPI _tWinMain(HINSTANCE hInstance, HINSTANCE hPrevInstance, LPTSTR lpCmdL
 
     /* Initialize controls for theming & manifest support */
     InitCommonControls();
+    AppDarkInitialize();
 
     calc.hInstance = hInstance;
 
