@@ -80,11 +80,12 @@ LdrpGetDelayLoadTarget(
     PUCHAR ImageBase = ParentEntry->DllBase;
     PVOID *ModuleHandle = (PVOID *)(ImageBase + DelayloadDescriptor->ModuleHandleRVA);
     PLDR_DATA_TABLE_ENTRY TargetEntry;
+    RTL_CALLER_ALLOCATED_ACTIVATION_CONTEXT_STACK_FRAME_EXTENDED ActFrame;
     ANSI_STRING AnsiName;
     UNICODE_STRING DllName;
     PWSTR SearchPath = NULL;
-    PVOID LoadedBase;
-    NTSTATUS Status;
+    PVOID LoadedBase = NULL;
+    NTSTATUS Status = STATUS_SUCCESS;
 
     *TargetBase = NULL;
 
@@ -106,7 +107,20 @@ LdrpGetDelayLoadTarget(
     if (Flags & (DLOAD_ALTERED_SEARCH_PATH | DLOAD_SEARCH_DLL_LOAD_DIR))
         SearchPath = LdrpBuildDelayLoadPath(ParentEntry);
 
-    Status = LdrLoadDll(SearchPath, NULL, &DllName, &LoadedBase);
+    /* The target binds through the importing module's activation context, not the caller's */
+    RtlZeroMemory(&ActFrame, sizeof(ActFrame));
+    ActFrame.Size = sizeof(ActFrame);
+    ActFrame.Format = RTL_CALLER_ALLOCATED_ACTIVATION_CONTEXT_STACK_FRAME_FORMAT_WHISTLER;
+    RtlActivateActivationContextUnsafeFast(&ActFrame, ParentEntry->EntryPointActivationContext);
+    _SEH2_TRY
+    {
+        Status = LdrLoadDll(SearchPath, NULL, &DllName, &LoadedBase);
+    }
+    _SEH2_FINALLY
+    {
+        RtlDeactivateActivationContextUnsafeFast(&ActFrame);
+    }
+    _SEH2_END;
 
     if (SearchPath)
         RtlFreeHeap(RtlGetProcessHeap(), 0, SearchPath);
