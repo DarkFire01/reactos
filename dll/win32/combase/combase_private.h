@@ -54,6 +54,14 @@ struct apartment
 };
 
 HRESULT open_key_for_clsid(REFCLSID clsid, const WCHAR *keyname, REGSAM access, HKEY *subkey);
+
+#ifdef __REACTOS__
+HRESULT
+RtCreateRestrictedErrorObject(
+    _In_opt_ IUnknown *Outer,
+    _In_ REFIID Iid,
+    _Outptr_ void **Object);
+#endif
 HRESULT open_appidkey_from_clsid(REFCLSID clsid, REGSAM access, HKEY *subkey);
 
 /* DCOM messages used by the apartment window (not compatible with native) */

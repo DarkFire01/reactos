@@ -171,6 +171,38 @@ IUnknown * com_get_registered_class_object(const struct apartment *apt, REFCLSID
     return object;
 }
 
+#ifdef __REACTOS__
+/** A class object registered with REGCLS_AGILE serves every apartment of the process. */
+static
+IUnknown *
+com_get_agile_class_object(
+    _In_ REFCLSID rclsid,
+    _In_ DWORD clscontext)
+{
+    struct registered_class *entry;
+    IUnknown *found = NULL;
+
+    EnterCriticalSection(&registered_classes_cs);
+
+    LIST_FOR_EACH_ENTRY(entry, &registered_classes, struct registered_class, entry)
+    {
+        if (!(entry->flags & REGCLS_AGILE) || !(entry->clscontext & clscontext))
+            continue;
+
+        if (IsEqualGUID(&entry->clsid, rclsid))
+        {
+            found = entry->object;
+            IUnknown_AddRef(found);
+            break;
+        }
+    }
+
+    LeaveCriticalSection(&registered_classes_cs);
+
+    return found;
+}
+#endif
+
 static struct init_spy *get_spy_entry(struct tlsdata *tlsdata, unsigned int id)
 {
     struct init_spy *spy;
@@ -609,10 +641,49 @@ static const IClassFactoryVtbl global_options_factory_vtbl =
 
 static IClassFactory global_options_factory = { &global_options_factory_vtbl };
 
+#ifdef __REACTOS__
+static const CLSID CLSID_RestrictedErrorObject =
+    { 0x00000352, 0x0000, 0x0000, { 0xc0, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x46 } };
+
+static HRESULT WINAPI
+restricted_error_CreateInstance(
+    _In_ IClassFactory *iface,
+    _In_opt_ IUnknown *Outer,
+    _In_ REFIID Iid,
+    _Outptr_ void **Object)
+{
+    if (!Object)
+        return E_INVALIDARG;
+
+    *Object = NULL;
+
+    /* With an outer object only IUnknown is a valid request, and it is still refused */
+    if (Outer)
+        return IsEqualIID(Iid, &IID_IUnknown) ? CLASS_E_NOAGGREGATION : E_INVALIDARG;
+
+    return RtCreateRestrictedErrorObject(NULL, Iid, Object);
+}
+
+static const IClassFactoryVtbl restricted_error_factory_vtbl =
+{
+    class_factory_QueryInterface,
+    class_factory_AddRef,
+    class_factory_Release,
+    restricted_error_CreateInstance,
+    class_factory_LockServer
+};
+
+static IClassFactory restricted_error_factory = { &restricted_error_factory_vtbl };
+#endif
+
 static HRESULT get_builtin_class_factory(REFCLSID rclsid, REFIID riid, void **obj)
 {
     if (IsEqualCLSID(rclsid, &CLSID_GlobalOptions))
         return IClassFactory_QueryInterface(&global_options_factory, riid, obj);
+#ifdef __REACTOS__
+    if (IsEqualCLSID(rclsid, &CLSID_RestrictedErrorObject))
+        return IClassFactory_QueryInterface(&restricted_error_factory, riid, obj);
+#endif
     return E_UNEXPECTED;
 }
 
@@ -1756,6 +1827,15 @@ static HRESULT com_get_class_object(REFCLSID rclsid, DWORD clscontext,
 
     if (clscontext & CLSCTX_INPROC_SERVER)
     {
+#ifdef __REACTOS__
+        /* Combase serves this class itself; it has no registration */
+        if (IsEqualCLSID(rclsid, &CLSID_RestrictedErrorObject))
+        {
+            apartment_release(apt);
+            return get_builtin_class_factory(rclsid, riid, obj);
+        }
+
+#endif
         if (IsEqualCLSID(rclsid, &CLSID_InProcFreeMarshaler) ||
                 IsEqualCLSID(rclsid, &CLSID_GlobalOptions) ||
                 (!(clscontext & CLSCTX_APPCONTAINER) && IsEqualCLSID(rclsid, &CLSID_ManualResetEvent)) ||
@@ -1797,7 +1877,18 @@ static HRESULT com_get_class_object(REFCLSID rclsid, DWORD clscontext,
      * First, try and see if we can't match the class ID with one of the
      * registered classes.
      */
+#ifdef __REACTOS__
+    registered_obj = NULL;
+    if (!(clscontext & CLSCTX_APPCONTAINER))
+    {
+        registered_obj = com_get_registered_class_object(apt, rclsid, clscontext);
+        if (!registered_obj)
+            registered_obj = com_get_agile_class_object(rclsid, clscontext);
+    }
+    if (registered_obj)
+#else
     if (!(clscontext & CLSCTX_APPCONTAINER) && (registered_obj = com_get_registered_class_object(apt, rclsid, clscontext)))
+#endif
     {
         hr = IUnknown_QueryInterface(registered_obj, riid, obj);
         IUnknown_Release(registered_obj);
@@ -3440,6 +3531,10 @@ HRESULT WINAPI DllGetClassObject(REFCLSID rclsid, REFIID riid, void **obj)
 
     if (IsEqualCLSID(rclsid, &CLSID_GlobalOptions))
         return IClassFactory_QueryInterface(&global_options_factory, riid, obj);
+#ifdef __REACTOS__
+    if (IsEqualCLSID(rclsid, &CLSID_RestrictedErrorObject))
+        return IClassFactory_QueryInterface(&restricted_error_factory, riid, obj);
+#endif
 
     return CLASS_E_CLASSNOTAVAILABLE;
 }

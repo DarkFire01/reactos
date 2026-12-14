@@ -606,6 +606,14 @@ static HRESULT create_surrogate_server(REFCLSID rclsid, HANDLE *process)
     size = (MAX_PATH + 1) * sizeof(WCHAR);
     ret = RegQueryValueExW(key, L"DllSurrogate", NULL, NULL, (LPBYTE)command, &size);
     RegCloseKey(key);
+#ifdef __REACTOS__
+    /* As on Windows, only an AppID with a DllSurrogate value, even an empty one, runs in a surrogate */
+    if (ret == ERROR_FILE_NOT_FOUND)
+    {
+        TRACE("No DllSurrogate value\n");
+        return REGDB_E_CLASSNOTREG;
+    }
+#endif
     if (ret || !size || !command[0])
     {
         TRACE("No value for DllSurrogate key\n");

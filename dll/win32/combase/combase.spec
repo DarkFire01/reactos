@@ -288,8 +288,8 @@
 @ stub RoCaptureErrorContext
 @ stub RoClearError
 @ stdcall RoFailFastWithErrorContext(long)
-@ stub RoFailFastWithErrorContextInternal
-@ stub RoFailFastWithErrorContextInternal2
+@ stdcall RoFailFastWithErrorContextInternal(long long ptr)
+@ stdcall RoFailFastWithErrorContextInternal2(long long ptr)
 @ stub RoFreeParameterizedTypeExtra
 @ stdcall RoGetActivatableClassRegistration(ptr ptr)
 @ stdcall RoGetActivationFactory(ptr ptr ptr)

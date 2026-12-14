@@ -9,6 +9,7 @@ add_rpc_files(client irpcss.idl ${REACTOS_SOURCE_DIR}/sdk/include/reactos/idl/rt
 
 list(APPEND SOURCE
     apartment.c
+    causality.c
     combase.c
     errorinfo.c
     hglobalstream.c
@@ -41,4 +42,5 @@ target_link_libraries(combase wine uuid pseh)
 add_importlibs(combase advapi32 ole32 oleaut32 user32 gdi32 rpcrt4 msvcrt kernelbase ntdll)
 add_dependencies(combase combase_idlheader wineheaders rpcss)
 add_cd_file(TARGET combase DESTINATION reactos/system32 FOR all)
+add_registry_inf(combase_reg.inf)
 set_wine_module_FIXME(combase) # CORE-5743: No ARRAY_SIZE macro
