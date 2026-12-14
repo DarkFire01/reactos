@@ -121,6 +121,7 @@ typedef struct tagGLOBALS
     COLOR_SCHEME SchemeAdv;
     BOOL bThemeChanged;
     BOOL bSchemeChanged;
+    BOOL bColorModeChanged;
     HBITMAP hbmpColor[3];
     INT CurrentElement;
     HFONT hBoldFont;

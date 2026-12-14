@@ -225,6 +225,10 @@ HKCU,"Software\Microsoft\Windows\CurrentVersion\ThemeManager","DllName",0x000200
 HKCU,"Software\Microsoft\Windows\CurrentVersion\ThemeManager","ColorName",2,"NormalColor"
 HKCU,"Software\Microsoft\Windows\CurrentVersion\ThemeManager","SizeName",2,"NormalSize"
 
+; Light or dark color mode
+HKCU,"Software\Microsoft\Windows\CurrentVersion\Themes\Personalize","AppsUseLightTheme",0x00010001,0x00000001
+HKCU,"Software\Microsoft\Windows\CurrentVersion\Themes\Personalize","SystemUsesLightTheme",0x00010001,0x00000000
+
 ; Color schemes
 HKCU,"Control Panel\Current","Color Schemes",0x00020000,"%DESKTOP_SCHEME_0%"
 HKCU,"Control Panel\Appearance","Current",0x00020000,"%DESKTOP_SCHEME_0%"

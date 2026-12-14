@@ -10,7 +10,110 @@
 
 #include "desk.h"
 
+/* Where the shell and apps look up the light or dark choice */
+static const WCHAR c_szPersonalizeKey[] = L"Software\\Microsoft\\Windows\\CurrentVersion\\Themes\\Personalize";
+
+/* Color mode combo box entries, in list order */
+typedef enum _COLOR_MODE
+{
+    ColorModeLight = 0,
+    ColorModeDark,
+    ColorModeCustom
+} COLOR_MODE;
+
 /******************************************************************************/
+
+/* A missing or unreadable value counts as light, like a fresh profile */
+static BOOL
+ColorMode_IsLight(
+    _In_ PCWSTR pszValue)
+{
+    HKEY hKey;
+    DWORD dwType;
+    DWORD dwData = 1;
+    DWORD cbData = sizeof(dwData);
+    LONG lError;
+
+    if (RegOpenKeyExW(HKEY_CURRENT_USER, c_szPersonalizeKey, 0, KEY_QUERY_VALUE, &hKey) != ERROR_SUCCESS)
+        return TRUE;
+
+    lError = RegQueryValueExW(hKey, pszValue, NULL, &dwType, (PBYTE)&dwData, &cbData);
+    RegCloseKey(hKey);
+
+    if (lError != ERROR_SUCCESS || dwType != REG_DWORD)
+        return TRUE;
+
+    return dwData != 0;
+}
+
+static VOID
+ColorMode_AddItem(
+    _In_ HWND hwndCombo,
+    _In_ UINT uStringId)
+{
+    WCHAR szText[64];
+
+    if (!LoadStringW(hApplet, uStringId, szText, ARRAYSIZE(szText)))
+        szText[0] = UNICODE_NULL;
+
+    SendMessageW(hwndCombo, CB_ADDSTRING, 0, (LPARAM)szText);
+}
+
+static VOID
+AppearancePage_ShowColorModes(
+    _In_ HWND hwndDlg)
+{
+    HWND hwndCombo = GetDlgItem(hwndDlg, IDC_APPEARANCE_COLORMODE);
+    BOOL bAppsLight = ColorMode_IsLight(L"AppsUseLightTheme");
+    BOOL bSystemLight = ColorMode_IsLight(L"SystemUsesLightTheme");
+    COLOR_MODE Mode;
+
+    SendMessageW(hwndCombo, CB_RESETCONTENT, 0, 0);
+    ColorMode_AddItem(hwndCombo, IDS_COLORMODE_LIGHT);
+    ColorMode_AddItem(hwndCombo, IDS_COLORMODE_DARK);
+
+    if (bAppsLight == bSystemLight)
+    {
+        Mode = bAppsLight ? ColorModeLight : ColorModeDark;
+    }
+    else
+    {
+        /* Apps and the shell differ; leave both alone unless Light or Dark is picked */
+        ColorMode_AddItem(hwndCombo, IDS_COLORMODE_CUSTOM);
+        Mode = ColorModeCustom;
+    }
+
+    SendMessageW(hwndCombo, CB_SETCURSEL, (WPARAM)Mode, 0);
+}
+
+static VOID
+AppearancePage_ApplyColorMode(
+    _In_ HWND hwndDlg)
+{
+    LRESULT Mode = SendDlgItemMessageW(hwndDlg, IDC_APPEARANCE_COLORMODE, CB_GETCURSEL, 0, 0);
+    DWORD dwLight;
+    HKEY hKey;
+
+    if (Mode != ColorModeLight && Mode != ColorModeDark)
+        return;
+
+    if (RegCreateKeyExW(HKEY_CURRENT_USER, c_szPersonalizeKey, 0, NULL, 0,
+                        KEY_SET_VALUE, NULL, &hKey, NULL) != ERROR_SUCCESS)
+    {
+        return;
+    }
+
+    dwLight = (Mode == ColorModeLight) ? 1 : 0;
+    RegSetValueExW(hKey, L"AppsUseLightTheme", 0, REG_DWORD, (PBYTE)&dwLight, sizeof(dwLight));
+    RegSetValueExW(hKey, L"SystemUsesLightTheme", 0, REG_DWORD, (PBYTE)&dwLight, sizeof(dwLight));
+    RegCloseKey(hKey);
+
+    /* user32 only carries the area string on a sent broadcast, not a notify one */
+    SendMessageTimeoutW(HWND_BROADCAST, WM_SETTINGCHANGE, 0, (LPARAM)L"ImmersiveColorSet",
+                        SMTO_ABORTIFHUNG, 5000, NULL);
+
+    AppearancePage_ShowColorModes(hwndDlg);
+}
 
 static void
 AppearancePage_UpdateThemePreview(HWND hwndDlg, GLOBALS *g)
@@ -110,6 +213,8 @@ AppearancePage_OnInit(HWND hwndDlg)
     SetWindowLongPtr(hwndDlg, DWLP_USER, (LONG_PTR)g);
 
     g->bInitializing = TRUE;
+
+    AppearancePage_ShowColorModes(hwndDlg);
 
     if (!LoadCurrentScheme(&g->Scheme))
         return FALSE;
@@ -306,6 +411,14 @@ AppearancePageProc(HWND hwndDlg, UINT uMsg, WPARAM wParam, LPARAM lParam)
                     }
                     break;
 
+                case IDC_APPEARANCE_COLORMODE:
+                    if (HIWORD(wParam) == CBN_SELCHANGE)
+                    {
+                        g->bColorModeChanged = TRUE;
+                        PropSheet_Changed(GetParent(hwndDlg), hwndDlg);
+                    }
+                    break;
+
                 case IDC_APPEARANCE_SIZE:
                     if (HIWORD(wParam) == CBN_SELCHANGE)
                     {
@@ -340,9 +453,13 @@ AppearancePageProc(HWND hwndDlg, UINT uMsg, WPARAM wParam, LPARAM lParam)
                             g->ClassicTheme = g->ActiveTheme;
                     }
 
+                    if (g->bColorModeChanged)
+                        AppearancePage_ApplyColorMode(hwndDlg);
+
                     AppearancePage_UpdateThemePreview(hwndDlg, g);
                     g->bThemeChanged = FALSE;
                     g->bSchemeChanged = FALSE;
+                    g->bColorModeChanged = FALSE;
                     SetWindowLongPtr(hwndDlg, DWLP_MSGRESULT, (LONG_PTR)PSNRET_NOERROR);
                     return TRUE;
 
