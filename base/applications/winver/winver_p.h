@@ -16,6 +16,7 @@
 #include <winuser.h>
 #include <commctrl.h>
 #include <shellapi.h>
+#include <appdark.h>
 
 #include <strsafe.h>
 
