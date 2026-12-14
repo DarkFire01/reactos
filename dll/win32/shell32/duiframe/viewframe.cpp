@@ -7,6 +7,8 @@
 
 #include "precomp.h"
 
+#include "../shelldark.h"
+
 static const WCHAR c_szDUIViewWndClass[] = L"DUIViewWndClassName";
 static const WCHAR c_szModulesKey[] = L"Software\\Microsoft\\Windows\\CurrentVersion\\Explorer\\Modules";
 
@@ -369,6 +371,25 @@ CDUIViewFrame::_CreateHostWindow(
     return _hwndHost ? S_OK : HRESULT_FROM_WIN32(GetLastError());
 }
 
+/** The frame body takes the fill of the items view theme class, dark when the host opted in. */
+static
+VOID
+DuiFrameRefreshBackgroundColor(
+    _In_ HWND hwndHost,
+    _In_ DirectUI::Element *peRoot)
+{
+    HTHEME hTheme;
+    COLORREF cr = 0;
+
+    hTheme = OpenThemeData(hwndHost, L"Explorer::ItemsView");
+    if (!hTheme || FAILED(GetThemeColor(hTheme, 0, 0, TMT_FILLCOLOR, &cr)))
+        cr = GetSysColor(COLOR_WINDOW);
+    if (hTheme)
+        CloseThemeData(hTheme);
+
+    peRoot->SetBackgroundColor(cr | 0xFF000000);
+}
+
 LRESULT
 CALLBACK
 CDUIViewFrame::s_DUIHostWndProc(
@@ -410,6 +431,11 @@ CDUIViewFrame::s_DUIHostWndProc(
             }
             break;
 
+        case WM_SETTINGCHANGE:
+            if (Shell32IsColorSchemeChange(uMsg, lParam) && pThis && pThis->_peRoot)
+                DuiFrameRefreshBackgroundColor(hwnd, pThis->_peRoot);
+            break;
+
         case WM_SETREDRAW:
             if (wParam)
             {
@@ -446,14 +472,6 @@ CDUIViewFrame::s_DUIHostWndProc(
     return DefWindowProcW(hwnd, uMsg, wParam, lParam);
 }
 
-/* uxtheme ordinal 133 */
-EXTERN_C
-BOOL
-WINAPI
-AllowDarkModeForWindow(
-    _In_ HWND hwnd,
-    _In_ BOOL fAllow);
-
 /** Unless the host asks for light mode, the frame window opts in to dark mode. */
 STDMETHODIMP
 CDUIViewFrame::CreateFrameWindow(
@@ -470,7 +488,14 @@ CDUIViewFrame::CreateFrameWindow(
     hr = InitializeDirectUI();
     if (SUCCEEDED(hr))
     {
-        hr = DUI_InitThread();
+        /* The host opts in before the sheets load, so their theme colors come out dark */
+        hr = IUnknown_GetWindow(pvfh, &hwndParent);
+        if (SUCCEEDED(hr))
+            hr = _CreateHostWindow(hwndParent);
+        if (SUCCEEDED(hr) && !fLightMode)
+            AllowDarkModeForWindow(_hwndHost, TRUE);
+        if (SUCCEEDED(hr))
+            hr = DUI_InitThread(_hwndHost);
         if (FAILED(hr))
             UnInitializeDirectUI();
     }
@@ -485,13 +510,7 @@ CDUIViewFrame::CreateFrameWindow(
     if (SUCCEEDED(hr))
     {
         IUnknown_Set((IUnknown **)&_pvfh, pvfh);
-        hr = IUnknown_GetWindow(_pvfh, &hwndParent);
-        if (SUCCEEDED(hr))
-            hr = _CreateHostWindow(hwndParent);
-        if (SUCCEEDED(hr) && !fLightMode)
-            AllowDarkModeForWindow(_hwndHost, TRUE);
-        if (SUCCEEDED(hr))
-            hr = CHWNDView::Create(_hwndHost, NULL, &dwDeferCookie, &_peRoot);
+        hr = CHWNDView::Create(_hwndHost, NULL, &dwDeferCookie, &_peRoot);
     }
 
     if (FAILED(hr))
@@ -500,6 +519,7 @@ CDUIViewFrame::CreateFrameWindow(
         return hr;
     }
 
+    DuiFrameRefreshBackgroundColor(_hwndHost, _peRoot);
     GetClientRect(_hwndHost, &rc);
     _peRoot->SetWidth(rc.right - rc.left);
     _peRoot->SetHeight(rc.bottom - rc.top);

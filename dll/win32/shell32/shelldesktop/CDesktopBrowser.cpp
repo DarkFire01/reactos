@@ -30,6 +30,7 @@
 #include <exdisp.h>
 #include <shdeprecated.h>
 #include "localserver.h"
+#include "../shelldark.h"
 
 WINE_DEFAULT_DEBUG_CHANNEL(desktop);
 
@@ -273,6 +274,9 @@ HRESULT CDesktopBrowser::Initialize(IShellDesktopTray *ShellDesk)
     Create(NULL, NULL, szProgmanWindowName, WS_POPUP | WS_CLIPSIBLINGS | WS_CLIPCHILDREN, WS_EX_TOOLWINDOW);
     if (!m_hWnd)
         return E_FAIL;
+
+    /* The desktop view and its menus follow the app color mode */
+    SetPreferredAppMode(SHELL32_APPMODE_ALLOWDARK);
 
     hRet = psfDesktop->CreateViewObject(m_hWnd, IID_PPV_ARG(IShellView, &m_ShellView));
     if (FAILED_UNEXPECTEDLY(hRet))

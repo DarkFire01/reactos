@@ -175,7 +175,7 @@ public:
 /* DirectUI helpers */
 HRESULT WINAPI InitializeDirectUI(VOID);
 VOID WINAPI UnInitializeDirectUI(VOID);
-HRESULT WINAPI DUI_InitThread(VOID);
+HRESULT WINAPI DUI_InitThread(_In_opt_ HWND hwndTheme);
 VOID WINAPI DUI_UninitThread(VOID);
 VOID WINAPI DUI_ProcessDetachCleanup(VOID);
 
@@ -229,7 +229,8 @@ DUI_CreateParserWithCallbackFromResource(
 HRESULT
 WINAPI
 DUI_ReloadTheme(
-    _In_opt_ DirectUI::Element *peRoot);
+    _In_opt_ DirectUI::Element *peRoot,
+    _In_opt_ HWND hwndRoot);
 
 HRESULT
 WINAPI

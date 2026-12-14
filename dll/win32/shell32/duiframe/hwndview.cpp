@@ -7,6 +7,8 @@
 
 #include "precomp.h"
 
+#include "../shelldark.h"
+
 /* KeyboardNavigate direction bits */
 #define NAVDIR_RELATIVE             0x1
 #define NAVDIR_FORWARD              0x2
@@ -65,6 +67,10 @@ CHWNDView::Create(
     /* Tab moves between the frame's child windows */
     HWND hwnd = pe->GetHWND();
     SetWindowLongW(hwnd, GWL_EXSTYLE, GetWindowLongW(hwnd, GWL_EXSTYLE) | WS_EX_CONTROLPARENT);
+
+    /* Theme parts paint against this window, so it takes the host's color mode */
+    if (IsDarkModeAllowedForWindow(hwndParent))
+        AllowDarkModeForWindow(hwnd, TRUE);
     return hr;
 }
 
@@ -127,11 +133,12 @@ void
 CHWNDView::OnEvent(
     DirectUI::Event *pev)
 {
+    /* Swap in sheets built for the new theme, then let the tree pick them up */
     if (pev->nStage == GMF_DIRECT && pev->uidType.m_Value == DirectUI::HWNDElement::ThemeChange().m_Value)
     {
         DirectUI::Event evTheme = {};
 
-        DUI_ReloadTheme(this);
+        DUI_ReloadTheme(this, ::GetParent(GetHWND()));
         evTheme.uidType = DirectUI::HWNDElement::ThemeChange();
         BroadcastEvent(&evTheme);
     }
@@ -158,6 +165,16 @@ CHWNDView::WndProc(
 {
     if (uMsg == WM_NCACTIVATE)
         return TRUE;
+
+    /* A light or dark switch reloads the sheets through a theme change */
+    if (Shell32IsColorSchemeChange(uMsg, lParam))
+    {
+        SendMessageW(hwnd,
+                     WM_THEMECHANGED,
+                     ShouldAppsUseDarkMode() ? SHELL32_THEMECHANGED_DARK : SHELL32_THEMECHANGED_LIGHT,
+                     SHELL32_THEMECHANGED_FLAGS);
+    }
+
     return DirectUI::HWNDElement::WndProc(hwnd, uMsg, wParam, lParam);
 }
 

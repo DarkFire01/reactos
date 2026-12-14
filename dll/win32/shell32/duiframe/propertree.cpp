@@ -1340,6 +1340,7 @@ CProperTreeHost::CreateHWND(
     if (!GetSystemMetrics(SM_REMOTESESSION))
         nstcs2 |= NSTCS2_INTERRUPTNOTIFICATIONS;
 
+    /* No window yet, so the first colors come from the app's theme classes */
     if (SUCCEEDED(_pnstc->SetControlStyle2(nstcs2, nstcs2)) &&
         SUCCEEDED(_pnstc->TreeAdvise(static_cast<INameSpaceTreeControlEvents *>(this), &_dwAdviseCookie)))
     {
@@ -1451,6 +1452,15 @@ CProperTreeHost::OnMessage(
                     return true;
             }
             break;
+
+        case WM_THEMECHANGED:
+            if (_pnstc)
+            {
+                _SetColors();
+                if (_hwndTree)
+                    RedrawWindow(_hwndTree, NULL, NULL, RDW_INVALIDATE | RDW_ERASE | RDW_ALLCHILDREN);
+            }
+            break;
     }
     return DirectUI::HWNDHost::OnMessage(uMsg, wParam, lParam, plRet);
 }
@@ -1484,20 +1494,46 @@ CProperTreeHost::_RefreshCompColorSetting()
     _fShowCompColor = ss.fShowCompColor;
 }
 
-/* The tree takes the element's colors: system color indices or solid fills */
+/**
+ * The tree takes its text and fill colors from the ExplorerNavPane theme class,
+ * which resolves to its dark variant for a window opted into dark mode.
+ * Without the class the window colors are used.
+ */
 void
 CProperTreeHost::_GetSetColorProp(
     _In_ const DirectUI::PropertyInfo *ppi,
     _In_ IVisualProperties *pvp,
     _In_ VPCOLORFLAGS vpcf)
 {
-    DirectUI::Value *pv = GetValue(ppi, PROPERTY_STORE_COMPUTED, NULL);
+    HTHEME hTheme;
+    COLORREF cr = 0;
+    int iProp;
+    int iSysColor;
 
-    if (pv->GetType() == (int)DirectUI::ValueType::Int)
-        pvp->SetColor(vpcf, ColorFromEnumI(pv->GetInt()) | 0x02000000);
-    else if (pv->GetType() == (int)DirectUI::ValueType::Color)
-        pvp->SetColor(vpcf, pv->GetFill()->ref.cr & 0x00FFFFFF);
-    pv->Release();
+    UNREFERENCED_PARAMETER(ppi);
+
+    if (vpcf == VPCF_TEXT)
+    {
+        iProp = TMT_TEXTCOLOR;
+        iSysColor = COLOR_WINDOWTEXT;
+    }
+    else if (vpcf == VPCF_BACKGROUND)
+    {
+        iProp = TMT_FILLCOLOR;
+        iSysColor = COLOR_WINDOW;
+    }
+    else
+    {
+        return;
+    }
+
+    hTheme = OpenThemeData(_hwndTree, L"ExplorerNavPane");
+    if (!hTheme || FAILED(GetThemeColor(hTheme, 0, 0, iProp, &cr)))
+        cr = GetSysColor(iSysColor);
+    if (hTheme)
+        CloseThemeData(hTheme);
+
+    pvp->SetColor(vpcf, cr & 0x00FFFFFF);
 }
 
 void

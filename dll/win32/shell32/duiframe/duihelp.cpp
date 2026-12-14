@@ -332,7 +332,8 @@ DUI_Shell32_EndDeferUninitialization(VOID)
 HRESULT
 WINAPI
 DUI_ReloadTheme(
-    _In_opt_ DirectUI::Element *peRoot)
+    _In_opt_ DirectUI::Element *peRoot,
+    _In_opt_ HWND hwndRoot)
 {
     DirectUI::DUIXmlParser *pParser;
     DirectUI::DUIXmlParser *pOld;
@@ -342,6 +343,9 @@ DUI_ReloadTheme(
     hr = DirectUI::DUIXmlParser::Create(&pParser, NULL, NULL, DUI_IgnoreParseError, NULL);
     if (FAILED(hr))
         return hr;
+
+    /* gtc() and dtb() resolve against this window's light or dark theme */
+    pParser->SetRootWindowForTheming(hwndRoot);
 
     hr = UpdateStyle(&hinstStyle);
     if (SUCCEEDED(hr))
@@ -370,9 +374,11 @@ DUI_ReloadTheme(
     return hr;
 }
 
+/* The first user's window decides whether gtc() in the sheets resolves light or dark */
 HRESULT
 WINAPI
-DUI_InitThread(VOID)
+DUI_InitThread(
+    _In_opt_ HWND hwndTheme)
 {
     ULONG_PTR cUsers = (ULONG_PTR)TlsGetValue(g_dwSlotThreadUsers);
     HRESULT hr;
@@ -384,7 +390,7 @@ DUI_InitThread(VOID)
         if (FAILED(hr))
             return hr;
 
-        hr = DUI_ReloadTheme(NULL);
+        hr = DUI_ReloadTheme(NULL, hwndTheme);
         if (FAILED(hr))
         {
             UnInitThread();
