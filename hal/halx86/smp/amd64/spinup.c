@@ -100,6 +100,13 @@ HalStartNextProcessor(
     if (HalpStartedProcessorCount >= MAXIMUM_PROCESSORS)
         return FALSE;
 
+    /* Without low memory for the startup code only the boot processor runs */
+    if (!HalpLowStub)
+    {
+        DPRINT1("No low stub, application processors not started\n");
+        return FALSE;
+    }
+
 
     /* Clean up low stub from any previous data */
     RtlZeroMemory(HalpLowStub, HALP_LOW_STUB_SIZE_IN_PAGES * PAGE_SIZE);
