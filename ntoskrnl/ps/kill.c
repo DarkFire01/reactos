@@ -284,6 +284,9 @@ PspDeleteProcess(IN PVOID ObjectBody)
         KeLeaveCriticalRegion();
     }
 
+    /* Drop its notification state */
+    ExWnfProcessDelete(Process);
+
     /* Check for Auditing information */
     if (Process->SeAuditProcessCreationInfo.ImageFileName)
     {
@@ -863,6 +866,7 @@ PspExitThread(IN NTSTATUS ExitStatus)
 
         /* Exit the process */
         PspExitProcess(TRUE, CurrentProcess);
+        ExWnfProcessExit(CurrentProcess);
 
         /* Get the process token and check if we need to audit */
         PrimaryToken = PsReferencePrimaryToken(CurrentProcess);

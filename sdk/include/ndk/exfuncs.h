@@ -166,6 +166,29 @@ ZwQueryWnfStateData(
 
 NTSTATUS
 NTAPI
+ZwDeleteWnfStateData(
+    _In_ const VOID *StateName,
+    _In_opt_ const VOID *ExplicitScope
+);
+
+NTSTATUS
+NTAPI
+ZwDeleteWnfStateName(
+    _In_ const VOID *StateName
+);
+
+NTSTATUS
+NTAPI
+ZwQueryWnfStateNameInformation(
+    _In_ const VOID *StateName,
+    _In_ ULONG NameInfoClass,
+    _In_opt_ const VOID *ExplicitScope,
+    _Out_writes_bytes_(InfoBufferSize) PVOID InfoBuffer,
+    _In_ ULONG InfoBufferSize
+);
+
+NTSTATUS
+NTAPI
 ExSubscribeWnfStateChange(
     _Out_ PVOID *Subscription,
     _In_ const VOID *StateName,
@@ -1401,6 +1424,45 @@ NtQueryWnfStateData(
     _Out_ PWNF_CHANGE_STAMP ChangeStamp,
     _Out_writes_bytes_to_opt_(*BufferSize, *BufferSize) PVOID Buffer,
     _Inout_ PULONG BufferSize
+);
+
+NTSYSCALLAPI
+NTSTATUS
+NTAPI
+NtCreateWnfStateName(
+    _Out_ PWNF_STATE_NAME StateName,
+    _In_ WNF_STATE_NAME_LIFETIME NameLifetime,
+    _In_ WNF_DATA_SCOPE DataScope,
+    _In_ BOOLEAN PersistData,
+    _In_opt_ PCWNF_TYPE_ID TypeId,
+    _In_ ULONG MaximumStateSize,
+    _In_ PSECURITY_DESCRIPTOR SecurityDescriptor
+);
+
+NTSYSCALLAPI
+NTSTATUS
+NTAPI
+NtDeleteWnfStateName(
+    _In_ PCWNF_STATE_NAME StateName
+);
+
+NTSYSCALLAPI
+NTSTATUS
+NTAPI
+NtDeleteWnfStateData(
+    _In_ PCWNF_STATE_NAME StateName,
+    _In_opt_ const VOID *ExplicitScope
+);
+
+NTSYSCALLAPI
+NTSTATUS
+NTAPI
+NtQueryWnfStateNameInformation(
+    _In_ PCWNF_STATE_NAME StateName,
+    _In_ WNF_STATE_NAME_INFORMATION NameInfoClass,
+    _In_opt_ const VOID *ExplicitScope,
+    _Out_writes_bytes_(InfoBufferSize) PVOID InfoBuffer,
+    _In_ ULONG InfoBufferSize
 );
 
 #ifdef NTOS_MODE_USER

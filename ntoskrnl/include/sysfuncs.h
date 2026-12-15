@@ -727,4 +727,8 @@
     SVC_(QueryWnfStateData, 6)
     SVC_(UpdateWnfStateData, 7)
     SVC_(SetInformationVirtualMemory, 6)
+    SVC_(CreateWnfStateName, 7)
+    SVC_(DeleteWnfStateData, 2)
+    SVC_(DeleteWnfStateName, 1)
+    SVC_(QueryWnfStateNameInformation, 5)
 #endif

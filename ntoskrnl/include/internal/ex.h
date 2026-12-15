@@ -314,6 +314,27 @@ VOID
 NTAPI
 ExpInitializePushLocks(VOID);
 
+/* Windows Notification Facility */
+VOID
+NTAPI
+ExWnfProcessExit(
+    _In_ PEPROCESS Process);
+
+VOID
+NTAPI
+ExWnfProcessDelete(
+    _In_ PEPROCESS Process);
+
+VOID
+NTAPI
+ExWnfSessionDelete(
+    _In_ ULONG SessionId);
+
+VOID
+NTAPI
+ExWnfHiveUnloaded(
+    _In_ PCUNICODE_STRING HiveName);
+
 BOOLEAN
 NTAPI
 ExRefreshTimeZoneInformation(

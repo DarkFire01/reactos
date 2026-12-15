@@ -2189,7 +2189,11 @@ typedef struct _WNF_DELIVERY_DESCRIPTOR
 // Event mask bits of a subscription
 //
 #define WNF_EVENT_DATA_CHANGED          0x00000001
+#define WNF_EVENT_SUBSCRIBERS_PRESENT   0x00000002
+#define WNF_EVENT_NO_SUBSCRIBERS        0x00000004
+#define WNF_EVENT_QUIESCENT             0x00000008
 #define WNF_EVENT_NAME_DESTROYED        0x00000010
+#define WNF_EVENT_ALL                   0x0000001F
 
 typedef enum _WNF_STATE_NAME_LIFETIME
 {
@@ -2208,6 +2212,13 @@ typedef enum _WNF_DATA_SCOPE
     WnfDataScopeMachine,
     WnfDataScopePhysicalMachine
 } WNF_DATA_SCOPE;
+
+typedef enum _WNF_STATE_NAME_INFORMATION
+{
+    WnfInfoStateNameExist,
+    WnfInfoSubscribersPresent,
+    WnfInfoIsQuiescent
+} WNF_STATE_NAME_INFORMATION;
 
 #ifdef __cplusplus
 }; // extern "C"

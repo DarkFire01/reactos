@@ -87,61 +87,6 @@ ZwAllocateVirtualMemoryEx(
                                    PageProtection);
 }
 
-static LONG64 ExpWnfLastSequence;
-
-/**
- * @brief
- * Creates a notification state name. The name carries its lifetime and
- * scope next to a sequence number nothing else uses.
- *
- * @remarks
- * Names are not secured and keep no type, so the type and descriptor are not used.
- */
-NTSTATUS
-NTAPI
-ZwCreateWnfStateName(
-    _Out_ PULONG64 StateName,
-    _In_ ULONG NameLifetime,
-    _In_ ULONG DataScope,
-    _In_ BOOLEAN PersistData,
-    _In_opt_ PVOID TypeId,
-    _In_ ULONG MaximumStateSize,
-    _In_ PSECURITY_DESCRIPTOR SecurityDescriptor)
-{
-    ULONG64 Sequence;
-
-    UNREFERENCED_PARAMETER(TypeId);
-    UNREFERENCED_PARAMETER(SecurityDescriptor);
-
-    if (!StateName)
-        return STATUS_INVALID_PARAMETER;
-
-    *StateName = 0;
-    if (NameLifetime > WnfTemporaryStateName ||
-        DataScope > WnfDataScopeMachine ||
-        MaximumStateSize > WNF_MAXIMUM_DATA_SIZE)
-    {
-        return STATUS_INVALID_PARAMETER;
-    }
-
-    Sequence = (ULONG64)InterlockedIncrement64(&ExpWnfLastSequence);
-    *StateName = (1ULL | ((ULONG64)NameLifetime << 4) | ((ULONG64)DataScope << 6) |
-                  ((ULONG64)(PersistData ? 1 : 0) << 10) | (Sequence << 11)) ^ WNF_STATE_KEY;
-    return STATUS_SUCCESS;
-}
-
-/**
- * @brief Deletes a notification state name.
- */
-NTSTATUS
-NTAPI
-ZwDeleteWnfStateName(
-    _In_ PULONG64 StateName)
-{
-    UNREFERENCED_PARAMETER(StateName);
-    return STATUS_NOT_FOUND;
-}
-
 /**
  * @brief Opens a memory partition.
  * @return STATUS_NOT_SUPPORTED, all memory belongs to the one system partition.

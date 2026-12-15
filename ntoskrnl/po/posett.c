@@ -1170,6 +1170,57 @@ PopNotifyPowerSettingChange(
 
 /**
  * @brief
+ * Creates a temporary machine name that system can change and everybody,
+ * app packages included, can read and subscribe to.
+ */
+static
+NTSTATUS
+PopCreateNotificationName(
+    _Out_ PULONGLONG StateName)
+{
+    SID_IDENTIFIER_AUTHORITY PackageAuthority = {SECURITY_APP_PACKAGE_AUTHORITY};
+    ULONG PackageSidBuffer[(sizeof(SID) + sizeof(ULONG)) / sizeof(ULONG)];
+    PSID PackageSid = (PSID)PackageSidBuffer;
+    SECURITY_DESCRIPTOR Descriptor;
+    PACL Dacl;
+    ULONG DaclLength;
+    NTSTATUS Status;
+
+    RtlInitializeSid(PackageSid, &PackageAuthority, SECURITY_BUILTIN_APP_PACKAGE_RID_COUNT);
+    *RtlSubAuthoritySid(PackageSid, 0) = SECURITY_APP_PACKAGE_BASE_RID;
+    *RtlSubAuthoritySid(PackageSid, 1) = SECURITY_BUILTIN_PACKAGE_ANY_PACKAGE;
+
+    DaclLength = sizeof(ACL) +
+                 3 * FIELD_OFFSET(ACCESS_ALLOWED_ACE, SidStart) +
+                 RtlLengthSid(SeLocalSystemSid) +
+                 RtlLengthSid(SeWorldSid) +
+                 RtlLengthSid(PackageSid);
+
+    Dacl = ExAllocatePoolWithTag(PagedPool, DaclLength, TAG_PO_POWER_SETTING_VALUE);
+    if (!Dacl)
+        return STATUS_INSUFFICIENT_RESOURCES;
+
+    RtlCreateAcl(Dacl, DaclLength, ACL_REVISION);
+    RtlAddAccessAllowedAce(Dacl, ACL_REVISION, 0x1F0003, SeLocalSystemSid);
+    RtlAddAccessAllowedAce(Dacl, ACL_REVISION, 0x120001, SeWorldSid);
+    RtlAddAccessAllowedAce(Dacl, ACL_REVISION, 0x120001, PackageSid);
+    RtlCreateSecurityDescriptor(&Descriptor, SECURITY_DESCRIPTOR_REVISION);
+    RtlSetDaclSecurityDescriptor(&Descriptor, TRUE, Dacl, FALSE);
+
+    Status = ZwCreateWnfStateName(StateName,
+                                  WnfTemporaryStateName,
+                                  WnfDataScopeMachine,
+                                  FALSE,
+                                  NULL,
+                                  WNF_MAXIMUM_DATA_SIZE,
+                                  &Descriptor);
+
+    ExFreePoolWithTag(Dacl, TAG_PO_POWER_SETTING_VALUE);
+    return Status;
+}
+
+/**
+ * @brief
  * Returns the notification name user mode subscribes to for changes of a
  * setting. The data published under it is the current value of the setting.
  *
@@ -1200,13 +1251,7 @@ PopGetSettingNotificationName(
             goto Quit;
         }
 
-        Status = ZwCreateWnfStateName(&Name->StateName,
-                                      WnfTemporaryStateName,
-                                      WnfDataScopeMachine,
-                                      FALSE,
-                                      NULL,
-                                      WNF_MAXIMUM_DATA_SIZE,
-                                      NULL);
+        Status = PopCreateNotificationName(&Name->StateName);
         if (!NT_SUCCESS(Status))
         {
             ExFreePoolWithTag(Name, TAG_PO_POWER_SETTING_VALUE);

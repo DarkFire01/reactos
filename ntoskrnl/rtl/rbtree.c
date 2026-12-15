@@ -12,7 +12,11 @@
  * at least four byte aligned and the low bits are free.
  */
 
+#ifdef __NTDLL__
+#include <ntdll.h>
+#else
 #include <ntoskrnl.h>
+#endif
 
 #define NDEBUG
 #include <debug.h>

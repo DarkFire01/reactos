@@ -1,8 +1,9 @@
 
 add_subdirectory(packages)
 
-# Setup settings file
-add_cd_file(FILE ${CMAKE_CURRENT_SOURCE_DIR}/txtsetup.sif DESTINATION reactos NO_CAB FOR bootcd regtest)
+# Setup settings file, copied so modules/CMakeLists.txt can append what it slipstreams into Program Files
+configure_file(txtsetup.sif ${CMAKE_CURRENT_BINARY_DIR}/txtsetup.sif COPYONLY)
+add_cd_file(FILE ${CMAKE_CURRENT_BINARY_DIR}/txtsetup.sif DESTINATION reactos NO_CAB FOR bootcd regtest)
 
 add_custom_target(converted_caroots_inf DEPENDS ${CMAKE_CURRENT_BINARY_DIR}/caroots.inf)
 utf16le_convert(${CMAKE_CURRENT_SOURCE_DIR}/caroots.inf ${CMAKE_CURRENT_BINARY_DIR}/caroots.inf)
@@ -15,6 +16,7 @@ add_registry_inf(
     hivesft.inf
     hivesys.inf
     hivepower.inf
+    hivewnf.inf
     hivebcd.inf)
 
 # Regtest

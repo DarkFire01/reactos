@@ -42,7 +42,8 @@ list(APPEND SOURCE
     rtl/appmodel.c
     rtl/feature.c
     rtl/placeholder.c
-    rtl/wnf.c)
+    rtl/wnf.c
+    ${REACTOS_SOURCE_DIR}/ntoskrnl/rtl/rbtree.c)
 
 if(ARCH STREQUAL "i386")
     list(APPEND ASM_SOURCE dispatch/i386/dispatch.S)

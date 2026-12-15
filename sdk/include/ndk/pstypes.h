@@ -1934,6 +1934,8 @@ typedef struct _EPROCESS
     ULONG KeepAliveCounter;
     // Console host of the process, set through ProcessConsoleHostProcess
     ULONG_PTR ConsoleHostProcess;
+    // Notification facility state of the process
+    PVOID WnfContext;
 #endif // ]
 } EPROCESS;
 
