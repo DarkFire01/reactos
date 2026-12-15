@@ -525,6 +525,21 @@ BasepFreeAppCompatData(
 
 NTSTATUS
 WINAPI
+BaseCheckElevation(
+    _In_ HANDLE ProcessHandle,
+    _In_opt_ HANDLE FileHandle,
+    _In_opt_ PCWSTR ExePath,
+    _Inout_ PULONG Flags,
+    _In_ ULONGLONG CompatFlags,
+    _In_opt_ PACTIVATION_CONTEXT_RUN_LEVEL_INFORMATION RunLevelInfo,
+    _In_opt_ PVOID InstallerData,
+    _In_ ULONG InstallerFlags,
+    _In_opt_ HANDLE TokenHandle,
+    _Out_opt_ PULONG RunLevel,
+    _Out_opt_ PULONG Reason);
+
+NTSTATUS
+WINAPI
 BasepCheckWinSaferRestrictions(
     IN HANDLE UserToken,
     IN LPWSTR ApplicationName,

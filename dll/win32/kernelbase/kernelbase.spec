@@ -72,6 +72,7 @@
 # @ stub AreThereVisibleShutdownScriptsInternal
 @ stdcall AttachConsole(long)
 @ stdcall BaseCheckAppcompatCache(wstr ptr wstr ptr)
+@ stdcall BaseCheckElevation(ptr ptr wstr ptr int64 ptr ptr long ptr ptr ptr)
 # @ stub BaseCheckAppcompatCacheEx
 @ stdcall BaseCleanupAppcompatCacheSupport(ptr)
 @ stub BaseDllFreeResourceId
@@ -131,6 +132,8 @@
 # @ stub CheckAllowDecryptedRemoteDestinationPolicy
 @ stub CheckGroupPolicyEnabled
 # @ stub CheckIfStateChangeNotificationExists
+@ stdcall CheckElevation(wstr ptr ptr ptr ptr)
+@ stdcall CheckElevationEnabled(ptr)
 @ stdcall CheckRemoteDebuggerPresent(long ptr)
 @ stdcall -version=0x602+ CheckTokenCapability(ptr ptr ptr)
 @ stdcall CheckTokenMembership(long ptr ptr)
@@ -615,7 +618,7 @@
 @ stdcall GetNLSVersionEx(long wstr ptr)
 @ stub GetNamedLocaleHashNode
 @ stub GetNamedPipeAttribute
-@ stub GetNamedPipeClientComputerNameW
+@ stdcall GetNamedPipeClientComputerNameW(ptr ptr long)
 @ stdcall GetNamedPipeHandleStateW(long ptr ptr ptr ptr ptr long)
 @ stdcall GetNamedPipeInfo(long ptr ptr ptr ptr)
 @ stdcall GetNativeSystemInfo(ptr)

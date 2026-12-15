@@ -2155,6 +2155,8 @@ CreateProcessInternalW(IN HANDLE hUserToken,
     ULONG BinarySubType, VdmBinaryType, VdmTask, VdmReserve;
     ULONG VdmUndoLevel;
     BOOLEAN UseVdmReserve;
+    ULONG ElevationFlags;
+    PHANDLE ParentProcess;
     HANDLE VdmWaitObject;
     ANSI_STRING VdmAnsiEnv;
     UNICODE_STRING VdmString, VdmUnicodeEnv;
@@ -3789,11 +3791,16 @@ StartScan:
     /* Save the current TIB value since kernel overwrites it to store PEB */
     TibValue = Teb->NtTib.ArbitraryUserPointer;
 
+    /* A broker such as AppInfo can name another process as the parent */
+    ParentProcess = BasepFindProcThreadAttribute(AttributeList,
+                                                 PROC_THREAD_ATTRIBUTE_PARENT_PROCESS,
+                                                 NULL);
+
     /* Tell the kernel to create the process */
     Status = NtCreateProcessEx(&ProcessHandle,
                                PROCESS_ALL_ACCESS,
                                ObjectAttributes,
-                               NtCurrentProcess(),
+                               ParentProcess ? *ParentProcess : NtCurrentProcess(),
                                Flags,
                                SectionHandle,
                                DebugHandle,
@@ -4399,6 +4406,28 @@ StartScan:
         DPRINT1("Failed to tell csrss about new process\n");
         BaseSetLastNTError(CsrMsg[0].Status);
         NtTerminateProcess(ProcessHandle, CsrMsg[0].Status);
+        Result = FALSE;
+        goto Quickie;
+    }
+
+    /* UAC refuses an image whose manifest asks for more than the caller holds */
+    ElevationFlags = 1;
+    Status = BaseCheckElevation(ProcessHandle,
+                                NULL,
+                                SxsWin32ExePath.Buffer,
+                                &ElevationFlags,
+                                0,
+                                NULL,
+                                NULL,
+                                0,
+                                hUserToken,
+                                NULL,
+                                NULL);
+    if (!NT_SUCCESS(Status))
+    {
+        DPRINT1("Elevation check refused the process: %lx\n", Status);
+        BaseSetLastNTError(Status);
+        NtTerminateProcess(ProcessHandle, Status);
         Result = FALSE;
         goto Quickie;
     }

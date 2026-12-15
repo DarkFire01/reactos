@@ -37,6 +37,7 @@ list(APPEND SOURCE
     client/debugger.c
     client/dosdev.c
     client/dllmain.c
+    client/elevation.c
     client/environ.c
     client/except.c
     client/fiber.c
