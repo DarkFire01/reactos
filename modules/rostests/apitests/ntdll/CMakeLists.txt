@@ -100,6 +100,7 @@ list(APPEND SOURCE
     NtSetVolumeInformationFile.c
     NtStartProfile.c
     NtUnloadDriver.c
+    NtWnf.c
     NtWriteFile.c
     probelib.c
     RtlAllocateHeap.c
