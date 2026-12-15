@@ -1,0 +1,44 @@
+LANGUAGE LANG_ENGLISH, SUBLANG_ENGLISH_US
+
+IDD_CONSENT DIALOGEX 0, 0, 260, 150
+STYLE DS_SHELLFONT | DS_MODALFRAME | DS_CENTER | DS_SETFOREGROUND | WS_POPUP | WS_CAPTION
+EXSTYLE WS_EX_TOPMOST
+CAPTION "User Account Control"
+FONT 9, "MS Shell Dlg"
+BEGIN
+    ICON "", IDC_PROMPT_ICON, 10, 10, 20, 20
+    LTEXT "Do you want to allow this app to make changes to your device?", IDC_PROMPT_TITLE, 40, 10, 210, 24
+    LTEXT "", IDC_PROGRAM_NAME, 40, 42, 210, 10
+    LTEXT "Verified publisher: Unknown", -1, 40, 56, 210, 10
+    LTEXT "Program location:", -1, 40, 74, 210, 10
+    EDITTEXT IDC_PROGRAM_PATH, 40, 86, 210, 28, ES_MULTILINE | ES_READONLY | ES_AUTOVSCROLL | NOT WS_BORDER | NOT WS_TABSTOP
+    PUSHBUTTON "&Yes", IDOK, 136, 126, 54, 14
+    DEFPUSHBUTTON "&No", IDCANCEL, 196, 126, 54, 14
+END
+
+IDD_CREDENTIALS DIALOGEX 0, 0, 260, 190
+STYLE DS_SHELLFONT | DS_MODALFRAME | DS_CENTER | DS_SETFOREGROUND | WS_POPUP | WS_CAPTION
+EXSTYLE WS_EX_TOPMOST
+CAPTION "User Account Control"
+FONT 9, "MS Shell Dlg"
+BEGIN
+    ICON "", IDC_PROMPT_ICON, 10, 10, 20, 20
+    LTEXT "Do you want to allow this app to make changes to your device?", IDC_PROMPT_TITLE, 40, 10, 210, 24
+    LTEXT "", IDC_PROGRAM_NAME, 40, 42, 210, 10
+    LTEXT "Verified publisher: Unknown", -1, 40, 56, 210, 10
+    LTEXT "Program location:", -1, 40, 70, 210, 10
+    EDITTEXT IDC_PROGRAM_PATH, 40, 82, 210, 20, ES_MULTILINE | ES_READONLY | ES_AUTOVSCROLL | NOT WS_BORDER | NOT WS_TABSTOP
+    LTEXT "To continue, enter an admin user name and password.", -1, 40, 108, 210, 10
+    LTEXT "&User name:", -1, 40, 124, 50, 10
+    EDITTEXT IDC_USER_NAME, 95, 122, 155, 12, ES_AUTOHSCROLL
+    LTEXT "&Password:", -1, 40, 142, 50, 10
+    EDITTEXT IDC_PASSWORD, 95, 140, 155, 12, ES_PASSWORD | ES_AUTOHSCROLL
+    DEFPUSHBUTTON "&Yes", IDOK, 136, 166, 54, 14
+    PUSHBUTTON "&No", IDCANCEL, 196, 166, 54, 14
+END
+
+STRINGTABLE
+BEGIN
+    IDS_LOGON_FAILED "The user name or password is incorrect."
+    IDS_NOT_ADMIN "This account cannot run the app with administrative rights. Enter the user name and password of an administrator."
+END

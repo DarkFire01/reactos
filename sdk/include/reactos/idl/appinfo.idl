@@ -1,0 +1,62 @@
+/*
+ * PROJECT:     ReactOS Application Information Service
+ * LICENSE:     GPL-2.0-or-later (https://spdx.org/licenses/GPL-2.0-or-later)
+ * PURPOSE:     Admin process launch interface between the shell and AppInfo
+ * COPYRIGHT:   Copyright 2026 Justin Miller <justin.miller@reactos.org>
+ */
+
+import "wtypes.idl";
+
+typedef struct _APPINFO_MONITOR_POINT
+{
+    long x;
+    long y;
+} APPINFO_MONITOR_POINT;
+
+typedef struct _APPINFO_STARTUP_DATA
+{
+    [unique, string] wchar_t *Title;
+    long X;
+    long Y;
+    long XSize;
+    long YSize;
+    long XCountChars;
+    long YCountChars;
+    long FillAttribute;
+    long Flags;
+    short ShowWindow;
+    APPINFO_MONITOR_POINT MonitorPoint;
+} APPINFO_STARTUP_DATA;
+
+typedef struct _APPINFO_PROCESS_DATA
+{
+    unsigned __int3264 ProcessHandle;
+    unsigned __int3264 ThreadHandle;
+    long ProcessId;
+    long ThreadId;
+} APPINFO_PROCESS_DATA;
+
+[
+    uuid(201ef99a-7fa0-444c-9399-19ba84f12a1a),
+    version(1.0),
+    pointer_default(unique)
+]
+interface IAppInfoLaunch
+{
+    /* Function 0 */
+    long
+    __stdcall
+    RAiLaunchAdminProcess(
+        [in] handle_t Binding,
+        [in, unique, string] wchar_t *ExecutablePath,
+        [in, unique, string] wchar_t *CommandLine,
+        [in] long StartFlags,
+        [in] long CreateFlags,
+        [in, string] wchar_t *CurrentDirectory,
+        [in, string] wchar_t *Desktop,
+        [in] APPINFO_STARTUP_DATA *StartupData,
+        [in] unsigned __int3264 Window,
+        [in] long Timeout,
+        [out] APPINFO_PROCESS_DATA *ProcessData,
+        [out] long *ElevationReason);
+}
