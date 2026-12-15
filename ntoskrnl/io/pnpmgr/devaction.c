@@ -1576,6 +1576,9 @@ PiInitializeDevNode(
                                    &DeviceNode->InstancePath);
     }
 
+    /* The creator of a software device learns its devnode exists */
+    PiSwDeviceInitialized(DeviceNode);
+
     return STATUS_SUCCESS;
 }
 

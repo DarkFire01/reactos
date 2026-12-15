@@ -1235,6 +1235,55 @@ IopGetDeviceAttachmentBase(
     IN PDEVICE_OBJECT DeviceObject
 );
 
+/* Set on every device of a stack whose PDO belongs to one session */
+#define DOE_SESSION_DEVICE              0x400
+
+/* Create option of a caller that knows the device may belong to another session */
+#ifndef FILE_SESSION_AWARE
+#define FILE_SESSION_AWARE              0x00040000
+#endif
+
+PVOID
+NTAPI
+PsGetCurrentServerSilo(VOID);
+
+ULONG
+NTAPI
+PsGetServerSiloServiceSessionId(
+    _In_opt_ PVOID Silo);
+
+CODE_SEG("INIT")
+NTSTATUS
+NTAPI
+PiSwInitialize(VOID);
+
+VOID
+NTAPI
+PiSwAddBusRelations(
+    _In_ PDEVICE_NODE DeviceNode,
+    _Inout_ PDEVICE_RELATIONS *Relations,
+    _Inout_ PNTSTATUS Status);
+
+VOID
+NTAPI
+PiSwDeviceInitialized(
+    _In_ PDEVICE_NODE DeviceNode);
+
+ULONG
+NTAPI
+IopGetSessionIdFromPdo(
+    _In_ PDEVICE_OBJECT Pdo);
+
+BOOLEAN
+NTAPI
+IopCheckSessionDeviceAccess(
+    _In_ PDEVICE_OBJECT Pdo);
+
+VOID
+NTAPI
+IopMarkSessionDeviceStack(
+    _In_ PDEVICE_OBJECT Pdo);
+
 //
 // IRP Routines
 //

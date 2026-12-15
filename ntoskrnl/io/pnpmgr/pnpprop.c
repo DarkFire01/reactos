@@ -2099,6 +2099,44 @@ PiPropInitNamedObject(
     return STATUS_SUCCESS;
 }
 
+/**
+ * @brief Sets a property of a device instance by its path. The instance key must exist, the
+ *        devnode need not, a software device stores its properties before PnP sees it.
+ */
+CODE_SEG("PAGE")
+NTSTATUS
+NTAPI
+PiSetInstanceProperty(
+    _In_ PCUNICODE_STRING InstancePath,
+    _In_ const DEVPROPKEY *PropertyKey,
+    _In_opt_ PCUNICODE_STRING LocaleName,
+    _In_ DEVPROPTYPE Type,
+    _In_ ULONG Size,
+    _In_reads_bytes_opt_(Size) PVOID Data)
+{
+    PIP_PROP_OBJECT Object;
+    PDEVICE_OBJECT Pdo;
+    NTSTATUS Status;
+
+    PAGED_CODE();
+
+    Status = PiPropInitNamedObject(PNP_PROP_OBJECT_DEVICE, InstancePath, &Object, &Pdo);
+    if (!NT_SUCCESS(Status))
+        return Status;
+
+    if (!Data)
+    {
+        Type = DEVPROP_TYPE_EMPTY;
+        Size = 0;
+    }
+
+    Status = PiPropSet(&Object, PropertyKey, LOCALE_NEUTRAL, LocaleName, Type, Size, Data);
+
+    if (Pdo)
+        ObDereferenceObject(Pdo);
+    return Status;
+}
+
 CODE_SEG("PAGE")
 VOID
 PiPropReleaseDevice(

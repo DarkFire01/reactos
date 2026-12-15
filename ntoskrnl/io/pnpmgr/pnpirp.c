@@ -1189,6 +1189,9 @@ PiIrpStartDevice(
     /* A device added before its plug-in registered gets the offer here */
     PopFxPrepareDevice(DeviceNode->PhysicalDeviceObject, TRUE);
 
+    /* The stack of a session device is checked on every open from now on */
+    IopMarkSessionDeviceStack(DeviceNode->PhysicalDeviceObject);
+
     PVOID info;
     IO_STACK_LOCATION stack = {
         .MajorFunction = IRP_MJ_PNP,
@@ -1293,6 +1296,15 @@ PiIrpQueryDeviceRelations(
     NTSTATUS status = IopSynchronousCall(DeviceNode->PhysicalDeviceObject,
                                          &stack,
                                          (PVOID)&DeviceNode->OverUsed1.PendingDeviceRelations);
+
+    /* Software devices created under this one join what its stack reported */
+    if (Type == BusRelations)
+    {
+        PiSwAddBusRelations(DeviceNode,
+                            (PDEVICE_RELATIONS *)&DeviceNode->OverUsed1.PendingDeviceRelations,
+                            &status);
+    }
+
     DeviceNode->CompletionStatus = status;
     return status;
 }

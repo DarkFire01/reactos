@@ -421,6 +421,9 @@ IopInitializePlugPlayServices(VOID)
     /* This is a bus enumerated device */
     Pdo->Flags |= DO_BUS_ENUMERATED_DEVICE;
 
+    /* User mode creates software devices through \Device\DeviceApi */
+    PiSwInitialize();
+
     /* The legacy bus lists are used as soon as the root device node exists */
     IopInitializeLegacyBusLists();
 

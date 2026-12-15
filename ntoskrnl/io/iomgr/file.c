@@ -13,12 +13,128 @@
 /* INCLUDES *****************************************************************/
 
 #include <ntoskrnl.h>
+#include <devpkey.h>
 #define NDEBUG
 #include <debug.h>
 
 extern ERESOURCE IopSecurityResource;
 
+/* Also check opens from the services session, which otherwise reach every device */
+BOOLEAN IopSessionZeroAccessCheckEnabled = FALSE;
+
+PDEVICE_OBJECT
+NTAPI
+IopGetDevicePDO(IN PDEVICE_OBJECT DeviceObject);
+
 /* PRIVATE FUNCTIONS *********************************************************/
+
+/**
+ * @brief The session a device belongs to, from DEVPKEY_Device_SessionId of its PDO.
+ * @return (ULONG)-1 when the device belongs to no session.
+ */
+ULONG
+NTAPI
+IopGetSessionIdFromPdo(
+    _In_ PDEVICE_OBJECT Pdo)
+{
+    DEVPROPTYPE Type = DEVPROP_TYPE_EMPTY;
+    ULONG SessionId = 0;
+    ULONG Size = 0;
+    NTSTATUS Status;
+
+    Status = IoGetDevicePropertyData(Pdo,
+                                     &DEVPKEY_Device_SessionId,
+                                     LOCALE_NEUTRAL,
+                                     0,
+                                     sizeof(SessionId),
+                                     &SessionId,
+                                     &Size,
+                                     &Type);
+    if (!NT_SUCCESS(Status) || Type != DEVPROP_TYPE_UINT32 || Size != sizeof(SessionId))
+        return (ULONG)-1;
+
+    return SessionId;
+}
+
+/**
+ * @brief Whether the current process may open a device of a session. The services session
+ *        reaches all of them unless session zero checks are on.
+ */
+BOOLEAN
+NTAPI
+IopCheckSessionDeviceAccess(
+    _In_ PDEVICE_OBJECT Pdo)
+{
+    ULONG CallerSession = PsGetCurrentProcessSessionId();
+    ULONG DeviceSession;
+
+    if (CallerSession == PsGetServerSiloServiceSessionId(PsGetCurrentServerSilo()) &&
+        !IopSessionZeroAccessCheckEnabled)
+    {
+        return TRUE;
+    }
+
+    DeviceSession = IopGetSessionIdFromPdo(Pdo);
+    if (DeviceSession == (ULONG)-1)
+        return TRUE;
+
+    return (DeviceSession == CallerSession);
+}
+
+/**
+ * @brief Marks the whole stack of a PDO that names a session, before it starts. Opens of any
+ *        device of the stack are then checked against the session of the caller.
+ */
+VOID
+NTAPI
+IopMarkSessionDeviceStack(
+    _In_ PDEVICE_OBJECT Pdo)
+{
+    PDEVICE_OBJECT DeviceObject;
+    KIRQL OldIrql;
+
+    if (IopGetSessionIdFromPdo(Pdo) == (ULONG)-1)
+        return;
+
+    OldIrql = KeAcquireQueuedSpinLock(LockQueueIoDatabaseLock);
+    for (DeviceObject = Pdo; DeviceObject; DeviceObject = DeviceObject->AttachedDevice)
+        IoGetDevObjExtension(DeviceObject)->ExtensionFlags |= DOE_SESSION_DEVICE;
+    KeReleaseQueuedSpinLock(LockQueueIoDatabaseLock, OldIrql);
+}
+
+/**
+ * @brief Session check of a named open, done once the device is known to be usable.
+ * @return STATUS_ACCESS_DENIED when the device belongs to another session.
+ */
+static
+NTSTATUS
+IopCheckSessionOpen(
+    _In_ POPEN_PACKET OpenPacket,
+    _In_ PDEVICE_OBJECT DeviceObject)
+{
+    PDEVICE_OBJECT Pdo;
+    BOOLEAN Allowed;
+
+    if (!(IoGetDevObjExtension(DeviceObject)->ExtensionFlags & DOE_SESSION_DEVICE) ||
+        OpenPacket->RelatedFileObject)
+    {
+        return STATUS_SUCCESS;
+    }
+
+    if (PsGetServerSiloServiceSessionId(PsGetCurrentServerSilo()) == PsGetCurrentProcessSessionId() &&
+        (!IopSessionZeroAccessCheckEnabled || (OpenPacket->CreateOptions & FILE_SESSION_AWARE)))
+    {
+        return STATUS_SUCCESS;
+    }
+
+    Pdo = IopGetDevicePDO(DeviceObject);
+    if (!Pdo)
+        return STATUS_SUCCESS;
+
+    Allowed = IopCheckSessionDeviceAccess(Pdo);
+    ObDereferenceObject(Pdo);
+    return Allowed ? STATUS_SUCCESS : STATUS_ACCESS_DENIED;
+}
 
 VOID
 NTAPI
@@ -392,6 +508,15 @@ IopParseDevice(IN PVOID ParseObject,
         if (!NT_SUCCESS(Status))
         {
             /* We failed, return status */
+            OpenPacket->FinalStatus = Status;
+            return Status;
+        }
+
+        /* A device of a session opens only from that session */
+        Status = IopCheckSessionOpen(OpenPacket, OriginalDeviceObject);
+        if (!NT_SUCCESS(Status))
+        {
+            IopDereferenceDeviceObject(OriginalDeviceObject, FALSE);
             OpenPacket->FinalStatus = Status;
             return Status;
         }
