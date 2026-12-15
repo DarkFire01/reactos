@@ -81,6 +81,7 @@ KsecGetKeyData (
     KSEC_LOGON_DATA LogonData;
     PEPROCESS CurrentProcess;
     PACCESS_TOKEN Token;
+    SECURITY_SUBJECT_CONTEXT SubjectContext;
 
     /* We need to generate the key, start with our load MD5s */
     Md5Contexts[0] = KsecLoadTimeStartMd5s[0];
@@ -102,11 +103,12 @@ KsecGetKeyData (
     }
     else if (OptionFlags == RTL_ENCRYPT_OPTION_SAME_LOGON)
     {
-        /* Hash the logon id to generate the key */
+        /* Hash the logon id of the effective token to generate the key */
         RtlZeroMemory(&LogonData, sizeof(LogonData));
-        Token = PsReferencePrimaryToken(CurrentProcess);
+        SeCaptureSubjectContext(&SubjectContext);
+        Token = SeQuerySubjectContextToken(&SubjectContext);
         SeQueryAuthenticationIdToken(Token, &LogonData.LogonId);
-        PsDereferencePrimaryToken(Token);
+        SeReleaseSubjectContext(&SubjectContext);
         MD5Update(&Md5Contexts[0], (PVOID)&LogonData, sizeof(LogonData));
         MD5Update(&Md5Contexts[1], (PVOID)&LogonData, sizeof(LogonData));
     }
