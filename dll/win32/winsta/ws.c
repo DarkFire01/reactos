@@ -8,12 +8,6 @@
 
 #include "winsta.h"
 
-VOID
-WINSTAAPI WinStationFreeMemory(PVOID A)
-{
-    FIXME("WinStationFreeMemory %p not freed!\n",A);
-}
-
 
 VOID
 WINSTAAPI WinStationAutoReconnect(PVOID A)

@@ -17,6 +17,7 @@
 
 #include <stdarg.h>
 #include <stdlib.h>
+#include <stdio.h>
 #include "ntstatus.h"
 #define WIN32_NO_STATUS
 #include "windef.h"
@@ -25,6 +26,10 @@
 #include "wtsapi32.h"
 #include "wine/debug.h"
 #include "wine/heap.h"
+#ifdef __REACTOS__
+#include "winnls.h"
+#include <winsta_undoc.h>
+#endif
 
 WINE_DEFAULT_DEBUG_CHANNEL(wtsapi);
 
@@ -37,7 +42,11 @@ WINE_DEFAULT_DEBUG_CHANNEL(wtsapi);
  */
 void WINAPI WTSCloseServer(HANDLE hServer)
 {
+#ifdef __REACTOS__
+    WinStationCloseServer(hServer);
+#else
     FIXME("Stub %p\n", hServer);
+#endif
 }
 
 /************************************************************
@@ -63,8 +72,12 @@ BOOL WINAPI WTSConnectSessionW(ULONG LogonId, ULONG TargetLogonId, PWSTR pPasswo
  */
 BOOL WINAPI WTSDisconnectSession(HANDLE hServer, DWORD SessionId, BOOL bWait)
 {
+#ifdef __REACTOS__
+    return WinStationDisconnect(hServer, SessionId, (BOOLEAN)(bWait != FALSE));
+#else
     FIXME("Stub %p 0x%08x %d\n", hServer, SessionId, bWait);
     return TRUE;
+#endif
 }
 
 /************************************************************
@@ -221,25 +234,173 @@ BOOL WINAPI WTSEnumerateServersW(LPWSTR pDomainName, DWORD Reserved, DWORD Versi
 }
 
 
+#ifdef __REACTOS__
+/* Fills in what one session entry points to and returns the bytes it takes */
+static
+SIZE_T
+WtsSessionStrings(
+    _In_ HANDLE hServer,
+    _In_ PSESSIONIDW Session,
+    _Out_opt_ PWINSTATIONINFORMATION Information)
+{
+    WINSTATIONINFORMATION Info;
+    ULONG Length;
+
+    RtlZeroMemory(&Info, sizeof(Info));
+    WinStationQueryInformationW(hServer, Session->SessionId, WinStationInformation, &Info, sizeof(Info), &Length);
+    if (Information)
+        *Information = Info;
+
+    return (wcslen(Session->WinStationName) + wcslen(Info.UserName) + wcslen(Info.Domain) + 3) * sizeof(WCHAR);
+}
+
+static
+PWSTR
+WtsAppendString(
+    _Inout_ PWSTR *Cursor,
+    _In_ PCWSTR Source)
+{
+    PWSTR Start = *Cursor;
+    SIZE_T Length = wcslen(Source) + 1;
+
+    memcpy(Start, Source, Length * sizeof(WCHAR));
+    *Cursor += Length;
+    return Start;
+}
+#endif
+
 /************************************************************
  *                WTSEnumerateEnumerateSessionsExW  (WTSAPI32.@)
  */
+#ifdef __REACTOS__
+BOOL WINAPI WTSEnumerateSessionsExW(HANDLE server, DWORD *level, DWORD filter, WTS_SESSION_INFO_1W **info, DWORD *count)
+{
+    WINSTATIONINFORMATION Information;
+    PWTS_SESSION_INFO_1W Entries;
+    PSESSIONIDW Ids = NULL;
+    ULONG Total = 0, Index;
+    SIZE_T Size;
+    PWSTR Cursor;
+
+    if (!level || *level != 1 || filter || !info || !count)
+    {
+        SetLastError(ERROR_INVALID_PARAMETER);
+        return FALSE;
+    }
+
+    *info = NULL;
+    *count = 0;
+
+    if (!WinStationEnumerateW(server, &Ids, &Total))
+        return FALSE;
+
+    Size = max(Total, 1) * sizeof(*Entries);
+    for (Index = 0; Index < Total; Index++)
+        Size += WtsSessionStrings(server, &Ids[Index], NULL);
+
+    Entries = LocalAlloc(LMEM_ZEROINIT, Size);
+    if (!Entries)
+    {
+        WinStationFreeMemory(Ids);
+        SetLastError(ERROR_NOT_ENOUGH_MEMORY);
+        return FALSE;
+    }
+
+    Cursor = (PWSTR)&Entries[max(Total, 1)];
+    for (Index = 0; Index < Total; Index++)
+    {
+        WtsSessionStrings(server, &Ids[Index], &Information);
+        Entries[Index].ExecEnvId = Ids[Index].SessionId;
+        Entries[Index].SessionId = Ids[Index].SessionId;
+        Entries[Index].State = (WTS_CONNECTSTATE_CLASS)Ids[Index].State;
+        Entries[Index].pSessionName = WtsAppendString(&Cursor, Ids[Index].WinStationName);
+        Entries[Index].pUserName = WtsAppendString(&Cursor, Information.UserName);
+        Entries[Index].pDomainName = WtsAppendString(&Cursor, Information.Domain);
+    }
+
+    WinStationFreeMemory(Ids);
+
+    *info = Entries;
+    *count = Total;
+    return TRUE;
+}
+#else
 BOOL WINAPI WTSEnumerateSessionsExW(HANDLE server, DWORD *level, DWORD filter, WTS_SESSION_INFO_1W* info, DWORD *count)
 {
     FIXME("Stub %p %p %d %p %p\n", server, level, filter, info, count);
     if (count) *count = 0;
     return FALSE;
 }
+#endif
 
 /************************************************************
  *                WTSEnumerateEnumerateSessionsExA  (WTSAPI32.@)
  */
+#ifdef __REACTOS__
+BOOL WINAPI WTSEnumerateSessionsExA(HANDLE server, DWORD *level, DWORD filter, WTS_SESSION_INFO_1A **info, DWORD *count)
+{
+    PWTS_SESSION_INFO_1W Wide = NULL;
+    PWTS_SESSION_INFO_1A Entries;
+    DWORD Total = 0, Index;
+    SIZE_T Size;
+    PSTR Cursor;
+
+    if (!info || !count)
+    {
+        SetLastError(ERROR_INVALID_PARAMETER);
+        return FALSE;
+    }
+
+    *info = NULL;
+    *count = 0;
+
+    if (!WTSEnumerateSessionsExW(server, level, filter, &Wide, &Total))
+        return FALSE;
+
+    Size = max(Total, 1) * sizeof(*Entries);
+    for (Index = 0; Index < Total; Index++)
+    {
+        Size += WideCharToMultiByte(CP_ACP, 0, Wide[Index].pSessionName, -1, NULL, 0, NULL, NULL);
+        Size += WideCharToMultiByte(CP_ACP, 0, Wide[Index].pUserName, -1, NULL, 0, NULL, NULL);
+        Size += WideCharToMultiByte(CP_ACP, 0, Wide[Index].pDomainName, -1, NULL, 0, NULL, NULL);
+    }
+
+    Entries = LocalAlloc(LMEM_ZEROINIT, Size);
+    if (!Entries)
+    {
+        WTSFreeMemory(Wide);
+        SetLastError(ERROR_NOT_ENOUGH_MEMORY);
+        return FALSE;
+    }
+
+    Cursor = (PSTR)&Entries[max(Total, 1)];
+    for (Index = 0; Index < Total; Index++)
+    {
+        Entries[Index].ExecEnvId = Wide[Index].ExecEnvId;
+        Entries[Index].SessionId = Wide[Index].SessionId;
+        Entries[Index].State = Wide[Index].State;
+        Entries[Index].pSessionName = Cursor;
+        Cursor += WideCharToMultiByte(CP_ACP, 0, Wide[Index].pSessionName, -1, Cursor, (int)(Size - (Cursor - (PSTR)Entries)), NULL, NULL);
+        Entries[Index].pUserName = Cursor;
+        Cursor += WideCharToMultiByte(CP_ACP, 0, Wide[Index].pUserName, -1, Cursor, (int)(Size - (Cursor - (PSTR)Entries)), NULL, NULL);
+        Entries[Index].pDomainName = Cursor;
+        Cursor += WideCharToMultiByte(CP_ACP, 0, Wide[Index].pDomainName, -1, Cursor, (int)(Size - (Cursor - (PSTR)Entries)), NULL, NULL);
+    }
+
+    WTSFreeMemory(Wide);
+
+    *info = Entries;
+    *count = Total;
+    return TRUE;
+}
+#else
 BOOL WINAPI WTSEnumerateSessionsExA(HANDLE server, DWORD *level, DWORD filter, WTS_SESSION_INFO_1A* info, DWORD *count)
 {
     FIXME("Stub %p %p %d %p %p\n", server, level, filter, info, count);
     if (count) *count = 0;
     return FALSE;
 }
+#endif
 
 /************************************************************
  *                WTSEnumerateEnumerateSessionsA  (WTSAPI32.@)
@@ -247,6 +408,58 @@ BOOL WINAPI WTSEnumerateSessionsExA(HANDLE server, DWORD *level, DWORD filter, W
 BOOL WINAPI WTSEnumerateSessionsA(HANDLE hServer, DWORD Reserved, DWORD Version,
     PWTS_SESSION_INFOA* ppSessionInfo, DWORD* pCount)
 {
+#ifdef __REACTOS__
+    PWTS_SESSION_INFOW Wide = NULL;
+    PWTS_SESSION_INFOA Entries;
+    DWORD Total = 0, Index;
+    SIZE_T Size;
+    PSTR Cursor;
+
+    if (Reserved || Version != 1)
+    {
+        SetLastError(ERROR_INVALID_PARAMETER);
+        return FALSE;
+    }
+
+    if (!ppSessionInfo || !pCount)
+    {
+        SetLastError(ERROR_INVALID_USER_BUFFER);
+        return FALSE;
+    }
+
+    *ppSessionInfo = NULL;
+    *pCount = 0;
+
+    if (!WTSEnumerateSessionsW(hServer, Reserved, Version, &Wide, &Total))
+        return FALSE;
+
+    Size = Total * sizeof(*Entries);
+    for (Index = 0; Index < Total; Index++)
+        Size += WideCharToMultiByte(CP_ACP, 0, Wide[Index].pWinStationName, -1, NULL, 0, NULL, NULL);
+
+    Entries = LocalAlloc(LMEM_ZEROINIT, Size);
+    if (!Entries)
+    {
+        WTSFreeMemory(Wide);
+        SetLastError(ERROR_NOT_ENOUGH_MEMORY);
+        return FALSE;
+    }
+
+    Cursor = (PSTR)&Entries[Total];
+    for (Index = 0; Index < Total; Index++)
+    {
+        Entries[Index].SessionId = Wide[Index].SessionId;
+        Entries[Index].State = Wide[Index].State;
+        Entries[Index].pWinStationName = Cursor;
+        Cursor += WideCharToMultiByte(CP_ACP, 0, Wide[Index].pWinStationName, -1, Cursor, (int)(Size - (Cursor - (PSTR)Entries)), NULL, NULL);
+    }
+
+    WTSFreeMemory(Wide);
+
+    *ppSessionInfo = Entries;
+    *pCount = Total;
+    return TRUE;
+#else
     static int once;
 
     if (!once++) FIXME("Stub %p 0x%08x 0x%08x %p %p\n", hServer, Reserved, Version,
@@ -258,6 +471,7 @@ BOOL WINAPI WTSEnumerateSessionsA(HANDLE hServer, DWORD Reserved, DWORD Version,
     *ppSessionInfo = NULL;
 
     return TRUE;
+#endif
 }
 
 /************************************************************
@@ -266,6 +480,65 @@ BOOL WINAPI WTSEnumerateSessionsA(HANDLE hServer, DWORD Reserved, DWORD Version,
 BOOL WINAPI WTSEnumerateSessionsW(HANDLE hServer, DWORD Reserved, DWORD Version,
     PWTS_SESSION_INFOW* ppSessionInfo, DWORD* pCount)
 {
+#ifdef __REACTOS__
+    PWTS_SESSION_INFOW Entries;
+    PSESSIONIDW Ids = NULL;
+    ULONG Total = 0, Index;
+    SIZE_T Size;
+    PWSTR Cursor;
+
+    if (Reserved || Version != 1)
+    {
+        SetLastError(ERROR_INVALID_PARAMETER);
+        return FALSE;
+    }
+
+    if (!ppSessionInfo || !pCount)
+    {
+        SetLastError(ERROR_INVALID_USER_BUFFER);
+        return FALSE;
+    }
+
+    *ppSessionInfo = NULL;
+    *pCount = 0;
+
+    if (!WinStationEnumerateW(hServer, &Ids, &Total))
+        return FALSE;
+
+    if (!Ids || !Total)
+    {
+        WinStationFreeMemory(Ids);
+        SetLastError(ERROR_NO_MORE_ITEMS);
+        return FALSE;
+    }
+
+    /* The names live right behind the array, in the same block */
+    Size = Total * sizeof(*Entries);
+    for (Index = 0; Index < Total; Index++)
+        Size += (wcslen(Ids[Index].WinStationName) + 1) * sizeof(WCHAR);
+
+    Entries = LocalAlloc(LMEM_ZEROINIT, Size);
+    if (!Entries)
+    {
+        WinStationFreeMemory(Ids);
+        SetLastError(ERROR_NOT_ENOUGH_MEMORY);
+        return FALSE;
+    }
+
+    Cursor = (PWSTR)&Entries[Total];
+    for (Index = 0; Index < Total; Index++)
+    {
+        Entries[Index].SessionId = Ids[Index].SessionId;
+        Entries[Index].State = (WTS_CONNECTSTATE_CLASS)Ids[Index].State;
+        Entries[Index].pWinStationName = WtsAppendString(&Cursor, Ids[Index].WinStationName);
+    }
+
+    WinStationFreeMemory(Ids);
+
+    *ppSessionInfo = Entries;
+    *pCount = Total;
+    return TRUE;
+#else
     FIXME("Stub %p 0x%08x 0x%08x %p %p\n", hServer, Reserved, Version,
           ppSessionInfo, pCount);
 
@@ -275,6 +548,7 @@ BOOL WINAPI WTSEnumerateSessionsW(HANDLE hServer, DWORD Reserved, DWORD Version,
     *ppSessionInfo = NULL;
 
     return TRUE;
+#endif
 }
 
 /************************************************************
@@ -282,7 +556,12 @@ BOOL WINAPI WTSEnumerateSessionsW(HANDLE hServer, DWORD Reserved, DWORD Version,
  */
 void WINAPI WTSFreeMemory(PVOID pMemory)
 {
+#ifdef __REACTOS__
+    if (pMemory)
+        LocalFree(pMemory);
+#else
     heap_free(pMemory);
+#endif
 }
 
 /************************************************************
@@ -291,7 +570,11 @@ void WINAPI WTSFreeMemory(PVOID pMemory)
 BOOL WINAPI WTSFreeMemoryExA(WTS_TYPE_CLASS type, void *ptr, ULONG nmemb)
 {
     TRACE("%d %p %d\n", type, ptr, nmemb);
+#ifdef __REACTOS__
+    WTSFreeMemory(ptr);
+#else
     heap_free(ptr);
+#endif
     return TRUE;
 }
 
@@ -301,7 +584,11 @@ BOOL WINAPI WTSFreeMemoryExA(WTS_TYPE_CLASS type, void *ptr, ULONG nmemb)
 BOOL WINAPI WTSFreeMemoryExW(WTS_TYPE_CLASS type, void *ptr, ULONG nmemb)
 {
     TRACE("%d %p %d\n", type, ptr, nmemb);
+#ifdef __REACTOS__
+    WTSFreeMemory(ptr);
+#else
     heap_free(ptr);
+#endif
     return TRUE;
 }
 
@@ -311,9 +598,13 @@ BOOL WINAPI WTSFreeMemoryExW(WTS_TYPE_CLASS type, void *ptr, ULONG nmemb)
  */
 BOOL WINAPI WTSLogoffSession(HANDLE hserver, DWORD session_id, BOOL bwait)
 {
+#ifdef __REACTOS__
+    return WinStationReset(hserver, session_id, (BOOLEAN)(bwait != FALSE));
+#else
     FIXME("(%p, 0x%x, %d): stub\n", hserver, session_id, bwait);
     SetLastError(ERROR_CALL_NOT_IMPLEMENTED);
     return FALSE;
+#endif
 }
 
 
@@ -322,9 +613,13 @@ BOOL WINAPI WTSLogoffSession(HANDLE hserver, DWORD session_id, BOOL bwait)
  */
 HANDLE WINAPI WTSOpenServerExW(WCHAR *server_name)
 {
+#ifdef __REACTOS__
+    return WinStationOpenServerW(server_name);
+#else
     FIXME("(%s) stub\n", debugstr_w(server_name));
     SetLastError(ERROR_CALL_NOT_IMPLEMENTED);
     return NULL;
+#endif
 }
 
 /************************************************************
@@ -332,9 +627,13 @@ HANDLE WINAPI WTSOpenServerExW(WCHAR *server_name)
  */
 HANDLE WINAPI WTSOpenServerExA(char *server_name)
 {
+#ifdef __REACTOS__
+    return WTSOpenServerA(server_name);
+#else
     FIXME("(%s) stub\n", debugstr_a(server_name));
     SetLastError(ERROR_CALL_NOT_IMPLEMENTED);
     return NULL;
+#endif
 }
 
 /************************************************************
@@ -342,9 +641,31 @@ HANDLE WINAPI WTSOpenServerExA(char *server_name)
  */
 HANDLE WINAPI WTSOpenServerA(LPSTR pServerName)
 {
+#ifdef __REACTOS__
+    WCHAR *name = NULL;
+    HANDLE server;
+    int length;
+
+    if (pServerName)
+    {
+        length = MultiByteToWideChar(CP_ACP, 0, pServerName, -1, NULL, 0);
+        name = LocalAlloc(LMEM_FIXED, length * sizeof(WCHAR));
+        if (!name)
+        {
+            SetLastError(ERROR_NOT_ENOUGH_MEMORY);
+            return NULL;
+        }
+        MultiByteToWideChar(CP_ACP, 0, pServerName, -1, name, length);
+    }
+
+    server = WinStationOpenServerW(name);
+    LocalFree(name);
+    return server;
+#else
     FIXME("(%s) stub\n", debugstr_a(pServerName));
     SetLastError(ERROR_CALL_NOT_IMPLEMENTED);
     return NULL;
+#endif
 }
 
 /************************************************************
@@ -352,10 +673,262 @@ HANDLE WINAPI WTSOpenServerA(LPSTR pServerName)
  */
 HANDLE WINAPI WTSOpenServerW(LPWSTR pServerName)
 {
+#ifdef __REACTOS__
+    return WinStationOpenServerW(pServerName);
+#else
     FIXME("(%s) stub\n", debugstr_w(pServerName));
     SetLastError(ERROR_CALL_NOT_IMPLEMENTED);
     return NULL;
+#endif
 }
+
+#ifdef __REACTOS__
+/* Answers the classes WinStationInformation carries, the way Windows does */
+static
+BOOL
+WtsQueryFromWinStation(
+    _In_ HANDLE hServer,
+    _In_ DWORD SessionId,
+    _In_ WTS_INFO_CLASS WTSInfoClass,
+    _Out_ LPWSTR *Buffer,
+    _Out_ DWORD *BytesReturned)
+{
+    WINSTATIONINFORMATION Information;
+    PCWSTR Source;
+    ULONG Length;
+    SIZE_T Size;
+    PVOID Output;
+
+    RtlZeroMemory(&Information, sizeof(Information));
+    if (!WinStationQueryInformationW(hServer,
+                                     SessionId,
+                                     WinStationInformation,
+                                     &Information,
+                                     sizeof(Information),
+                                     &Length))
+    {
+        return FALSE;
+    }
+
+    switch (WTSInfoClass)
+    {
+        case WTSConnectState:
+            Output = LocalAlloc(LMEM_ZEROINIT, sizeof(DWORD));
+            if (!Output)
+            {
+                SetLastError(ERROR_NOT_ENOUGH_MEMORY);
+                return FALSE;
+            }
+            *(PDWORD)Output = Information.ConnectState;
+            *Buffer = Output;
+            *BytesReturned = sizeof(DWORD);
+            return TRUE;
+
+        case WTSUserName:
+            Source = Information.UserName;
+            break;
+
+        case WTSWinStationName:
+            Source = Information.WinStationName;
+            break;
+
+        default:
+            Source = Information.Domain;
+            break;
+    }
+
+    Size = (wcslen(Source) + 1) * sizeof(WCHAR);
+    Output = LocalAlloc(LMEM_ZEROINIT, Size);
+    if (!Output)
+    {
+        SetLastError(ERROR_NOT_ENOUGH_MEMORY);
+        return FALSE;
+    }
+
+    memcpy(Output, Source, Size);
+    *Buffer = Output;
+    *BytesReturned = (DWORD)Size;
+    return TRUE;
+}
+
+/* Hands out a LocalAlloc copy the caller frees with WTSFreeMemory */
+static
+BOOL
+WtsReturnCopy(
+    _In_reads_bytes_(Size) const VOID *Source,
+    _In_ DWORD Size,
+    _Out_ LPWSTR *Buffer,
+    _Out_ DWORD *BytesReturned)
+{
+    PVOID Output;
+
+    Output = LocalAlloc(LMEM_ZEROINIT, Size);
+    if (!Output)
+    {
+        SetLastError(ERROR_NOT_ENOUGH_MEMORY);
+        return FALSE;
+    }
+
+    memcpy(Output, Source, Size);
+    *Buffer = Output;
+    *BytesReturned = Size;
+    return TRUE;
+}
+
+static
+BOOL
+WtsReturnString(
+    _In_ PCWSTR Source,
+    _Out_ LPWSTR *Buffer,
+    _Out_ DWORD *BytesReturned)
+{
+    return WtsReturnCopy(Source, (DWORD)((wcslen(Source) + 1) * sizeof(WCHAR)), Buffer, BytesReturned);
+}
+
+/* Address families of WINSTATIONCLIENTW, same values as AF_* */
+#define WTS_FAMILY_UNSPEC   0
+#define WTS_FAMILY_INET     2
+#define WTS_FAMILY_IPX      6
+#define WTS_FAMILY_INET6    23
+
+/* Turns the address text of the client data into the binary form */
+static
+VOID
+WtsParseClientAddress(
+    _Inout_ PWINSTATIONCLIENTW Client,
+    _Out_ PWTS_CLIENT_ADDRESS Address)
+{
+    PCWSTR Text = Client->ClientAddress;
+    USHORT Part[4] = {0};
+    USHORT Digit;
+    ULONG Index;
+
+    RtlZeroMemory(Address, sizeof(*Address));
+    Address->AddressFamily = Client->ClientAddressFamily;
+    Client->ClientAddress[CLIENTADDRESS_LENGTH] = UNICODE_NULL;
+
+    switch (Address->AddressFamily)
+    {
+        case WTS_FAMILY_UNSPEC:
+            WideCharToMultiByte(CP_ACP, 0, Text, -1, (LPSTR)Address->Address,
+                                sizeof(Address->Address), NULL, NULL);
+            break;
+
+        case WTS_FAMILY_INET:
+            swscanf(Text, L"%hu.%hu.%hu.%hu", &Part[0], &Part[1], &Part[2], &Part[3]);
+            for (Index = 0; Index < 4; Index++)
+                Address->Address[2 + Index] = (BYTE)Part[Index];
+            break;
+
+        case WTS_FAMILY_IPX:
+            _wcsupr(Client->ClientAddress);
+            for (Index = 0; Index < 10 && *Text; Index++)
+            {
+                if (*Text == L':')
+                    Text++;
+                Digit = 0;
+                swscanf(Text, L"%2hX", &Digit);
+                Address->Address[Index] = (BYTE)Digit;
+                Text += 2;
+            }
+            break;
+
+        case WTS_FAMILY_INET6:
+        {
+            /* Here the text field holds the eight address words */
+            const USHORT *Words = (const USHORT *)Client->ClientAddress;
+
+            for (Index = 0; Index < 8; Index++)
+            {
+                Address->Address[2 + Index * 2] = HIBYTE(Words[Index]);
+                Address->Address[3 + Index * 2] = LOBYTE(Words[Index]);
+            }
+            break;
+        }
+
+        default:
+            break;
+    }
+}
+
+/* The client classes come from WinStationClient, served by TermService */
+static
+BOOL
+WtsQueryClientData(
+    _In_ HANDLE hServer,
+    _In_ DWORD SessionId,
+    _In_ WTS_INFO_CLASS WTSInfoClass,
+    _Out_ LPWSTR *Buffer,
+    _Out_ DWORD *BytesReturned)
+{
+    PWINSTATIONCLIENTW Client;
+    WTS_CLIENT_ADDRESS Address;
+    WTS_CLIENT_DISPLAY Display;
+    ULONG Length;
+    BOOL Result;
+
+    Client = LocalAlloc(LMEM_ZEROINIT, sizeof(*Client));
+    if (!Client)
+    {
+        SetLastError(ERROR_NOT_ENOUGH_MEMORY);
+        return FALSE;
+    }
+
+    if (!WinStationQueryInformationW(hServer,
+                                     SessionId,
+                                     WinStationClient,
+                                     Client,
+                                     sizeof(*Client),
+                                     &Length))
+    {
+        LocalFree(Client);
+        return FALSE;
+    }
+
+    switch (WTSInfoClass)
+    {
+        case WTSClientBuildNumber:
+            Result = WtsReturnCopy(&Client->ClientBuildNumber, sizeof(ULONG), Buffer, BytesReturned);
+            break;
+
+        case WTSClientName:
+            Result = WtsReturnString(Client->ClientName, Buffer, BytesReturned);
+            break;
+
+        case WTSClientDirectory:
+            Result = WtsReturnString(Client->ClientDirectory, Buffer, BytesReturned);
+            break;
+
+        case WTSClientProductId:
+            Result = WtsReturnCopy(&Client->ClientProductId, sizeof(USHORT), Buffer, BytesReturned);
+            break;
+
+        case WTSClientHardwareId:
+            Result = WtsReturnCopy(&Client->ClientHardwareId, sizeof(ULONG), Buffer, BytesReturned);
+            break;
+
+        case WTSClientAddress:
+            WtsParseClientAddress(Client, &Address);
+            Result = WtsReturnCopy(&Address, sizeof(Address), Buffer, BytesReturned);
+            break;
+
+        case WTSClientDisplay:
+            Display.HorizontalResolution = Client->HRes;
+            Display.VerticalResolution = Client->VRes;
+            Display.ColorDepth = Client->ColorDepth;
+            Result = WtsReturnCopy(&Display, sizeof(Display), Buffer, BytesReturned);
+            break;
+
+        default:
+            Result = WtsReturnCopy(&Client->ProtocolType, sizeof(USHORT), Buffer, BytesReturned);
+            break;
+    }
+
+    SecureZeroMemory(Client, sizeof(*Client));
+    LocalFree(Client);
+    return Result;
+}
+#endif
 
 /************************************************************
  *                WTSQuerySessionInformationA  (WTSAPI32.@)
@@ -405,7 +978,7 @@ BOOL WINAPI WTSQuerySessionInformationA(
             if (len != wcsErrorCode)
             {
                 len++;
-                ansiBuffer = heap_alloc_zero(len);
+                ansiBuffer = LocalAlloc(LMEM_ZEROINIT, len);
                 if (ansiBuffer && (wcstombs(ansiBuffer, buffer, len) != wcsErrorCode))
                 {
                     result = TRUE;
@@ -464,19 +1037,41 @@ BOOL WINAPI WTSQuerySessionInformationW(
         return FALSE;
     }
 
+    if (WTSInfoClass == WTSUserName ||
+        WTSInfoClass == WTSWinStationName ||
+        WTSInfoClass == WTSDomainName ||
+        WTSInfoClass == WTSConnectState)
+    {
+        if (WtsQueryFromWinStation(hServer, SessionId, WTSInfoClass, Buffer, BytesReturned))
+            return TRUE;
+
+        /* Without a session manager only the own session is answered, as before */
+        if (GetLastError() != RPC_S_SERVER_UNAVAILABLE ||
+            hServer != WTS_CURRENT_SERVER_HANDLE ||
+            (SessionId != WTS_CURRENT_SESSION && SessionId != NtCurrentTeb()->Peb->SessionId) ||
+            WTSInfoClass == WTSWinStationName ||
+            WTSInfoClass == WTSDomainName)
+        {
+            return FALSE;
+        }
+    }
+
+    if (WTSInfoClass >= WTSClientBuildNumber && WTSInfoClass <= WTSClientProtocolType)
+        return WtsQueryClientData(hServer, SessionId, WTSInfoClass, Buffer, BytesReturned);
+
     switch (WTSInfoClass)
     {
         case WTSSessionId:
         {
             const DWORD size = sizeof(ULONG);
-            ULONG* output = heap_alloc_zero(size);
+            ULONG* output = LocalAlloc(LMEM_ZEROINIT, size);
             if (!output)
             {
                 SetLastError(ERROR_NOT_ENOUGH_MEMORY);
                 return FALSE;
             }
 
-            *output = NtCurrentTeb()->Peb->SessionId;
+            *output = (SessionId == WTS_CURRENT_SESSION) ? NtCurrentTeb()->Peb->SessionId : SessionId;
             *Buffer = (LPWSTR)output;
             *BytesReturned = size;
             return TRUE;
@@ -490,7 +1085,7 @@ BOOL WINAPI WTSQuerySessionInformationW(
             GetUserNameW(NULL, &count);
             if (GetLastError() != ERROR_INSUFFICIENT_BUFFER)
                 return FALSE;
-            username = heap_alloc(count * sizeof(WCHAR));
+            username = LocalAlloc(LMEM_FIXED, count * sizeof(WCHAR));
             if (!username)
             {
                 SetLastError(ERROR_NOT_ENOUGH_MEMORY);
@@ -506,22 +1101,7 @@ BOOL WINAPI WTSQuerySessionInformationW(
         case WTSConnectState:
         {
             const DWORD size = sizeof(DWORD);
-            WCHAR* output = heap_alloc_zero(size);
-            if (!output)
-            {
-                SetLastError(ERROR_NOT_ENOUGH_MEMORY);
-                return FALSE;
-            }
-
-            *Buffer = output;
-            *BytesReturned = size;
-            return TRUE;
-        }
-
-        case WTSClientProtocolType:
-        {
-            const DWORD size = sizeof(WORD);
-            WCHAR* output = heap_alloc_zero(size);
+            WCHAR* output = LocalAlloc(LMEM_ZEROINIT, size);
             if (!output)
             {
                 SetLastError(ERROR_NOT_ENOUGH_MEMORY);

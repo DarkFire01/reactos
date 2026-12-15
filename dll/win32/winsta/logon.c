@@ -10,14 +10,6 @@
 #include "winsta.h"
 
 VOID
-WINSTAAPI WinStationDisconnect(PVOID A,
-                               PVOID B,
-                               PVOID C)
-{
-    UNIMPLEMENTED;
-}
-
-VOID
 WINSTAAPI WinStationFreeUserCredentials(PVOID A)
 {
     UNIMPLEMENTED;
@@ -81,14 +73,6 @@ WINSTAAPI WinStationUserLoginAccessCheck(PVOID A,
 
 VOID
 WINSTAAPI _WinStationWaitForConnect()
-{
-    UNIMPLEMENTED;
-}
-
-VOID
-WINSTAAPI WinStationReset(PVOID A,
-                          PVOID B,
-                          PVOID C)
 {
     UNIMPLEMENTED;
 }

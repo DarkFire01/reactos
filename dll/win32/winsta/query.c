@@ -15,36 +15,6 @@ WinStationQueryLogonCredentialsW(PVOID A)
     UNIMPLEMENTED;
 }
 
-BOOLEAN
-WINSTAAPI WinStationQueryInformationA(HANDLE hServer,
-                                      ULONG LogonId,
-                                      WINSTATIONINFOCLASS WinStationInformationClass,
-                                      PVOID pWinStationInformation,
-                                      ULONG WinStationInformationLength,
-                                      PULONG pReturnLength)
-{
-    SetLastError(ERROR_CALL_NOT_IMPLEMENTED);
-    UNIMPLEMENTED;
-    return FALSE;
-}
-
-/*
-https://learn.microsoft.com/en-us/previous-versions//aa383827(v=vs.85)
-*/
-BOOLEAN
-WINSTAAPI
-WinStationQueryInformationW(HANDLE hServer,
-                                    ULONG LogonId,
-                                    WINSTATIONINFOCLASS WinStationInformationClass,
-                                    PVOID pWinStationInformation,
-                                    ULONG WinStationInformationLength,
-                                    PULONG pReturnLength)
-{
-    SetLastError(ERROR_CALL_NOT_IMPLEMENTED);
-    UNIMPLEMENTED;
-    return FALSE;
-}
-
 VOID
 WINSTAAPI WinStationQueryAllowConcurrentConnections()
 {
@@ -88,42 +58,6 @@ WINSTAAPI WinStationEnumerateLicenses(PVOID A,
 VOID
 WINSTAAPI WinStationEnumerateProcesses(PVOID A,
                                        PVOID B)
-{
-    UNIMPLEMENTED;
-}
-
-VOID
-WINSTAAPI WinStationEnumerateA(PVOID A,
-                               PVOID B,
-                               PVOID C)
-{
-    UNIMPLEMENTED;
-}
-
-VOID
-WINSTAAPI WinStationEnumerateW(PVOID A,
-                               PVOID B,
-                               PVOID C)
-{
-    UNIMPLEMENTED;
-}
-
-VOID
-WINSTAAPI WinStationEnumerate_IndexedA(PVOID A,
-                                       PVOID B,
-                                       PVOID C,
-                                       PVOID D,
-                                       PVOID E)
-{
-    UNIMPLEMENTED;
-}
-
-VOID
-WINSTAAPI WinStationEnumerate_IndexedW(PVOID A,
-                                       PVOID B,
-                                       PVOID C,
-                                       PVOID D,
-                                       PVOID E)
 {
     UNIMPLEMENTED;
 }

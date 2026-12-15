@@ -47,22 +47,6 @@ WINSTAAPI _NWLogonSetAdmin(PVOID A,
     UNIMPLEMENTED;
 }
 
-VOID
-WINSTAAPI WinStationNameFromLogonIdA(PVOID A,
-                                     PVOID B,
-                                     PVOID C)
-{
-    UNIMPLEMENTED;
-}
-
-VOID
-WINSTAAPI WinStationNameFromLogonIdW(PVOID A,
-                                     PVOID B,
-                                     PVOID C)
-{
-    UNIMPLEMENTED;
-}
-
 /* EOF */
 
 

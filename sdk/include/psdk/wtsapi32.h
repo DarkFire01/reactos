@@ -90,6 +90,19 @@ typedef enum _WTS_CONNECTSTATE_CLASS
     WTSInit
 } WTS_CONNECTSTATE_CLASS;
 
+typedef struct _WTS_CLIENT_ADDRESS
+{
+    DWORD AddressFamily;
+    BYTE Address[20];
+} WTS_CLIENT_ADDRESS, *PWTS_CLIENT_ADDRESS;
+
+typedef struct _WTS_CLIENT_DISPLAY
+{
+    DWORD HorizontalResolution;
+    DWORD VerticalResolution;
+    DWORD ColorDepth;
+} WTS_CLIENT_DISPLAY, *PWTS_CLIENT_DISPLAY;
+
 typedef enum _WTS_CONFIG_CLASS
 {
     WTSUserConfigInitialProgram,

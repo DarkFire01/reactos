@@ -9,27 +9,6 @@
 #include "winsta.h"
 
 VOID
-WINSTAAPI WinStationOpenServerA(PVOID A)
-{
-    UNIMPLEMENTED;
-}
-
-VOID
-WINSTAAPI WinStationOpenServerW(PVOID A)
-{
-    UNIMPLEMENTED;
-}
-
-VOID
-WINSTAAPI WinStationCloseServer(PVOID A,
-                                PVOID B,
-                                PVOID C,
-                                PVOID D)
-{
-    UNIMPLEMENTED;
-}
-
-VOID
 WINSTAAPI ServerGetInternetConnectorStatus(PVOID A,
                                            PVOID B,
                                            PVOID C)

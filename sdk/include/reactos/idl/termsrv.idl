@@ -1,0 +1,223 @@
+/*
+ * PROJECT:     ReactOS Remote Desktop Services
+ * LICENSE:     GPL-2.0-or-later (https://spdx.org/licenses/GPL-2.0-or-later)
+ * PURPOSE:     RPC interfaces of the Remote Connection Manager (TermService)
+ * COPYRIGHT:   Copyright 2026 Justin Miller <justin.miller@reactos.org>
+ */
+
+/*
+ * RCMPublic and RCMListener follow [MS-TSTS] Appendix A.2. Both are served
+ * on the local endpoint only and used by winsta.dll.
+ */
+
+import "wtypes.idl";
+
+cpp_quote("#define RCM_RPC_PROTSEQ L\"ncalrpc\"")
+cpp_quote("#define RCM_RPC_ENDPOINT L\"TermSrvApi\"")
+cpp_quote("#define RCM_READY_EVENT_NAME L\"Global\\\\RCMReadyEvent\"")
+
+/* Listener ids handed out by RpcGetAllListeners start here */
+cpp_quote("#define RCM_LISTENER_ID_BASE 65536")
+
+[
+    uuid(bde95fdf-eee0-45de-9e12-e5a61cd0d4fe),
+    version(1.0),
+    pointer_default(unique)
+]
+interface RCMPublic
+{
+    typedef enum _RCM_PROTOCOLSTATUS_INFO_TYPE
+    {
+        RcmProtocolStatusBasic = 0,
+        RcmProtocolStatusExtended = 1
+    } RCM_PROTOCOLSTATUS_INFO_TYPE;
+
+    typedef enum _RCM_QUERY_SESSION_DATA_TYPE
+    {
+        RcmQuerySessionModule = 0,
+        RcmQuerySessionWdConfig = 1,
+        RcmQuerySessionVirtualData = 2,
+        RcmQuerySessionLicense = 3,
+        RcmQuerySessionDeviceId = 4,
+        RcmQuerySessionLicenseValidation = 5
+    } RCM_QUERY_SESSION_DATA_TYPE;
+
+    typedef struct _RCM_ADDRESS_IPV4
+    {
+        USHORT sin_port;
+        ULONG in_addr;
+        UCHAR sin_zero[8];
+    } RCM_ADDRESS_IPV4;
+
+    typedef struct _RCM_ADDRESS_IPV6
+    {
+        USHORT sin6_port;
+        ULONG sin6_flowinfo;
+        USHORT sin6_addr[8];
+        ULONG sin6_scope_id;
+    } RCM_ADDRESS_IPV6;
+
+    typedef [switch_type(USHORT)] union _RCM_ADDRESS
+    {
+        [case(2)] RCM_ADDRESS_IPV4 ipv4;
+        [case(23)] RCM_ADDRESS_IPV6 ipv6;
+        [default] ;
+    } RCM_ADDRESS;
+
+    typedef struct _RCM_REMOTEADDRESS
+    {
+        USHORT sin_family;
+        [switch_is(sin_family)] RCM_ADDRESS u;
+    } RCM_REMOTEADDRESS, *PRCM_REMOTEADDRESS;
+
+    /* State is nonzero while the listener accepts connections */
+    typedef struct _LISTENERENUM_LEVEL1
+    {
+        LONG Id;
+        LONG State;
+        WCHAR Name[33];
+    } LISTENERENUM_LEVEL1;
+
+    typedef [switch_type(DWORD)] union _LISTENERENUM_DATA
+    {
+        [case(1)] LISTENERENUM_LEVEL1 ListenerEnum_Level1;
+    } LISTENERENUM_DATA;
+
+    typedef struct _LISTENERENUM
+    {
+        DWORD Level;
+        [switch_is(Level)] LISTENERENUM_DATA Data;
+    } LISTENERENUM, *PLISTENERENUM;
+
+    /* Function 0 */
+    HRESULT
+    RpcGetClientData(
+        [in] handle_t hBinding,
+        [in] ULONG SessionId,
+        [out, size_is(, *pOutBuffByteLen)] BYTE **ppBuff,
+        [out] ULONG *pOutBuffByteLen);
+
+    /* Function 1 */
+    HRESULT
+    RpcGetConfigData(
+        [in] handle_t hBinding,
+        [in] ULONG SessionId,
+        [out, size_is(, *pOutBuffByteLen)] BYTE **ppBuff,
+        [out] ULONG *pOutBuffByteLen);
+
+    /* Function 2 */
+    HRESULT
+    RpcGetProtocolStatus(
+        [in] handle_t hBinding,
+        [in] ULONG SessionId,
+        [in] RCM_PROTOCOLSTATUS_INFO_TYPE InfoType,
+        [out, size_is(, *pcbProtoStatus)] BYTE **ppProtoStatus,
+        [out] ULONG *pcbProtoStatus);
+
+    /* Function 3 */
+    HRESULT
+    RpcGetLastInputTime(
+        [in] handle_t hBinding,
+        [in] ULONG SessionId,
+        [out] hyper *pLastInputTime);
+
+    /* Function 4 */
+    HRESULT
+    RpcGetRemoteAddress(
+        [in] handle_t hBinding,
+        [in] ULONG SessionId,
+        [out] PRCM_REMOTEADDRESS pRemoteAddress);
+
+    /* Function 5 */
+    HRESULT
+    RpcShadow(
+        [in] handle_t hBinding);
+
+    /* Function 6 */
+    HRESULT
+    RpcShadowTarget(
+        [in] handle_t hBinding);
+
+    /* Function 7 */
+    HRESULT
+    RpcShadowStop(
+        [in] handle_t hBinding);
+
+    /* Function 8 */
+    HRESULT
+    RpcGetAllListeners(
+        [in] handle_t hBinding,
+        [out, size_is(, *pNumListeners)] PLISTENERENUM *ppListeners,
+        [in] DWORD Level,
+        [out] ULONG *pNumListeners);
+
+    /* Function 9 */
+    HRESULT
+    RpcGetSessionProtocolLastInputTime(
+        [in] handle_t hBinding,
+        [in] ULONG SessionId,
+        [in] RCM_PROTOCOLSTATUS_INFO_TYPE InfoType,
+        [out, size_is(, *pcbProtoStatus)] BYTE **ppProtoStatus,
+        [out] ULONG *pcbProtoStatus,
+        [out] hyper *pLastInputTime);
+
+    /* Function 10 */
+    HRESULT
+    RpcGetUserCertificates(
+        [in] handle_t hBinding,
+        [in] ULONG SessionId,
+        [out] ULONG *pcCerts,
+        [out, size_is(, *pcbCerts)] BYTE **ppbCerts,
+        [out] ULONG *pcbCerts);
+
+    /* Function 11 */
+    HRESULT
+    RpcQuerySessionData(
+        [in] handle_t hBinding,
+        [in] ULONG SessionId,
+        [in] RCM_QUERY_SESSION_DATA_TYPE type,
+        [in, unique, size_is(cbInputData)] BYTE *pbInputData,
+        [in, range(0, 8192)] DWORD cbInputData,
+        [out, ref, size_is(cbSessionData), length_is(*pcbReturnLength)] BYTE *pbSessionData,
+        [in, range(0, 8192)] ULONG cbSessionData,
+        [out, ref] ULONG *pcbReturnLength,
+        [out, ref] ULONG *pcbRequireBufferSize);
+}
+
+[
+    uuid(497d95a6-2d27-4bf5-9bbd-a6046957133c),
+    version(1.0),
+    pointer_default(unique)
+]
+interface RCMListener
+{
+    typedef [context_handle] void *HLISTENER;
+
+    /* Function 0 */
+    HRESULT
+    RpcOpenListener(
+        [in] handle_t hBinding,
+        [in, string] WCHAR *szListenerName,
+        [out] HLISTENER *phListener);
+
+    /* Function 1 */
+    HRESULT
+    RpcCloseListener(
+        [in, out] HLISTENER *phListener);
+
+    /* Function 2 */
+    HRESULT
+    RpcStopListener(
+        [in] HLISTENER phListener);
+
+    /* Function 3 */
+    HRESULT
+    RpcStartListener(
+        [in] HLISTENER phListener);
+
+    /* Function 4 */
+    HRESULT
+    RpcIsListening(
+        [in] HLISTENER phListener,
+        [out] BOOL *pbIsListening);
+}
