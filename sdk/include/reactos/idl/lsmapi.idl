@@ -1,0 +1,457 @@
+/*
+ * PROJECT:     ReactOS Local Session Manager
+ * LICENSE:     GPL-2.0-or-later (https://spdx.org/licenses/GPL-2.0-or-later)
+ * PURPOSE:     RPC interfaces of the Local Session Manager service
+ * COPYRIGHT:   Copyright 2026 Justin Miller <justin.miller@reactos.org>
+ */
+
+/*
+ * TermSrvSession, TermSrvNotification and TermSrvEnumeration follow [MS-TSTS]
+ * Appendix A.1. The admin and private interfaces are only used by winsta.dll.
+ */
+
+import "wtypes.idl";
+
+cpp_quote("#define LSM_RPC_PROTSEQ L\"ncalrpc\"")
+cpp_quote("#define LSM_RPC_ENDPOINT L\"LSMApi\"")
+cpp_quote("#define LSM_READY_EVENT_NAME L\"Global\\\\TermSrvReadyEvent\"")
+
+typedef enum _SESSION_FILTER
+{
+    SF_SERVICES_SESSION_POPUP
+} SESSION_FILTER;
+
+typedef enum _TNotificationId
+{
+    WTS_NOTIFY_NONE = 0x0,
+    WTS_NOTIFY_CREATE = 0x1,
+    WTS_NOTIFY_CONNECT = 0x2,
+    WTS_NOTIFY_DISCONNECT = 0x4,
+    WTS_NOTIFY_LOGON = 0x8,
+    WTS_NOTIFY_LOGOFF = 0x10,
+    WTS_NOTIFY_SHADOW_START = 0x20,
+    WTS_NOTIFY_SHADOW_STOP = 0x40,
+    WTS_NOTIFY_TERMINATE = 0x80,
+    WTS_NOTIFY_CONSOLE_CONNECT = 0x100,
+    WTS_NOTIFY_CONSOLE_DISCONNECT = 0x200,
+    WTS_NOTIFY_LOCK = 0x400,
+    WTS_NOTIFY_UNLOCK = 0x800,
+    WTS_NOTIFY_ALL = 0xffffffff
+} TNotificationId;
+
+typedef struct _SESSION_CHANGE
+{
+    LONG SessionId;
+    TNotificationId NotificationId;
+} SESSION_CHANGE, *PSESSION_CHANGE;
+
+typedef struct _TS_COUNTER_HEADER
+{
+    DWORD dwCounterID;
+    boolean bResult;
+} TS_COUNTER_HEADER, *PTS_COUNTER_HEADER;
+
+typedef struct _TS_COUNTER
+{
+    TS_COUNTER_HEADER CounterHead;
+    DWORD dwValue;
+    hyper StartTime;
+} TS_COUNTER, *PTS_COUNTER;
+
+[
+    uuid(484809d6-4239-471b-b5bc-61df8c23ac48),
+    version(1.0),
+    pointer_default(unique)
+]
+interface TermSrvSession
+{
+    typedef [context_handle] void *SESSION_HANDLE;
+
+    typedef struct _LSMSessionInformation
+    {
+        [string] WCHAR *pszUserName;
+        [string] WCHAR *pszDomain;
+        [string] WCHAR *pszTerminalName;
+        LONG SessionState;
+        BOOL DesktopLocked;
+        hyper ConnectTime;
+        hyper DisconnectTime;
+        hyper LogonTime;
+    } LSMSESSIONINFORMATION, *PLSMSESSIONINFORMATION;
+
+    typedef struct _LSM_SESSIONINFO_EX_LEVEL1
+    {
+        LONG SessionState;
+        LONG SessionFlags;
+        WCHAR SessionName[33];
+        WCHAR DomainName[18];
+        WCHAR UserName[21];
+        hyper ConnectTime;
+        hyper DisconnectTime;
+        hyper LogonTime;
+        hyper LastInputTime;
+        ULONG ProtocolDataSize;
+        [size_is(ProtocolDataSize)] BYTE *ProtocolData;
+    } LSM_SESSIONINFO_EX_LEVEL1, *PLSM_SESSIONINFO_EX_LEVEL1;
+
+    typedef [switch_type(DWORD)] union _LSM_SESSIONINFO_EX
+    {
+        [case(1)] LSM_SESSIONINFO_EX_LEVEL1 LSM_SessionInfo_Level1;
+    } LSM_SESSIONINFO_EX, *PLSM_SESSIONINFO_EX;
+
+    typedef struct _LSMSESSIONINFORMATION_EX
+    {
+        DWORD Level;
+        [switch_is(Level)] LSM_SESSIONINFO_EX Data;
+    } LSMSESSIONINFORMATION_EX, *PLSMSESSIONINFORMATION_EX;
+
+    /* Function 0 */
+    HRESULT
+    RpcOpenSession(
+        [in] handle_t hBinding,
+        [in] LONG SessionId,
+        [out] SESSION_HANDLE *phSession);
+
+    /* Function 1 */
+    HRESULT
+    RpcCloseSession(
+        [in, out] SESSION_HANDLE *phSession);
+
+    /* Function 2 */
+    HRESULT
+    RpcConnect(
+        [in] SESSION_HANDLE hSession,
+        [in] LONG TargetSessionId,
+        [in, string] WCHAR *szPassword);
+
+    /* Function 3 */
+    HRESULT
+    RpcDisconnect(
+        [in] SESSION_HANDLE hSession);
+
+    /* Function 4 */
+    HRESULT
+    RpcLogoff(
+        [in] SESSION_HANDLE hSession);
+
+    /* Function 5 */
+    HRESULT
+    RpcGetUserName(
+        [in] SESSION_HANDLE hSession,
+        [out, string] WCHAR **pszUserName,
+        [out, string] WCHAR **pszDomain);
+
+    /* Function 6 */
+    HRESULT
+    RpcGetTerminalName(
+        [in] SESSION_HANDLE hSession,
+        [out, string] WCHAR **pszTerminalName);
+
+    /* Function 7 */
+    HRESULT
+    RpcGetState(
+        [in] SESSION_HANDLE hSession,
+        [out] LONG *plState);
+
+    /* Function 8 */
+    HRESULT
+    RpcIsSessionDesktopLocked(
+        [in] SESSION_HANDLE hSession);
+
+    /* Function 9 */
+    HRESULT
+    RpcShowMessageBox(
+        [in] SESSION_HANDLE hSession,
+        [in, string] WCHAR *szTitle,
+        [in, string] WCHAR *szMessage,
+        [in] ULONG ulStyle,
+        [in] ULONG ulTimeout,
+        [out] ULONG *pulResponse,
+        [in] BOOL bDoNotWait);
+
+    /* Function 10 */
+    HRESULT
+    RpcGetTimes(
+        [in] SESSION_HANDLE hSession,
+        [out] hyper *pConnectTime,
+        [out] hyper *pDisconnectTime,
+        [out] hyper *pLogonTime);
+
+    /* Function 11 */
+    HRESULT
+    RpcGetSessionCounters(
+        [in] handle_t hBinding,
+        [in, out, size_is(uEntries)] PTS_COUNTER pCounter,
+        [in] ULONG uEntries);
+
+    /* Function 12 */
+    HRESULT
+    RpcGetSessionInformation(
+        [in] handle_t hBinding,
+        [in] LONG SessionId,
+        [ref, out] PLSMSESSIONINFORMATION pSessionInfo);
+
+    /* Function 13 */
+    HRESULT
+    RpcSwitchToServicesSession(
+        [in] handle_t hBinding);
+
+    /* Function 14 */
+    HRESULT
+    RpcRevertFromServicesSession(
+        [in] handle_t hBinding);
+
+    /* Function 15 */
+    HRESULT
+    RpcGetLoggedOnCount(
+        [in] handle_t hBinding,
+        [out] ULONG *pUserSessions,
+        [out] ULONG *pDeviceSessions);
+
+    /* Function 16 */
+    HRESULT
+    RpcGetSessionType(
+        [in] handle_t hBinding,
+        [in] LONG *SessionId,
+        [out] ULONG *pSessionType);
+
+    /* Function 17 */
+    HRESULT
+    RpcGetSessionInformationEx(
+        [in] handle_t hBinding,
+        [in] LONG SessionId,
+        [in] DWORD Level,
+        [ref, out] PLSMSESSIONINFORMATION_EX LSMSessionInfoExPtr);
+
+    /* Function 18 */
+    HRESULT
+    RpcIsTerminalRemote(
+        [in] handle_t hBinding);
+
+    /* Function 19 */
+    HRESULT
+    RpcIsBoundToCacheTerminal(
+        [in] handle_t hBinding);
+
+    /* Function 20 */
+    HRESULT
+    RpcConnectAndLockTargetDesktop(
+        [in] handle_t hBinding);
+
+    /* Function 21 */
+    HRESULT
+    RpcGetActivityId(
+        [in] SESSION_HANDLE hSession,
+        [out, ref] GUID *pActivityId);
+}
+
+[
+    uuid(11899a43-2b68-4a76-92e3-a3d6ad8c26ce),
+    version(1.0),
+    pointer_default(unique)
+]
+interface TermSrvNotification
+{
+    typedef [context_handle] void *NOTIFY_HANDLE;
+
+    /* Function 0 */
+    HRESULT
+    RpcWaitForSessionState(
+        [in] handle_t hBinding,
+        [in] LONG SessionId,
+        [in] LONG State,
+        [in] ULONG Timeout);
+
+    /* Function 1 */
+    HRESULT
+    RpcRegisterAsyncNotification(
+        [in] handle_t hBinding,
+        [in] LONG SessionId,
+        [in] TNotificationId Mask,
+        [out] NOTIFY_HANDLE *phNotify);
+
+    /* Function 2 */
+    HRESULT
+    RpcWaitAsyncNotification(
+        [in] NOTIFY_HANDLE hNotify,
+        [out, size_is(, *pEntries)] PSESSION_CHANGE *SessionChange,
+        [out] ULONG *pEntries);
+
+    /* Function 3 */
+    HRESULT
+    RpcUnRegisterAsyncNotification(
+        [in, out] NOTIFY_HANDLE *phNotify);
+}
+
+[
+    uuid(88143fd0-c28d-4b2b-8fef-8d882f6a9390),
+    version(1.0),
+    pointer_default(unique)
+]
+interface TermSrvEnumeration
+{
+    typedef [context_handle] void *ENUM_HANDLE;
+
+    typedef struct _SESSIONENUM_LEVEL1
+    {
+        LONG SessionId;
+        LONG State;
+        WCHAR Name[33];
+    } SESSIONENUM_LEVEL1, *PSESSIONENUM_LEVEL1;
+
+    typedef struct _SESSIONENUM_LEVEL2
+    {
+        LONG SessionId;
+        LONG State;
+        WCHAR Name[33];
+        ULONG Source;
+        BOOL bFullDesktop;
+        GUID SessionType;
+    } SESSIONENUM_LEVEL2, *PSESSIONENUM_LEVEL2;
+
+    typedef [switch_type(DWORD)] union _SessionInfo
+    {
+        [case(1)] SESSIONENUM_LEVEL1 SessionEnum_Level1;
+        [case(2)] SESSIONENUM_LEVEL2 SessionEnum_Level2;
+    } SessionInfo, *PSessionInfo;
+
+    typedef struct _SESSIONENUM
+    {
+        DWORD Level;
+        [switch_is(Level)] SessionInfo Data;
+    } SESSIONENUM, *PSESSIONENUM;
+
+    /* Function 0 */
+    HRESULT
+    RpcOpenEnum(
+        [in] handle_t hBinding,
+        [out] ENUM_HANDLE *phEnum);
+
+    /* Function 1 */
+    HRESULT
+    RpcCloseEnum(
+        [in, out] ENUM_HANDLE *phEnum);
+
+    /* Function 2 */
+    HRESULT
+    RpcFilterByState(
+        [in] ENUM_HANDLE hEnum,
+        [in] LONG State,
+        [in] BOOL bInvert);
+
+    /* Function 3 */
+    HRESULT
+    RpcFilterByCallersName(
+        [in] ENUM_HANDLE hEnum);
+
+    /* Function 4 */
+    HRESULT
+    RpcEnumAddFilter(
+        [in] ENUM_HANDLE hEnum,
+        [in] ENUM_HANDLE hSubEnum);
+
+    /* Function 5 */
+    HRESULT
+    RpcGetEnumResult(
+        [in] ENUM_HANDLE hEnum,
+        [out, size_is(, *pEntries)] PSESSIONENUM *ppSessionEnumResult,
+        [in] DWORD Level,
+        [out] ULONG *pEntries);
+
+    /* Function 6 */
+    HRESULT
+    RpcFilterBySessionType(
+        [in] ENUM_HANDLE hEnum,
+        [in] GUID *pSessionType);
+
+    /* Function 7 */
+    HRESULT
+    RpcFilterByLicenseType(
+        [in] ENUM_HANDLE hEnum,
+        [in] GUID *pLicenseType);
+
+    /* Function 8 */
+    HRESULT
+    RpcGetSessionIds(
+        [in] handle_t hBinding,
+        [in] SESSION_FILTER Filter,
+        [in, range(0, 0xFFFF)] ULONG MaxEntries,
+        [out, size_is(, *pcSessionIds)] LONG **pSessionIds,
+        [out] ULONG *pcSessionIds);
+}
+
+/* Session creation and teardown, for administrators and SYSTEM */
+[
+    uuid(1e665584-40fe-4450-8f6e-802362399694),
+    version(1.0),
+    pointer_default(unique)
+]
+interface LsmSessionAdmin
+{
+    /* Wait states of RpcCreateSession */
+    typedef enum _LSM_CREATE_WAIT_STATE
+    {
+        LsmCreateWaitNone = 0,
+        LsmCreateWaitConnected = 1,
+        LsmCreateWaitDisconnected = 2,
+        LsmCreateWaitDisconnectedLoggedOn = 3,
+        LsmCreateWaitLoggedOn = 4
+    } LSM_CREATE_WAIT_STATE;
+
+    typedef struct _LSM_CREATE_SESSION_INFO
+    {
+        DWORD Version;
+        USHORT InitialCommandLength;
+        [size_is(InitialCommandLength / 2), unique] WCHAR *InitialCommand;
+        GUID TerminalType;
+        GUID LicenseType;
+    } LSM_CREATE_SESSION_INFO, *PLSM_CREATE_SESSION_INFO;
+
+    /* Function 0 */
+    HRESULT
+    RpcBroadcastSystemMessage(
+        [in] handle_t hBinding);
+
+    /* Function 1 */
+    HRESULT
+    RpcSendWindowMessage(
+        [in] handle_t hBinding);
+
+    /* Function 2 */
+    HRESULT
+    RpcCreateSession(
+        [in] handle_t hBinding,
+        [in] PLSM_CREATE_SESSION_INFO Info,
+        [in] LSM_CREATE_WAIT_STATE WaitState,
+        [in] ULONG Timeout,
+        [in] LONG ReconnectTargetId,
+        [out] LONG *SessionId,
+        [out] GUID *ActivityId);
+
+    /* Function 3 */
+    HRESULT
+    RpcTerminateSession(
+        [in] handle_t hBinding,
+        [in] LONG SessionId);
+}
+
+/* Calls only SYSTEM may make */
+[
+    uuid(11f25515-c879-400a-989e-b074d5f092fe),
+    version(1.0),
+    pointer_default(unique)
+]
+interface LsmSessionPrivate
+{
+    /* Function 0: the token handle is duplicated into the calling process */
+    HRESULT
+    RpcGetUserToken(
+        [in] handle_t hBinding,
+        [in] LONG SessionId,
+        [out] ULONGLONG *Token);
+
+    /* Function 1: winlogon of the calling session finished a logon or reconnect */
+    HRESULT
+    RpcLoggedOnCompleted(
+        [in] handle_t hBinding);
+}

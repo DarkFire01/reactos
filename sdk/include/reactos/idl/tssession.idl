@@ -1,0 +1,186 @@
+/*
+ * PROJECT:     ReactOS Remote Desktop Services
+ * LICENSE:     GPL-2.0-or-later (https://spdx.org/licenses/GPL-2.0-or-later)
+ * PURPOSE:     COM interfaces between the Local Session Manager and TermService
+ * COPYRIGHT:   Copyright 2026 Justin Miller <justin.miller@reactos.org>
+ */
+
+/*
+ * The session manager activates the connection manager of TermService as
+ * a local server, hands it the session manager object and drives it from
+ * then on. Sessions call back into the remote terminal of a connection
+ * when it attaches or goes. lsmproxy.dll marshals all of these.
+ */
+
+import "unknwn.idl";
+
+/* Flags of LSM_TERMINAL_CONNECT */
+cpp_quote("#define LSM_TERMINAL_DYNAMIC_RECONNECT 0x00000001")
+cpp_quote("#define LSM_TERMINAL_KEYBOARD_SYNC 0x00000002")
+cpp_quote("#define LSM_TERMINAL_MOUSE_RELATIVE 0x00000004")
+cpp_quote("#define LSM_TERMINAL_WINDOWS_KEY 0x00000008")
+cpp_quote("#define LSM_TERMINAL_MOUSE 0x00000010")
+cpp_quote("#define LSM_TERMINAL_DOUBLE_CLICK 0x00000020")
+
+/* Values of IRcmConnectionManager::Start, otherwise what changed */
+cpp_quote("#define RCM_START_POLICY 0x00000001")
+cpp_quote("#define RCM_START_DEFAULT 0x80000000")
+
+/*
+ * A remote terminal as csrss of the session gets it. The channels are
+ * handles in the process OwnerProcessId, csrss duplicates them from there.
+ */
+typedef struct _LSM_TERMINAL_CONNECT
+{
+    ULONG Flags;
+    ULONG OwnerProcessId;
+    ULONGLONG VideoChannel;
+    ULONGLONG MouseChannel;
+    ULONGLONG KeyboardChannel;
+    ULONGLONG BeepChannel;
+    ULONGLONG CommandChannel;
+    ULONGLONG ThinwireChannel;
+    WCHAR TerminalName[33];
+    WCHAR ProtocolName[9];
+    WCHAR DisplayDriverName[9];
+    WCHAR AudioDriverName[9];
+    WCHAR DisplayDeviceName[20];
+    USHORT ProtocolType;
+    USHORT HRes;
+    USHORT VRes;
+    USHORT ColorDepth;
+    ULONG KeyboardType;
+    ULONG KeyboardSubType;
+    ULONG KeyboardFunctionKey;
+    ULONG ClientProductId;
+    ULONG ClientBuild;
+} LSM_TERMINAL_CONNECT, *PLSM_TERMINAL_CONNECT;
+
+/* The remote terminal of a connection, served by TermService */
+[
+    object,
+    uuid(6bf37771-0242-4a69-bf11-750a5fa3cdbd),
+    pointer_default(unique)
+]
+interface IRcmTerminal : IUnknown
+{
+    /* The session is about to take the terminal, fills what csrss needs */
+    HRESULT DoConnect(
+        [in] LONG SessionId,
+        [out] LSM_TERMINAL_CONNECT *Connect);
+
+    /* The session is about to let go of the terminal, Reason goes to the client */
+    HRESULT DoDisconnect(
+        [in] LONG SessionId,
+        [in] ULONG Reason);
+
+    /* winlogon reported the logon of the session done */
+    HRESULT LoggedOnCompleted(
+        [in] LONG SessionId,
+        [in, string] const WCHAR *UserName,
+        [in, string] const WCHAR *Domain);
+
+    /* Fails once the connection manager that serves the terminal is gone */
+    HRESULT GetConnectionId(
+        [out] ULONG *ConnectionId);
+}
+
+/* A session of the session manager */
+[
+    object,
+    uuid(f3b346ec-8471-450d-9545-de28754f8e4a),
+    pointer_default(unique)
+]
+interface ILsmSession : IUnknown
+{
+    HRESULT GetId(
+        [out] LONG *SessionId);
+
+    HRESULT GetActivityId(
+        [out] GUID *ActivityId);
+
+    HRESULT ConnectToTerminal(
+        [in] IRcmTerminal *Terminal);
+
+    HRESULT Disconnect(
+        [in] ULONG Reason);
+
+    /* Ends a session that never got its terminal */
+    HRESULT Abandon(void);
+}
+
+/* Session events the connection manager follows, served by TermService */
+[
+    object,
+    uuid(01b03f48-7b66-4019-92a1-5c713c7dcbe7),
+    pointer_default(unique)
+]
+interface ILsmNotifySink : IUnknown
+{
+    HRESULT OnDisconnected(
+        [in] LONG SessionId);
+
+    HRESULT OnTerminated(
+        [in] LONG SessionId);
+}
+
+/* The session manager as the connection manager sees it */
+[
+    object,
+    uuid(ee4cae78-27a2-415f-805d-5f2872923524),
+    pointer_default(unique)
+]
+interface ILsmSessionManager : IUnknown
+{
+    /* Starts a session for a connection, csrss is up on return */
+    HRESULT CreateSession(
+        [in] const GUID *TerminalType,
+        [in] ULONG Timeout,
+        [out] ILsmSession **Session);
+
+    HRESULT FindSessionById(
+        [in] LONG SessionId,
+        [out] ILsmSession **Session);
+
+    /* Session arbitration, a session the user may be reconnected to */
+    HRESULT FindUserSession(
+        [in, string] const WCHAR *UserName,
+        [in, string, unique] const WCHAR *Domain,
+        [out] ILsmSession **Session);
+
+    HRESULT Advise(
+        [in] ILsmNotifySink *Sink,
+        [out] ULONG *Cookie);
+
+    HRESULT Unadvise(
+        [in] ULONG Cookie);
+}
+
+/* The Remote Connection Manager of TermService */
+[
+    object,
+    uuid(3cdf2ef4-b42c-4a45-b122-94739f2ba173),
+    pointer_default(unique)
+]
+interface IRcmConnectionManager : IUnknown
+{
+    HRESULT Initialize(
+        [in] ILsmSessionManager *SessionManager);
+
+    /* Starts the listeners, or brings them in line with the configuration */
+    HRESULT Start(
+        [in] ULONG Flags);
+
+    HRESULT Stop(void);
+
+    /* Stops listening, connections and sessions stay */
+    HRESULT Disable(void);
+}
+
+[
+    uuid(f9a874b6-f8a8-4d73-b5a8-ab610816828b)
+]
+coclass RcmConnectionManager
+{
+    [default] interface IRcmConnectionManager;
+}
