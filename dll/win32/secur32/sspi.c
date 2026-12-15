@@ -380,7 +380,7 @@ SecureProvider *SECUR32_addProvider(const SecurityFunctionTableA *fnTableA,
         list_init(&providerTable->table);
     }
 
-    ret = HeapAlloc(GetProcessHeap(), 0, sizeof(SecureProvider));
+    ret = HeapAlloc(GetProcessHeap(), HEAP_ZERO_MEMORY, sizeof(SecureProvider));
     if (!ret)
     {
         LeaveCriticalSection(&cs);
@@ -520,10 +520,34 @@ static const WCHAR securityProvidersW[] = {
  'S','e','c','u','r','i','t','y','P','r','o','v','i','d','e','r','s',0
  };
 
+#ifdef __REACTOS__
+/* Scans the table without triggering provider initialization */
+static BOOL SECUR32_hasPackage(PCWSTR name)
+{
+    SecurePackage *package;
+
+    if (!packageTable)
+        return FALSE;
+
+    LIST_FOR_EACH_ENTRY(package, &packageTable->table, SecurePackage, entry)
+    {
+        if (package->infoW.Name && !lstrcmpiW(package->infoW.Name, name))
+            return TRUE;
+    }
+
+    return FALSE;
+}
+#endif
+
 static void SECUR32_initializeProviders(void)
 {
     HKEY key;
     LSTATUS apiRet;
+
+#ifdef __REACTOS__
+    /* Packages hosted by LSA come first and replace the built-in ones */
+    SECUR32_initLsaProvider();
+#endif
 
     /* Now load providers from registry */
     apiRet = RegOpenKeyExW(HKEY_LOCAL_MACHINE, securityProvidersKeyW, 0,
@@ -564,12 +588,15 @@ static void SECUR32_initializeProviders(void)
 #ifdef __REACTOS__
 /// FIXME: Interim Wine code until we get Samuel's rewrite!
     /* First load built-in providers */
-    SECUR32_initNTLMSP();
-    SECUR32_initKerberosSP();
+    if (!SECUR32_hasPackage(L"NTLM"))
+        SECUR32_initNTLMSP();
+    if (!SECUR32_hasPackage(L"Kerberos"))
+        SECUR32_initKerberosSP();
     /* Load the Negotiate provider last so apps stumble over the working NTLM
      * provider first. Attempting to fix bug #16905 while keeping the
      * application reported on wine-users on 2006-09-12 working. */
-    SECUR32_initNegotiateSP();
+    if (!SECUR32_hasPackage(L"Negotiate"))
+        SECUR32_initNegotiateSP();
 #endif
 
 }

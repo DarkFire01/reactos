@@ -6,6 +6,7 @@ spec2def(secur32.dll secur32.spec ADD_IMPORTLIB)
 list(APPEND SOURCE
     dllmain.c
     lsalpc.c
+    lsaprov.c
     sspi.c
     stubs.c
     thunks.c

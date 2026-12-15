@@ -58,6 +58,9 @@ void SECUR32_addPackages(SecureProvider *provider, ULONG toAdd,
 
 #include "wine/wine_supp.h"
 
+/* Registers the security packages LSA hosts; FALSE when LSA is not reachable */
+BOOL SECUR32_initLsaProvider(void) DECLSPEC_HIDDEN;
+
 /* Tries to find the package named packageName.  If it finds it, implicitly
  * loads the package if it isn't already loaded.
  */

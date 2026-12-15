@@ -435,6 +435,19 @@ SECURITY_STATUS WINAPI AcceptSecurityContext(
                 ret = package->provider->fnTableW.AcceptSecurityContext(
                  cred, phContext ? &myCtxt : NULL, pInput, fContextReq,
                  TargetDataRep, &myCtxt, pOutput, pfContextAttr, ptsExpiry);
+#ifdef __REACTOS__
+                /* A continued context keeps its handle */
+                if (phContext && (ret == SEC_E_OK || ret == SEC_I_CONTINUE_NEEDED))
+                {
+                    PCtxtHandle realCtxt = (PCtxtHandle)phContext->dwLower;
+
+                    realCtxt->dwUpper = myCtxt.dwUpper;
+                    realCtxt->dwLower = myCtxt.dwLower;
+                    if (phNewContext && phNewContext != phContext)
+                        *phNewContext = *phContext;
+                }
+                else
+#endif
                 if (ret == SEC_E_OK || ret == SEC_I_CONTINUE_NEEDED)
                 {
                     SECURITY_STATUS ret2;
