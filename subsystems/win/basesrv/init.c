@@ -29,6 +29,7 @@ extern UNICODE_STRING BaseSrvKernel32DllPath;
 HANDLE BaseSrvHeap = NULL;          // Our own heap.
 HANDLE BaseSrvSharedHeap = NULL;    // Shared heap with CSR. (CsrSrvSharedSectionHeap)
 HANDLE BaseSrvAppContainerPipes = NULL; // Keeps the session's AppContainer pipe prefix alive
+HANDLE BaseSrvAppContainerDirectory = NULL; // Keeps a non permanent AppContainer root alive
 PBASE_STATIC_SERVER_DATA BaseStaticServerData = NULL;   // Data that we can share amongst processes. Initialized inside BaseSrvSharedHeap.
 
 ULONG SessionId = 0;
@@ -181,7 +182,8 @@ BaseSrvInitializeIniFileMappings(IN PBASE_STATIC_SERVER_DATA StaticServerData)
 NTSTATUS
 NTAPI
 BaseSrvCreateAppContainerRoot(
-    _In_ PACL BnoDacl)
+    _In_ PACL BnoDacl,
+    _In_ ULONG Attributes)
 {
     SID_IDENTIFIER_AUTHORITY PackageAuthority = {SECURITY_APP_PACKAGE_AUTHORITY};
     ACL_SIZE_INFORMATION SizeInfo;
@@ -249,14 +251,13 @@ BaseSrvCreateAppContainerRoot(
     /* Session 0 keeps its named objects at the root, so its session directory may not exist yet */
     _swprintf(SessionPath, L"\\Sessions\\%lu", SessionId);
     RtlInitUnicodeString(&Name, SessionPath);
-    InitializeObjectAttributes(&ObjectAttributes, &Name, OBJ_OPENIF | OBJ_PERMANENT | OBJ_CASE_INSENSITIVE, NULL, NULL);
+    InitializeObjectAttributes(&ObjectAttributes, &Name, Attributes, NULL, NULL);
     Status = NtCreateDirectoryObject(&Session, DIRECTORY_ALL_ACCESS, &ObjectAttributes);
     if (!NT_SUCCESS(Status))
         goto Quit;
 
     RtlInitUnicodeString(&Name, L"AppContainerNamedObjects");
-    InitializeObjectAttributes(&ObjectAttributes, &Name, OBJ_OPENIF | OBJ_PERMANENT | OBJ_CASE_INSENSITIVE,
-                               Session, &Descriptor);
+    InitializeObjectAttributes(&ObjectAttributes, &Name, Attributes, Session, &Descriptor);
     Status = NtCreateDirectoryObject(&Root, DIRECTORY_ALL_ACCESS, &ObjectAttributes);
     if (!NT_SUCCESS(Status))
         goto Quit;
@@ -293,7 +294,9 @@ BaseSrvCreateAppContainerRoot(
                           0);
 
 Quit:
-    if (Root)
+    if (NT_SUCCESS(Status) && !(Attributes & OBJ_PERMANENT))
+        BaseSrvAppContainerDirectory = Root;
+    else if (Root)
         NtClose(Root);
     if (Session)
         NtClose(Session);
@@ -490,6 +493,63 @@ Return:
     return Status;
 }
 
+/**
+ * @brief
+ * Builds the SACL of the named object directories. Low integrity code may
+ * create objects there, so the directories refuse writes only from below low.
+ *
+ * @param[out] Sacl
+ * Receives the SACL, allocated from the basesrv heap.
+ *
+ * @return
+ * STATUS_SUCCESS or the error of building it.
+ */
+static
+NTSTATUS
+BaseSrvCreateNamespaceLabel(
+    _Out_ PACL *Sacl)
+{
+    SID_IDENTIFIER_AUTHORITY LabelAuthority = {SECURITY_MANDATORY_LABEL_AUTHORITY};
+    PSID LowSid;
+    ULONG Length;
+    NTSTATUS Status;
+
+    *Sacl = NULL;
+
+    Status = RtlAllocateAndInitializeSid(&LabelAuthority, 1, SECURITY_MANDATORY_LOW_RID,
+                                         0, 0, 0, 0, 0, 0, 0, &LowSid);
+    if (!NT_SUCCESS(Status))
+        return Status;
+
+    Length = sizeof(ACL) + FIELD_OFFSET(SYSTEM_MANDATORY_LABEL_ACE, SidStart) + RtlLengthSid(LowSid);
+    *Sacl = RtlAllocateHeap(BaseSrvHeap, 0, Length);
+    if (*Sacl == NULL)
+    {
+        RtlFreeSid(LowSid);
+        return STATUS_NO_MEMORY;
+    }
+
+    Status = RtlCreateAcl(*Sacl, Length, ACL_REVISION2);
+    if (NT_SUCCESS(Status))
+    {
+        Status = RtlAddMandatoryAce(*Sacl,
+                                    ACL_REVISION2,
+                                    0,
+                                    LowSid,
+                                    SYSTEM_MANDATORY_LABEL_ACE_TYPE,
+                                    SYSTEM_MANDATORY_LABEL_NO_WRITE_UP);
+    }
+
+    RtlFreeSid(LowSid);
+    if (!NT_SUCCESS(Status))
+    {
+        RtlFreeHeap(BaseSrvHeap, 0, *Sacl);
+        *Sacl = NULL;
+    }
+
+    return Status;
+}
+
 VOID
 NTAPI
 BaseInitializeStaticServerData(IN PCSR_SERVER_DLL LoadedServerDll)
@@ -508,11 +568,12 @@ BaseInitializeStaticServerData(IN PCSR_SERVER_DLL LoadedServerDll)
     OBJECT_ATTRIBUTES ObjectAttributes;
     HANDLE BaseSrvNamedObjectDirectory;
     HANDLE BaseSrvRestrictedObjectDirectory;
-    PACL BnoDacl, BnoRestrictedDacl;
+    PACL BnoDacl, BnoRestrictedDacl, BnoSacl;
     PSECURITY_DESCRIPTOR BnoSd;
     HANDLE SymHandle;
     UNICODE_STRING DirectoryName, SymlinkName;
     ULONG LuidEnabled;
+    ULONG NamespaceAttributes;
     RTL_QUERY_REGISTRY_TABLE BaseServerRegistryConfigurationTable[2] =
     {
         {
@@ -686,10 +747,27 @@ BaseInitializeStaticServerData(IN PCSR_SERVER_DLL LoadedServerDll)
     Status = RtlSetDaclSecurityDescriptor(BnoSd, TRUE, BnoDacl, FALSE);
     ASSERT(NT_SUCCESS(Status));
 
+    /* The named object directories carry a low no-write-up label */
+    Status = BaseSrvCreateNamespaceLabel(&BnoSacl);
+    if (NT_SUCCESS(Status))
+    {
+        Status = RtlSetSaclSecurityDescriptor(BnoSd, TRUE, BnoSacl, FALSE);
+        ASSERT(NT_SUCCESS(Status));
+    }
+    else
+    {
+        DPRINT1("BASESRV: Failed to build the namespace label (Status 0x%08lx)\n", Status);
+    }
+
+    /* Only session 0 names stay, those of another session go with its csrss */
+    NamespaceAttributes = OBJ_OPENIF | OBJ_CASE_INSENSITIVE;
+    if (SessionId == 0)
+        NamespaceAttributes |= OBJ_PERMANENT;
+
     /* Create the BNO directory */
     InitializeObjectAttributes(&ObjectAttributes,
                                &BnoString,
-                               OBJ_OPENIF | OBJ_PERMANENT | OBJ_CASE_INSENSITIVE,
+                               NamespaceAttributes,
                                NULL,
                                BnoSd);
     Status = NtCreateDirectoryObject(&BaseSrvNamedObjectDirectory,
@@ -709,7 +787,7 @@ BaseInitializeStaticServerData(IN PCSR_SERVER_DLL LoadedServerDll)
     }
 
     /* AppContainer processes get their named objects under the session's AppContainerNamedObjects */
-    Status = BaseSrvCreateAppContainerRoot(BnoDacl);
+    Status = BaseSrvCreateAppContainerRoot(BnoDacl, NamespaceAttributes);
     if (!NT_SUCCESS(Status))
         DPRINT1("BASESRV: Failed to create AppContainerNamedObjects (Status 0x%08lx)\n", Status);
 
@@ -731,7 +809,7 @@ BaseInitializeStaticServerData(IN PCSR_SERVER_DLL LoadedServerDll)
         RtlInitUnicodeString(&SymlinkName, L"\\BaseNamedObjects");
         InitializeObjectAttributes(&ObjectAttributes,
                                    &DirectoryName,
-                                   OBJ_OPENIF | OBJ_PERMANENT | OBJ_CASE_INSENSITIVE,
+                                   NamespaceAttributes,
                                    BaseSrvNamedObjectDirectory,
                                    BnoSd);
         Status = NtCreateSymbolicLinkObject(&SymHandle,
@@ -742,10 +820,9 @@ BaseInitializeStaticServerData(IN PCSR_SERVER_DLL LoadedServerDll)
 
         /* Make local point back to \Sessions\x\BNO */
         RtlInitUnicodeString(&DirectoryName, L"Local");
-        ASSERT(SessionId == 0);
         InitializeObjectAttributes(&ObjectAttributes,
                                    &DirectoryName,
-                                   OBJ_OPENIF | OBJ_PERMANENT | OBJ_CASE_INSENSITIVE,
+                                   NamespaceAttributes,
                                    BaseSrvNamedObjectDirectory,
                                    BnoSd);
         Status = NtCreateSymbolicLinkObject(&SymHandle,
@@ -759,7 +836,7 @@ BaseInitializeStaticServerData(IN PCSR_SERVER_DLL LoadedServerDll)
         RtlInitUnicodeString(&SymlinkName, L"\\Sessions\\BNOLINKS");
         InitializeObjectAttributes(&ObjectAttributes,
                                    &DirectoryName,
-                                   OBJ_OPENIF | OBJ_PERMANENT | OBJ_CASE_INSENSITIVE,
+                                   NamespaceAttributes,
                                    BaseSrvNamedObjectDirectory,
                                    BnoSd);
         Status = NtCreateSymbolicLinkObject(&SymHandle,
@@ -774,7 +851,7 @@ BaseInitializeStaticServerData(IN PCSR_SERVER_DLL LoadedServerDll)
         ASSERT(NT_SUCCESS(Status));
         InitializeObjectAttributes(&ObjectAttributes,
                                    &DirectoryName,
-                                   OBJ_OPENIF | OBJ_PERMANENT | OBJ_CASE_INSENSITIVE,
+                                   NamespaceAttributes,
                                    BaseSrvNamedObjectDirectory,
                                    BnoSd);
         Status = NtCreateDirectoryObject(&BaseSrvRestrictedObjectDirectory,

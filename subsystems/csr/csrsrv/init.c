@@ -557,6 +557,7 @@ CsrParseServerCommandLine(IN ULONG ArgumentCount,
     ULONG i, DllIndex;
     ANSI_STRING AnsiString;
     OBJECT_ATTRIBUTES ObjectAttributes;
+    CHAR SessionDirectory[256];
 
     /* Set the Defaults */
     CsrTotalPerProcessDataLength = 0;
@@ -593,25 +594,38 @@ CsrParseServerCommandLine(IN ULONG ArgumentCount,
         /* Check for Object Directory */
         if (_stricmp(ParameterName, "ObjectDirectory") == 0)
         {
-            /* Check if a session ID is specified */
+            /* Session 0 owns the global name, other sessions live under \Sessions\N */
             if (SessionId != 0)
             {
-                DPRINT1("Sessions not yet implemented\n");
-                ASSERT(SessionId);
+                if (_snprintf(SessionDirectory,
+                              sizeof(SessionDirectory) - 1,
+                              "%ws\\%lu%s",
+                              SESSION_ROOT,
+                              SessionId,
+                              ParameterValue ? ParameterValue : "") < 0)
+                {
+                    return STATUS_NAME_TOO_LONG;
+                }
+                SessionDirectory[sizeof(SessionDirectory) - 1] = ANSI_NULL;
+                RtlInitAnsiString(&AnsiString, SessionDirectory);
+            }
+            else
+            {
+                RtlInitAnsiString(&AnsiString, ParameterValue);
             }
 
             /* Initialize the directory name */
-            RtlInitAnsiString(&AnsiString, ParameterValue);
             Status = RtlAnsiStringToUnicodeString(&CsrDirectoryName,
                                                   &AnsiString,
                                                   TRUE);
             ASSERT(NT_SUCCESS(Status) || SessionId != 0);
             if (!NT_SUCCESS(Status)) return Status;
 
-            /* Create it */
+            /* Create it, the directory of a session goes away with the session */
             InitializeObjectAttributes(&ObjectAttributes,
                                        &CsrDirectoryName,
-                                       OBJ_OPENIF | OBJ_CASE_INSENSITIVE | OBJ_PERMANENT,
+                                       OBJ_OPENIF | OBJ_CASE_INSENSITIVE |
+                                       ((SessionId == 0) ? OBJ_PERMANENT : 0),
                                        NULL,
                                        NULL);
             Status = NtCreateDirectoryObject(&CsrObjectDirectory,
