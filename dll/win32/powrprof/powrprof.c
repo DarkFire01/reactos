@@ -3768,7 +3768,6 @@ PowerDeleteScheme(
 
 typedef struct _PWRP_NOTIFY
 {
-    LIST_ENTRY Link;
     ULONG Kind;
     GUID SettingGuid;
     DWORD Flags;
@@ -3778,7 +3777,6 @@ typedef struct _PWRP_NOTIFY
     PVOID Subscription;
     LONG InStandby;
     BOOLEAN Removed;
-    BOOLEAN Retired;
 } PWRP_NOTIFY, *PPWRP_NOTIFY;
 
 /* What the kernel takes to name the notification of a setting */
@@ -3788,32 +3786,15 @@ typedef struct _PWRP_SETTING_NAME_REQUEST
     ULONG SessionId;
 } PWRP_SETTING_NAME_REQUEST;
 
-/*
- * The notifications all arrive on the one delivery thread of ntdll. Once its
- * subscription is gone a registration can only be in the callback running
- * now, so a retired registration is freed when any other one is called.
- */
 static CRITICAL_SECTION PwrpNotifyLock;
-static LIST_ENTRY PwrpRetiredNotifies = { &PwrpRetiredNotifies, &PwrpRetiredNotifies };
 
-/* Caller holds the notification lock */
+/* A registration is freed once ntdll is done with its subscription */
 static VOID
-PwrpFreeRetiredNotifies(
-    _In_ PPWRP_NOTIFY Current)
+NTAPI
+PwrpNotifyReleased(
+    _In_opt_ PVOID CallbackContext)
 {
-    PLIST_ENTRY Link, Next;
-    PPWRP_NOTIFY Notify;
-
-    for (Link = PwrpRetiredNotifies.Flink; Link != &PwrpRetiredNotifies; Link = Next)
-    {
-        Next = Link->Flink;
-        Notify = CONTAINING_RECORD(Link, PWRP_NOTIFY, Link);
-        if (Notify == Current)
-            continue;
-
-        RemoveEntryList(&Notify->Link);
-        HeapFree(GetProcessHeap(), 0, Notify);
-    }
+    HeapFree(GetProcessHeap(), 0, CallbackContext);
 }
 
 /**
@@ -3908,7 +3889,6 @@ PwrpNotifyCallback(
     UNREFERENCED_PARAMETER(TypeId);
 
     EnterCriticalSection(&PwrpNotifyLock);
-    PwrpFreeRetiredNotifies(Notify);
     Removed = Notify->Removed;
     LeaveCriticalSection(&PwrpNotifyLock);
 
@@ -3919,14 +3899,6 @@ PwrpNotifyCallback(
         else
             PwrpDeliverSuspendResume(Notify, Buffer, Length);
     }
-
-    EnterCriticalSection(&PwrpNotifyLock);
-    if (Notify->Retired)
-    {
-        RemoveEntryList(&Notify->Link);
-        HeapFree(GetProcessHeap(), 0, Notify);
-    }
-    LeaveCriticalSection(&PwrpNotifyLock);
 
     return STATUS_SUCCESS;
 }
@@ -3967,7 +3939,6 @@ PwrpRegisterNotify(
     Notify->SettingGuid = *SettingGuid;
     Notify->Flags = Flags;
     Notify->InStandby = -1;
-    InitializeListHead(&Notify->Link);
 
     if (Flags == DEVICE_NOTIFY_CALLBACK)
     {
@@ -4049,14 +4020,8 @@ PwrpUnregisterNotify(
     Subscription = Notify->Subscription;
     LeaveCriticalSection(&PwrpNotifyLock);
 
-    /* No callback starts for it once this returns, only then may it be retired */
-    RtlUnsubscribeWnfStateChangeNotification(Subscription);
-
-    EnterCriticalSection(&PwrpNotifyLock);
-    Notify->Retired = TRUE;
-    InsertTailList(&PwrpRetiredNotifies, &Notify->Link);
-    LeaveCriticalSection(&PwrpNotifyLock);
-
+    /* A callback running for it right now is not waited for, it is freed after that one */
+    RtlUnsubscribeWnfNotificationWithCompletionCallback(Subscription, PwrpNotifyReleased, Notify);
     return ERROR_SUCCESS;
 }
 
