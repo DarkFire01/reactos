@@ -534,13 +534,40 @@ static DWORD netcon_secure_connect_setup(netconn_t *connection, BOOL compat_mode
                 0, NULL, &out_desc, &attrs, NULL);
         TRACE("InitializeSecurityContext ret %08lx\n", status);
 
+        if(status == SEC_I_INCOMPLETE_CREDENTIALS) {
+            /* The server asked for a client certificate */
+            res = ERROR_INTERNET_CLIENT_AUTH_CERT_NEEDED;
+            break;
+        }
+
         if(status == SEC_E_OK) {
             if(SecIsValidHandle(&connection->ssl_ctx))
                 DeleteSecurityContext(&connection->ssl_ctx);
             connection->ssl_ctx = ctx;
 
-            if(in_bufs[1].BufferType == SECBUFFER_EXTRA)
-                FIXME("SECBUFFER_EXTRA not supported\n");
+            /* A TLS 1.3 handshake completes with the client Finished still to send */
+            if(out_buf.cbBuffer) {
+                size = sock_send(connection->socket, out_buf.pvBuffer, out_buf.cbBuffer, 0);
+                FreeContextBuffer(out_buf.pvBuffer);
+                out_buf.pvBuffer = NULL;
+                if(size != out_buf.cbBuffer) {
+                    ERR("send failed\n");
+                    res = ERROR_INTERNET_SECURITY_CHANNEL_ERROR;
+                    break;
+                }
+                out_buf.cbBuffer = 0;
+            }
+
+            if(in_bufs[1].BufferType == SECBUFFER_EXTRA && in_bufs[1].cbBuffer) {
+                connection->extra_buf = malloc(in_bufs[1].cbBuffer);
+                if(!connection->extra_buf) {
+                    res = ERROR_NOT_ENOUGH_MEMORY;
+                    break;
+                }
+                memcpy(connection->extra_buf, (BYTE*)in_bufs[0].pvBuffer+in_bufs[0].cbBuffer-in_bufs[1].cbBuffer,
+                       in_bufs[1].cbBuffer);
+                connection->extra_len = in_bufs[1].cbBuffer;
+            }
 
             status = QueryContextAttributesW(&ctx, SECPKG_ATTR_STREAM_SIZES, &connection->ssl_sizes);
             if(status != SEC_E_OK) {
@@ -576,6 +603,9 @@ static DWORD netcon_secure_connect_setup(netconn_t *connection, BOOL compat_mode
         WARN("Failed to establish SSL connection: %08lx (%lu)\n", status, res);
         free(connection->ssl_buf);
         connection->ssl_buf = NULL;
+        free(connection->extra_buf);
+        connection->extra_buf = NULL;
+        connection->extra_len = 0;
         return res ? res : ERROR_INTERNET_SECURITY_CHANNEL_ERROR;
     }
 
@@ -697,6 +727,45 @@ DWORD NETCON_send(netconn_t *connection, const void *msg, size_t len, int flags,
     }
 }
 
+/* Hands a post-handshake message (TLS 1.3 ticket or key update) at the start of ssl_buf to schannel */
+static
+SECURITY_STATUS
+ssl_post_handshake(
+    _Inout_ netconn_t *conn,
+    _Inout_ SSIZE_T *buf_len)
+{
+    SecBuffer out_buf = {0, SECBUFFER_TOKEN, NULL};
+    SecBuffer in_bufs[2] = {{0, SECBUFFER_TOKEN, NULL}, {0, SECBUFFER_EMPTY, NULL}};
+    SecBufferDesc out_desc = {SECBUFFER_VERSION, 1, &out_buf};
+    SecBufferDesc in_desc = {SECBUFFER_VERSION, 2, in_bufs};
+    ULONG attrs = 0;
+    SECURITY_STATUS status;
+
+    in_bufs[0].cbBuffer = *buf_len;
+    in_bufs[0].pvBuffer = conn->ssl_buf;
+    status = InitializeSecurityContextW(NULL, &conn->ssl_ctx, NULL,
+            ISC_REQ_ALLOCATE_MEMORY|ISC_REQ_USE_SESSION_KEY|ISC_REQ_CONFIDENTIALITY|ISC_REQ_SEQUENCE_DETECT
+            |ISC_REQ_REPLAY_DETECT|ISC_REQ_MANUAL_CRED_VALIDATION, 0, 0, &in_desc, 0, NULL, &out_desc, &attrs, NULL);
+    TRACE("post-handshake InitializeSecurityContext ret %08lx\n", status);
+
+    if(out_buf.pvBuffer) {
+        set_socket_blocking(conn, TRUE);
+        if(out_buf.cbBuffer && sock_send(conn->socket, out_buf.pvBuffer, out_buf.cbBuffer, 0) != out_buf.cbBuffer)
+            status = SEC_E_INTERNAL_ERROR;
+        FreeContextBuffer(out_buf.pvBuffer);
+    }
+    if(status != SEC_E_OK)
+        return status;
+
+    if(in_bufs[1].BufferType == SECBUFFER_EXTRA) {
+        memmove(conn->ssl_buf, conn->ssl_buf + *buf_len - in_bufs[1].cbBuffer, in_bufs[1].cbBuffer);
+        *buf_len = in_bufs[1].cbBuffer;
+    }else {
+        *buf_len = 0;
+    }
+    return SEC_E_OK;
+}
+
 static BOOL read_ssl_chunk(netconn_t *conn, void *buf, SIZE_T buf_size, BOOL blocking, SIZE_T *ret_size, BOOL *eof)
 {
     const SIZE_T ssl_buf_size = conn->ssl_sizes.cbHeader+conn->ssl_sizes.cbMaximumMessage+conn->ssl_sizes.cbTrailer;
@@ -754,6 +823,35 @@ static BOOL read_ssl_chunk(netconn_t *conn, void *buf, SIZE_T buf_size, BOOL blo
             TRACE("context expired\n");
             *eof = TRUE;
             return ERROR_SUCCESS;
+        case SEC_I_RENEGOTIATE:
+            TRACE("renegotiate\n");
+            buf_len = 0;
+            for(i = 0; i < ARRAY_SIZE(bufs); i++) {
+                if(bufs[i].BufferType == SECBUFFER_EXTRA) {
+                    memmove(conn->ssl_buf, bufs[i].pvBuffer, bufs[i].cbBuffer);
+                    buf_len = bufs[i].cbBuffer;
+                }
+            }
+            if(!buf_len || ssl_post_handshake(conn, &buf_len) != SEC_E_OK)
+                return ERROR_INTERNET_CONNECTION_ABORTED;
+            if(buf_len)
+                continue;
+
+            set_socket_blocking(conn, blocking);
+            size = sock_recv(conn->socket, conn->ssl_buf, ssl_buf_size, 0);
+            if(size < 0 && WSAGetLastError() == WSAEWOULDBLOCK) {
+                TRACE("would block\n");
+                return WSAEWOULDBLOCK;
+            }
+            if(size < 0)
+                return ERROR_INTERNET_CONNECTION_ABORTED;
+            if(!size) {
+                *eof = TRUE;
+                *ret_size = 0;
+                return ERROR_SUCCESS;
+            }
+            buf_len = size;
+            continue;
         case SEC_E_INCOMPLETE_MESSAGE:
             assert(buf_len < ssl_buf_size);
 

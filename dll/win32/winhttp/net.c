@@ -313,7 +313,7 @@ void netconn_release( struct netconn *conn )
 }
 
 DWORD netconn_secure_connect( struct netconn *conn, WCHAR *hostname, DWORD security_flags, CredHandle *cred_handle,
-                              BOOL check_revocation )
+                              BOOL check_revocation, BOOL no_client_cert )
 {
     SecBuffer out_buf = {0, SECBUFFER_TOKEN, NULL}, in_bufs[2] = {{0, SECBUFFER_TOKEN}, {0, SECBUFFER_EMPTY}};
     SecBufferDesc out_desc = {SECBUFFER_VERSION, 1, &out_buf}, in_desc = {SECBUFFER_VERSION, 2, in_bufs};
@@ -394,9 +394,51 @@ DWORD netconn_secure_connect( struct netconn *conn, WCHAR *hostname, DWORD secur
                 0, NULL, &out_desc, &attrs, NULL);
         TRACE( "InitializeSecurityContext ret %#lx\n", status );
 
+        if(status == SEC_I_INCOMPLETE_CREDENTIALS) {
+            /* The server asked for a certificate and the caller has not chosen one */
+            if(!no_client_cert) {
+                res = ERROR_WINHTTP_CLIENT_AUTH_CERT_NEEDED;
+                break;
+            }
+
+            if(in_bufs[1].BufferType == SECBUFFER_EXTRA) {
+                memmove(read_buf, (BYTE*)in_bufs[0].pvBuffer+in_bufs[0].cbBuffer-in_bufs[1].cbBuffer, in_bufs[1].cbBuffer);
+                in_bufs[0].cbBuffer = in_bufs[1].cbBuffer;
+            }else {
+                in_bufs[0].cbBuffer = 0;
+            }
+            in_bufs[1].BufferType = SECBUFFER_EMPTY;
+            in_bufs[1].cbBuffer = 0;
+            in_bufs[1].pvBuffer = NULL;
+
+            status = InitializeSecurityContextW(cred_handle, &ctx, hostname, isc_req_flags|ISC_REQ_USE_SUPPLIED_CREDS,
+                    0, 0, &in_desc, 0, NULL, &out_desc, &attrs, NULL);
+            TRACE( "InitializeSecurityContext without a certificate ret %#lx\n", status );
+        }
+
         if(status == SEC_E_OK) {
-            if(in_bufs[1].BufferType == SECBUFFER_EXTRA)
-                FIXME("SECBUFFER_EXTRA not supported\n");
+            /* A TLS 1.3 handshake completes with the client Finished still to send */
+            if(out_buf.cbBuffer) {
+                size = sock_send(conn->socket, out_buf.pvBuffer, out_buf.cbBuffer, NULL);
+                FreeContextBuffer(out_buf.pvBuffer);
+                out_buf.pvBuffer = NULL;
+                if(size != out_buf.cbBuffer) {
+                    ERR("send failed\n");
+                    res = ERROR_WINHTTP_SECURE_CHANNEL_ERROR;
+                    break;
+                }
+                out_buf.cbBuffer = 0;
+            }
+
+            if(in_bufs[1].BufferType == SECBUFFER_EXTRA && in_bufs[1].cbBuffer) {
+                conn->extra_buf = malloc(in_bufs[1].cbBuffer);
+                if(!conn->extra_buf) {
+                    res = ERROR_OUTOFMEMORY;
+                    break;
+                }
+                memcpy(conn->extra_buf, (BYTE*)in_bufs[0].pvBuffer+in_bufs[0].cbBuffer-in_bufs[1].cbBuffer, in_bufs[1].cbBuffer);
+                conn->extra_len = in_bufs[1].cbBuffer;
+            }
 
             status = QueryContextAttributesW(&ctx, SECPKG_ATTR_STREAM_SIZES, &conn->ssl_sizes);
             if(status != SEC_E_OK) {
@@ -438,8 +480,11 @@ DWORD netconn_secure_connect( struct netconn *conn, WCHAR *hostname, DWORD secur
         conn->ssl_read_buf = NULL;
         free(conn->ssl_write_buf);
         conn->ssl_write_buf = NULL;
+        free(conn->extra_buf);
+        conn->extra_buf = NULL;
+        conn->extra_len = 0;
         DeleteSecurityContext(&ctx);
-        return ERROR_WINHTTP_SECURE_CHANNEL_ERROR;
+        return res ? res : ERROR_WINHTTP_SECURE_CHANNEL_ERROR;
     }
 
 
@@ -518,6 +563,48 @@ DWORD netconn_send( struct netconn *conn, const void *msg, size_t len, int *sent
     return ERROR_SUCCESS;
 }
 
+/* Hands a post-handshake message (TLS 1.3 ticket or key update) at the start of ssl_read_buf to schannel */
+static
+SECURITY_STATUS
+ssl_post_handshake(
+    _Inout_ struct netconn *conn,
+    _Inout_ SSIZE_T *buf_len)
+{
+    SecBuffer out_buf = {0, SECBUFFER_TOKEN, NULL};
+    SecBuffer in_bufs[2] = {{0, SECBUFFER_TOKEN, NULL}, {0, SECBUFFER_EMPTY, NULL}};
+    SecBufferDesc out_desc = {SECBUFFER_VERSION, 1, &out_buf};
+    SecBufferDesc in_desc = {SECBUFFER_VERSION, 2, in_bufs};
+    ULONG attrs = 0;
+    SECURITY_STATUS status;
+
+    in_bufs[0].cbBuffer = *buf_len;
+    in_bufs[0].pvBuffer = conn->ssl_read_buf;
+    status = InitializeSecurityContextW(NULL, &conn->ssl_ctx, NULL,
+            ISC_REQ_ALLOCATE_MEMORY|ISC_REQ_USE_SESSION_KEY|ISC_REQ_CONFIDENTIALITY|ISC_REQ_SEQUENCE_DETECT
+            |ISC_REQ_REPLAY_DETECT|ISC_REQ_MANUAL_CRED_VALIDATION, 0, 0, &in_desc, 0, NULL, &out_desc, &attrs, NULL);
+    TRACE( "post-handshake InitializeSecurityContext ret %#lx\n", status );
+
+    if (out_buf.pvBuffer)
+    {
+        if (out_buf.cbBuffer && sock_send( conn->socket, out_buf.pvBuffer, out_buf.cbBuffer, NULL ) != out_buf.cbBuffer)
+            status = SEC_E_INTERNAL_ERROR;
+        FreeContextBuffer(out_buf.pvBuffer);
+    }
+    if (status != SEC_E_OK)
+        return status;
+
+    if (in_bufs[1].BufferType == SECBUFFER_EXTRA)
+    {
+        memmove(conn->ssl_read_buf, conn->ssl_read_buf + *buf_len - in_bufs[1].cbBuffer, in_bufs[1].cbBuffer);
+        *buf_len = in_bufs[1].cbBuffer;
+    }
+    else
+    {
+        *buf_len = 0;
+    }
+    return SEC_E_OK;
+}
+
 static DWORD read_ssl_chunk( struct netconn *conn, void *buf, SIZE_T buf_size, SIZE_T *ret_size, BOOL *eof )
 {
     const SIZE_T ssl_buf_size = conn->ssl_sizes.cbHeader+conn->ssl_sizes.cbMaximumMessage+conn->ssl_sizes.cbTrailer;
@@ -562,7 +649,30 @@ static DWORD read_ssl_chunk( struct netconn *conn, void *buf, SIZE_T buf_size, S
 
         case SEC_I_RENEGOTIATE:
             TRACE("renegotiate\n");
-            return ERROR_WINHTTP_CLIENT_AUTH_CERT_NEEDED;
+            buf_len = 0;
+            for (i = 0; i < ARRAY_SIZE(bufs); i++)
+            {
+                if (bufs[i].BufferType == SECBUFFER_EXTRA)
+                {
+                    memmove(conn->ssl_read_buf, bufs[i].pvBuffer, bufs[i].cbBuffer);
+                    buf_len = bufs[i].cbBuffer;
+                }
+            }
+            if (!buf_len || ssl_post_handshake( conn, &buf_len ) != SEC_E_OK)
+                return ERROR_WINHTTP_CLIENT_AUTH_CERT_NEEDED;
+
+            if (!buf_len)
+            {
+                if ((size = sock_recv( conn->socket, conn->ssl_read_buf, ssl_buf_size, 0 )) < 0)
+                    return WSAGetLastError();
+                if (!size)
+                {
+                    *eof = TRUE;
+                    return ERROR_SUCCESS;
+                }
+                buf_len = size;
+            }
+            continue;
 
         case SEC_I_CONTEXT_EXPIRED:
             TRACE("context expired\n");

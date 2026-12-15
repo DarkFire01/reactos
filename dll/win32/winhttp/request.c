@@ -1522,6 +1522,38 @@ static void cache_connection( struct netconn *netconn )
     LeaveCriticalSection( &connection_pool_cs );
 }
 
+/* Certificate errors reach the caller as ERROR_WINHTTP_SECURE_FAILURE plus a status callback */
+static
+DWORD
+report_secure_failure(
+    _In_ struct request *request,
+    _In_ DWORD error)
+{
+    static const DWORD failure_map[][2] =
+    {
+        { ERROR_WINHTTP_SECURE_CERT_REV_FAILED,   WINHTTP_CALLBACK_STATUS_FLAG_CERT_REV_FAILED },
+        { ERROR_WINHTTP_SECURE_INVALID_CERT,      WINHTTP_CALLBACK_STATUS_FLAG_INVALID_CERT },
+        { ERROR_WINHTTP_SECURE_CERT_REVOKED,      WINHTTP_CALLBACK_STATUS_FLAG_CERT_REVOKED },
+        { ERROR_WINHTTP_SECURE_INVALID_CA,        WINHTTP_CALLBACK_STATUS_FLAG_INVALID_CA },
+        { ERROR_WINHTTP_SECURE_CERT_CN_INVALID,   WINHTTP_CALLBACK_STATUS_FLAG_CERT_CN_INVALID },
+        { ERROR_WINHTTP_SECURE_CERT_DATE_INVALID, WINHTTP_CALLBACK_STATUS_FLAG_CERT_DATE_INVALID },
+        { ERROR_WINHTTP_SECURE_CERT_WRONG_USAGE,  WINHTTP_CALLBACK_STATUS_FLAG_CERT_WRONG_USAGE },
+    };
+    DWORD flags;
+    unsigned int i;
+
+    for (i = 0; i < ARRAY_SIZE(failure_map); i++)
+    {
+        if (failure_map[i][0] == error)
+        {
+            flags = failure_map[i][1];
+            send_callback( &request->hdr, WINHTTP_CALLBACK_STATUS_SECURE_FAILURE, &flags, sizeof(flags) );
+            return ERROR_WINHTTP_SECURE_FAILURE;
+        }
+    }
+    return error;
+}
+
 static DWORD map_secure_protocols( DWORD mask )
 {
     DWORD ret = 0;
@@ -1530,6 +1562,7 @@ static DWORD map_secure_protocols( DWORD mask )
     if (mask & WINHTTP_FLAG_SECURE_PROTOCOL_TLS1) ret |= SP_PROT_TLS1_CLIENT;
     if (mask & WINHTTP_FLAG_SECURE_PROTOCOL_TLS1_1) ret |= SP_PROT_TLS1_1_CLIENT;
     if (mask & WINHTTP_FLAG_SECURE_PROTOCOL_TLS1_2) ret |= SP_PROT_TLS1_2_CLIENT;
+    if (mask & WINHTTP_FLAG_SECURE_PROTOCOL_TLS1_3) ret |= SP_PROT_TLS1_3_CLIENT;
     return ret;
 }
 
@@ -1701,8 +1734,10 @@ static DWORD open_connection( struct request *request )
 
             if ((ret = ensure_cred_handle( request )) ||
                 (ret = netconn_secure_connect( netconn, connect->hostname, request->security_flags,
-                                               &request->cred_handle, request->check_revocation )))
+                                               &request->cred_handle, request->check_revocation,
+                                               request->no_client_cert )))
             {
+                ret = report_secure_failure( request, ret );
                 request->netconn = NULL;
                 free( addressW );
                 netconn_release( netconn );

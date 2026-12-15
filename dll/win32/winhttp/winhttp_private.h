@@ -210,6 +210,7 @@ struct request
     BOOL check_revocation;
     const CERT_CONTEXT *server_cert;
     const CERT_CONTEXT *client_cert;
+    BOOL no_client_cert;
     CredHandle cred_handle;
     BOOL cred_handle_initialized;
     int resolve_timeout;
@@ -421,7 +422,7 @@ void netconn_unload( void );
 ULONG netconn_query_data_available( struct netconn * );
 DWORD netconn_recv( struct netconn *, void *, size_t, int, int * );
 DWORD netconn_resolve( WCHAR *, INTERNET_PORT, struct sockaddr_storage *, int );
-DWORD netconn_secure_connect( struct netconn *, WCHAR *, DWORD, CredHandle *, BOOL );
+DWORD netconn_secure_connect( struct netconn *, WCHAR *, DWORD, CredHandle *, BOOL, BOOL );
 DWORD netconn_send( struct netconn *, const void *, size_t, int *, WSAOVERLAPPED * );
 BOOL netconn_wait_overlapped_result( struct netconn *conn, WSAOVERLAPPED *ovr, DWORD *len );
 void netconn_cancel_io( struct netconn *conn );
