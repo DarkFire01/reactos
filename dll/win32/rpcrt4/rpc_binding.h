@@ -260,6 +260,38 @@ RPC_STATUS RpcTransport_ParseTopOfTower(const unsigned char *tower_data, size_t 
 void RPCRT4_SetThreadCurrentConnection(RpcConnection *Connection);
 void RPCRT4_SetThreadCurrentCallHandle(RpcBinding *Binding);
 RpcBinding *RPCRT4_GetThreadCurrentCallHandle(void);
+
+#ifdef __REACTOS__
+/* Transport identity of the client of a server connection */
+typedef struct _RPCP_CLIENT_ID
+{
+    BOOL IsLocal;
+    ULONG Size;
+    UCHAR Data[128];
+} RPCP_CLIENT_ID;
+
+RPC_STATUS
+RpcpConnQueryClientId(
+    _In_ RpcConnection *Connection,
+    _Out_ RPCP_CLIENT_ID *ClientId);
+
+RPC_STATUS
+RpcpConnIsClientLocal(
+    _In_ RpcConnection *Connection,
+    _Out_ BOOL *IsLocal);
+
+RPC_STATUS
+RpcpConnQueryLocalAddress(
+    _In_ RpcConnection *Connection,
+    _Out_writes_bytes_opt_(*BufferSize) PVOID Buffer,
+    _Inout_ ULONG *BufferSize,
+    _Out_ ULONG *Format);
+
+RPC_STATUS
+RpcpConnQueryClientAddress(
+    _In_ RpcConnection *Connection,
+    _Outptr_ char **Address);
+#endif
 void RPCRT4_PushThreadContextHandle(NDR_SCONTEXT SContext);
 void RPCRT4_RemoveThreadContextHandle(NDR_SCONTEXT SContext);
 NDR_SCONTEXT RPCRT4_PopThreadContextHandle(void);

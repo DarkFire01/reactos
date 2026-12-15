@@ -86,6 +86,7 @@ typedef struct _RpcConnection_np
     BOOL read_closed;
 #ifdef __REACTOS__
     PSECURITY_DESCRIPTOR listen_sd;
+    LONG client_locality;
 #endif
 } RpcConnection_np;
 
@@ -3644,6 +3645,308 @@ static RPC_STATUS rpcrt4_ncacn_http_parse_top_of_tower(const unsigned char *towe
                                             networkaddr, EPM_PROTOCOL_HTTP,
                                             endpoint);
 }
+
+#ifdef __REACTOS__
+/**** call attribute queries ****/
+
+#ifndef FSCTL_PIPE_QUERY_CLIENT_PROCESS
+#define FSCTL_PIPE_QUERY_CLIENT_PROCESS CTL_CODE(FILE_DEVICE_NAMED_PIPE, 9, METHOD_BUFFERED, FILE_ANY_ACCESS)
+#endif
+#ifndef FSCTL_PIPE_GET_CONNECTION_ATTRIBUTE
+#define FSCTL_PIPE_GET_CONNECTION_ATTRIBUTE CTL_CODE(FILE_DEVICE_NAMED_PIPE, 12, METHOD_BUFFERED, FILE_ANY_ACCESS)
+#endif
+
+#ifndef NT_SUCCESS
+#define NT_SUCCESS(Status) (((NTSTATUS)(Status)) >= 0)
+#endif
+
+#define RPCP_PIPE_LOCALITY_LOCAL  1
+#define RPCP_PIPE_LOCALITY_REMOTE 2
+
+static
+NTSTATUS
+RpcpPipeFsControl(
+    _In_ RpcConnection_np *Connection,
+    _In_ ULONG Code,
+    _In_reads_bytes_opt_(InputLength) PVOID Input,
+    _In_ ULONG InputLength,
+    _Out_writes_bytes_(OutputLength) PVOID Output,
+    _In_ ULONG OutputLength)
+{
+    IO_STATUS_BLOCK IoStatus;
+    NTSTATUS Status;
+    HANDLE Event;
+
+    Event = get_np_event(Connection);
+    if (!Event)
+        return STATUS_INSUFFICIENT_RESOURCES;
+
+    Status = NtFsControlFile(Connection->pipe, Event, NULL, NULL, &IoStatus, Code,
+                             Input, InputLength, Output, OutputLength);
+    if (Status == STATUS_PENDING)
+    {
+        if (WaitForSingleObject(Event, INFINITE) != WAIT_OBJECT_0)
+            Status = STATUS_UNSUCCESSFUL;
+        else
+            Status = IoStatus.Status;
+    }
+
+    release_np_event(Connection, Event);
+    return Status;
+}
+
+/**
+ * @brief Reads which machine and process the client end of a pipe belongs to.
+ *
+ * A session value of zero means the client opened the pipe on this machine.
+ */
+static
+RPC_STATUS
+RpcpPipeQueryClientProcess(
+    _In_ RpcConnection_np *Connection,
+    _Out_ PVOID *Session,
+    _Out_ PVOID *Process)
+{
+    PVOID Info[2] = { NULL, NULL };
+    NTSTATUS Status;
+
+    *Session = NULL;
+    *Process = NULL;
+
+    if (!Connection->pipe)
+        return RPC_S_NO_CONTEXT_AVAILABLE;
+
+    Status = RpcpPipeFsControl(Connection, FSCTL_PIPE_QUERY_CLIENT_PROCESS,
+                               NULL, 0, Info, sizeof(Info));
+    if (Status == STATUS_UNSUCCESSFUL)
+        return RPC_S_OUT_OF_RESOURCES;
+
+    /* A failed query leaves the zeroed answer, which reads as a local client */
+    if (NT_SUCCESS(Status))
+    {
+        *Session = Info[0];
+        *Process = Info[1];
+    }
+    return RPC_S_OK;
+}
+
+/**
+ * @brief Fills the transport identity of the client of a server connection.
+ */
+RPC_STATUS
+RpcpConnQueryClientId(
+    _In_ RpcConnection *Connection,
+    _Out_ RPCP_CLIENT_ID *ClientId)
+{
+    const char *Name = rpcrt4_conn_get_name(Connection);
+
+    ZeroMemory(ClientId, sizeof(*ClientId));
+
+    if (!strcmp(Name, "ncacn_np"))
+    {
+        RpcConnection_np *Pipe = (RpcConnection_np *)Connection;
+        ULONGLONG *Data = (ULONGLONG *)ClientId->Data;
+        PVOID Session;
+        PVOID Process;
+        RPC_STATUS Status;
+
+        Status = RpcpPipeQueryClientProcess(Pipe, &Session, &Process);
+        if (Status != RPC_S_OK)
+            return Status;
+
+        ClientId->IsLocal = (Session == NULL);
+        ClientId->Size = 2 * sizeof(*Data);
+        Data[0] = Session ? ~0ULL : 0;
+        Data[1] = (ULONG_PTR)Process;
+        return RPC_S_OK;
+    }
+
+    if (!strcmp(Name, "ncacn_ip_tcp"))
+    {
+        RpcConnection_tcp *Tcp = (RpcConnection_tcp *)Connection;
+        SOCKADDR_STORAGE Peer;
+        socklen_t PeerLength = sizeof(Peer);
+
+        ZeroMemory(&Peer, sizeof(Peer));
+        if (getpeername(Tcp->sock, (struct sockaddr *)&Peer, &PeerLength) != 0)
+            return RPC_S_OK;
+
+        if (Peer.ss_family == AF_INET6)
+        {
+            struct sockaddr_in6 *Address = (struct sockaddr_in6 *)ClientId->Data;
+
+            *Address = *(struct sockaddr_in6 *)&Peer;
+            Address->sin6_port = 0;
+            Address->sin6_flowinfo = 0;
+            Address->sin6_scope_id = 0;
+            ClientId->Size = sizeof(ClientId->Data);
+        }
+        else
+        {
+            struct sockaddr_in *Address = (struct sockaddr_in *)&Peer;
+
+            memcpy(ClientId->Data, &Address->sin_addr, sizeof(Address->sin_addr));
+            ClientId->Size = sizeof(Address->sin_addr);
+        }
+        return RPC_S_OK;
+    }
+
+    return RPC_S_CANNOT_SUPPORT;
+}
+
+/**
+ * @brief Tells whether the client of a named pipe connection is on this machine.
+ *
+ * The answer is cached on the connection after the first query.
+ */
+RPC_STATUS
+RpcpConnIsClientLocal(
+    _In_ RpcConnection *Connection,
+    _Out_ BOOL *IsLocal)
+{
+    RPCP_CLIENT_ID ClientId;
+    RpcConnection_np *Pipe;
+    ULONG Index;
+    LONG Locality;
+
+    if (!strcmp(rpcrt4_conn_get_name(Connection), "ncacn_np"))
+    {
+        Pipe = (RpcConnection_np *)Connection;
+        Locality = Pipe->client_locality;
+        if (Locality)
+        {
+            *IsLocal = (Locality == RPCP_PIPE_LOCALITY_LOCAL);
+            return RPC_S_OK;
+        }
+    }
+    else
+    {
+        Pipe = NULL;
+    }
+
+    RpcpConnQueryClientId(Connection, &ClientId);
+    if (ClientId.IsLocal)
+    {
+        *IsLocal = TRUE;
+    }
+    else
+    {
+        for (Index = 0; Index < sizeof(ClientId.Data); Index++)
+        {
+            if (ClientId.Data[Index])
+                break;
+        }
+        if (Index == sizeof(ClientId.Data))
+            return RPC_S_CANNOT_SUPPORT;
+
+        *IsLocal = FALSE;
+    }
+
+    if (Pipe)
+        Pipe->client_locality = *IsLocal ? RPCP_PIPE_LOCALITY_LOCAL : RPCP_PIPE_LOCALITY_REMOTE;
+    return RPC_S_OK;
+}
+
+/**
+ * @brief Copies the local socket address a TCP call came in on.
+ */
+RPC_STATUS
+RpcpConnQueryLocalAddress(
+    _In_ RpcConnection *Connection,
+    _Out_writes_bytes_opt_(*BufferSize) PVOID Buffer,
+    _Inout_ ULONG *BufferSize,
+    _Out_ ULONG *Format)
+{
+    RpcConnection_tcp *Tcp;
+    SOCKADDR_STORAGE Local;
+    socklen_t LocalLength = sizeof(Local);
+    ULONG Needed;
+
+    if (strcmp(rpcrt4_conn_get_name(Connection), "ncacn_ip_tcp"))
+        return RPC_S_CANNOT_SUPPORT;
+
+    Tcp = (RpcConnection_tcp *)Connection;
+    ZeroMemory(&Local, sizeof(Local));
+    if (getsockname(Tcp->sock, (struct sockaddr *)&Local, &LocalLength) != 0)
+        return RPC_S_OUT_OF_RESOURCES;
+
+    if (Local.ss_family == AF_INET6)
+    {
+        *Format = rlafIPv6;
+        Needed = sizeof(Local);
+    }
+    else
+    {
+        *Format = rlafIPv4;
+        Needed = sizeof(struct sockaddr_in);
+    }
+
+    if (*BufferSize < Needed)
+    {
+        *BufferSize = Needed;
+        return ERROR_MORE_DATA;
+    }
+
+    memcpy(Buffer, &Local, Needed);
+    *BufferSize = Needed;
+    return RPC_S_OK;
+}
+
+/**
+ * @brief Returns the network address a server can use to reach the client.
+ *
+ * Named pipe clients on this machine report the local computer name.
+ */
+RPC_STATUS
+RpcpConnQueryClientAddress(
+    _In_ RpcConnection *Connection,
+    _Outptr_ char **Address)
+{
+    const char *Name = rpcrt4_conn_get_name(Connection);
+
+    *Address = NULL;
+
+    if (!strcmp(Name, "ncacn_np"))
+    {
+        static const char Attribute[] = "ClientComputerName";
+        RpcConnection_np *Pipe = (RpcConnection_np *)Connection;
+        WCHAR Computer[MAX_PATH];
+        DWORD Length = ARRAY_SIZE(Computer);
+        NTSTATUS Status;
+
+        if (!Pipe->pipe)
+            return RPC_S_NO_CONTEXT_AVAILABLE;
+
+        ZeroMemory(Computer, sizeof(Computer));
+        Status = RpcpPipeFsControl(Pipe, FSCTL_PIPE_GET_CONNECTION_ATTRIBUTE,
+                                   (PVOID)Attribute, sizeof(Attribute),
+                                   Computer, sizeof(Computer) - sizeof(WCHAR));
+        if (Status == STATUS_NOT_FOUND)
+        {
+            if (!GetComputerNameW(Computer, &Length))
+                return RPC_S_OUT_OF_RESOURCES;
+        }
+        else if (!NT_SUCCESS(Status))
+        {
+            return RPC_S_OUT_OF_RESOURCES;
+        }
+
+        *Address = RPCRT4_strdupWtoA(Computer);
+        return *Address ? RPC_S_OK : RPC_S_OUT_OF_MEMORY;
+    }
+
+    if (!strcmp(Name, "ncacn_ip_tcp"))
+    {
+        if (!Connection->NetworkAddr)
+            return RPC_S_OUT_OF_RESOURCES;
+
+        *Address = strdup(Connection->NetworkAddr);
+        return *Address ? RPC_S_OK : RPC_S_OUT_OF_MEMORY;
+    }
+
+    return RPC_S_CANNOT_SUPPORT;
+}
+#endif /* __REACTOS__ */
 
 static const struct connection_ops conn_protseq_list[] = {
   { "ncacn_np",

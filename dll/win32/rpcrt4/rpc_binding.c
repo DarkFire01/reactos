@@ -937,6 +937,7 @@ RPC_STATUS WINAPI RpcBindingToStringBindingW( RPC_BINDING_HANDLE Binding, RPC_WS
   return ret;
 }
 
+#ifndef __REACTOS__
 /***********************************************************************
  *             I_RpcBindingInqTransportType (RPCRT4.@)
  */
@@ -947,6 +948,7 @@ RPC_STATUS WINAPI I_RpcBindingInqTransportType( RPC_BINDING_HANDLE Binding, unsi
   *Type = TRANSPORT_TYPE_LPC;
   return RPC_S_OK;
 }
+#endif
 
 /***********************************************************************
  *             I_RpcBindingSetAsync (RPCRT4.@)
@@ -1621,6 +1623,7 @@ RpcBindingInqAuthClientExW( RPC_BINDING_HANDLE ClientBinding, RPC_AUTHZ_HANDLE *
                                            AuthnSvc, AuthzSvc, Flags);
 }
 
+#ifndef __REACTOS__
 /***********************************************************************
  *             RpcBindingServerFromClient (RPCRT4.@)
  */
@@ -1644,6 +1647,7 @@ RpcBindingServerFromClient(RPC_BINDING_HANDLE ClientBinding, RPC_BINDING_HANDLE*
 
     return RPC_S_OK;
 }
+#endif
 
 /***********************************************************************
  *             RpcBindingSetAuthInfoExA (RPCRT4.@)
@@ -1962,6 +1966,7 @@ RPC_STATUS WINAPI RpcBindingSetOption(RPC_BINDING_HANDLE BindingHandle, ULONG Op
     return RPC_S_OK;
 }
 
+#ifndef __REACTOS__
 /***********************************************************************
  *             I_RpcBindingInqLocalClientPID (RPCRT4.@)
  */
@@ -1983,6 +1988,7 @@ RPC_STATUS WINAPI I_RpcBindingInqLocalClientPID(RPC_BINDING_HANDLE ClientBinding
 
     return connection->ops->inquire_client_pid(connection, ClientPID);
 }
+#endif
 
 #ifdef __REACTOS__
 /**

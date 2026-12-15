@@ -33,6 +33,7 @@ list(APPEND SOURCE
     rpc_assoc.c
     rpc_async.c
     rpc_binding.c
+    rpc_callattr.c
     rpc_epmap.c
     rpc_ifgroup.c
     rpc_message.c

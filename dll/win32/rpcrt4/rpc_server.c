@@ -439,7 +439,7 @@ static RPC_STATUS process_request_packet(RpcConnection *conn, RpcPktRequestHdr *
 
   /* dispatch */
 #ifdef __REACTOS__
-  RpcpCallNotifyBegin(&call_notify, msg->Handle);
+  RpcpCallNotifyBegin(&call_notify, msg->Handle, msg);
 #endif
   RPCRT4_SetThreadCurrentCallHandle(msg->Handle);
   __TRY {
@@ -1463,6 +1463,41 @@ RPC_STATUS RPCRT4_ServerGetRegisteredAuthInfo(
 
     return status;
 }
+
+#ifdef __REACTOS__
+/**
+ * @brief Duplicates the principal name registered for an authentication service.
+ */
+RPC_STATUS
+RpcpServerGetRegisteredPrincipal(
+    _In_ ULONG AuthnSvc,
+    _Outptr_result_maybenull_ WCHAR **Principal)
+{
+    struct rpc_server_registered_auth_info *AuthInfo;
+    RPC_STATUS Status = RPC_S_UNKNOWN_AUTHN_SERVICE;
+
+    *Principal = NULL;
+
+    EnterCriticalSection(&server_auth_info_cs);
+    LIST_FOR_EACH_ENTRY(AuthInfo, &server_registered_auth_info, struct rpc_server_registered_auth_info, entry)
+    {
+        if (AuthInfo->auth_type != AuthnSvc)
+            continue;
+
+        Status = RPC_S_OK;
+        if (AuthInfo->principal)
+        {
+            *Principal = wcsdup(AuthInfo->principal);
+            if (!*Principal)
+                Status = RPC_S_OUT_OF_MEMORY;
+        }
+        break;
+    }
+    LeaveCriticalSection(&server_auth_info_cs);
+
+    return Status;
+}
+#endif
 
 void RPCRT4_ServerFreeAllRegisteredAuthInfo(void)
 {

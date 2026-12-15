@@ -87,6 +87,14 @@ const struct protseq_ops *rpcrt4_get_protseq_ops(const char *protseq);
 
 void RPCRT4_destroy_all_protseqs(void);
 void RPCRT4_ServerFreeAllRegisteredAuthInfo(void);
+
+#ifdef __REACTOS__
+RPC_STATUS
+RpcpServerGetRegisteredPrincipal(
+    _In_ ULONG AuthnSvc,
+    _Outptr_result_maybenull_ WCHAR **Principal);
+#endif
+
 void RPCRT4_query_interface_calls(RPC_IF_HANDLE IfSpec, UUID *MgrTypeUuid, LONG *current, LONG *total);
 
 #endif  /* __WINE_RPC_SERVER_H */

@@ -175,6 +175,182 @@ typedef enum _RPC_NOTIFICATIONS
 
 #define RpcNotificationCallStatusChange RpcNotificationClientDisconnect
 
+typedef enum tagRpcLocalAddressFormat
+{
+    rlafInvalid = 0,
+    rlafIPv4,
+    rlafIPv6
+} RpcLocalAddressFormat;
+
+typedef struct _RPC_CALL_LOCAL_ADDRESS_V1
+{
+    unsigned int Version;
+    void *Buffer;
+    ULONG BufferSize;
+    RpcLocalAddressFormat AddressFormat;
+} RPC_CALL_LOCAL_ADDRESS_V1, *PRPC_CALL_LOCAL_ADDRESS_V1;
+
+#define RPC_CALL_ATTRIBUTES_VERSION 3
+
+#define RPC_QUERY_SERVER_PRINCIPAL_NAME 0x02
+#define RPC_QUERY_CLIENT_PRINCIPAL_NAME 0x04
+#define RPC_QUERY_CALL_LOCAL_ADDRESS    0x08
+#define RPC_QUERY_CLIENT_PID            0x10
+#define RPC_QUERY_IS_CLIENT_LOCAL       0x20
+#define RPC_QUERY_NO_AUTH_REQUIRED      0x40
+#define RPC_QUERY_CLIENT_ID             0x80
+
+#define RPC_CALL_STATUS_CANCELLED    0x01
+#define RPC_CALL_STATUS_DISCONNECTED 0x02
+
+typedef enum tagRpcCallType
+{
+    rctInvalid = 0,
+    rctNormal,
+    rctTraining,
+    rctGuaranteed
+} RpcCallType;
+
+typedef enum tagRpcCallClientLocality
+{
+    rcclInvalid = 0,
+    rcclLocal,
+    rcclRemote,
+    rcclClientUnknownLocality
+} RpcCallClientLocality;
+
+typedef struct tagRPC_CALL_ATTRIBUTES_V1_W
+{
+    unsigned int Version;
+    ULONG Flags;
+    ULONG ServerPrincipalNameBufferLength;
+    unsigned short *ServerPrincipalName;
+    ULONG ClientPrincipalNameBufferLength;
+    unsigned short *ClientPrincipalName;
+    ULONG AuthenticationLevel;
+    ULONG AuthenticationService;
+    BOOL NullSession;
+} RPC_CALL_ATTRIBUTES_V1_W;
+
+typedef struct tagRPC_CALL_ATTRIBUTES_V1_A
+{
+    unsigned int Version;
+    ULONG Flags;
+    ULONG ServerPrincipalNameBufferLength;
+    unsigned char *ServerPrincipalName;
+    ULONG ClientPrincipalNameBufferLength;
+    unsigned char *ClientPrincipalName;
+    ULONG AuthenticationLevel;
+    ULONG AuthenticationService;
+    BOOL NullSession;
+} RPC_CALL_ATTRIBUTES_V1_A;
+
+typedef struct tagRPC_CALL_ATTRIBUTES_V2_W
+{
+    unsigned int Version;
+    ULONG Flags;
+    ULONG ServerPrincipalNameBufferLength;
+    unsigned short *ServerPrincipalName;
+    ULONG ClientPrincipalNameBufferLength;
+    unsigned short *ClientPrincipalName;
+    ULONG AuthenticationLevel;
+    ULONG AuthenticationService;
+    BOOL NullSession;
+    BOOL KernelModeCaller;
+    ULONG ProtocolSequence;
+    RpcCallClientLocality IsClientLocal;
+    HANDLE ClientPID;
+    ULONG CallStatus;
+    RpcCallType CallType;
+    RPC_CALL_LOCAL_ADDRESS_V1 *CallLocalAddress;
+    unsigned short OpNum;
+    UUID InterfaceUuid;
+} RPC_CALL_ATTRIBUTES_V2_W;
+
+typedef struct tagRPC_CALL_ATTRIBUTES_V2_A
+{
+    unsigned int Version;
+    ULONG Flags;
+    ULONG ServerPrincipalNameBufferLength;
+    unsigned char *ServerPrincipalName;
+    ULONG ClientPrincipalNameBufferLength;
+    unsigned char *ClientPrincipalName;
+    ULONG AuthenticationLevel;
+    ULONG AuthenticationService;
+    BOOL NullSession;
+    BOOL KernelModeCaller;
+    ULONG ProtocolSequence;
+    ULONG IsClientLocal;
+    HANDLE ClientPID;
+    ULONG CallStatus;
+    RpcCallType CallType;
+    RPC_CALL_LOCAL_ADDRESS_V1 *CallLocalAddress;
+    unsigned short OpNum;
+    UUID InterfaceUuid;
+} RPC_CALL_ATTRIBUTES_V2_A;
+
+typedef struct tagRPC_CALL_ATTRIBUTES_V3_W
+{
+    unsigned int Version;
+    ULONG Flags;
+    ULONG ServerPrincipalNameBufferLength;
+    unsigned short *ServerPrincipalName;
+    ULONG ClientPrincipalNameBufferLength;
+    unsigned short *ClientPrincipalName;
+    ULONG AuthenticationLevel;
+    ULONG AuthenticationService;
+    BOOL NullSession;
+    BOOL KernelModeCaller;
+    ULONG ProtocolSequence;
+    RpcCallClientLocality IsClientLocal;
+    HANDLE ClientPID;
+    ULONG CallStatus;
+    RpcCallType CallType;
+    RPC_CALL_LOCAL_ADDRESS_V1 *CallLocalAddress;
+    unsigned short OpNum;
+    UUID InterfaceUuid;
+    ULONG ClientIdentifierBufferLength;
+    unsigned char *ClientIdentifier;
+} RPC_CALL_ATTRIBUTES_V3_W;
+
+typedef struct tagRPC_CALL_ATTRIBUTES_V3_A
+{
+    unsigned int Version;
+    ULONG Flags;
+    ULONG ServerPrincipalNameBufferLength;
+    unsigned char *ServerPrincipalName;
+    ULONG ClientPrincipalNameBufferLength;
+    unsigned char *ClientPrincipalName;
+    ULONG AuthenticationLevel;
+    ULONG AuthenticationService;
+    BOOL NullSession;
+    BOOL KernelModeCaller;
+    ULONG ProtocolSequence;
+    ULONG IsClientLocal;
+    HANDLE ClientPID;
+    ULONG CallStatus;
+    RpcCallType CallType;
+    RPC_CALL_LOCAL_ADDRESS_V1 *CallLocalAddress;
+    unsigned short OpNum;
+    UUID InterfaceUuid;
+    ULONG ClientIdentifierBufferLength;
+    unsigned char *ClientIdentifier;
+} RPC_CALL_ATTRIBUTES_V3_A;
+
+#ifdef UNICODE
+#define RPC_CALL_ATTRIBUTES_V1 RPC_CALL_ATTRIBUTES_V1_W
+#define RPC_CALL_ATTRIBUTES_V2 RPC_CALL_ATTRIBUTES_V2_W
+#define RPC_CALL_ATTRIBUTES_V3 RPC_CALL_ATTRIBUTES_V3_W
+#define RpcServerInqCallAttributes RpcServerInqCallAttributesW
+#else
+#define RPC_CALL_ATTRIBUTES_V1 RPC_CALL_ATTRIBUTES_V1_A
+#define RPC_CALL_ATTRIBUTES_V2 RPC_CALL_ATTRIBUTES_V2_A
+#define RPC_CALL_ATTRIBUTES_V3 RPC_CALL_ATTRIBUTES_V3_A
+#define RpcServerInqCallAttributes RpcServerInqCallAttributesA
+#endif
+
+typedef RPC_CALL_ATTRIBUTES_V3 RPC_CALL_ATTRIBUTES;
+
 #ifdef __RPC_WIN64__
 # include <poppack.h>
 #endif
@@ -205,6 +381,8 @@ RPCRTAPI RPC_STATUS RPC_ENTRY RpcSsContextLockExclusive(RPC_BINDING_HANDLE,PVOID
 RPCRTAPI RPC_STATUS RPC_ENTRY RpcSsContextLockShared(RPC_BINDING_HANDLE,PVOID);
 RPCRTAPI RPC_STATUS RPC_ENTRY RpcServerSubscribeForNotification(RPC_BINDING_HANDLE,RPC_NOTIFICATIONS,RPC_NOTIFICATION_TYPES,RPC_ASYNC_NOTIFICATION_INFO*);
 RPCRTAPI RPC_STATUS RPC_ENTRY RpcServerUnsubscribeForNotification(RPC_BINDING_HANDLE,RPC_NOTIFICATIONS,ULONG*);
+RPCRTAPI RPC_STATUS RPC_ENTRY RpcServerInqCallAttributesW(RPC_BINDING_HANDLE,void*);
+RPCRTAPI RPC_STATUS RPC_ENTRY RpcServerInqCallAttributesA(RPC_BINDING_HANDLE,void*);
 
 RPCRTAPI RPC_STATUS RPC_ENTRY I_RpcAsyncSetHandle(PRPC_MESSAGE,PRPC_ASYNC_STATE);
 RPCRTAPI RPC_STATUS RPC_ENTRY I_RpcAsyncAbortCall(PRPC_ASYNC_STATE,ULONG);

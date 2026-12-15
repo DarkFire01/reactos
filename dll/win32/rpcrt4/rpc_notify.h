@@ -25,6 +25,7 @@ typedef struct _RPCP_CALL_NOTIFY
 {
     struct list Entry;
     struct _RpcBinding *Binding;
+    PRPC_MESSAGE Message;
     DWORD ThreadId;
     HANDLE Thread;
     ULONG Subscribed;
@@ -35,11 +36,18 @@ typedef struct _RPCP_CALL_NOTIFY
 VOID
 RpcpCallNotifyBegin(
     _Out_ RPCP_CALL_NOTIFY *CallNotify,
-    _In_ struct _RpcBinding *Binding);
+    _In_ struct _RpcBinding *Binding,
+    _In_ PRPC_MESSAGE Message);
 
 VOID
 RpcpCallNotifyEnd(
     _Inout_ RPCP_CALL_NOTIFY *CallNotify);
+
+BOOL
+RpcpCallNotifyQuery(
+    _In_ struct _RpcBinding *Binding,
+    _Out_ USHORT *OpNum,
+    _Out_ ULONG *CallStatus);
 
 VOID
 RpcpCallNotifySignal(

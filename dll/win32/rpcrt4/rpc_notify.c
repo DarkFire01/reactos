@@ -200,10 +200,12 @@ RpcpAddSubscription(
 VOID
 RpcpCallNotifyBegin(
     _Out_ RPCP_CALL_NOTIFY *CallNotify,
-    _In_ RpcBinding *Binding)
+    _In_ RpcBinding *Binding,
+    _In_ PRPC_MESSAGE Message)
 {
     ZeroMemory(CallNotify, sizeof(*CallNotify));
     CallNotify->Binding = Binding;
+    CallNotify->Message = Message;
     CallNotify->ThreadId = GetCurrentThreadId();
 
     EnterCriticalSection(&RpcpNotifyLock);
@@ -221,6 +223,37 @@ RpcpCallNotifyEnd(
 
     if (CallNotify->Thread)
         CloseHandle(CallNotify->Thread);
+}
+
+/**
+ * @brief Reads the procedure number and status of a dispatched call.
+ *
+ * @return FALSE when no call is being dispatched on the binding.
+ */
+BOOL
+RpcpCallNotifyQuery(
+    _In_ RpcBinding *Binding,
+    _Out_ USHORT *OpNum,
+    _Out_ ULONG *CallStatus)
+{
+    RPCP_CALL_NOTIFY *Call;
+
+    *OpNum = 0;
+    *CallStatus = 0;
+
+    EnterCriticalSection(&RpcpNotifyLock);
+    Call = RpcpFindCall(Binding);
+    if (Call)
+    {
+        *OpNum = (USHORT)Call->Message->ProcNum;
+        if (Call->Status & RpcNotificationCallCancel)
+            *CallStatus |= RPC_CALL_STATUS_CANCELLED;
+        if (Call->Status & RpcNotificationClientDisconnect)
+            *CallStatus |= RPC_CALL_STATUS_DISCONNECTED;
+    }
+    LeaveCriticalSection(&RpcpNotifyLock);
+
+    return (Call != NULL);
 }
 
 VOID
