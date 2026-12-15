@@ -722,6 +722,401 @@ LookupAccountNameW(LPCWSTR lpSystemName,
 }
 
 
+/* Local account lookups ******************************************************/
+
+static
+NTSTATUS
+AdvpOpenLocalLookupPolicy(
+    _Out_ PLSA_HANDLE PolicyHandle)
+{
+    SECURITY_QUALITY_OF_SERVICE Qos;
+    LSA_OBJECT_ATTRIBUTES Attributes;
+
+    Qos.Length = sizeof(Qos);
+    Qos.ImpersonationLevel = SecurityImpersonation;
+    Qos.ContextTrackingMode = SECURITY_DYNAMIC_TRACKING;
+    Qos.EffectiveOnly = FALSE;
+
+    RtlZeroMemory(&Attributes, sizeof(Attributes));
+    Attributes.Length = sizeof(Attributes);
+    Attributes.SecurityQualityOfService = &Qos;
+
+    return LsaOpenPolicy(NULL, &Attributes, POLICY_LOOKUP_NAMES, PolicyHandle);
+}
+
+static
+PCUNICODE_STRING
+AdvpLookupDomainName(
+    _In_opt_ PLSA_REFERENCED_DOMAIN_LIST Domains,
+    _In_ LONG Index)
+{
+    static UNICODE_STRING NoDomain = { 0, 0, NULL };
+
+    if (Domains == NULL || Index < 0 || (ULONG)Index >= Domains->Entries)
+        return &NoDomain;
+
+    return &Domains->Domains[Index].Name;
+}
+
+/* Characters for wide callers, bytes for ANSI callers. */
+static
+ULONG
+AdvpLookupNeededLength(
+    _In_ PCUNICODE_STRING String,
+    _In_ BOOLEAN Unicode)
+{
+    ULONG Bytes = 0;
+
+    if (Unicode)
+        return String->Length / sizeof(WCHAR);
+
+    if (String->Length != 0)
+        RtlUnicodeToMultiByteSize(&Bytes, String->Buffer, String->Length);
+    return Bytes;
+}
+
+static
+VOID
+AdvpLookupStoreString(
+    _Out_writes_(Capacity) PWSTR Buffer,
+    _In_ ULONG Capacity,
+    _In_ PCUNICODE_STRING Source)
+{
+    UNICODE_STRING Target;
+
+    Target.Buffer = Buffer;
+    Target.Length = 0;
+    Target.MaximumLength = (Capacity > MAXUSHORT / sizeof(WCHAR)) ?
+                           (USHORT)(MAXUSHORT & ~1) :
+                           (USHORT)(Capacity * sizeof(WCHAR));
+    RtlCopyUnicodeString(&Target, Source);
+    Buffer[Target.Length / sizeof(WCHAR)] = UNICODE_NULL;
+}
+
+static
+NTSTATUS
+AdvpLookupStoreAnsi(
+    _Out_writes_(Capacity) PSTR Buffer,
+    _In_ ULONG Capacity,
+    _In_ PCWSTR Source)
+{
+    ANSI_STRING Target;
+    UNICODE_STRING Wide;
+
+    Target.Buffer = Buffer;
+    Target.Length = 0;
+    Target.MaximumLength = (Capacity > MAXUSHORT) ? MAXUSHORT : (USHORT)Capacity;
+    RtlInitUnicodeString(&Wide, Source);
+    return RtlUnicodeStringToAnsiString(&Target, &Wide, FALSE);
+}
+
+static
+BOOL
+AdvpLookupSidLocal(
+    _In_ PSID Sid,
+    _Out_writes_opt_(*NameCount) PWSTR Name,
+    _Inout_ LPDWORD NameCount,
+    _Out_writes_opt_(*DomainCount) PWSTR Domain,
+    _Inout_ LPDWORD DomainCount,
+    _Out_ PSID_NAME_USE Use,
+    _In_ BOOLEAN Unicode)
+{
+    PLSA_REFERENCED_DOMAIN_LIST Domains = NULL;
+    PLSA_TRANSLATED_NAME Names = NULL;
+    PCUNICODE_STRING DomainName;
+    ULONG NameNeeded;
+    ULONG DomainNeeded;
+    LSA_HANDLE Policy;
+    NTSTATUS Status;
+    BOOL Result = FALSE;
+
+    Status = AdvpOpenLocalLookupPolicy(&Policy);
+    if (!NT_SUCCESS(Status))
+    {
+        SetLastError(RtlNtStatusToDosError(Status));
+        return FALSE;
+    }
+
+    Status = LsaLookupSids(Policy, 1, &Sid, &Domains, &Names);
+    LsaClose(Policy);
+
+    if (NT_SUCCESS(Status) && Names != NULL)
+    {
+        DomainName = AdvpLookupDomainName(Domains, Names->DomainIndex);
+        NameNeeded = AdvpLookupNeededLength(&Names->Name, Unicode);
+        DomainNeeded = AdvpLookupNeededLength(DomainName, Unicode);
+
+        if (*NameCount < NameNeeded + 1 || *DomainCount < DomainNeeded + 1)
+        {
+            *DomainCount = DomainNeeded + 1;
+            *NameCount = NameNeeded + 1;
+            SetLastError(ERROR_INSUFFICIENT_BUFFER);
+        }
+        else
+        {
+            AdvpLookupStoreString(Name, *NameCount, &Names->Name);
+            AdvpLookupStoreString(Domain, *DomainCount, DomainName);
+            *DomainCount = DomainNeeded;
+            *NameCount = NameNeeded;
+            *Use = Names->Use;
+            Result = TRUE;
+        }
+    }
+    else
+    {
+        if (NT_SUCCESS(Status))
+            Status = STATUS_NONE_MAPPED;
+        SetLastError(RtlNtStatusToDosError(Status));
+    }
+
+    if (Names != NULL)
+        LsaFreeMemory(Names);
+    if (Domains != NULL)
+        LsaFreeMemory(Domains);
+
+    return Result;
+}
+
+static
+BOOL
+AdvpLookupNameLocal(
+    _In_ PCWSTR AccountName,
+    _Out_writes_bytes_opt_(*SidSize) PSID Sid,
+    _Inout_ LPDWORD SidSize,
+    _Out_writes_opt_(*DomainCount) PWSTR Domain,
+    _Inout_ LPDWORD DomainCount,
+    _Out_ PSID_NAME_USE Use,
+    _In_ BOOLEAN Unicode)
+{
+    PLSA_REFERENCED_DOMAIN_LIST Domains = NULL;
+    PLSA_TRANSLATED_SID2 Sids = NULL;
+    PCUNICODE_STRING DomainName;
+    UNICODE_STRING Account;
+    ULONG DomainNeeded;
+    ULONG SidNeeded;
+    LSA_HANDLE Policy;
+    NTSTATUS Status;
+    BOOL Result = FALSE;
+
+    RtlInitUnicodeString(&Account, AccountName);
+
+    Status = AdvpOpenLocalLookupPolicy(&Policy);
+    if (!NT_SUCCESS(Status))
+    {
+        SetLastError(RtlNtStatusToDosError(Status));
+        return FALSE;
+    }
+
+    Status = LsaLookupNames2(Policy, 0, 1, &Account, &Domains, &Sids);
+    LsaClose(Policy);
+
+    if (NT_SUCCESS(Status) && Sids != NULL && Sids->Sid != NULL)
+    {
+        DomainName = AdvpLookupDomainName(Domains, Sids->DomainIndex);
+        DomainNeeded = AdvpLookupNeededLength(DomainName, Unicode);
+        SidNeeded = RtlLengthSid(Sids->Sid);
+
+        if (*SidSize < SidNeeded || *DomainCount < DomainNeeded + 1)
+        {
+            *SidSize = SidNeeded;
+            *DomainCount = DomainNeeded + 1;
+            SetLastError(ERROR_INSUFFICIENT_BUFFER);
+        }
+        else
+        {
+            RtlCopySid(*SidSize, Sid, Sids->Sid);
+            AdvpLookupStoreString(Domain, *DomainCount, DomainName);
+            *Use = Sids->Use;
+            *DomainCount = DomainNeeded;
+            Result = TRUE;
+        }
+    }
+    else
+    {
+        if (NT_SUCCESS(Status))
+            Status = STATUS_NONE_MAPPED;
+        SetLastError(RtlNtStatusToDosError(Status));
+    }
+
+    if (Sids != NULL)
+        LsaFreeMemory(Sids);
+    if (Domains != NULL)
+        LsaFreeMemory(Domains);
+
+    return Result;
+}
+
+/**
+ * @brief Translates a SID using only the local LSA.
+ */
+BOOL
+WINAPI
+LookupAccountSidLocalW(
+    _In_ PSID Sid,
+    _Out_writes_to_opt_(*cchName, *cchName + 1) LPWSTR Name,
+    _Inout_ LPDWORD cchName,
+    _Out_writes_to_opt_(*cchReferencedDomainName, *cchReferencedDomainName + 1) LPWSTR ReferencedDomainName,
+    _Inout_ LPDWORD cchReferencedDomainName,
+    _Out_ PSID_NAME_USE peUse)
+{
+    return AdvpLookupSidLocal(Sid,
+                              Name,
+                              cchName,
+                              ReferencedDomainName,
+                              cchReferencedDomainName,
+                              peUse,
+                              TRUE);
+}
+
+/**
+ * @brief ANSI form of LookupAccountSidLocalW.
+ */
+BOOL
+WINAPI
+LookupAccountSidLocalA(
+    _In_ PSID Sid,
+    _Out_writes_to_opt_(*cchName, *cchName + 1) LPSTR Name,
+    _Inout_ LPDWORD cchName,
+    _Out_writes_to_opt_(*cchReferencedDomainName, *cchReferencedDomainName + 1) LPSTR ReferencedDomainName,
+    _Inout_ LPDWORD cchReferencedDomainName,
+    _Out_ PSID_NAME_USE peUse)
+{
+    DWORD NameCapacity = *cchName;
+    DWORD DomainCapacity = *cchReferencedDomainName;
+    PWSTR WideName = NULL;
+    PWSTR WideDomain = NULL;
+    NTSTATUS Status;
+    BOOL Result = FALSE;
+
+    if (NameCapacity != 0)
+    {
+        WideName = LocalAlloc(LMEM_FIXED, NameCapacity * sizeof(WCHAR));
+        if (WideName == NULL)
+        {
+            SetLastError(ERROR_OUTOFMEMORY);
+            return FALSE;
+        }
+    }
+
+    if (DomainCapacity != 0)
+    {
+        WideDomain = LocalAlloc(LMEM_FIXED, DomainCapacity * sizeof(WCHAR));
+        if (WideDomain == NULL)
+        {
+            SetLastError(ERROR_OUTOFMEMORY);
+            goto Cleanup;
+        }
+    }
+
+    if (!AdvpLookupSidLocal(Sid,
+                            WideName,
+                            cchName,
+                            WideDomain,
+                            cchReferencedDomainName,
+                            peUse,
+                            FALSE))
+    {
+        goto Cleanup;
+    }
+
+    Status = STATUS_SUCCESS;
+    if (Name != NULL)
+        Status = AdvpLookupStoreAnsi(Name, NameCapacity, WideName);
+    if (NT_SUCCESS(Status) && ReferencedDomainName != NULL)
+        Status = AdvpLookupStoreAnsi(ReferencedDomainName, DomainCapacity, WideDomain);
+
+    if (NT_SUCCESS(Status))
+        Result = TRUE;
+    else
+        SetLastError(RtlNtStatusToDosError(Status));
+
+Cleanup:
+    if (WideName != NULL)
+        LocalFree(WideName);
+    if (WideDomain != NULL)
+        LocalFree(WideDomain);
+
+    return Result;
+}
+
+/**
+ * @brief Translates an account name using only the local LSA.
+ */
+BOOL
+WINAPI
+LookupAccountNameLocalW(
+    _In_ LPCWSTR lpAccountName,
+    _Out_writes_bytes_to_opt_(*cbSid, *cbSid) PSID Sid,
+    _Inout_ LPDWORD cbSid,
+    _Out_writes_to_opt_(*cchReferencedDomainName, *cchReferencedDomainName + 1) LPWSTR ReferencedDomainName,
+    _Inout_ LPDWORD cchReferencedDomainName,
+    _Out_ PSID_NAME_USE peUse)
+{
+    return AdvpLookupNameLocal(lpAccountName,
+                               Sid,
+                               cbSid,
+                               ReferencedDomainName,
+                               cchReferencedDomainName,
+                               peUse,
+                               TRUE);
+}
+
+/**
+ * @brief ANSI form of LookupAccountNameLocalW.
+ */
+BOOL
+WINAPI
+LookupAccountNameLocalA(
+    _In_ LPCSTR lpAccountName,
+    _Out_writes_bytes_to_opt_(*cbSid, *cbSid) PSID Sid,
+    _Inout_ LPDWORD cbSid,
+    _Out_writes_to_opt_(*cchReferencedDomainName, *cchReferencedDomainName + 1) LPSTR ReferencedDomainName,
+    _Inout_ LPDWORD cchReferencedDomainName,
+    _Out_ PSID_NAME_USE peUse)
+{
+    DWORD DomainCapacity = *cchReferencedDomainName;
+    UNICODE_STRING WideAccount = { 0, 0, NULL };
+    ANSI_STRING AnsiAccount;
+    PWSTR WideDomain;
+    NTSTATUS Status;
+    BOOL Result = FALSE;
+
+    RtlInitAnsiString(&AnsiAccount, lpAccountName);
+    Status = RtlAnsiStringToUnicodeString(&WideAccount, &AnsiAccount, TRUE);
+    if (NT_SUCCESS(Status))
+    {
+        WideDomain = LocalAlloc(LMEM_FIXED, DomainCapacity * sizeof(WCHAR));
+        if (WideDomain == NULL)
+        {
+            Status = STATUS_NO_MEMORY;
+        }
+        else
+        {
+            Result = AdvpLookupNameLocal(WideAccount.Buffer,
+                                         Sid,
+                                         cbSid,
+                                         WideDomain,
+                                         cchReferencedDomainName,
+                                         peUse,
+                                         FALSE);
+            if (Result)
+            {
+                Status = AdvpLookupStoreAnsi(ReferencedDomainName, DomainCapacity, WideDomain);
+                if (!NT_SUCCESS(Status))
+                    Result = FALSE;
+            }
+            LocalFree(WideDomain);
+        }
+        RtlFreeUnicodeString(&WideAccount);
+    }
+
+    if (!NT_SUCCESS(Status))
+        SetLastError(RtlNtStatusToDosError(Status));
+
+    return Result;
+}
+
+
 /**********************************************************************
  * LookupPrivilegeValueA				EXPORTED
  *
