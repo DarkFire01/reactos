@@ -47,7 +47,7 @@ SECPKG_FUNCTION_TABLE NtlmLsaFn[1] =
         .ApplyControlToken = LsaSpApplyControlToken,
         .GetUserInfo = LsaSpGetUserInfo,
         .GetExtendedInformation = LsaSpGetExtendedInformation,
-        .SpQueryContextAttributes = NULL,
+        .SpQueryContextAttributes = LsaSpQueryContextAttributes,
         .SpAddCredentials = NULL,
         .SetExtendedInformation = LsaSpSetExtendedInformation
     }

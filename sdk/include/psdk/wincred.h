@@ -154,8 +154,21 @@ typedef enum _CRED_MARSHAL_TYPE
 {
     CertCredential = 1,
     UsernameTargetCredential,
-    BinaryBlobCredential
+    BinaryBlobCredential,
+    UsernameForPackedCredentials,
+    BinaryBlobForSystem
 } CRED_MARSHAL_TYPE, *PCRED_MARSHAL_TYPE;
+
+typedef enum _CRED_PROTECTION_TYPE
+{
+    CredUnprotected,
+    CredUserProtection,
+    CredTrustedProtection,
+    CredForSystemProtection
+} CRED_PROTECTION_TYPE, *PCRED_PROTECTION_TYPE;
+
+#define CRED_PROTECT_AS_SELF    0x1
+#define CRED_PROTECT_TO_SYSTEM  0x2
 
 #define CERT_HASH_LENGTH    20
 
@@ -295,6 +308,89 @@ CredMarshalCredentialW(
   _Out_ LPWSTR *);
 
 #define CredMarshalCredential WINELIB_NAME_AW(CredMarshalCredential)
+
+WINADVAPI
+BOOL
+WINAPI
+CredIsProtectedA(
+  _In_ LPSTR pszProtectedCredentials,
+  _Out_ CRED_PROTECTION_TYPE *pProtectionType);
+
+WINADVAPI
+BOOL
+WINAPI
+CredIsProtectedW(
+  _In_ LPWSTR pszProtectedCredentials,
+  _Out_ CRED_PROTECTION_TYPE *pProtectionType);
+
+#define CredIsProtected WINELIB_NAME_AW(CredIsProtected)
+
+WINADVAPI
+BOOL
+WINAPI
+CredProtectA(
+  _In_ BOOL fAsSelf,
+  _In_reads_(cchCredentials) LPSTR pszCredentials,
+  _In_ DWORD cchCredentials,
+  _Out_writes_to_opt_(*pcchMaxChars, *pcchMaxChars) LPSTR pszProtectedCredentials,
+  _Inout_ DWORD *pcchMaxChars,
+  _Out_opt_ CRED_PROTECTION_TYPE *ProtectionType);
+
+WINADVAPI
+BOOL
+WINAPI
+CredProtectW(
+  _In_ BOOL fAsSelf,
+  _In_reads_(cchCredentials) LPWSTR pszCredentials,
+  _In_ DWORD cchCredentials,
+  _Out_writes_to_opt_(*pcchMaxChars, *pcchMaxChars) LPWSTR pszProtectedCredentials,
+  _Inout_ DWORD *pcchMaxChars,
+  _Out_opt_ CRED_PROTECTION_TYPE *ProtectionType);
+
+#define CredProtect WINELIB_NAME_AW(CredProtect)
+
+WINADVAPI
+BOOL
+WINAPI
+CredProtectEx(
+  _In_ ULONG Flags,
+  _In_reads_(cchCredentials) LPWSTR pszCredentials,
+  _In_ DWORD cchCredentials,
+  _Out_writes_to_opt_(*pcchMaxChars, *pcchMaxChars) LPWSTR pszProtectedCredentials,
+  _Inout_ DWORD *pcchMaxChars,
+  _Out_opt_ CRED_PROTECTION_TYPE *ProtectionType);
+
+WINADVAPI
+BOOL
+WINAPI
+CredUnprotectA(
+  _In_ BOOL fAsSelf,
+  _In_reads_(cchProtectedCredentials) LPSTR pszProtectedCredentials,
+  _In_ DWORD cchProtectedCredentials,
+  _Out_writes_to_opt_(*pcchMaxChars, *pcchMaxChars) LPSTR pszCredentials,
+  _Inout_ DWORD *pcchMaxChars);
+
+WINADVAPI
+BOOL
+WINAPI
+CredUnprotectW(
+  _In_ BOOL fAsSelf,
+  _In_reads_(cchProtectedCredentials) LPWSTR pszProtectedCredentials,
+  _In_ DWORD cchProtectedCredentials,
+  _Out_writes_to_opt_(*pcchMaxChars, *pcchMaxChars) LPWSTR pszCredentials,
+  _Inout_ DWORD *pcchMaxChars);
+
+#define CredUnprotect WINELIB_NAME_AW(CredUnprotect)
+
+WINADVAPI
+BOOL
+WINAPI
+CredUnprotectEx(
+  _In_ ULONG Flags,
+  _In_reads_(cchProtectedCredentials) LPWSTR pszProtectedCredentials,
+  _In_ DWORD cchProtectedCredentials,
+  _Out_writes_to_opt_(*pcchMaxChars, *pcchMaxChars) LPWSTR pszCredentials,
+  _Inout_ DWORD *pcchMaxChars);
 
 WINADVAPI
 BOOL

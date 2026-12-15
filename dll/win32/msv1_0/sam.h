@@ -28,6 +28,10 @@ typedef struct _LSA_SAM_PWD_DATA
     LSA_SAM_NETLOGON_TYPE LogonType;
     LANMAN_SESSION_KEY LanmanSessionKey;
     USER_SESSION_KEY UserSessionKey;
+
+    /* S4U logon: no password, logon hours only checked on request */
+    BOOL IsS4U;
+    BOOL S4UCheckLogonHours;
 } LSA_SAM_PWD_DATA, *PLSA_SAM_PWD_DATA;
 
 /**
@@ -41,7 +45,6 @@ SamValidateUser(
     _In_ PUNICODE_STRING LogonDomain,
     _In_ PLSA_SAM_PWD_DATA LogonPwdData,
     _In_ PUNICODE_STRING ComputerName,
-    _Out_ PBOOL SpecialAccount,
     _Out_ PRPC_SID* AccountDomainSidPtr,
     _Out_ SAMPR_HANDLE* UserHandlePtr,
     _Out_ PSAMPR_USER_INFO_BUFFER* UserInfoPtr,

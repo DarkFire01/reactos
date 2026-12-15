@@ -10,6 +10,8 @@
 
 #include "precomp.h"
 
+#include <wincred.h>
+
 WINE_DEFAULT_DEBUG_CHANNEL(msv1_0);
 
 typedef struct _LOGON_LIST_ENTRY
@@ -29,6 +31,9 @@ BOOL PackageInitialized = FALSE;
 LIST_ENTRY LogonListHead;
 RTL_RESOURCE LogonListResource;
 ULONG EnumCounter;
+
+/* Full LSA function table handed to LsaApInitializePackage */
+static PLSA_SECPKG_FUNCTION_TABLE PackageFunctions;
 
 /* FUNCTIONS ***************************************************************/
 
@@ -218,7 +223,7 @@ static
 NTSTATUS
 BuildLm20LogonProfileBuffer(
     _In_ PLSA_CLIENT_REQUEST ClientRequest,
-    _In_ PSAMPR_USER_INFO_BUFFER UserInfo,
+    _In_opt_ PSAMPR_USER_INFO_BUFFER UserInfo,
     _In_ PLSA_SAM_PWD_DATA LogonPwdData,
     _Out_ PMSV1_0_LM20_LOGON_PROFILE *ProfileBuffer,
     _Out_ PULONG ProfileBufferLength)
@@ -251,7 +256,8 @@ BuildLm20LogonProfileBuffer(
         goto done;
     }
 
-    BufferLength = sizeof(MSV1_0_LM20_LOGON_PROFILE) + ComputerNameUCS.Length + sizeof(WCHAR);
+    BufferLength = sizeof(MSV1_0_LM20_LOGON_PROFILE) + ComputerNameUCS.Length + sizeof(WCHAR) +
+                   LogonPwdData->ComputerName->Length + sizeof(WCHAR);
 
     Status = NtlmAllocateClientBuffer(ClientRequest, BufferLength, &Buffer);
     if (!NT_SUCCESS(Status))
@@ -266,18 +272,34 @@ BuildLm20LogonProfileBuffer(
     PtrOffset = (PBYTE)(LocalBuffer + 1);
 
     LocalBuffer->MessageType = MsV1_0Lm20LogonProfile;
-    LocalBuffer->KickOffTime.LowPart = UserInfo->All.AccountExpires.LowPart;
-    LocalBuffer->KickOffTime.HighPart = UserInfo->All.AccountExpires.HighPart;
-    LocalBuffer->LogoffTime.LowPart = UserInfo->All.AccountExpires.LowPart;
-    LocalBuffer->LogoffTime.HighPart = UserInfo->All.AccountExpires.HighPart;
+    if (UserInfo != NULL)
+    {
+        LocalBuffer->KickOffTime.LowPart = UserInfo->All.AccountExpires.LowPart;
+        LocalBuffer->KickOffTime.HighPart = UserInfo->All.AccountExpires.HighPart;
+    }
+    else
+    {
+        /* Anonymous logons never expire */
+        LocalBuffer->KickOffTime.QuadPart = MAXLONGLONG;
+    }
+    LocalBuffer->LogoffTime = LocalBuffer->KickOffTime;
 
     memcpy(LocalBuffer->UserSessionKey,
            &LogonPwdData->UserSessionKey,
            MSV1_0_USER_SESSION_KEY_LENGTH);
 
-    //FIXME: Set Domainname if we domain joined
-    //       what to do if not? WORKGROUP
-    RtlInitUnicodeString(&LocalBuffer->LogonDomainName, NULL);
+    /* Local accounts belong to the account domain, named after the computer */
+    if (!NtlmUStrWriteToStruct(LocalBuffer,
+                               BufferLength,
+                               &LocalBuffer->LogonDomainName,
+                               LogonPwdData->ComputerName,
+                               &PtrOffset,
+                               TRUE))
+    {
+        ERR("NtlmUStrWriteToStruct failed.\n");
+        Status = STATUS_INTERNAL_ERROR;
+        goto done;
+    }
 
     memcpy(LocalBuffer->LanmanSessionKey,
            &LogonPwdData->LanmanSessionKey,
@@ -300,6 +322,15 @@ BuildLm20LogonProfileBuffer(
     LocalBuffer->UserFlags = 0x0;
     if (LogonPwdData->LogonType == NetLogonLmKey)
         LocalBuffer->UserFlags |= LOGON_USED_LM_PASSWORD;
+
+    /* String pointers must be valid in the client */
+    if (Buffer.ClientBaseAddress != Buffer.LocalBuffer)
+    {
+        ULONG_PTR Delta = (ULONG_PTR)Buffer.ClientBaseAddress - (ULONG_PTR)Buffer.LocalBuffer;
+
+        LocalBuffer->LogonDomainName.Buffer = (PWSTR)((ULONG_PTR)LocalBuffer->LogonDomainName.Buffer + Delta);
+        LocalBuffer->LogonServer.Buffer = (PWSTR)((ULONG_PTR)LocalBuffer->LogonServer.Buffer + Delta);
+    }
 
     /* copy data to client buffer */
     Status = NtlmCopyToClientBuffer(ClientRequest, BufferLength, &Buffer);
@@ -387,9 +418,7 @@ BuildTokenPrimaryGroup(OUT PTOKEN_PRIMARY_GROUP PrimaryGroup,
 static
 NTSTATUS
 BuildTokenGroups(OUT PTOKEN_GROUPS *Groups,
-                 IN PSID AccountDomainSid,
-                 IN ULONG RelativeId,
-                 IN BOOL SpecialAccount)
+                 IN PSID AccountDomainSid)
 {
     SID_IDENTIFIER_AUTHORITY SystemAuthority = {SECURITY_NT_AUTHORITY};
     PTOKEN_GROUPS TokenGroups;
@@ -398,9 +427,6 @@ BuildTokenGroups(OUT PTOKEN_GROUPS *Groups,
     PSID Sid;
     NTSTATUS Status = STATUS_SUCCESS;
 
-    if (SpecialAccount)
-        MaxGroups++;
-
     TokenGroups = DispatchTable.AllocateLsaHeap(sizeof(TOKEN_GROUPS) +
                                                 MaxGroups * sizeof(SID_AND_ATTRIBUTES));
     if (TokenGroups == NULL)
@@ -408,51 +434,18 @@ BuildTokenGroups(OUT PTOKEN_GROUPS *Groups,
         return STATUS_INSUFFICIENT_RESOURCES;
     }
 
-    if (SpecialAccount)
+    /* Member of the domains users group */
+    Sid = AppendRidToSid(AccountDomainSid, DOMAIN_GROUP_RID_USERS);
+    if (Sid == NULL)
     {
-        /* Self */
-        Sid = AppendRidToSid(AccountDomainSid, RelativeId);
-        if (Sid == NULL)
-        {
-
-        }
-
-        TokenGroups->Groups[GroupCount].Sid = Sid;
-        TokenGroups->Groups[GroupCount].Attributes =
-            SE_GROUP_ENABLED | SE_GROUP_ENABLED_BY_DEFAULT | SE_GROUP_MANDATORY;
-        GroupCount++;
-
-        /* Member of 'Users' alias */
-        RtlAllocateAndInitializeSid(&SystemAuthority,
-                                    2,
-                                    SECURITY_BUILTIN_DOMAIN_RID,
-                                    DOMAIN_ALIAS_RID_USERS,
-                                    SECURITY_NULL_RID,
-                                    SECURITY_NULL_RID,
-                                    SECURITY_NULL_RID,
-                                    SECURITY_NULL_RID,
-                                    SECURITY_NULL_RID,
-                                    SECURITY_NULL_RID,
-                                    &Sid);
-        TokenGroups->Groups[GroupCount].Sid = Sid;
-        TokenGroups->Groups[GroupCount].Attributes =
-            SE_GROUP_ENABLED | SE_GROUP_ENABLED_BY_DEFAULT | SE_GROUP_MANDATORY;
-        GroupCount++;
+        DispatchTable.FreeLsaHeap(TokenGroups);
+        return STATUS_INSUFFICIENT_RESOURCES;
     }
-    else
-    {
-        /* Member of the domains users group */
-        Sid = AppendRidToSid(AccountDomainSid, DOMAIN_GROUP_RID_USERS);
-        if (Sid == NULL)
-        {
 
-        }
-
-        TokenGroups->Groups[GroupCount].Sid = Sid;
-        TokenGroups->Groups[GroupCount].Attributes =
-            SE_GROUP_ENABLED | SE_GROUP_ENABLED_BY_DEFAULT | SE_GROUP_MANDATORY;
-        GroupCount++;
-    }
+    TokenGroups->Groups[GroupCount].Sid = Sid;
+    TokenGroups->Groups[GroupCount].Attributes =
+        SE_GROUP_ENABLED | SE_GROUP_ENABLED_BY_DEFAULT | SE_GROUP_MANDATORY;
+    GroupCount++;
 
     /* Member of 'Authenticated users' */
     RtlAllocateAndInitializeSid(&SystemAuthority,
@@ -484,8 +477,7 @@ static
 NTSTATUS
 BuildTokenInformationBuffer(PLSA_TOKEN_INFORMATION_V1 *TokenInformation,
                             PRPC_SID AccountDomainSid,
-                            PSAMPR_USER_INFO_BUFFER UserInfo,
-                            BOOL SpecialAccount)
+                            PSAMPR_USER_INFO_BUFFER UserInfo)
 {
     PLSA_TOKEN_INFORMATION_V1 Buffer = NULL;
     ULONG i;
@@ -521,9 +513,7 @@ BuildTokenInformationBuffer(PLSA_TOKEN_INFORMATION_V1 *TokenInformation,
     }
 
     Status = BuildTokenGroups(&Buffer->Groups,
-                              (PSID)AccountDomainSid,
-                              UserInfo->All.UserId,
-                              SpecialAccount);
+                              (PSID)AccountDomainSid);
     if (!NT_SUCCESS(Status))
     {
         WARN("BuildTokenGroups() failed (Status 0x%08lx)\n", Status);
@@ -1394,6 +1384,8 @@ LsaApInitializePackage(IN ULONG AuthenticationPackageId,
         PackageInitialized = TRUE;
     }
 
+    PackageFunctions = (PLSA_SECPKG_FUNCTION_TABLE)LsaDispatchTable;
+
     /* Get the dispatch table entries */
     DispatchTable.CreateLogonSession = LsaDispatchTable->CreateLogonSession;
     DispatchTable.DeleteLogonSession = LsaDispatchTable->DeleteLogonSession;
@@ -1463,6 +1455,126 @@ LsaApLogonTerminated(
 }
 
 
+/* Reads the Lsa LmCompatibilityLevel policy, 3 when unset */
+static
+ULONG
+MsvpGetLmCompatibilityLevel(VOID)
+{
+    HKEY Key;
+    DWORD Value = 3;
+    DWORD Size = sizeof(Value);
+    DWORD Type;
+
+    if (RegOpenKeyExW(HKEY_LOCAL_MACHINE,
+                      L"SYSTEM\\CurrentControlSet\\Control\\Lsa",
+                      0,
+                      KEY_QUERY_VALUE,
+                      &Key) != ERROR_SUCCESS)
+    {
+        return Value;
+    }
+
+    if (RegQueryValueExW(Key, L"LmCompatibilityLevel", NULL, &Type, (LPBYTE)&Value, &Size) != ERROR_SUCCESS ||
+        Type != REG_DWORD)
+    {
+        Value = 3;
+    }
+
+    RegCloseKey(Key);
+    return Value;
+}
+
+
+/* Finds an AV pair in the NTLMv2 client blob of a network logon */
+static
+BOOLEAN
+MsvpFindResponsePair(
+    _In_ PSTRING NtResponse,
+    _In_ USHORT AvId,
+    _Out_ PUNICODE_STRING Value)
+{
+    const UCHAR *Pairs;
+    ULONG Length;
+    NTLM_AV_PAIR Pair;
+
+    RtlZeroMemory(Value, sizeof(*Value));
+
+    Pairs = (const UCHAR *)NtResponse->Buffer + NTLM_HASH_LENGTH + sizeof(NTLM_CLIENT_BLOB);
+    Length = NtResponse->Length - NTLM_HASH_LENGTH - sizeof(NTLM_CLIENT_BLOB) - sizeof(ULONG);
+
+    while (Length >= sizeof(Pair))
+    {
+        RtlCopyMemory(&Pair, Pairs, sizeof(Pair));
+        if (Pair.AvId == NTLM_AV_EOL || Pair.AvLen > Length - sizeof(Pair))
+            break;
+
+        if (Pair.AvId == AvId)
+        {
+            /* Names longer than a domain name buffer are cut */
+            Value->Length = min(Pair.AvLen, 514);
+            Value->MaximumLength = Value->Length;
+            Value->Buffer = (PWSTR)(Pairs + sizeof(Pair));
+            return TRUE;
+        }
+
+        Pairs += sizeof(Pair) + Pair.AvLen;
+        Length -= sizeof(Pair) + Pair.AvLen;
+    }
+
+    return FALSE;
+}
+
+
+/**
+ * @brief Checks that an NTLMv2 response was computed for this machine.
+ *
+ * The client blob must name this computer as its NetBIOS target.
+ */
+static
+NTSTATUS
+MsvpCheckResponseTarget(
+    _In_ PMSV1_0_LM20_LOGON LogonInfo,
+    _In_ PUNICODE_STRING ComputerName)
+{
+    UNICODE_STRING Name;
+    UNICODE_STRING Copy;
+    WCHAR Buffer[257];
+
+    if (!(LogonInfo->ParameterControl & MSV1_0_USE_CLIENT_CHALLENGE) ||
+        LogonInfo->CaseSensitiveChallengeResponse.Length < NTLM_HASH_LENGTH + sizeof(NTLM_CLIENT_BLOB) + sizeof(ULONG))
+    {
+        return STATUS_SUCCESS;
+    }
+
+    /* The pairs may sit unaligned inside the response */
+    if (MsvpFindResponsePair(&LogonInfo->CaseSensitiveChallengeResponse, NTLM_AV_NB_COMPUTER_NAME, &Name))
+    {
+        RtlCopyMemory(Buffer, Name.Buffer, Name.Length);
+        RtlInitEmptyUnicodeString(&Copy, Buffer, sizeof(Buffer));
+        Copy.Length = Name.Length;
+        if (!RtlEqualUnicodeString(ComputerName, &Copy, TRUE))
+            return STATUS_LOGON_FAILURE;
+    }
+    else if (MsvpGetLmCompatibilityLevel() >= 6)
+    {
+        return STATUS_LOGON_FAILURE;
+    }
+
+    if (!MsvpFindResponsePair(&LogonInfo->CaseSensitiveChallengeResponse, NTLM_AV_NB_DOMAIN_NAME, &Name))
+        return STATUS_LOGON_FAILURE;
+
+    RtlCopyMemory(Buffer, Name.Buffer, Name.Length);
+    RtlInitEmptyUnicodeString(&Copy, Buffer, sizeof(Buffer));
+    Copy.Length = Name.Length;
+
+    /* A workgroup machine is its own target domain */
+    if (!RtlEqualDomainName(ComputerName, &Copy))
+        return STATUS_LOGON_FAILURE;
+
+    return STATUS_SUCCESS;
+}
+
+
 /*
  * Handle Network logon
  */
@@ -1480,20 +1592,21 @@ LsaApLogonUserEx2_Network(
     _Out_ SAMPR_HANDLE* UserHandlePtr,
     _Out_ PSAMPR_USER_INFO_BUFFER* UserInfoPtr,
     _Out_ PRPC_SID* AccountDomainSidPtr,
-    _Out_ PBOOL SpecialAccount,
+    _Out_ PBOOLEAN Anonymous,
     _Out_ PMSV1_0_LM20_LOGON_PROFILE *LogonProfile,
     _Out_ PULONG LogonProfileSize,
     _Out_ PNTSTATUS SubStatus)
 {
     NTSTATUS Status;
     PMSV1_0_LM20_LOGON LogonInfo;
+    PSTRING LmResponse;
     ULONG_PTR PtrOffset;
 
     *LogonProfile = NULL;
     *LogonProfileSize = 0;
     *UserInfoPtr = NULL;
     *AccountDomainSidPtr = NULL;
-    *SpecialAccount = FALSE;
+    *Anonymous = FALSE;
     LogonInfo = ProtocolSubmitBuffer;
 
     if (SubmitBufferSize < sizeof(MSV1_0_LM20_LOGON))
@@ -1517,34 +1630,50 @@ LsaApLogonUserEx2_Network(
     LogonPwdData->IsNetwork = TRUE;
     LogonPwdData->LogonInfo = LogonInfo;
     LogonPwdData->ComputerName = ComputerName;
-    Status = SamValidateUser(Network,
-                             &LogonInfo->UserName,
-                             &LogonInfo->LogonDomainName,
-                             LogonPwdData,
-                             ComputerName,
-                             SpecialAccount,
-                             AccountDomainSidPtr,
-                             UserHandlePtr,
-                             UserInfoPtr,
-                             SubStatus);
-    if (!NT_SUCCESS(Status))
-    {
-        ERR("SamValidateUser failed with 0x%lx\n", Status);
-        return Status;
-    }
 
-    if (LogonInfo->ParameterControl & MSV1_0_RETURN_PROFILE_PATH)
+    /* No name and no response, or a lone zero byte for LM, is a null session */
+    LmResponse = &LogonInfo->CaseInsensitiveChallengeResponse;
+    if (LogonInfo->UserName.Length == 0 &&
+        LogonInfo->CaseSensitiveChallengeResponse.Length == 0 &&
+        (LmResponse->Length == 0 || (LmResponse->Length == 1 && LmResponse->Buffer[0] == 0)))
     {
-        Status = BuildLm20LogonProfileBuffer(ClientRequest,
-                                             *UserInfoPtr,
-                                             LogonPwdData,
-                                             LogonProfile,
-                                             LogonProfileSize);
+        *Anonymous = TRUE;
+    }
+    else
+    {
+        Status = MsvpCheckResponseTarget(LogonInfo, ComputerName);
         if (!NT_SUCCESS(Status))
         {
-            ERR("BuildLm20LogonProfileBuffer failed with 0x%lx\n", Status);
+            ERR("NTLMv2 response was not made for this machine\n");
             return Status;
         }
+
+        Status = SamValidateUser(Network,
+                                 &LogonInfo->UserName,
+                                 &LogonInfo->LogonDomainName,
+                                 LogonPwdData,
+                                 ComputerName,
+                                 AccountDomainSidPtr,
+                                 UserHandlePtr,
+                                 UserInfoPtr,
+                                 SubStatus);
+        if (!NT_SUCCESS(Status))
+        {
+            ERR("SamValidateUser failed with 0x%lx\n", Status);
+            return Status;
+        }
+    }
+
+    /* Network logons always return the session keys in the profile */
+    Status = BuildLm20LogonProfileBuffer(ClientRequest,
+                                         *UserInfoPtr,
+                                         LogonPwdData,
+                                         LogonProfile,
+                                         LogonProfileSize);
+    if (!NT_SUCCESS(Status))
+    {
+        ERR("BuildLm20LogonProfileBuffer failed with 0x%lx\n", Status);
+        return Status;
     }
 
     *LogonUserRef = &LogonInfo->UserName;
@@ -1552,6 +1681,286 @@ LsaApLogonUserEx2_Network(
 
     return Status;
 }
+
+/*
+ * Rebase a string from a client submit buffer onto the local copy.
+ */
+static
+NTSTATUS
+MsvpRelocateSubmitString(
+    _Inout_ PUNICODE_STRING String,
+    _In_ PVOID SubmitBuffer,
+    _In_ PVOID ClientBufferBase,
+    _In_ ULONG SubmitBufferSize,
+    _In_ ULONG FixedSize)
+{
+    ULONG_PTR Offset;
+
+    if (String->Buffer == NULL)
+        return (String->Length == 0) ? STATUS_SUCCESS : STATUS_INVALID_PARAMETER;
+
+    if (String->Length == 0)
+    {
+        String->Buffer = NULL;
+        String->MaximumLength = 0;
+        return STATUS_SUCCESS;
+    }
+
+    Offset = (ULONG_PTR)String->Buffer;
+    if (Offset >= (ULONG_PTR)ClientBufferBase)
+        Offset -= (ULONG_PTR)ClientBufferBase;
+
+    /* The text must sit after the fixed part, inside the buffer and WCHAR aligned */
+    if (Offset < FixedSize ||
+        Offset > SubmitBufferSize ||
+        String->Length > SubmitBufferSize - Offset ||
+        (Offset & 1) != 0 ||
+        (String->Length & 1) != 0)
+    {
+        return STATUS_INVALID_PARAMETER;
+    }
+
+    String->Buffer = (PWSTR)((PUCHAR)SubmitBuffer + Offset);
+    String->MaximumLength = String->Length;
+    return STATUS_SUCCESS;
+}
+
+
+/*
+ * Handle S4U (service for user) logon of a local account
+ */
+static
+NTSTATUS
+LsaApLogonUserEx2_S4U(
+    _In_ SECURITY_LOGON_TYPE LogonType,
+    _In_ PVOID ProtocolSubmitBuffer,
+    _In_ PVOID ClientBufferBase,
+    _In_ ULONG SubmitBufferSize,
+    _In_ PUNICODE_STRING ComputerName,
+    _Inout_ PSECPKG_PRIMARY_CRED PrimaryCredentials,
+    _Out_ PUNICODE_STRING* LogonUserRef,
+    _Out_ PUNICODE_STRING* LogonDomainRef,
+    _Inout_ PLSA_SAM_PWD_DATA LogonPwdData,
+    _Out_ SAMPR_HANDLE* UserHandlePtr,
+    _Out_ PSAMPR_USER_INFO_BUFFER* UserInfoPtr,
+    _Out_ PRPC_SID* AccountDomainSidPtr,
+    _Out_ PNTSTATUS SubStatus)
+{
+    PMSV1_0_S4U_LOGON LogonInfo;
+    SECPKG_CALL_INFO CallInfo;
+    PUNICODE_STRING Domain;
+    NTSTATUS Status;
+
+    *UserInfoPtr = NULL;
+    *AccountDomainSidPtr = NULL;
+    LogonInfo = ProtocolSubmitBuffer;
+
+    if (SubmitBufferSize < sizeof(*LogonInfo))
+    {
+        ERR("Invalid SubmitBufferSize %lu\\n", SubmitBufferSize);
+        return STATUS_INVALID_PARAMETER;
+    }
+
+    if (PackageFunctions == NULL ||
+        PackageFunctions->GetCallInfo == NULL ||
+        !PackageFunctions->GetCallInfo(&CallInfo))
+    {
+        return STATUS_INTERNAL_ERROR;
+    }
+
+    /* Callers without TCB only get an identification token */
+    if ((CallInfo.Attributes & SECPKG_CALL_IS_TCB) == 0)
+        PrimaryCredentials->Flags |= PRIMARY_CRED_LOGON_NO_TCB;
+
+    if (LogonInfo->UserPrincipalName.Buffer == NULL)
+        return STATUS_INVALID_PARAMETER;
+
+    Status = MsvpRelocateSubmitString(&LogonInfo->UserPrincipalName,
+                                      ProtocolSubmitBuffer,
+                                      ClientBufferBase,
+                                      SubmitBufferSize,
+                                      sizeof(*LogonInfo));
+    if (!NT_SUCCESS(Status))
+        return Status;
+
+    Status = MsvpRelocateSubmitString(&LogonInfo->DomainName,
+                                      ProtocolSubmitBuffer,
+                                      ClientBufferBase,
+                                      SubmitBufferSize,
+                                      sizeof(*LogonInfo));
+    if (!NT_SUCCESS(Status))
+        return Status;
+
+    if (LogonInfo->UserPrincipalName.Length > 0x402 ||
+        LogonInfo->DomainName.Length > 0x200)
+    {
+        return STATUS_NAME_TOO_LONG;
+    }
+
+    /* Only the local account domain can be served here, "." names it */
+    Domain = &LogonInfo->DomainName;
+    if (Domain->Length == sizeof(WCHAR) && Domain->Buffer[0] == L'.')
+        Domain = ComputerName;
+
+    if (!RtlEqualUnicodeString(Domain, ComputerName, TRUE))
+    {
+        ERR("S4U for domain %wZ is not supported\\n", &LogonInfo->DomainName);
+        return STATUS_NOT_SUPPORTED;
+    }
+
+    LogonPwdData->IsNetwork = FALSE;
+    LogonPwdData->PlainPwd = NULL;
+    LogonPwdData->ComputerName = ComputerName;
+    LogonPwdData->IsS4U = TRUE;
+    LogonPwdData->S4UCheckLogonHours =
+        (LogonInfo->Flags & MSV1_0_S4U_LOGON_FLAG_CHECK_LOGONHOURS) != 0;
+
+    Status = SamValidateUser(LogonType,
+                             &LogonInfo->UserPrincipalName,
+                             Domain,
+                             LogonPwdData,
+                             ComputerName,
+                             AccountDomainSidPtr,
+                             UserHandlePtr,
+                             UserInfoPtr,
+                             SubStatus);
+    if (!NT_SUCCESS(Status))
+    {
+        ERR("SamValidateUser failed with 0x%lx\\n", Status);
+        return Status;
+    }
+
+    *LogonUserRef = &LogonInfo->UserPrincipalName;
+    *LogonDomainRef = Domain;
+
+    return STATUS_SUCCESS;
+}
+
+/**
+ * @brief Opens a password protected with CredProtect.
+ *
+ * Unprotected passwords come back as a copy. User protected ones are
+ * opened in the logon session of the caller.
+ */
+static
+NTSTATUS
+MsvpDecodeSecret(
+    _In_ PUNICODE_STRING Secret,
+    _Out_ PUNICODE_STRING Decoded)
+{
+    CRED_PROTECTION_TYPE Protection = CredUnprotected;
+    BOOLEAN Impersonating = FALSE;
+    PWSTR Terminated;
+    PWSTR Clear = NULL;
+    PWSTR Result;
+    DWORD Chars = 0;
+    DWORD ClearSize = 0;
+    ULONG Length;
+    NTSTATUS Status;
+
+    RtlZeroMemory(Decoded, sizeof(*Decoded));
+
+    Terminated = RtlAllocateHeap(RtlGetProcessHeap(), HEAP_ZERO_MEMORY, Secret->Length + sizeof(WCHAR));
+    if (Terminated == NULL)
+        return STATUS_INSUFFICIENT_RESOURCES;
+    RtlCopyMemory(Terminated, Secret->Buffer, Secret->Length);
+
+    if (!CredIsProtectedW(Terminated, &Protection))
+    {
+        Status = STATUS_INVALID_PARAMETER;
+        goto Quit;
+    }
+
+    Result = Terminated;
+    if (Protection == CredUserProtection || Protection == CredTrustedProtection)
+    {
+        if (Protection == CredUserProtection)
+        {
+            Status = LsaFunctions->ImpersonateClient();
+            if (!NT_SUCCESS(Status))
+                goto Quit;
+            Impersonating = TRUE;
+        }
+
+        Status = STATUS_INVALID_PARAMETER;
+        if (CredUnprotectEx(CRED_PROTECT_TO_SYSTEM, Terminated, Secret->Length / sizeof(WCHAR) + 1, NULL, &Chars) ||
+            GetLastError() != ERROR_INSUFFICIENT_BUFFER || Chars == 0)
+        {
+            goto Quit;
+        }
+
+        ClearSize = Chars * sizeof(WCHAR);
+        Clear = RtlAllocateHeap(RtlGetProcessHeap(), 0, ClearSize);
+        if (Clear == NULL)
+        {
+            Status = STATUS_INSUFFICIENT_RESOURCES;
+            goto Quit;
+        }
+
+        /* The protected form keeps the terminator of the original */
+        if (!CredUnprotectEx(CRED_PROTECT_TO_SYSTEM, Terminated, Secret->Length / sizeof(WCHAR) + 1, Clear, &Chars) ||
+            (Chars != 0 && Clear[Chars - 1] != UNICODE_NULL))
+        {
+            goto Quit;
+        }
+        Result = Clear;
+    }
+
+    Length = (ULONG)wcslen(Result) * sizeof(WCHAR);
+    if (Length > UNICODE_STRING_MAX_BYTES - sizeof(WCHAR))
+    {
+        Status = STATUS_INVALID_PARAMETER;
+        goto Quit;
+    }
+
+    Decoded->Buffer = RtlAllocateHeap(RtlGetProcessHeap(), 0, Length + sizeof(WCHAR));
+    if (Decoded->Buffer == NULL)
+    {
+        Status = STATUS_INSUFFICIENT_RESOURCES;
+        goto Quit;
+    }
+    RtlCopyMemory(Decoded->Buffer, Result, Length + sizeof(WCHAR));
+    Decoded->Length = (USHORT)Length;
+    Decoded->MaximumLength = (USHORT)(Length + sizeof(WCHAR));
+    Status = STATUS_SUCCESS;
+
+Quit:
+    if (Impersonating)
+        RevertToSelf();
+    if (Clear != NULL)
+    {
+        RtlSecureZeroMemory(Clear, ClearSize);
+        RtlFreeHeap(RtlGetProcessHeap(), 0, Clear);
+    }
+    RtlSecureZeroMemory(Terminated, Secret->Length + sizeof(WCHAR));
+    RtlFreeHeap(RtlGetProcessHeap(), 0, Terminated);
+    return Status;
+}
+
+
+/* Hands the clear password of an interactive logon to the security packages */
+static
+NTSTATUS
+MsvpSetPrimaryPassword(
+    _Inout_ PSECPKG_PRIMARY_CRED PrimaryCredentials,
+    _In_ PUNICODE_STRING Password)
+{
+    PWSTR Buffer;
+
+    Buffer = DispatchTable.AllocateLsaHeap(Password->Length + sizeof(WCHAR));
+    if (Buffer == NULL)
+        return STATUS_INSUFFICIENT_RESOURCES;
+
+    RtlCopyMemory(Buffer, Password->Buffer, Password->Length);
+    Buffer[Password->Length / sizeof(WCHAR)] = UNICODE_NULL;
+
+    PrimaryCredentials->Password.Buffer = Buffer;
+    PrimaryCredentials->Password.Length = Password->Length;
+    PrimaryCredentials->Password.MaximumLength = Password->Length + sizeof(WCHAR);
+    PrimaryCredentials->Flags |= PRIMARY_CRED_CLEAR_PASSWORD;
+    return STATUS_SUCCESS;
+}
+
 
 /*
  * @implemented
@@ -1586,10 +1995,15 @@ LsaApLogonUserEx2(IN PLSA_CLIENT_REQUEST ClientRequest,
     PSAMPR_USER_INFO_BUFFER UserInfo = NULL;
     BOOLEAN SessionCreated = FALSE;
     DWORD ComputerNameSize;
-    BOOL SpecialAccount = FALSE;
+    BOOLEAN Anonymous = FALSE;
+    PLSA_TOKEN_INFORMATION_NULL NullInformation;
     UCHAR LogonPassHash;
     PUNICODE_STRING ErasePassword = NULL;
+    UNICODE_STRING DecodedPassword = {0, 0, NULL};
     PLOGON_LIST_ENTRY LogonEntry = NULL;
+    MSV1_0_LOGON_SUBMIT_TYPE MessageType;
+    BOOLEAN InteractiveProfile = FALSE;
+    BOOLEAN NetworkProfile = FALSE;
 
     TRACE("LsaApLogonUserEx2()\n");
 
@@ -1612,13 +2026,87 @@ LsaApLogonUserEx2(IN PLSA_CLIENT_REQUEST ClientRequest,
     }
     RtlInitUnicodeString(&ComputerName, ComputerNameData);
 
+    /* Cached interactive logons validate like interactive ones */
+    if (LogonType == CachedInteractive)
+        LogonType = Interactive;
+
+    switch (LogonType)
+    {
+        case Interactive:
+        case Network:
+        case Batch:
+        case Service:
+        case NetworkCleartext:
+        case RemoteInteractive:
+            break;
+
+        default:
+            ERR("LogonType %lu is not supported\n", LogonType);
+            return STATUS_INVALID_LOGON_TYPE;
+    }
+
+    /* A short buffer falls through to the interactive size check */
+    MessageType = MsV1_0InteractiveLogon;
+    if (SubmitBufferSize >= sizeof(MessageType))
+        MessageType = *(PMSV1_0_LOGON_SUBMIT_TYPE)ProtocolSubmitBuffer;
+
     /* Parameters validation */
-    if (LogonType == Interactive ||
-        LogonType == Batch ||
-        LogonType == Service)
+    if ((LogonType == Network || LogonType == Batch) &&
+        MessageType == MsV1_0S4ULogon)
+    {
+        Status = LsaApLogonUserEx2_S4U(LogonType,
+                                       ProtocolSubmitBuffer,
+                                       ClientBufferBase,
+                                       SubmitBufferSize,
+                                       &ComputerName,
+                                       PrimaryCredentials,
+                                       &LogonUserName,
+                                       &LogonDomain,
+                                       &LogonPwdData,
+                                       &UserHandle,
+                                       &UserInfo,
+                                       &AccountDomainSid,
+                                       SubStatus);
+        if (!NT_SUCCESS(Status))
+            goto done;
+
+        if (LogonType == Network)
+            NetworkProfile = TRUE;
+        else
+            InteractiveProfile = TRUE;
+    }
+    else if (LogonType == Network &&
+             MessageType != MsV1_0InteractiveLogon)
+    {
+        if (MessageType != MsV1_0Lm20Logon &&
+            MessageType != MsV1_0NetworkLogon &&
+            MessageType != MsV1_0SubAuthLogon)
+        {
+            ERR("Invalid MessageType %lu\n", MessageType);
+            return STATUS_BAD_VALIDATION_CLASS;
+        }
+
+        Status = LsaApLogonUserEx2_Network(ClientRequest,
+                                           ProtocolSubmitBuffer,
+                                           ClientBufferBase,
+                                           SubmitBufferSize,
+                                           &ComputerName,
+                                           &LogonUserName,
+                                           &LogonDomain,
+                                           &LogonPwdData,
+                                           &UserHandle,
+                                           &UserInfo,
+                                           &AccountDomainSid,
+                                           &Anonymous,
+                                           (PMSV1_0_LM20_LOGON_PROFILE*)ProfileBuffer,
+                                           ProfileBufferSize,
+                                           SubStatus);
+        if (!NT_SUCCESS(Status))
+            goto done;
+    }
+    else
     {
         PMSV1_0_INTERACTIVE_LOGON LogonInfo;
-        ULONG_PTR PtrOffset;
 
         if (SubmitBufferSize < sizeof(MSV1_0_INTERACTIVE_LOGON))
         {
@@ -1635,46 +2123,47 @@ LsaApLogonUserEx2(IN PLSA_CLIENT_REQUEST ClientRequest,
             return STATUS_BAD_VALIDATION_CLASS;
         }
 
-#if 0   // FIXME: These checks happen to be done on Windows. We however keep them general on ReactOS for now...
-        if (LogonInfo->UserName.Length > 512) // CRED_MAX_STRING_LENGTH * sizeof(WCHAR) or (CREDUI_MAX_USERNAME_LENGTH (== CRED_MAX_USERNAME_LENGTH) - 1) * sizeof(WCHAR)
+        /*
+         * A run-encoded password carries its seed in the high byte of Length,
+         * which then exceeds MaximumLength. Plain passwords may be longer.
+         */
+        if (LogonInfo->Password.Length > LogonInfo->Password.MaximumLength)
         {
-            ERR("UserName too long (%lu, maximum 512)\n", LogonInfo->UserName.Length);
-            return STATUS_NAME_TOO_LONG;
-        }
-        if (LogonInfo->Password.Length > 512) // CREDUI_MAX_PASSWORD_LENGTH * sizeof(WCHAR)
-        {
-            ERR("Password too long (%lu, maximum 512)\n", LogonInfo->Password.Length);
-            return STATUS_NAME_TOO_LONG;
-        }
-#endif
-
-        /* Fix-up pointers in the authentication info */
-        PtrOffset = (ULONG_PTR)ProtocolSubmitBuffer - (ULONG_PTR)ClientBufferBase;
-
-        /* LogonDomainName is optional and can be an empty string */
-        if (LogonInfo->LogonDomainName.Length)
-        {
-            // TODO: Check for Buffer limits wrt. ClientBufferBase and alignment.
-            LogonInfo->LogonDomainName.Buffer = FIXUP_POINTER(LogonInfo->LogonDomainName.Buffer, PtrOffset);
-            LogonInfo->LogonDomainName.MaximumLength = LogonInfo->LogonDomainName.Length;
+            LogonPassHash = (LogonInfo->Password.Length >> 8) & 0xFF;
+            LogonInfo->Password.Length = LogonInfo->Password.Length & 0xFF;
         }
         else
         {
-            LogonInfo->LogonDomainName.Buffer = NULL;
-            LogonInfo->LogonDomainName.MaximumLength = 0;
+            LogonPassHash = 0;
+            if (LogonInfo->Password.Length > 0xFFFC)
+            {
+                ERR("Password too long (%u)\n", LogonInfo->Password.Length);
+                return STATUS_NAME_TOO_LONG;
+            }
         }
-        Status = RtlValidateUnicodeString(0, &LogonInfo->LogonDomainName);
-        if (!NT_SUCCESS(Status))
-            return STATUS_INVALID_PARAMETER;
 
-        /* UserName is mandatory and cannot be an empty string */
-        // TODO: Check for Buffer limits wrt. ClientBufferBase and alignment.
-        LogonInfo->UserName.Buffer = FIXUP_POINTER(LogonInfo->UserName.Buffer, PtrOffset);
-        LogonInfo->UserName.MaximumLength = LogonInfo->UserName.Length;
+        if (LogonInfo->UserName.Length > 0x200)
+        {
+            ERR("UserName too long (%u)\n", LogonInfo->UserName.Length);
+            return STATUS_NAME_TOO_LONG;
+        }
 
-        Status = RtlValidateUnicodeString(0, &LogonInfo->UserName);
+        /* Fix-up pointers in the authentication info */
+        Status = MsvpRelocateSubmitString(&LogonInfo->LogonDomainName,
+                                          ProtocolSubmitBuffer,
+                                          ClientBufferBase,
+                                          SubmitBufferSize,
+                                          sizeof(*LogonInfo));
         if (!NT_SUCCESS(Status))
-            return STATUS_INVALID_PARAMETER;
+            return Status;
+
+        Status = MsvpRelocateSubmitString(&LogonInfo->UserName,
+                                          ProtocolSubmitBuffer,
+                                          ClientBufferBase,
+                                          SubmitBufferSize,
+                                          sizeof(*LogonInfo));
+        if (!NT_SUCCESS(Status))
+            return Status;
 
         /* MS docs says max length is 0xFF bytes. But thats not the full story:
          *
@@ -1684,26 +2173,29 @@ LsaApLogonUserEx2(IN PLSA_CLIENT_REQUEST ClientRequest,
          *
          * If the higher byte of length != 0 we have to use RtlRunDecodeUnicodeString.
          */
-        LogonPassHash = (LogonInfo->Password.Length >> 8) & 0xFF;
-        LogonInfo->Password.Length = LogonInfo->Password.Length & 0xFF;
 
         /* Password is optional and can be an empty string */
-        if (LogonInfo->Password.Length)
-        {
-            // TODO: Check for Buffer limits wrt. ClientBufferBase and alignment.
-            LogonInfo->Password.Buffer = FIXUP_POINTER(LogonInfo->Password.Buffer, PtrOffset);
-            LogonInfo->Password.MaximumLength = LogonInfo->Password.Length;
-        }
-        else
-        {
-            LogonInfo->Password.Buffer = NULL;
-            LogonInfo->Password.MaximumLength = 0;
-        }
+        Status = MsvpRelocateSubmitString(&LogonInfo->Password,
+                                          ProtocolSubmitBuffer,
+                                          ClientBufferBase,
+                                          SubmitBufferSize,
+                                          sizeof(*LogonInfo));
+        if (!NT_SUCCESS(Status))
+            return Status;
 
         /* Decode password */
         if (LogonPassHash > 0)
         {
             RtlRunDecodeUnicodeString(LogonPassHash, &LogonInfo->Password);
+        }
+        else if (LogonInfo->Password.Length != 0)
+        {
+            /* A plain password may still be one protected with CredProtect */
+            Status = MsvpDecodeSecret(&LogonInfo->Password, &DecodedPassword);
+            if (!NT_SUCCESS(Status))
+                return Status;
+            RtlEraseUnicodeString(&LogonInfo->Password);
+            LogonInfo->Password = DecodedPassword;
         }
 
         /* ErasePassword will be "erased" before we return */
@@ -1724,46 +2216,25 @@ LsaApLogonUserEx2(IN PLSA_CLIENT_REQUEST ClientRequest,
         TRACE("Password: %wZ\n", &LogonInfo->Password);
 
         // TODO: If LogonType == Service, do some extra work using LogonInfo->Password.
-    }
-    else if (LogonType == Network)
-    {
-        Status = LsaApLogonUserEx2_Network(ClientRequest,
-                                           ProtocolSubmitBuffer,
-                                           ClientBufferBase,
-                                           SubmitBufferSize,
-                                           &ComputerName,
-                                           &LogonUserName,
-                                           &LogonDomain,
-                                           &LogonPwdData,
-                                           &UserHandle,
-                                           &UserInfo,
-                                           &AccountDomainSid,
-                                           &SpecialAccount,
-                                           (PMSV1_0_LM20_LOGON_PROFILE*)ProfileBuffer,
-                                           ProfileBufferSize,
-                                           SubStatus);
+
+        Status = SamValidateUser(LogonType,
+                                 LogonUserName,
+                                 LogonDomain,
+                                 &LogonPwdData,
+                                 &ComputerName,
+                                 &AccountDomainSid,
+                                 &UserHandle,
+                                 &UserInfo,
+                                 SubStatus);
+        if (!NT_SUCCESS(Status))
+            goto done;
+
+        InteractiveProfile = TRUE;
+
+        Status = MsvpSetPrimaryPassword(PrimaryCredentials, &LogonInfo->Password);
         if (!NT_SUCCESS(Status))
             goto done;
     }
-    else
-    {
-        FIXME("LogonType %lu is not supported yet!\n", LogonType);
-        return STATUS_NOT_IMPLEMENTED;
-    }
-    // TODO: Add other LogonType validity checks.
-
-    Status = SamValidateUser(LogonType,
-                             LogonUserName,
-                             LogonDomain,
-                             &LogonPwdData,
-                             &ComputerName,
-                             &SpecialAccount,
-                             &AccountDomainSid,
-                             &UserHandle,
-                             &UserInfo,
-                             SubStatus);
-    if (!NT_SUCCESS(Status))
-        goto done;
 
     /* Return logon information */
 
@@ -1821,7 +2292,7 @@ LsaApLogonUserEx2(IN PLSA_CLIENT_REQUEST ClientRequest,
         RtlReleaseResource(&LogonListResource);
     }
 
-    if (LogonType == Interactive || LogonType == Batch || LogonType == Service)
+    if (InteractiveProfile)
     {
         /* Build and fill the interactive profile buffer */
         Status = BuildInteractiveProfileBuffer(ClientRequest,
@@ -1835,9 +2306,35 @@ LsaApLogonUserEx2(IN PLSA_CLIENT_REQUEST ClientRequest,
             goto done;
         }
     }
-    else if (LogonType == Network)
+    else if (NetworkProfile)
     {
-        //FIXME: no need to do anything, its already done ...
+        Status = BuildLm20LogonProfileBuffer(ClientRequest,
+                                             UserInfo,
+                                             &LogonPwdData,
+                                             (PMSV1_0_LM20_LOGON_PROFILE*)ProfileBuffer,
+                                             ProfileBufferSize);
+        if (!NT_SUCCESS(Status))
+        {
+            TRACE("BuildLm20LogonProfileBuffer failed (Status %08lx)\n", Status);
+            goto done;
+        }
+    }
+
+    if (Anonymous)
+    {
+        /* A null session gets the anonymous token, without groups */
+        NullInformation = DispatchTable.AllocateLsaHeap(sizeof(*NullInformation));
+        if (NullInformation == NULL)
+        {
+            Status = STATUS_INSUFFICIENT_RESOURCES;
+            goto done;
+        }
+
+        NullInformation->ExpirationTime.QuadPart = MAXLONGLONG;
+        NullInformation->Groups = NULL;
+        *TokenInformationType = LsaTokenInformationNull;
+        *TokenInformation = NullInformation;
+        goto done;
     }
 
     /* Return the token information type */
@@ -1846,8 +2343,7 @@ LsaApLogonUserEx2(IN PLSA_CLIENT_REQUEST ClientRequest,
     /* Build and fill the token information buffer */
     Status = BuildTokenInformationBuffer((PLSA_TOKEN_INFORMATION_V1*)TokenInformation,
                                          AccountDomainSid,
-                                         UserInfo,
-                                         SpecialAccount);
+                                         UserInfo);
     if (!NT_SUCCESS(Status))
     {
         TRACE("BuildTokenInformationBuffer failed (Status %08lx)\n", Status);
@@ -1859,6 +2355,12 @@ done:
     if (ErasePassword)
     {
         RtlEraseUnicodeString(ErasePassword);
+    }
+
+    if (DecodedPassword.Buffer != NULL)
+    {
+        RtlSecureZeroMemory(DecodedPassword.Buffer, DecodedPassword.MaximumLength);
+        RtlFreeHeap(RtlGetProcessHeap(), 0, DecodedPassword.Buffer);
     }
 
     /* Update the logon time/count or the bad password time/count */
@@ -1934,8 +2436,11 @@ done:
 
         if (*ProfileBuffer != NULL)
         {
-            DispatchTable.FreeClientBuffer(ClientRequest,
-                                           *ProfileBuffer);
+            /* NTLM calls in with a local profile */
+            if ((HANDLE)ClientRequest == INVALID_HANDLE_VALUE)
+                NtlmFree(*ProfileBuffer, false);
+            else
+                DispatchTable.FreeClientBuffer(ClientRequest, *ProfileBuffer);
             *ProfileBuffer = NULL;
         }
     }

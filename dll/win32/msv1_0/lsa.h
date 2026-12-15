@@ -111,6 +111,13 @@ LsaSpDeleteContext(
 
 NTSTATUS
 NTAPI
+LsaSpQueryContextAttributes(
+    _In_ LSA_SEC_HANDLE ContextHandle,
+    _In_ ULONG ContextAttribute,
+    _Inout_ PVOID Buffer);
+
+NTSTATUS
+NTAPI
 LsaSpApplyControlToken(
     _In_ LSA_SEC_HANDLE ContextHandle,
     _In_ PSecBufferDesc ControlToken);

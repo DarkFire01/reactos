@@ -60,6 +60,220 @@ done:
     return Status;
 }
 
+/* NT hash of the empty password */
+static const UCHAR MsvpBlankNtHash[NTLM_HASH_LENGTH] =
+{
+    0x31, 0xD6, 0xCF, 0xE0, 0xD1, 0x6A, 0xE9, 0x31,
+    0xB7, 0x3C, 0x59, 0xD7, 0xE0, 0xC0, 0x89, 0xC0
+};
+
+
+static
+BOOLEAN
+MsvpLimitBlankPasswordUse(VOID)
+{
+    HKEY Key;
+    DWORD Value = 1;
+    DWORD Size = sizeof(Value);
+    DWORD Type;
+
+    if (RegOpenKeyExW(HKEY_LOCAL_MACHINE,
+                      L"SYSTEM\\CurrentControlSet\\Control\\Lsa",
+                      0,
+                      KEY_QUERY_VALUE,
+                      &Key) != ERROR_SUCCESS)
+    {
+        return TRUE;
+    }
+
+    if (RegQueryValueExW(Key, L"LimitBlankPasswordUse", NULL, &Type, (LPBYTE)&Value, &Size) != ERROR_SUCCESS ||
+        Type != REG_DWORD)
+    {
+        Value = 1;
+    }
+
+    RegCloseKey(Key);
+    return Value != 0;
+}
+
+
+/* Checks an NTLMv2 or LMv2 proof; the proof covers the server challenge and the client data */
+static
+BOOLEAN
+MsvpCheckV2Proof(
+    _In_reads_bytes_(NTLM_HASH_LENGTH) const UCHAR *NtHash,
+    _In_ PUNICODE_STRING UserName,
+    _In_ PUNICODE_STRING Domain,
+    _In_reads_bytes_(MSV1_0_CHALLENGE_LENGTH) const UCHAR *ServerChallenge,
+    _In_reads_bytes_(Length) const UCHAR *Response,
+    _In_ ULONG Length,
+    _Out_writes_bytes_(NTLM_HASH_LENGTH) PUCHAR SessionKey)
+{
+    NTLM_HMAC_MD5 Hmac;
+    UCHAR ResponseKey[NTLM_HASH_LENGTH];
+    UCHAR Proof[NTLM_HASH_LENGTH];
+    BOOLEAN Match;
+
+    if (!NT_SUCCESS(NtlmComputeResponseKeyV2(NtHash, UserName, Domain, ResponseKey)))
+        return FALSE;
+
+    NtlmHmacMd5Init(&Hmac, ResponseKey, sizeof(ResponseKey));
+    NtlmHmacMd5Update(&Hmac, ServerChallenge, MSV1_0_CHALLENGE_LENGTH);
+    NtlmHmacMd5Update(&Hmac, Response + NTLM_HASH_LENGTH, Length - NTLM_HASH_LENGTH);
+    NtlmHmacMd5Final(&Hmac, Proof);
+
+    Match = RtlEqualMemory(Proof, Response, sizeof(Proof));
+    if (Match)
+        NtlmHmacMd5(ResponseKey, sizeof(ResponseKey), Proof, sizeof(Proof), SessionKey);
+
+    RtlSecureZeroMemory(ResponseKey, sizeof(ResponseKey));
+    return Match;
+}
+
+
+/**
+ * @brief Validates the challenge response of a network logon against the SAM hashes.
+ *
+ * Fills in the user and LAN Manager session keys on success.
+ */
+static
+NTSTATUS
+MsvpCheckNetworkResponse(
+    _Inout_ PLSA_SAM_PWD_DATA PwdData,
+    _In_ PSAMPR_USER_INFO_BUFFER UserInfo)
+{
+    PMSV1_0_LM20_LOGON LogonInfo = PwdData->LogonInfo;
+    PSTRING NtResponse = &LogonInfo->CaseSensitiveChallengeResponse;
+    PSTRING LmResponse = &LogonInfo->CaseInsensitiveChallengeResponse;
+    UNICODE_STRING EmptyDomain = {0, 0, NULL};
+    PUNICODE_STRING Domains[2];
+    UCHAR NtHash[NTLM_HASH_LENGTH];
+    UCHAR LmHash[NTLM_HASH_LENGTH];
+    UCHAR SessionKey[NTLM_HASH_LENGTH];
+    UCHAR BaseKey[NTLM_HASH_LENGTH];
+    UCHAR Challenge[MSV1_0_CHALLENGE_LENGTH];
+    UCHAR Expected[24];
+    UCHAR Digest[16];
+    NTLM_MD5 Md5;
+    BOOLEAN HasLm = FALSE;
+    BOOLEAN Valid = FALSE;
+    ULONG Index;
+
+    Domains[0] = &LogonInfo->LogonDomainName;
+    Domains[1] = &EmptyDomain;
+
+    if (UserInfo->All.NtPasswordPresent && UserInfo->All.NtOwfPassword.Length >= NTLM_HASH_LENGTH)
+        RtlCopyMemory(NtHash, UserInfo->All.NtOwfPassword.Buffer, sizeof(NtHash));
+    else
+        RtlCopyMemory(NtHash, MsvpBlankNtHash, sizeof(NtHash));
+
+    if (UserInfo->All.LmPasswordPresent && UserInfo->All.LmOwfPassword.Length >= NTLM_HASH_LENGTH)
+    {
+        RtlCopyMemory(LmHash, UserInfo->All.LmOwfPassword.Buffer, sizeof(LmHash));
+        HasLm = TRUE;
+    }
+
+    RtlZeroMemory(SessionKey, sizeof(SessionKey));
+
+    if (NtResponse->Length > 24)
+    {
+        /* NTLMv2: the client blob follows the 16 byte proof */
+        if (NtResponse->Length >= NTLM_HASH_LENGTH + sizeof(NTLM_CLIENT_BLOB))
+        {
+            for (Index = 0; Index < ARRAYSIZE(Domains) && !Valid; Index++)
+            {
+                if (Index != 0 && Domains[0]->Length == 0)
+                    break;
+
+                Valid = MsvpCheckV2Proof(NtHash,
+                                         &LogonInfo->UserName,
+                                         Domains[Index],
+                                         LogonInfo->ChallengeToClient,
+                                         (PUCHAR)NtResponse->Buffer,
+                                         NtResponse->Length,
+                                         SessionKey);
+            }
+        }
+    }
+    else if (NtResponse->Length == 24)
+    {
+        RtlCopyMemory(Challenge, LogonInfo->ChallengeToClient, sizeof(Challenge));
+
+        /* Extended session security mixes the client challenge in */
+        if ((LogonInfo->ParameterControl & MSV1_0_USE_CLIENT_CHALLENGE) &&
+            LmResponse->Length >= MSV1_0_CHALLENGE_LENGTH)
+        {
+            NtlmMd5Init(&Md5);
+            NtlmMd5Update(&Md5, LogonInfo->ChallengeToClient, MSV1_0_CHALLENGE_LENGTH);
+            NtlmMd5Update(&Md5, LmResponse->Buffer, MSV1_0_CHALLENGE_LENGTH);
+            NtlmMd5Final(&Md5, Digest);
+            RtlCopyMemory(Challenge, Digest, sizeof(Challenge));
+        }
+
+        if (NT_SUCCESS(SystemFunction008(Challenge, NtHash, Expected)) &&
+            RtlEqualMemory(Expected, NtResponse->Buffer, sizeof(Expected)))
+        {
+            Valid = TRUE;
+            NtlmMd4(NtHash, sizeof(NtHash), BaseKey);
+
+            if (!RtlEqualMemory(Challenge, LogonInfo->ChallengeToClient, sizeof(Challenge)))
+            {
+                NTLM_HMAC_MD5 Hmac;
+
+                NtlmHmacMd5Init(&Hmac, BaseKey, sizeof(BaseKey));
+                NtlmHmacMd5Update(&Hmac, LogonInfo->ChallengeToClient, MSV1_0_CHALLENGE_LENGTH);
+                NtlmHmacMd5Update(&Hmac, LmResponse->Buffer, MSV1_0_CHALLENGE_LENGTH);
+                NtlmHmacMd5Final(&Hmac, SessionKey);
+            }
+            else
+            {
+                RtlCopyMemory(SessionKey, BaseKey, sizeof(SessionKey));
+            }
+
+            if (HasLm)
+                RtlCopyMemory(&PwdData->LanmanSessionKey, LmHash, sizeof(PwdData->LanmanSessionKey));
+        }
+    }
+    else if (NtResponse->Length == 0 && LmResponse->Length == 24)
+    {
+        /* LMv2 alone */
+        for (Index = 0; Index < ARRAYSIZE(Domains) && !Valid; Index++)
+        {
+            if (Index != 0 && Domains[0]->Length == 0)
+                break;
+
+            Valid = MsvpCheckV2Proof(NtHash,
+                                     &LogonInfo->UserName,
+                                     Domains[Index],
+                                     LogonInfo->ChallengeToClient,
+                                     (PUCHAR)LmResponse->Buffer,
+                                     LmResponse->Length,
+                                     SessionKey);
+        }
+    }
+
+    RtlSecureZeroMemory(LmHash, sizeof(LmHash));
+    RtlSecureZeroMemory(BaseKey, sizeof(BaseKey));
+
+    if (!Valid)
+    {
+        RtlSecureZeroMemory(NtHash, sizeof(NtHash));
+        return STATUS_WRONG_PASSWORD;
+    }
+
+    RtlCopyMemory(&PwdData->UserSessionKey, SessionKey, sizeof(PwdData->UserSessionKey));
+    PwdData->LogonType = NetLogonNtKey;
+    RtlSecureZeroMemory(SessionKey, sizeof(SessionKey));
+
+    /* Blank passwords are for console logons only */
+    Valid = RtlEqualMemory(NtHash, MsvpBlankNtHash, sizeof(NtHash));
+    RtlSecureZeroMemory(NtHash, sizeof(NtHash));
+    if (Valid && MsvpLimitBlankPasswordUse())
+        return STATUS_ACCOUNT_RESTRICTION;
+
+    return STATUS_SUCCESS;
+}
+
 
 static
 NTSTATUS
@@ -76,6 +290,9 @@ MsvpCheckPassword(
     NTSTATUS Status;
 
     TRACE("(%p %p)\n", UserPwdData, UserInfo);
+
+    if (UserPwdData->IsNetwork)
+        return MsvpCheckNetworkResponse(UserPwdData, UserInfo);
 
     /* Calculate the LM password and hash for the users password */
     LmPwdString.Length = 15;
@@ -331,7 +548,8 @@ SamValidateNormalUser(
     TRACE("UserName: %wZ\n", &UserInfo->All.UserName);
 
     /* Check the password */
-    if ((UserInfo->All.UserAccountControl & USER_PASSWORD_NOT_REQUIRED) == 0)
+    if (!PwdData->IsS4U &&
+        (PwdData->IsNetwork || (UserInfo->All.UserAccountControl & USER_PASSWORD_NOT_REQUIRED) == 0))
     {
         Status = MsvpCheckPassword(PwdData, UserInfo);
         if (!NT_SUCCESS(Status))
@@ -372,7 +590,8 @@ SamValidateNormalUser(
         }
 
         /* Check if the password expired */
-        if (LogonTime.QuadPart >= *(UINT64*)&UserInfo->All.PasswordMustChange)
+        if (!PwdData->IsS4U &&
+            LogonTime.QuadPart >= *(UINT64*)&UserInfo->All.PasswordMustChange)
         {
             ERR("Password expired!\n");
             if (*(UINT64*)&UserInfo->All.PasswordLastSet == 0)
@@ -385,7 +604,8 @@ SamValidateNormalUser(
         }
 
         /* Check logon hours */
-        if (!MsvpCheckLogonHours(&UserInfo->All.LogonHours, LogonTime))
+        if ((!PwdData->IsS4U || PwdData->S4UCheckLogonHours) &&
+            !MsvpCheckLogonHours(&UserInfo->All.LogonHours, LogonTime))
         {
             ERR("Invalid logon hours!\n");
             *SubStatus = STATUS_INVALID_LOGON_HOURS;
@@ -434,28 +654,6 @@ done:
 }
 
 
-static
-NTSTATUS
-GetNtAuthorityDomainSid(
-    _In_ PRPC_SID *Sid)
-{
-    SID_IDENTIFIER_AUTHORITY NtAuthority = {SECURITY_NT_AUTHORITY};
-    ULONG Length = 0;
-
-    Length = RtlLengthRequiredSid(0);
-    *Sid = RtlAllocateHeap(RtlGetProcessHeap(), 0, Length);
-    if (*Sid == NULL)
-    {
-        ERR("Failed to allocate SID\n");
-        return STATUS_INSUFFICIENT_RESOURCES;
-    }
-
-    RtlInitializeSid(*Sid,&NtAuthority, 0);
-
-    return STATUS_SUCCESS;
-}
-
-
 NTSTATUS
 SamValidateUser(
     _In_ SECURITY_LOGON_TYPE LogonType,
@@ -463,89 +661,29 @@ SamValidateUser(
     _In_ PUNICODE_STRING LogonDomain,
     _In_ PLSA_SAM_PWD_DATA LogonPwdData,
     _In_ PUNICODE_STRING ComputerName,
-    _Out_ PBOOL SpecialAccount,
     _Out_ PRPC_SID* AccountDomainSidPtr,
     _Out_ SAMPR_HANDLE* UserHandlePtr,
     _Out_ PSAMPR_USER_INFO_BUFFER* UserInfoPtr,
     _Out_ PNTSTATUS SubStatus)
 {
-    static const UNICODE_STRING NtAuthorityU = RTL_CONSTANT_STRING(L"NT AUTHORITY");
-    static const UNICODE_STRING LocalServiceU = RTL_CONSTANT_STRING(L"LocalService");
-    static const UNICODE_STRING NetworkServiceU = RTL_CONSTANT_STRING(L"NetworkService");
+    NTSTATUS Status;
 
-    NTSTATUS Status = STATUS_SUCCESS;
+    UNREFERENCED_PARAMETER(LogonType);
+    UNREFERENCED_PARAMETER(LogonDomain);
 
-    *SpecialAccount = FALSE;
     *UserInfoPtr = NULL;
     *SubStatus = STATUS_SUCCESS;
 
-    /* Check for special accounts */
-    // FIXME: Windows does not do this that way!! (msv1_0 does not contain these hardcoded values)
-    if (RtlEqualUnicodeString(LogonDomain, &NtAuthorityU, TRUE))
-    {
-        *SpecialAccount = TRUE;
-
-        /* Get the authority domain SID */
-        Status = GetNtAuthorityDomainSid(AccountDomainSidPtr);
-        if (!NT_SUCCESS(Status))
-        {
-            ERR("GetNtAuthorityDomainSid() failed (Status 0x%08lx)\n", Status);
-            return Status;
-        }
-
-        if (RtlEqualUnicodeString(LogonUserName, &LocalServiceU, TRUE))
-        {
-            TRACE("SpecialAccount: LocalService\n");
-
-            if (LogonType != Service)
-                return STATUS_LOGON_FAILURE;
-
-            *UserInfoPtr = RtlAllocateHeap(RtlGetProcessHeap(),
-                                           HEAP_ZERO_MEMORY,
-                                           sizeof(SAMPR_USER_ALL_INFORMATION));
-            if (*UserInfoPtr == NULL)
-                return STATUS_INSUFFICIENT_RESOURCES;
-
-            (*UserInfoPtr)->All.UserId = SECURITY_LOCAL_SERVICE_RID;
-            (*UserInfoPtr)->All.PrimaryGroupId = SECURITY_LOCAL_SERVICE_RID;
-        }
-        else if (RtlEqualUnicodeString(LogonUserName, &NetworkServiceU, TRUE))
-        {
-            TRACE("SpecialAccount: NetworkService\n");
-
-            if (LogonType != Service)
-                return STATUS_LOGON_FAILURE;
-
-            *UserInfoPtr = RtlAllocateHeap(RtlGetProcessHeap(),
-                                           HEAP_ZERO_MEMORY,
-                                           sizeof(SAMPR_USER_ALL_INFORMATION));
-            if (*UserInfoPtr == NULL)
-                return STATUS_INSUFFICIENT_RESOURCES;
-
-            (*UserInfoPtr)->All.UserId = SECURITY_NETWORK_SERVICE_RID;
-            (*UserInfoPtr)->All.PrimaryGroupId = SECURITY_NETWORK_SERVICE_RID;
-        }
-        else
-        {
-            return STATUS_NO_SUCH_USER;
-        }
-    }
-    else
-    {
-        TRACE("NormalAccount\n");
-        Status = SamValidateNormalUser(LogonUserName,
-                                       LogonPwdData,
-                                       ComputerName,
-                                       AccountDomainSidPtr,
-                                       UserHandlePtr,
-                                       UserInfoPtr,
-                                       SubStatus);
-        if (!NT_SUCCESS(Status))
-        {
-            ERR("SamValidateNormalUser() failed (Status 0x%08lx)\n", Status);
-            return Status;
-        }
-    }
+    /* A workgroup machine checks every name against its own account domain */
+    Status = SamValidateNormalUser(LogonUserName,
+                                   LogonPwdData,
+                                   ComputerName,
+                                   AccountDomainSidPtr,
+                                   UserHandlePtr,
+                                   UserInfoPtr,
+                                   SubStatus);
+    if (!NT_SUCCESS(Status))
+        ERR("SamValidateNormalUser() failed (Status 0x%08lx)\n", Status);
 
     return Status;
 }

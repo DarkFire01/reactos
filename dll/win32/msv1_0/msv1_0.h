@@ -304,6 +304,74 @@ LsarLookupPrivilegeValue(IN LSAPR_HANDLE PolicyHandle,
                          IN PRPC_UNICODE_STRING Name,
                          OUT PLUID Value);
 
+typedef struct _LSAPR_TRUST_INFORMATION
+{
+    RPC_UNICODE_STRING Name;
+    PRPC_SID Sid;
+} LSAPR_TRUST_INFORMATION, *PLSAPR_TRUST_INFORMATION;
+
+typedef struct _LSAPR_REFERENCED_DOMAIN_LIST
+{
+    ULONG Entries;
+    PLSAPR_TRUST_INFORMATION Domains;
+    ULONG MaxEntries;
+} LSAPR_REFERENCED_DOMAIN_LIST, *PLSAPR_REFERENCED_DOMAIN_LIST;
+
+typedef struct _LSAPR_SID_INFORMATION
+{
+    PRPC_SID Sid;
+} LSAPR_SID_INFORMATION, *PLSAPR_SID_INFORMATION;
+
+typedef struct _LSAPR_SID_ENUM_BUFFER
+{
+    ULONG Entries;
+    PLSAPR_SID_INFORMATION SidInfo;
+} LSAPR_SID_ENUM_BUFFER, *PLSAPR_SID_ENUM_BUFFER;
+
+typedef struct _LSAPR_TRANSLATED_NAME
+{
+    SID_NAME_USE Use;
+    RPC_UNICODE_STRING Name;
+    LONG DomainIndex;
+} LSAPR_TRANSLATED_NAME, *PLSAPR_TRANSLATED_NAME;
+
+typedef struct _LSAPR_TRANSLATED_NAMES
+{
+    ULONG Entries;
+    PLSAPR_TRANSLATED_NAME Names;
+} LSAPR_TRANSLATED_NAMES, *PLSAPR_TRANSLATED_NAMES;
+
+typedef enum _LSAP_LOOKUP_LEVEL
+{
+    LsapLookupWksta = 1
+} LSAP_LOOKUP_LEVEL;
+
+NTSTATUS
+WINAPI
+LsarLookupSids(
+    _In_ LSAPR_HANDLE PolicyHandle,
+    _In_ PLSAPR_SID_ENUM_BUFFER SidEnumBuffer,
+    _Out_ PLSAPR_REFERENCED_DOMAIN_LIST *ReferencedDomains,
+    _Inout_ PLSAPR_TRANSLATED_NAMES TranslatedNames,
+    _In_ LSAP_LOOKUP_LEVEL LookupLevel,
+    _Inout_ PULONG MappedCount);
+
+VOID
+NTAPI
+LsaIFree_LSAPR_REFERENCED_DOMAIN_LIST(
+    _In_opt_ PLSAPR_REFERENCED_DOMAIN_LIST Ptr);
+
+VOID
+NTAPI
+LsaIFree_LSAPR_TRANSLATED_NAMES(
+    _In_opt_ PLSAPR_TRANSLATED_NAMES Ptr);
+
+BOOLEAN
+NTAPI
+RtlEqualDomainName(
+    _In_ PUNICODE_STRING DomainName1,
+    _In_ PUNICODE_STRING DomainName2);
+
 NTSTATUS
 WINAPI
 LsarQueryInformationPolicy(IN LSAPR_HANDLE PolicyHandle,
@@ -319,6 +387,13 @@ NTSTATUS
 WINAPI
 SystemFunction007(PUNICODE_STRING string,
                   LPBYTE hash);
+
+NTSTATUS
+WINAPI
+SystemFunction008(
+    _In_reads_bytes_(8) const BYTE *Challenge,
+    _In_reads_bytes_(16) const BYTE *Hash,
+    _Out_writes_bytes_(24) LPBYTE Response);
 
 NTSTATUS
 WINAPI

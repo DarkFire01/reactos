@@ -49,10 +49,14 @@ NtlmAllocate(
         }
         default:
         {
-            ERR("NtlmState unknown!\n");
+            /* Authentication package calls can come before SpInitialize */
+            buffer = RtlAllocateHeap(RtlGetProcessHeap(), HEAP_ZERO_MEMORY, Size);
             break;
         }
     }
+
+    if (buffer == NULL)
+        return NULL;
 
     memcpy(buffer, NTLM_ALLOC_TAG, NTLM_ALLOC_TAG_SIZE);
     buffer = (PBYTE)buffer + NTLM_ALLOC_TAG_SIZE;
@@ -88,7 +92,7 @@ NtlmFree(
             }
             default:
             {
-                ERR("NtlmState unknown!\n");
+                RtlFreeHeap(RtlGetProcessHeap(), 0, Buffer);
                 break;
             }
         }
@@ -214,7 +218,7 @@ NtlmUStrWriteToStruct(
     DstData->Length = SrcData->Length;
     DstData->MaximumLength = SrcData->Length;
     if (TerminateWith0)
-        SrcData->MaximumLength += sizeof(WCHAR);
+        DstData->MaximumLength += sizeof(WCHAR);
 
     return true;
 }

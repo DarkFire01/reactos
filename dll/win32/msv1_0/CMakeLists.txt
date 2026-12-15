@@ -4,7 +4,9 @@ spec2def(msv1_0.dll msv1_0.spec)
 list(APPEND SOURCE
     lsa.c
     msv1_0.c
+    ntlm/crypt.c
     ntlm/global.c
+    ntlm/session.c
     ntlm/util.c
     sam.c
     user.c

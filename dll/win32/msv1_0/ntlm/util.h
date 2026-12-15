@@ -8,6 +8,16 @@
 
 #pragma once
 
+PVOID
+NtlmAllocate(
+    _In_ size_t Size,
+    _In_ bool UsePrivateLsaHeap);
+
+VOID
+NtlmFree(
+    _In_ PVOID Buffer,
+    _In_ bool FromPrivateLsaHeap);
+
 bool
 NtlmUStrAlloc(
     _Out_ PUNICODE_STRING Dst,
