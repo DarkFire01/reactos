@@ -209,6 +209,7 @@ list(APPEND SOURCE
     wmsbuffer.idl
     wmsdkidl.idl
     wmsecure.idl
+    wtsprotocol.idl
     wtypes.idl
     wuapi.idl
     xmldom.idl

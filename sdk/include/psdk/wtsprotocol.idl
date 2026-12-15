@@ -1,0 +1,1047 @@
+/*
+ * PROJECT:     ReactOS PSDK
+ * LICENSE:     LGPL-2.1-or-later (https://spdx.org/licenses/LGPL-2.1-or-later)
+ * PURPOSE:     Remote Desktop protocol provider interfaces
+ */
+
+import "oaidl.idl";
+import "ocidl.idl";
+import "wtypes.idl";
+
+cpp_quote("#ifndef _INC_WTSDEFS")
+cpp_quote("#define _INC_WTSDEFS")
+
+/* Field lengths, in characters, not counting the terminator */
+cpp_quote("#define WTS_DOMAIN_LENGTH 255")
+cpp_quote("#define WTS_USERNAME_LENGTH 255")
+cpp_quote("#define WTS_PASSWORD_LENGTH 255")
+cpp_quote("#define WTS_DIRECTORY_LENGTH 256")
+cpp_quote("#define WTS_INITIALPROGRAM_LENGTH 256")
+cpp_quote("#define WTS_PROTOCOL_NAME_LENGTH 8")
+cpp_quote("#define WTS_DRIVER_NAME_LENGTH 8")
+cpp_quote("#define WTS_DEVICE_NAME_LENGTH 19")
+cpp_quote("#define WTS_IMEFILENAME_LENGTH 32")
+cpp_quote("#define WTS_CLIENTNAME_LENGTH 20")
+cpp_quote("#define WTS_CLIENTADDRESS_LENGTH 30")
+cpp_quote("#define WTS_CLIENT_PRODUCT_ID_LENGTH 32")
+cpp_quote("#define WTS_MAX_PROTOCOL_CACHE 4")
+cpp_quote("#define WTS_MAX_CACHE_RESERVED 20")
+cpp_quote("#define WTS_MAX_RESERVED 100")
+cpp_quote("#define WTS_MAX_COUNTERS 100")
+cpp_quote("#define WTS_MAX_DISPLAY_IOCTL_DATA 256")
+
+cpp_quote("#define WTS_PERF_DISABLE_NOTHING 0x00000000")
+cpp_quote("#define WTS_PERF_DISABLE_WALLPAPER 0x00000001")
+cpp_quote("#define WTS_PERF_DISABLE_FULLWINDOWDRAG 0x00000002")
+cpp_quote("#define WTS_PERF_DISABLE_MENUANIMATIONS 0x00000004")
+cpp_quote("#define WTS_PERF_DISABLE_THEMING 0x00000008")
+cpp_quote("#define WTS_PERF_ENABLE_ENHANCED_GRAPHICS 0x00000010")
+cpp_quote("#define WTS_PERF_DISABLE_CURSOR_SHADOW 0x00000020")
+cpp_quote("#define WTS_PERF_DISABLE_CURSORSETTINGS 0x00000040")
+cpp_quote("#define WTS_PERF_ENABLE_FONT_SMOOTHING 0x00000080")
+cpp_quote("#define WTS_PERF_ENABLE_DESKTOP_COMPOSITION 0x00000100")
+
+cpp_quote("#define WTS_VALUE_TYPE_ULONG 1")
+cpp_quote("#define WTS_VALUE_TYPE_STRING 2")
+cpp_quote("#define WTS_VALUE_TYPE_BINARY 3")
+cpp_quote("#define WTS_VALUE_TYPE_GUID 4")
+
+cpp_quote("#define WTS_KEY_EXCHANGE_ALG_RSA 1")
+cpp_quote("#define WTS_KEY_EXCHANGE_ALG_DH 2")
+cpp_quote("#define WTS_LICENSE_PROTOCOL_VERSION 0x00010000")
+cpp_quote("#define WTS_LICENSE_PREAMBLE_VERSION 0x03")
+cpp_quote("#define WTS_LICENSE_CURRENT_PROTOCOL_VERSION (WTS_LICENSE_PROTOCOL_VERSION | WTS_LICENSE_PREAMBLE_VERSION)")
+cpp_quote("#define WTS_LICENSE_CLIENT_NAME_BYTE_LENGTH ((WTS_CLIENTNAME_LENGTH + 1) * sizeof(WCHAR))")
+
+typedef struct _WTS_SOCKADDR
+{
+    USHORT sin_family;
+    union
+    {
+        struct
+        {
+            USHORT sin_port;
+            ULONG in_addr;
+            UCHAR sin_zero[8];
+        } ipv4;
+        struct
+        {
+            USHORT sin6_port;
+            ULONG sin6_flowinfo;
+            USHORT sin6_addr[8];
+            ULONG sin6_scope_id;
+        } ipv6;
+    } u;
+} _WTS_SOCKADDR, WTS_SOCKADDR, *PWTS_SOCKADDR;
+
+typedef struct _WTS_SMALL_RECT
+{
+    SHORT Left;
+    SHORT Top;
+    SHORT Right;
+    SHORT Bottom;
+} _WTS_SMALL_RECT, WTS_SMALL_RECT, *PWTS_SMALL_RECT;
+
+typedef enum
+{
+    WTS_SERVICE_NONE,
+    WTS_SERVICE_START,
+    WTS_SERVICE_STOP
+} WTS_RCM_SERVICE_STATE;
+
+typedef enum
+{
+    WTS_DRAIN_STATE_NONE,
+    WTS_DRAIN_IN_DRAIN,
+    WTS_DRAIN_NOT_IN_DRAIN
+} WTS_RCM_DRAIN_STATE;
+
+typedef struct _WTS_SERVICE_STATE
+{
+    WTS_RCM_SERVICE_STATE RcmServiceState;
+    WTS_RCM_DRAIN_STATE RcmDrainState;
+} _WTS_SERVICE_STATE, WTS_SERVICE_STATE, *PWTS_SERVICE_STATE;
+
+typedef struct _WTS_SESSION_ID
+{
+    GUID SessionUniqueGuid;
+    ULONG SessionId;
+} _WTS_SESSION_ID, WTS_SESSION_ID, *PWTS_SESSION_ID;
+
+typedef struct _WTS_USER_CREDENTIAL
+{
+    WCHAR UserName[256];
+    WCHAR Password[256];
+    WCHAR Domain[256];
+} _WTS_USER_CREDENTIAL, WTS_USER_CREDENTIAL, *PWTS_USER_CREDENTIAL;
+
+typedef struct _WTS_SYSTEMTIME
+{
+    USHORT wYear;
+    USHORT wMonth;
+    USHORT wDayOfWeek;
+    USHORT wDay;
+    USHORT wHour;
+    USHORT wMinute;
+    USHORT wSecond;
+    USHORT wMilliseconds;
+} _WTS_SYSTEMTIME, WTS_SYSTEMTIME, *PWTS_SYSTEMTIME;
+
+typedef struct _WTS_TIME_ZONE_INFORMATION
+{
+    LONG Bias;
+    WCHAR StandardName[32];
+    WTS_SYSTEMTIME StandardDate;
+    LONG StandardBias;
+    WCHAR DaylightName[32];
+    WTS_SYSTEMTIME DaylightDate;
+    LONG DaylightBias;
+} _WTS_TIME_ZONE_INFORMATION, WTS_TIME_ZONE_INFORMATION, *PWTS_TIME_ZONE_INFORMATION;
+
+typedef struct _WRDS_DYNAMIC_TIME_ZONE_INFORMATION
+{
+    LONG Bias;
+    WCHAR StandardName[32];
+    WTS_SYSTEMTIME StandardDate;
+    LONG StandardBias;
+    WCHAR DaylightName[32];
+    WTS_SYSTEMTIME DaylightDate;
+    LONG DaylightBias;
+    WCHAR TimeZoneKeyName[128];
+    USHORT DynamicDaylightTimeDisabled;
+} WRDS_DYNAMIC_TIME_ZONE_INFORMATION, *PWRDS_DYNAMIC_TIME_ZONE_INFORMATION;
+
+typedef struct _WTS_CLIENT_DATA
+{
+    BOOLEAN fDisableCtrlAltDel;
+    BOOLEAN fDoubleClickDetect;
+    BOOLEAN fEnableWindowsKey;
+    BOOLEAN fHideTitleBar;
+    BOOL fInheritAutoLogon;
+    BOOLEAN fPromptForPassword;
+    BOOLEAN fUsingSavedCreds;
+    WCHAR Domain[256];
+    WCHAR UserName[256];
+    WCHAR Password[256];
+    BOOLEAN fPasswordIsScPin;
+    BOOL fInheritInitialProgram;
+    WCHAR WorkDirectory[257];
+    WCHAR InitialProgram[257];
+    BOOLEAN fMaximizeShell;
+    BYTE EncryptionLevel;
+    ULONG PerformanceFlags;
+    WCHAR ProtocolName[9];
+    USHORT ProtocolType;
+    BOOL fInheritColorDepth;
+    USHORT HRes;
+    USHORT VRes;
+    USHORT ColorDepth;
+    WCHAR DisplayDriverName[9];
+    WCHAR DisplayDeviceName[20];
+    BOOLEAN fMouse;
+    ULONG KeyboardLayout;
+    ULONG KeyboardType;
+    ULONG KeyboardSubType;
+    ULONG KeyboardFunctionKey;
+    WCHAR imeFileName[33];
+    ULONG ActiveInputLocale;
+    BOOLEAN fNoAudioPlayback;
+    BOOLEAN fRemoteConsoleAudio;
+    WCHAR AudioDriverName[9];
+    WTS_TIME_ZONE_INFORMATION ClientTimeZone;
+    WCHAR ClientName[21];
+    ULONG SerialNumber;
+    ULONG ClientAddressFamily;
+    WCHAR ClientAddress[31];
+    WTS_SOCKADDR ClientSockAddress;
+    WCHAR ClientDirectory[257];
+    ULONG ClientBuildNumber;
+    USHORT ClientProductId;
+    USHORT OutBufCountHost;
+    USHORT OutBufCountClient;
+    USHORT OutBufLength;
+    ULONG ClientSessionId;
+    WCHAR ClientDigProductId[33];
+    BOOLEAN fDisableCpm;
+    BOOLEAN fDisableCdm;
+    BOOLEAN fDisableCcm;
+    BOOLEAN fDisableLPT;
+    BOOLEAN fDisableClip;
+    BOOLEAN fDisablePNP;
+} _WTS_CLIENT_DATA, WTS_CLIENT_DATA, *PWTS_CLIENT_DATA;
+
+typedef struct _WTS_USER_DATA
+{
+    WCHAR WorkDirectory[257];
+    WCHAR InitialProgram[257];
+    WTS_TIME_ZONE_INFORMATION UserTimeZone;
+} WTS_USER_DATA, *PWTS_USER_DATA;
+
+typedef struct _WTS_POLICY_DATA
+{
+    BOOLEAN fDisableEncryption;
+    BOOLEAN fDisableAutoReconnect;
+    ULONG ColorDepth;
+    BYTE MinEncryptionLevel;
+    BOOLEAN fDisableCpm;
+    BOOLEAN fDisableCdm;
+    BOOLEAN fDisableCcm;
+    BOOLEAN fDisableLPT;
+    BOOLEAN fDisableClip;
+    BOOLEAN fDisablePNPRedir;
+} WTS_POLICY_DATA, *PWTS_POLICY_DATA;
+
+typedef struct _WTS_PROTOCOL_CACHE
+{
+    ULONG CacheReads;
+    ULONG CacheHits;
+} _WTS_PROTOCOL_CACHE, WTS_PROTOCOL_CACHE, *PWTS_PROTOCOL_CACHE;
+
+typedef union _WTS_CACHE_STATS_UN
+{
+    WTS_PROTOCOL_CACHE ProtocolCache[4];
+    ULONG TShareCacheStats;
+    ULONG Reserved[20];
+} _WTS_CACHE_STATS_UN, WTS_CACHE_STATS_UN, *PWTS_CACHE_STATS_UN;
+
+typedef struct _WTS_CACHE_STATS
+{
+    DWORD Specific;
+    WTS_CACHE_STATS_UN Data;
+    USHORT ProtocolType;
+    USHORT Length;
+} _WTS_CACHE_STATS, WTS_CACHE_STATS, *PWTS_CACHE_STATS;
+
+typedef struct _WTS_PROTOCOL_COUNTERS
+{
+    ULONG WdBytes;
+    ULONG WdFrames;
+    ULONG WaitForOutBuf;
+    ULONG Frames;
+    ULONG Bytes;
+    ULONG CompressedBytes;
+    ULONG CompressFlushes;
+    ULONG Errors;
+    ULONG Timeouts;
+    ULONG AsyncFramingError;
+    ULONG AsyncOverrunError;
+    ULONG AsyncOverflowError;
+    ULONG AsyncParityError;
+    ULONG TdErrors;
+    USHORT ProtocolType;
+    USHORT Length;
+    USHORT Specific;
+    ULONG Reserved[100];
+} _WTS_PROTOCOL_COUNTERS, WTS_PROTOCOL_COUNTERS, *PWTS_PROTOCOL_COUNTERS;
+
+typedef struct _WTS_PROTOCOL_STATUS
+{
+    WTS_PROTOCOL_COUNTERS Output;
+    WTS_PROTOCOL_COUNTERS Input;
+    WTS_CACHE_STATS Cache;
+    ULONG AsyncSignal;
+    ULONG AsyncSignalMask;
+    LARGE_INTEGER Counters[100];
+} _WTS_PROTOCOL_STATUS, WTS_PROTOCOL_STATUS, *PWTS_PROTOCOL_STATUS;
+
+typedef struct _WTS_DISPLAY_IOCTL
+{
+    BYTE pDisplayIOCtlData[256];
+    ULONG cbDisplayIOCtlData;
+} _WTS_DISPLAY_IOCTL, WTS_DISPLAY_IOCTL, *PWTS_DISPLAY_IOCTL;
+
+typedef enum _WTS_LOGON_ERROR_REDIRECTOR_RESPONSE
+{
+    WTS_LOGON_ERR_INVALID = 0,
+    WTS_LOGON_ERR_NOT_HANDLED,
+    WTS_LOGON_ERR_HANDLED_SHOW,
+    WTS_LOGON_ERR_HANDLED_DONT_SHOW,
+    WTS_LOGON_ERR_HANDLED_DONT_SHOW_START_OVER
+} WTS_LOGON_ERROR_REDIRECTOR_RESPONSE;
+
+typedef struct __WTS_PROPERTY_VALUE
+{
+    unsigned short Type;
+    union
+    {
+        ULONG ulVal;
+        struct
+        {
+            ULONG size;
+            WCHAR *pstrVal;
+        } strVal;
+        struct
+        {
+            ULONG size;
+            char *pbVal;
+        } bVal;
+        GUID guidVal;
+    } u;
+} __WTS_PROPERTY_VALUE, WTS_PROPERTY_VALUE, *PWTS_PROPERTY_VALUE;
+
+typedef enum
+{
+    WTS_CERT_TYPE_INVALID = 0,
+    WTS_CERT_TYPE_PROPRIETORY = 1,
+    WTS_CERT_TYPE_X509 = 2
+} WTS_CERT_TYPE;
+
+typedef struct _WTS_LICENSE_CAPABILITIES
+{
+    DWORD KeyExchangeAlg;
+    DWORD ProtocolVer;
+    BOOL fAuthenticateServer;
+    WTS_CERT_TYPE CertType;
+    DWORD cbClientName;
+    BYTE rgbClientName[42];
+} _WTS_LICENSE_CAPABILITIES, WTS_LICENSE_CAPABILITIES, *PWTS_LICENSE_CAPABILITIES;
+
+/* Property and query identifiers */
+cpp_quote("EXTERN_C const GUID DECLSPEC_SELECTANY WTS_QUERY_ALLOWED_INITIAL_APP = {0xc77d1b30, 0x5be1, 0x4c6b, {0xa0, 0xe1, 0xbd, 0x6d, 0x2e, 0x5c, 0x9f, 0xcc}};")
+cpp_quote("EXTERN_C const GUID DECLSPEC_SELECTANY WTS_QUERY_LOGON_SCREEN_SIZE = {0x8b8e0fe7, 0x0804, 0x4a0e, {0xb2, 0x79, 0x86, 0x60, 0xb1, 0xdf, 0x00, 0x49}};")
+cpp_quote("EXTERN_C const GUID DECLSPEC_SELECTANY WTS_QUERY_AUDIOENUM_DLL = {0x9bf4fa97, 0xc883, 0x4c2a, {0x80, 0xab, 0x5a, 0x39, 0xc9, 0xaf, 0x00, 0xdb}};")
+cpp_quote("EXTERN_C const GUID DECLSPEC_SELECTANY WTS_QUERY_MF_FORMAT_SUPPORT = {0x41869ad0, 0x6332, 0x4dc8, {0x95, 0xd5, 0xdb, 0x74, 0x9e, 0x2f, 0x1d, 0x94}};")
+cpp_quote("EXTERN_C const GUID DECLSPEC_SELECTANY WRDS_SERVICE_ID_GRAPHICS_GUID = {0xd2993f4d, 0x02cf, 0x4280, {0x8c, 0x48, 0x16, 0x24, 0xb4, 0x4f, 0x87, 0x06}};")
+cpp_quote("EXTERN_C const GUID DECLSPEC_SELECTANY PROPERTY_DYNAMIC_TIME_ZONE_INFORMATION = {0x0cdfd28e, 0xd0b9, 0x4c1f, {0xa5, 0xeb, 0x6d, 0x1f, 0x6c, 0x65, 0x35, 0xb9}};")
+cpp_quote("EXTERN_C const GUID DECLSPEC_SELECTANY PROPERTY_TYPE_GET_FAST_RECONNECT = {0x6212d757, 0x0043, 0x4862, {0x99, 0xc3, 0x9f, 0x30, 0x59, 0xac, 0x2a, 0x3b}};")
+cpp_quote("EXTERN_C const GUID DECLSPEC_SELECTANY PROPERTY_TYPE_GET_FAST_RECONNECT_USER_SID = {0x197c427a, 0x0135, 0x4b6d, {0x9c, 0x5e, 0xe6, 0x57, 0x9a, 0x0a, 0xb6, 0x25}};")
+cpp_quote("EXTERN_C const GUID DECLSPEC_SELECTANY PROPERTY_TYPE_ENABLE_UNIVERSAL_APPS_FOR_CUSTOM_SHELL = {0xed2c3fda, 0x338d, 0x4d3f, {0x81, 0xa3, 0xe7, 0x67, 0x31, 0x0d, 0x90, 0x8e}};")
+cpp_quote("EXTERN_C const GUID DECLSPEC_SELECTANY CONNECTION_PROPERTY_IDLE_TIME_WARNING = {0x693f7ff5, 0x0c4e, 0x4d17, {0xb8, 0xe0, 0x1f, 0x70, 0x32, 0x5e, 0x5d, 0x58}};")
+cpp_quote("EXTERN_C const GUID DECLSPEC_SELECTANY CONNECTION_PROPERTY_CURSOR_BLINK_DISABLED = {0x4b150580, 0xfea4, 0x4d3c, {0x9d, 0xe4, 0x74, 0x33, 0xa6, 0x66, 0x18, 0xf7}};")
+
+/* WRDS names are aliases of the WTS layouts */
+cpp_quote("#define WRDS_DOMAIN_LENGTH WTS_DOMAIN_LENGTH")
+cpp_quote("#define WRDS_USERNAME_LENGTH WTS_USERNAME_LENGTH")
+cpp_quote("#define WRDS_PASSWORD_LENGTH WTS_PASSWORD_LENGTH")
+cpp_quote("#define WRDS_DIRECTORY_LENGTH WTS_DIRECTORY_LENGTH")
+cpp_quote("#define WRDS_INITIALPROGRAM_LENGTH WTS_INITIALPROGRAM_LENGTH")
+cpp_quote("#define WRDS_PROTOCOL_NAME_LENGTH WTS_PROTOCOL_NAME_LENGTH")
+cpp_quote("#define WRDS_DRIVER_NAME_LENGTH WTS_DRIVER_NAME_LENGTH")
+cpp_quote("#define WRDS_DEVICE_NAME_LENGTH WTS_DEVICE_NAME_LENGTH")
+cpp_quote("#define WRDS_IMEFILENAME_LENGTH WTS_IMEFILENAME_LENGTH")
+cpp_quote("#define WRDS_CLIENTNAME_LENGTH WTS_CLIENTNAME_LENGTH")
+cpp_quote("#define WRDS_CLIENTADDRESS_LENGTH WTS_CLIENTADDRESS_LENGTH")
+cpp_quote("#define WRDS_CLIENT_PRODUCT_ID_LENGTH WTS_CLIENT_PRODUCT_ID_LENGTH")
+cpp_quote("#define WRDS_MAX_PROTOCOL_CACHE WTS_MAX_PROTOCOL_CACHE")
+cpp_quote("#define WRDS_MAX_CACHE_RESERVED WTS_MAX_CACHE_RESERVED")
+cpp_quote("#define WRDS_MAX_RESERVED WTS_MAX_RESERVED")
+cpp_quote("#define WRDS_MAX_COUNTERS WTS_MAX_COUNTERS")
+cpp_quote("#define WRDS_MAX_DISPLAY_IOCTL_DATA WTS_MAX_DISPLAY_IOCTL_DATA")
+cpp_quote("#define WRDS_PERF_DISABLE_NOTHING WTS_PERF_DISABLE_NOTHING")
+cpp_quote("#define WRDS_PERF_DISABLE_WALLPAPER WTS_PERF_DISABLE_WALLPAPER")
+cpp_quote("#define WRDS_PERF_DISABLE_FULLWINDOWDRAG WTS_PERF_DISABLE_FULLWINDOWDRAG")
+cpp_quote("#define WRDS_PERF_DISABLE_MENUANIMATIONS WTS_PERF_DISABLE_MENUANIMATIONS")
+cpp_quote("#define WRDS_PERF_DISABLE_THEMING WTS_PERF_DISABLE_THEMING")
+cpp_quote("#define WRDS_PERF_ENABLE_ENHANCED_GRAPHICS WTS_PERF_ENABLE_ENHANCED_GRAPHICS")
+cpp_quote("#define WRDS_PERF_DISABLE_CURSOR_SHADOW WTS_PERF_DISABLE_CURSOR_SHADOW")
+cpp_quote("#define WRDS_PERF_DISABLE_CURSORSETTINGS WTS_PERF_DISABLE_CURSORSETTINGS")
+cpp_quote("#define WRDS_PERF_ENABLE_FONT_SMOOTHING WTS_PERF_ENABLE_FONT_SMOOTHING")
+cpp_quote("#define WRDS_PERF_ENABLE_DESKTOP_COMPOSITION WTS_PERF_ENABLE_DESKTOP_COMPOSITION")
+cpp_quote("#define WRDS_SERVICE_NONE WTS_SERVICE_NONE")
+cpp_quote("#define WRDS_SERVICE_START WTS_SERVICE_START")
+cpp_quote("#define WRDS_SERVICE_STOP WTS_SERVICE_STOP")
+cpp_quote("#define WRDS_DRAIN_STATE_NONE WTS_DRAIN_STATE_NONE")
+cpp_quote("#define WRDS_DRAIN_IN_DRAIN WTS_DRAIN_IN_DRAIN")
+cpp_quote("#define WRDS_DRAIN_NOT_IN_DRAIN WTS_DRAIN_NOT_IN_DRAIN")
+cpp_quote("#define WRDS_LOGON_ERR_INVALID WTS_LOGON_ERR_INVALID")
+cpp_quote("#define WRDS_LOGON_ERR_NOT_HANDLED WTS_LOGON_ERR_NOT_HANDLED")
+cpp_quote("#define WRDS_LOGON_ERR_HANDLED_SHOW WTS_LOGON_ERR_HANDLED_SHOW")
+cpp_quote("#define WRDS_LOGON_ERR_HANDLED_DONT_SHOW WTS_LOGON_ERR_HANDLED_DONT_SHOW")
+cpp_quote("#define WRDS_LOGON_ERR_HANDLED_DONT_SHOW_START_OVER WTS_LOGON_ERR_HANDLED_DONT_SHOW_START_OVER")
+cpp_quote("#define WRDS_QUERY_ALLOWED_INITIAL_APP WTS_QUERY_ALLOWED_INITIAL_APP")
+cpp_quote("#define WRDS_QUERY_LOGON_SCREEN_SIZE WTS_QUERY_LOGON_SCREEN_SIZE")
+cpp_quote("#define WRDS_QUERY_AUDIOENUM_DLL WTS_QUERY_AUDIOENUM_DLL")
+cpp_quote("#define WRDS_QUERY_MF_FORMAT_SUPPORT WTS_QUERY_MF_FORMAT_SUPPORT")
+cpp_quote("#define WRDS_VALUE_TYPE_ULONG WTS_VALUE_TYPE_ULONG")
+cpp_quote("#define WRDS_VALUE_TYPE_STRING WTS_VALUE_TYPE_STRING")
+cpp_quote("#define WRDS_VALUE_TYPE_BINARY WTS_VALUE_TYPE_BINARY")
+cpp_quote("#define WRDS_VALUE_TYPE_GUID WTS_VALUE_TYPE_GUID")
+cpp_quote("#define WRDS_KEY_EXCHANGE_ALG_RSA WTS_KEY_EXCHANGE_ALG_RSA")
+cpp_quote("#define WRDS_KEY_EXCHANGE_ALG_DH WTS_KEY_EXCHANGE_ALG_DH")
+cpp_quote("#define WRDS_LICENSE_PROTOCOL_VERSION WTS_LICENSE_PROTOCOL_VERSION")
+cpp_quote("#define WRDS_LICENSE_PREAMBLE_VERSION WTS_LICENSE_PREAMBLE_VERSION")
+cpp_quote("#define WRDS_LICENSE_CURRENT_PROTOCOL_VERSION WTS_LICENSE_CURRENT_PROTOCOL_VERSION")
+cpp_quote("#define WRDS_CERT_TYPE_INVALID WTS_CERT_TYPE_INVALID")
+cpp_quote("#define WRDS_CERT_TYPE_PROPRIETORY WTS_CERT_TYPE_PROPRIETORY")
+cpp_quote("#define WRDS_CERT_TYPE_X509 WTS_CERT_TYPE_X509")
+cpp_quote("#define WRDS_LICENSE_CLIENT_NAME_BYTE_LENGTH WTS_LICENSE_CLIENT_NAME_BYTE_LENGTH")
+
+typedef WTS_SMALL_RECT WRDS_SMALL_RECT, *PWRDS_SMALL_RECT;
+typedef WTS_RCM_SERVICE_STATE WRDS_RCM_SERVICE_STATE;
+typedef WTS_RCM_DRAIN_STATE WRDS_RCM_DRAIN_STATE;
+typedef WTS_SERVICE_STATE WRDS_SERVICE_STATE, *PWRDS_SERVICE_STATE;
+typedef WTS_SESSION_ID WRDS_SESSION_ID, *PWRDS_SESSION_ID;
+typedef WTS_USER_CREDENTIAL WRDS_USER_CREDENTIAL, *PWRDS_USER_CREDENTIAL;
+typedef WTS_SYSTEMTIME WRDS_SYSTEMTIME, *PWRDS_SYSTEMTIME;
+typedef WTS_TIME_ZONE_INFORMATION WRDS_TIME_ZONE_INFORMATION, *PWRDS_TIME_ZONE_INFORMATION;
+typedef WTS_SOCKADDR WRDS_SOCKADDR, *PWRDS_SOCKADDR;
+typedef WTS_CLIENT_DATA WRDS_CLIENT_DATA, *PWRDS_CLIENT_DATA;
+typedef WTS_PROTOCOL_CACHE WRDS_PROTOCOL_CACHE, *PWRDS_PROTOCOL_CACHE;
+typedef WTS_CACHE_STATS_UN WRDS_CACHE_STATS_UN, *PWRDS_CACHE_STATS_UN;
+typedef WTS_CACHE_STATS WRDS_CACHE_STATS, *PWRDS_CACHE_STATS;
+typedef WTS_PROTOCOL_COUNTERS WRDS_PROTOCOL_COUNTERS, *PWRDS_PROTOCOL_COUNTERS;
+typedef WTS_PROTOCOL_STATUS WRDS_PROTOCOL_STATUS, *PWRDS_PROTOCOL_STATUS;
+typedef WTS_DISPLAY_IOCTL WRDS_DISPLAY_IOCTL, *PWRDS_DISPLAY_IOCTL;
+typedef WTS_LOGON_ERROR_REDIRECTOR_RESPONSE WRDS_LOGON_ERROR_REDIRECTOR_RESPONSE;
+typedef WTS_PROPERTY_VALUE WRDS_PROPERTY_VALUE, *PWRDS_PROPERTY_VALUE;
+typedef WTS_CERT_TYPE WRDS_CERT_TYPE;
+typedef WTS_LICENSE_CAPABILITIES WRDS_LICENSE_CAPABILITIES, *PWRDS_LICENSE_CAPABILITIES;
+
+typedef enum _WRDS_CONNECTION_SETTING_LEVEL
+{
+    WRDS_CONNECTION_SETTING_LEVEL_INVALID,
+    WRDS_CONNECTION_SETTING_LEVEL_1
+} WRDS_CONNECTION_SETTING_LEVEL, *PWRDS_CONNECTION_SETTING_LEVEL;
+
+typedef enum _WRDS_LISTENER_SETTING_LEVEL
+{
+    WRDS_LISTENER_SETTING_LEVEL_INVALID,
+    WRDS_LISTENER_SETTING_LEVEL_1
+} WRDS_LISTENER_SETTING_LEVEL, *PWRDS_LISTENER_SETTING_LEVEL;
+
+typedef enum _WRDS_SETTING_TYPE
+{
+    WRDS_SETTING_TYPE_INVALID,
+    WRDS_SETTING_TYPE_MACHINE,
+    WRDS_SETTING_TYPE_USER,
+    WRDS_SETTING_TYPE_SAM
+} WRDS_SETTING_TYPE, *PWRDS_SETTING_TYPE;
+
+typedef enum _WRDS_SETTING_STATUS
+{
+    WRDS_SETTING_STATUS_NOTAPPLICABLE = -1,
+    WRDS_SETTING_STATUS_DISABLED,
+    WRDS_SETTING_STATUS_ENABLED,
+    WRDS_SETTING_STATUS_NOTCONFIGURED
+} WRDS_SETTING_STATUS, *PWRDS_SETTING_STATUS;
+
+typedef enum _WRDS_SETTING_LEVEL
+{
+    WRDS_SETTING_LEVEL_INVALID,
+    WRDS_SETTING_LEVEL_1
+} WRDS_SETTING_LEVEL, *PWRDS_SETTING_LEVEL;
+
+cpp_quote("#define WRDS_CONNECTION_SETTING_CURRENT_LEVEL WRDS_CONNECTION_SETTING_LEVEL_1")
+cpp_quote("#define WRDS_LISTENER_SETTING_CURRENT_LEVEL WRDS_LISTENER_SETTING_LEVEL_1")
+cpp_quote("#define WRDS_SETTING_CURRENT_LEVEL WRDS_SETTING_LEVEL_1")
+
+typedef struct _WRDS_LISTENER_SETTINGS_1
+{
+    ULONG MaxProtocolListenerConnectionCount;
+    ULONG SecurityDescriptorSize;
+    BYTE *pSecurityDescriptor;
+} WRDS_LISTENER_SETTINGS_1, *PWRDS_LISTENER_SETTINGS_1;
+
+typedef union _WRDS_LISTENER_SETTING
+{
+    WRDS_LISTENER_SETTINGS_1 WRdsListenerSettings1;
+} WRDS_LISTENER_SETTING, *PWRDS_LISTENERN_SETTING;
+
+typedef struct _WRDS_LISTENER_SETTINGS
+{
+    WRDS_LISTENER_SETTING_LEVEL WRdsListenerSettingLevel;
+    WRDS_LISTENER_SETTING WRdsListenerSetting;
+} WRDS_LISTENER_SETTINGS, *PWRDS_LISTENER_SETTINGS;
+
+typedef struct _WRDS_CONNECTION_SETTINGS_1
+{
+    BOOLEAN fInheritInitialProgram;
+    BOOLEAN fInheritColorDepth;
+    BOOLEAN fHideTitleBar;
+    BOOLEAN fInheritAutoLogon;
+    BOOLEAN fMaximizeShell;
+    BOOLEAN fDisablePNP;
+    BOOLEAN fPasswordIsScPin;
+    BOOLEAN fPromptForPassword;
+    BOOLEAN fDisableCpm;
+    BOOLEAN fDisableCdm;
+    BOOLEAN fDisableCcm;
+    BOOLEAN fDisableLPT;
+    BOOLEAN fDisableClip;
+    BOOLEAN fResetBroken;
+    BOOLEAN fDisableEncryption;
+    BOOLEAN fDisableAutoReconnect;
+    BOOLEAN fDisableCtrlAltDel;
+    BOOLEAN fDoubleClickDetect;
+    BOOLEAN fEnableWindowsKey;
+    BOOLEAN fUsingSavedCreds;
+    BOOLEAN fMouse;
+    BOOLEAN fNoAudioPlayback;
+    BOOLEAN fRemoteConsoleAudio;
+    BYTE EncryptionLevel;
+    USHORT ColorDepth;
+    USHORT ProtocolType;
+    USHORT HRes;
+    USHORT VRes;
+    USHORT ClientProductId;
+    USHORT OutBufCountHost;
+    USHORT OutBufCountClient;
+    USHORT OutBufLength;
+    ULONG KeyboardLayout;
+    ULONG MaxConnectionTime;
+    ULONG MaxDisconnectionTime;
+    ULONG MaxIdleTime;
+    ULONG PerformanceFlags;
+    ULONG KeyboardType;
+    ULONG KeyboardSubType;
+    ULONG KeyboardFunctionKey;
+    ULONG ActiveInputLocale;
+    ULONG SerialNumber;
+    ULONG ClientAddressFamily;
+    ULONG ClientBuildNumber;
+    ULONG ClientSessionId;
+    WCHAR WorkDirectory[257];
+    WCHAR InitialProgram[257];
+    WCHAR UserName[256];
+    WCHAR Domain[256];
+    WCHAR Password[256];
+    WCHAR ProtocolName[9];
+    WCHAR DisplayDriverName[9];
+    WCHAR DisplayDeviceName[20];
+    WCHAR imeFileName[33];
+    WCHAR AudioDriverName[9];
+    WCHAR ClientName[21];
+    WCHAR ClientAddress[31];
+    WCHAR ClientDirectory[257];
+    WCHAR ClientDigProductId[33];
+    WRDS_SOCKADDR ClientSockAddress;
+    WRDS_TIME_ZONE_INFORMATION ClientTimeZone;
+    WRDS_LISTENER_SETTINGS WRdsListenerSettings;
+    GUID EventLogActivityId;
+    ULONG ContextSize;
+    BYTE *ContextData;
+} WRDS_CONNECTION_SETTINGS_1, *PWRDS_CONNECTION_SETTINGS_1;
+
+typedef struct _WRDS_SETTINGS_1
+{
+    WRDS_SETTING_STATUS WRdsDisableClipStatus;
+    ULONG WRdsDisableClipValue;
+    WRDS_SETTING_STATUS WRdsDisableLPTStatus;
+    ULONG WRdsDisableLPTValue;
+    WRDS_SETTING_STATUS WRdsDisableCcmStatus;
+    ULONG WRdsDisableCcmValue;
+    WRDS_SETTING_STATUS WRdsDisableCdmStatus;
+    ULONG WRdsDisableCdmValue;
+    WRDS_SETTING_STATUS WRdsDisableCpmStatus;
+    ULONG WRdsDisableCpmValue;
+    WRDS_SETTING_STATUS WRdsDisablePnpStatus;
+    ULONG WRdsDisablePnpValue;
+    WRDS_SETTING_STATUS WRdsEncryptionLevelStatus;
+    ULONG WRdsEncryptionValue;
+    WRDS_SETTING_STATUS WRdsColorDepthStatus;
+    ULONG WRdsColorDepthValue;
+    WRDS_SETTING_STATUS WRdsDisableAutoReconnecetStatus;
+    ULONG WRdsDisableAutoReconnecetValue;
+    WRDS_SETTING_STATUS WRdsDisableEncryptionStatus;
+    ULONG WRdsDisableEncryptionValue;
+    WRDS_SETTING_STATUS WRdsResetBrokenStatus;
+    ULONG WRdsResetBrokenValue;
+    WRDS_SETTING_STATUS WRdsMaxIdleTimeStatus;
+    ULONG WRdsMaxIdleTimeValue;
+    WRDS_SETTING_STATUS WRdsMaxDisconnectTimeStatus;
+    ULONG WRdsMaxDisconnectTimeValue;
+    WRDS_SETTING_STATUS WRdsMaxConnectTimeStatus;
+    ULONG WRdsMaxConnectTimeValue;
+    WRDS_SETTING_STATUS WRdsKeepAliveStatus;
+    BOOLEAN WRdsKeepAliveStartValue;
+    ULONG WRdsKeepAliveIntervalValue;
+} WRDS_SETTINGS_1, *PWRDS_SETTINGS_1;
+
+typedef union _WRDS_CONNECTION_SETTING
+{
+    WRDS_CONNECTION_SETTINGS_1 WRdsConnectionSettings1;
+} WRDS_CONNECTION_SETTING, *PWRDS_CONNECTION_SETTING;
+
+typedef struct _WRDS_CONNECTION_SETTINGS
+{
+    WRDS_CONNECTION_SETTING_LEVEL WRdsConnectionSettingLevel;
+    WRDS_CONNECTION_SETTING WRdsConnectionSetting;
+} WRDS_CONNECTION_SETTINGS, *PWRDS_CONNECTION_SETTINGS;
+
+typedef union _WRDS_SETTING
+{
+    WRDS_SETTINGS_1 WRdsSettings1;
+} WRDS_SETTING, *PWRDS_SETTING;
+
+typedef struct _WRDS_SETTINGS
+{
+    WRDS_SETTING_TYPE WRdsSettingType;
+    WRDS_SETTING_LEVEL WRdsSettingLevel;
+    WRDS_SETTING WRdsSetting;
+} WRDS_SETTINGS, *PWRDS_SETTINGS;
+
+typedef struct _WTS_SERIALIZED_USER_CREDENTIAL
+{
+    ULONG SerializationLength;
+    BYTE *Serialization;
+} WTS_SERIALIZED_USER_CREDENTIAL, *PWTS_SERIALIZED_USER_CREDENTIAL,
+  WRDS_SERIALIZED_USER_CREDENTIAL, *PWRDS_SERIALIZED_USER_CREDENTIAL;
+
+cpp_quote("EXTERN_C const GUID DECLSPEC_SELECTANY WRDS_CREDENTIAL_SCENARIO_INTERACTIVE_UNLOCK = {0xb419e9ce, 0x25cd, 0x44bc, {0x8d, 0xa5, 0x6f, 0xf7, 0x5e, 0xdd, 0x1e, 0x28}};")
+cpp_quote("EXTERN_C const GUID DECLSPEC_SELECTANY WRDS_CREDENTIAL_SCENARIO_INTERACTIVE_LOGON = {0x75cc6d06, 0x3a48, 0x43a1, {0xbc, 0xd0, 0xcb, 0x46, 0xeb, 0x8f, 0x9a, 0xae}};")
+
+cpp_quote("#endif /* _INC_WTSDEFS */")
+
+/* Windows Server 2008 R2 style provider interfaces */
+
+interface IWTSProtocolListener;
+interface IWTSProtocolListenerCallback;
+interface IWTSProtocolConnection;
+interface IWTSProtocolConnectionCallback;
+interface IWTSProtocolLicenseConnection;
+interface IWTSProtocolShadowConnection;
+interface IWTSProtocolShadowCallback;
+interface IWTSProtocolLogonErrorRedirector;
+
+[
+    object,
+    uuid(f9eaf6cc-ed79-4f01-821d-1f881b9f66cc),
+    pointer_default(unique)
+]
+interface IWTSProtocolManager : IUnknown
+{
+    HRESULT CreateListener([in, string] WCHAR *wszListenerName, [out] IWTSProtocolListener **pProtocolListener);
+    HRESULT NotifyServiceStateChange([in] WTS_SERVICE_STATE *pTSServiceStateChange);
+    HRESULT NotifySessionOfServiceStart([in] WTS_SESSION_ID *SessionId);
+    HRESULT NotifySessionOfServiceStop([in] WTS_SESSION_ID *SessionId);
+    HRESULT NotifySessionStateChange([in] WTS_SESSION_ID *SessionId, [in] ULONG EventId);
+}
+
+[
+    object,
+    uuid(23083765-45f0-4394-8f69-32b2bc0ef4ca),
+    pointer_default(unique)
+]
+interface IWTSProtocolListener : IUnknown
+{
+    HRESULT StartListen([in] IWTSProtocolListenerCallback *pCallback);
+    HRESULT StopListen();
+}
+
+[
+    object,
+    uuid(23083765-1a2d-4de2-97de-4a35f260f0b3),
+    pointer_default(unique)
+]
+interface IWTSProtocolListenerCallback : IUnknown
+{
+    HRESULT OnConnected([in] IWTSProtocolConnection *pConnection, [out] IWTSProtocolConnectionCallback **pCallback);
+}
+
+[
+    object,
+    uuid(23083765-9095-4648-98bf-ef81c914032d),
+    pointer_default(unique)
+]
+interface IWTSProtocolConnection : IUnknown
+{
+    HRESULT GetLogonErrorRedirector([out] IWTSProtocolLogonErrorRedirector **ppLogonErrorRedir);
+    HRESULT SendPolicyData([in] WTS_POLICY_DATA *pPolicyData);
+    HRESULT AcceptConnection();
+    HRESULT GetClientData([out] WTS_CLIENT_DATA *pClientData);
+    HRESULT GetUserCredentials([out] WTS_USER_CREDENTIAL *pUserCreds);
+    HRESULT GetLicenseConnection([out] IWTSProtocolLicenseConnection **ppLicenseConnection);
+    HRESULT AuthenticateClientToSession([out] WTS_SESSION_ID *SessionId);
+    HRESULT NotifySessionId([in] WTS_SESSION_ID *SessionId);
+    HRESULT GetProtocolHandles([out] HANDLE_PTR *pKeyboardHandle, [out] HANDLE_PTR *pMouseHandle,
+                               [out] HANDLE_PTR *pBeepHandle, [out] HANDLE_PTR *pVideoHandle);
+    HRESULT ConnectNotify([in] ULONG SessionId);
+    HRESULT IsUserAllowedToLogon([in] ULONG SessionId, [in] HANDLE_PTR UserToken,
+                                 [in, string] WCHAR *pDomainName, [in, string] WCHAR *pUserName);
+    HRESULT SessionArbitrationEnumeration([in] HANDLE_PTR hUserToken, [in] BOOL bSingleSessionPerUserEnabled,
+                                          [out, size_is(*pdwSessionIdentifierCount)] ULONG *pSessionIdArray,
+                                          [in, out] ULONG *pdwSessionIdentifierCount);
+    HRESULT LogonNotify([in] HANDLE_PTR hClientToken, [in, string] WCHAR *wszUserName,
+                        [in, string] WCHAR *wszDomainName, [in] WTS_SESSION_ID *SessionId);
+    HRESULT GetUserData([in] WTS_POLICY_DATA *pPolicyData, [in, out] WTS_USER_DATA *pClientData);
+    HRESULT DisconnectNotify();
+    HRESULT Close();
+    HRESULT GetProtocolStatus([out] WTS_PROTOCOL_STATUS *pProtocolStatus);
+    HRESULT GetLastInputTime([out] ULONG64 *pLastInputTime);
+    HRESULT SetErrorInfo([in] ULONG ulError);
+    HRESULT SendBeep([in] ULONG Frequency, [in] ULONG Duration);
+    HRESULT CreateVirtualChannel([in, string] CHAR *szEndpointName, [in] BOOL bStatic,
+                                 [in] ULONG RequestedPriority, [out] ULONG_PTR *phChannel);
+    HRESULT QueryProperty([in] GUID QueryType, [in] ULONG ulNumEntriesIn, [in] ULONG ulNumEntriesOut,
+                          [in, size_is(ulNumEntriesIn)] PWTS_PROPERTY_VALUE pPropertyEntriesIn,
+                          [out, size_is(ulNumEntriesOut)] PWTS_PROPERTY_VALUE pPropertyEntriesOut);
+    HRESULT GetShadowConnection([out] IWTSProtocolShadowConnection **ppShadowConnection);
+}
+
+[
+    object,
+    uuid(23083765-75eb-41fe-b4fb-e086242afa0f),
+    pointer_default(unique)
+]
+interface IWTSProtocolConnectionCallback : IUnknown
+{
+    HRESULT OnReady();
+    HRESULT BrokenConnection([in] ULONG Reason, [in] ULONG Source);
+    HRESULT StopScreenUpdates();
+    HRESULT RedrawWindow([in] WTS_SMALL_RECT *rect);
+    HRESULT DisplayIOCtl([in] WTS_DISPLAY_IOCTL *DisplayIOCtl);
+}
+
+[
+    object,
+    uuid(ee3b0c14-37fb-456b-bab3-6d6cd51e13bf),
+    pointer_default(unique)
+]
+interface IWTSProtocolShadowConnection : IUnknown
+{
+    HRESULT Start([in, string] WCHAR *pTargetServerName, [in] DWORD TargetSessionId, [in] BYTE HotKeyVk,
+                  [in] USHORT HotkeyModifiers, [in] IWTSProtocolShadowCallback *pShadowCallback);
+    HRESULT Stop();
+    HRESULT DoTarget([in, size_is(Param1Size)] BYTE *pParam1, [in] DWORD Param1Size,
+                     [in, size_is(Param2Size)] BYTE *pParam2, [in] DWORD Param2Size,
+                     [in, size_is(Param3Size)] BYTE *pParam3, [in] DWORD Param3Size,
+                     [in, size_is(Param4Size)] BYTE *pParam4, [in] DWORD Param4Size,
+                     [in, string] WCHAR *pClientName);
+}
+
+[
+    object,
+    uuid(503a2504-aae5-4ab1-93e0-6d1c4bc6f71a),
+    pointer_default(unique)
+]
+interface IWTSProtocolShadowCallback : IUnknown
+{
+    HRESULT StopShadow();
+    HRESULT InvokeTargetShadow([in, ptr, string] WCHAR *pTargetServerName, [in] ULONG TargetSessionId,
+                               [in, size_is(Param1Size)] BYTE *pParam1, [in] DWORD Param1Size,
+                               [in, size_is(Param2Size)] BYTE *pParam2, [in] DWORD Param2Size,
+                               [in, size_is(Param3Size)] BYTE *pParam3, [in] DWORD Param3Size,
+                               [in, size_is(Param4Size)] BYTE *pParam4, [in] DWORD Param4Size,
+                               [in, string] WCHAR *pClientName);
+}
+
+[
+    object,
+    uuid(23083765-178c-4079-8e4a-fea6496a4d70),
+    pointer_default(unique)
+]
+interface IWTSProtocolLicenseConnection : IUnknown
+{
+    HRESULT RequestLicensingCapabilities([out] PWTS_LICENSE_CAPABILITIES ppLicenseCapabilities,
+                                         [in, out] ULONG *pcbLicenseCapabilities);
+    HRESULT SendClientLicense([in, size_is(cbClientLicense)] BYTE *pClientLicense, [in] ULONG cbClientLicense);
+    HRESULT RequestClientLicense([in, size_is(Reserve2)] BYTE *Reserve1, [in] ULONG Reserve2,
+                                 [out, size_is(*pcbClientLicense)] BYTE *ppClientLicense,
+                                 [in, out] ULONG *pcbClientLicense);
+    HRESULT ProtocolComplete([in] ULONG ulComplete);
+}
+
+[
+    object,
+    uuid(fd9b61a7-2916-4627-8dee-4328711ad6cb),
+    pointer_default(unique)
+]
+interface IWTSProtocolLogonErrorRedirector : IUnknown
+{
+    HRESULT OnBeginPainting();
+    HRESULT RedirectStatus([in, string] LPCWSTR pszMessage, [out] WTS_LOGON_ERROR_REDIRECTOR_RESPONSE *pResponse);
+    HRESULT RedirectMessage([in, string] LPCWSTR pszCaption, [in, string] LPCWSTR pszMessage, [in] UINT uType,
+                            [out] WTS_LOGON_ERROR_REDIRECTOR_RESPONSE *pResponse);
+    HRESULT RedirectLogonError([in] LONG ntsStatus, [in] LONG ntsSubstatus, [in, string] LPCWSTR pszCaption,
+                               [in, string] LPCWSTR pszMessage, [in] UINT uType,
+                               [out] WTS_LOGON_ERROR_REDIRECTOR_RESPONSE *pResponse);
+}
+
+/* Windows Server 2012 and later provider interfaces */
+
+interface IWRdsProtocolSettings;
+interface IWRdsProtocolManager;
+interface IWRdsProtocolListener;
+interface IWRdsProtocolListenerCallback;
+interface IWRdsProtocolConnection;
+interface IWRdsProtocolConnectionCallback;
+interface IWRdsProtocolShadowConnection;
+interface IWRdsProtocolShadowCallback;
+interface IWRdsProtocolLicenseConnection;
+interface IWRdsProtocolLogonErrorRedirector;
+
+[
+    object,
+    uuid(654a5a6a-2550-47eb-b6f7-ebd637475265),
+    pointer_default(unique)
+]
+interface IWRdsProtocolSettings : IUnknown
+{
+    HRESULT GetSettings([in] WRDS_SETTING_TYPE WRdsSettingType, [in] WRDS_SETTING_LEVEL WRdsSettingLevel,
+                        [out, ref] PWRDS_SETTINGS pWRdsSettings);
+    HRESULT MergeSettings([in, ref] PWRDS_SETTINGS pWRdsSettings,
+                          [in] WRDS_CONNECTION_SETTING_LEVEL WRdsConnectionSettingLevel,
+                          [in, out, ref] PWRDS_CONNECTION_SETTINGS pWRdsConnectionSettings);
+}
+
+[
+    object,
+    uuid(dc796967-3abb-40cd-a446-105276b58950),
+    pointer_default(unique)
+]
+interface IWRdsProtocolManager : IUnknown
+{
+    HRESULT Initialize([in] IWRdsProtocolSettings *pIWRdsSettings, [in] PWRDS_SETTINGS pWRdsSettings);
+    HRESULT CreateListener([in, string] WCHAR *wszListenerName, [out] IWRdsProtocolListener **pProtocolListener);
+    HRESULT NotifyServiceStateChange([in] WRDS_SERVICE_STATE *pTSServiceStateChange);
+    HRESULT NotifySessionOfServiceStart([in] WRDS_SESSION_ID *SessionId);
+    HRESULT NotifySessionOfServiceStop([in] WRDS_SESSION_ID *SessionId);
+    HRESULT NotifySessionStateChange([in] WRDS_SESSION_ID *SessionId, [in] ULONG EventId);
+    HRESULT NotifySettingsChange([in] PWRDS_SETTINGS pWRdsSettings);
+    HRESULT Uninitialize();
+}
+
+[
+    object,
+    uuid(fcbc131b-c686-451d-a773-e279e230f540),
+    pointer_default(unique)
+]
+interface IWRdsProtocolListener : IUnknown
+{
+    HRESULT GetSettings([in] WRDS_LISTENER_SETTING_LEVEL WRdsListenerSettingLevel,
+                        [out, ref] PWRDS_LISTENER_SETTINGS pWRdsListenerSettings);
+    HRESULT StartListen([in] IWRdsProtocolListenerCallback *pCallback);
+    HRESULT StopListen();
+}
+
+[
+    object,
+    uuid(3ab27e5b-4449-4dc1-b74a-91621d4fe984),
+    pointer_default(unique)
+]
+interface IWRdsProtocolListenerCallback : IUnknown
+{
+    HRESULT OnConnected([in] IWRdsProtocolConnection *pConnection,
+                        [in] PWRDS_CONNECTION_SETTINGS pWRdsConnectionSettings,
+                        [out] IWRdsProtocolConnectionCallback **pCallback);
+}
+
+[
+    object,
+    uuid(324ed94f-fdaf-4ff6-81a8-42abe755830b),
+    pointer_default(unique)
+]
+interface IWRdsProtocolConnection : IUnknown
+{
+    HRESULT GetLogonErrorRedirector([out] IWRdsProtocolLogonErrorRedirector **ppLogonErrorRedir);
+    HRESULT AcceptConnection();
+    HRESULT GetClientData([out] WRDS_CLIENT_DATA *pClientData);
+    HRESULT GetClientMonitorData([out] UINT *pNumMonitors, [out] UINT *pPrimaryMonitor);
+    HRESULT GetUserCredentials([out] WRDS_USER_CREDENTIAL *pUserCreds);
+    HRESULT GetLicenseConnection([out] IWRdsProtocolLicenseConnection **ppLicenseConnection);
+    HRESULT AuthenticateClientToSession([out] WRDS_SESSION_ID *SessionId);
+    HRESULT NotifySessionId([in] WRDS_SESSION_ID *SessionId, [in] HANDLE_PTR SessionHandle);
+    HRESULT GetInputHandles([out] HANDLE_PTR *pKeyboardHandle, [out] HANDLE_PTR *pMouseHandle,
+                            [out] HANDLE_PTR *pBeepHandle);
+    HRESULT GetVideoHandle([out] HANDLE_PTR *pVideoHandle);
+    HRESULT ConnectNotify([in] ULONG SessionId);
+    HRESULT IsUserAllowedToLogon([in] ULONG SessionId, [in] HANDLE_PTR UserToken,
+                                 [in, string] WCHAR *pDomainName, [in, string] WCHAR *pUserName);
+    HRESULT SessionArbitrationEnumeration([in] HANDLE_PTR hUserToken, [in] BOOL bSingleSessionPerUserEnabled,
+                                          [out, size_is(*pdwSessionIdentifierCount)] ULONG *pSessionIdArray,
+                                          [in, out] ULONG *pdwSessionIdentifierCount);
+    HRESULT LogonNotify([in] HANDLE_PTR hClientToken, [in, string] WCHAR *wszUserName,
+                        [in, string] WCHAR *wszDomainName, [in] WRDS_SESSION_ID *SessionId,
+                        [in, out] PWRDS_CONNECTION_SETTINGS pWRdsConnectionSettings);
+    HRESULT PreDisconnect([in] ULONG DisconnectReason);
+    HRESULT DisconnectNotify();
+    HRESULT Close();
+    HRESULT GetProtocolStatus([out] WRDS_PROTOCOL_STATUS *pProtocolStatus);
+    HRESULT GetLastInputTime([out] ULONG64 *pLastInputTime);
+    HRESULT SetErrorInfo([in] ULONG ulError);
+    HRESULT CreateVirtualChannel([in, string] CHAR *szEndpointName, [in] BOOL bStatic,
+                                 [in] ULONG RequestedPriority, [out] ULONG_PTR *phChannel);
+    HRESULT QueryProperty([in] GUID QueryType, [in] ULONG ulNumEntriesIn, [in] ULONG ulNumEntriesOut,
+                          [in, size_is(ulNumEntriesIn)] PWRDS_PROPERTY_VALUE pPropertyEntriesIn,
+                          [out, size_is(ulNumEntriesOut)] PWRDS_PROPERTY_VALUE pPropertyEntriesOut);
+    HRESULT GetShadowConnection([out] IWRdsProtocolShadowConnection **ppShadowConnection);
+    HRESULT NotifyCommandProcessCreated([in] ULONG SessionId);
+}
+
+[
+    object,
+    uuid(f1d70332-d070-4ef1-a088-78313536c2d6),
+    pointer_default(unique)
+]
+interface IWRdsProtocolConnectionCallback : IUnknown
+{
+    HRESULT OnReady();
+    HRESULT BrokenConnection([in] ULONG Reason, [in] ULONG Source);
+    HRESULT StopScreenUpdates();
+    HRESULT RedrawWindow([in] WRDS_SMALL_RECT *rect);
+    HRESULT GetConnectionId([out] ULONG *pConnectionId);
+}
+
+[
+    object,
+    uuid(9ae85ce6-cade-4548-8feb-99016597f60a),
+    pointer_default(unique)
+]
+interface IWRdsProtocolShadowConnection : IUnknown
+{
+    HRESULT Start([in, string] WCHAR *pTargetServerName, [in] DWORD TargetSessionId, [in] BYTE HotKeyVk,
+                  [in] USHORT HotkeyModifiers, [in] IWRdsProtocolShadowCallback *pShadowCallback);
+    HRESULT Stop();
+    HRESULT DoTarget([in, size_is(Param1Size)] BYTE *pParam1, [in] DWORD Param1Size,
+                     [in, size_is(Param2Size)] BYTE *pParam2, [in] DWORD Param2Size,
+                     [in, size_is(Param3Size)] BYTE *pParam3, [in] DWORD Param3Size,
+                     [in, size_is(Param4Size)] BYTE *pParam4, [in] DWORD Param4Size,
+                     [in, string] WCHAR *pClientName);
+}
+
+[
+    object,
+    uuid(e0667ce0-0372-40d6-adb2-a0f3322674d6),
+    pointer_default(unique)
+]
+interface IWRdsProtocolShadowCallback : IUnknown
+{
+    HRESULT StopShadow();
+    HRESULT InvokeTargetShadow([in, ptr, string] WCHAR *pTargetServerName, [in] ULONG TargetSessionId,
+                               [in, size_is(Param1Size)] BYTE *pParam1, [in] DWORD Param1Size,
+                               [in, size_is(Param2Size)] BYTE *pParam2, [in] DWORD Param2Size,
+                               [in, size_is(Param3Size)] BYTE *pParam3, [in] DWORD Param3Size,
+                               [in, size_is(Param4Size)] BYTE *pParam4, [in] DWORD Param4Size,
+                               [in, string] WCHAR *pClientName);
+}
+
+[
+    object,
+    uuid(1d6a145f-d095-4424-957a-407fae822d84),
+    pointer_default(unique)
+]
+interface IWRdsProtocolLicenseConnection : IUnknown
+{
+    HRESULT RequestLicensingCapabilities([out] PWRDS_LICENSE_CAPABILITIES ppLicenseCapabilities,
+                                         [in, out] ULONG *pcbLicenseCapabilities);
+    HRESULT SendClientLicense([in, size_is(cbClientLicense)] BYTE *pClientLicense, [in] ULONG cbClientLicense);
+    HRESULT RequestClientLicense([in, size_is(Reserve2)] BYTE *Reserve1, [in] ULONG Reserve2,
+                                 [out, size_is(*pcbClientLicense)] BYTE *ppClientLicense,
+                                 [in, out] ULONG *pcbClientLicense);
+    HRESULT ProtocolComplete([in] ULONG ulComplete);
+}
+
+[
+    object,
+    uuid(519fe83b-142a-4120-a3d5-a405d315281a),
+    pointer_default(unique)
+]
+interface IWRdsProtocolLogonErrorRedirector : IUnknown
+{
+    HRESULT OnBeginPainting();
+    HRESULT RedirectStatus([in, string] LPCWSTR pszMessage, [out] WRDS_LOGON_ERROR_REDIRECTOR_RESPONSE *pResponse);
+    HRESULT RedirectMessage([in, string] LPCWSTR pszCaption, [in, string] LPCWSTR pszMessage, [in] UINT uType,
+                            [out] WRDS_LOGON_ERROR_REDIRECTOR_RESPONSE *pResponse);
+    HRESULT RedirectLogonError([in] LONG ntsStatus, [in] LONG ntsSubstatus, [in, string] LPCWSTR pszCaption,
+                               [in, string] LPCWSTR pszMessage, [in] UINT uType,
+                               [out] WRDS_LOGON_ERROR_REDIRECTOR_RESPONSE *pResponse);
+}
+
+[
+    object,
+    uuid(1382df4d-a289-43d1-a184-144726f9af90),
+    pointer_default(unique)
+]
+interface IWRdsWddmIddProps : IUnknown
+{
+    HRESULT GetHardwareId([in, string, size_is(Count)] WCHAR *pDisplayDriverHardwareId, [in] DWORD Count);
+    HRESULT OnDriverLoad([in] ULONG SessionId, [in] HANDLE_PTR DriverHandle);
+    HRESULT OnDriverUnload([in] ULONG SessionId);
+    HRESULT EnableWddmIdd([in] BOOL Enabled);
+}
+
+[
+    object,
+    uuid(60f71b1a-3682-4bc7-997e-4e4f02a08148),
+    pointer_default(unique)
+]
+interface IWRdsWddmIddProps1 : IUnknown
+{
+    HRESULT GetHardwareId([in, string, size_is(Count)] WCHAR *pDisplayDriverHardwareId, [in] DWORD Count);
+    HRESULT OnDriverLoad([in] ULONG SessionId, [in] LPCWSTR DeviceInstance);
+    HRESULT OnDriverUnload([in] ULONG SessionId);
+}
+
+[
+    object,
+    uuid(83fcf5d3-f6f4-ea94-9cd2-32f280e1e510),
+    pointer_default(unique)
+]
+interface IWRdsProtocolConnectionSettings : IUnknown
+{
+    HRESULT SetConnectionSetting([in] GUID PropertyID, [in] PWTS_PROPERTY_VALUE pPropertyEntriesIn);
+    HRESULT GetConnectionSetting([in] GUID PropertyID, [out] PWTS_PROPERTY_VALUE pPropertyEntriesOut);
+}
+
+[
+    object,
+    uuid(5718ae9b-47f2-499f-b634-d8175bd51131),
+    pointer_default(unique)
+]
+interface IWRdsEnhancedFastReconnectArbitrator : IUnknown
+{
+    HRESULT GetSessionForEnhancedFastReconnect([in] LONG *pSessionIdArray, [in] DWORD dwSessionCount,
+                                               [out] LONG *pResultSessionId);
+}
+
+[
+    object,
+    uuid(c2bd9b66-4a76-4701-b6a3-bfafc1482169),
+    pointer_default(unique)
+]
+interface IWRdsProtocolConnection2 : IWRdsProtocolConnection
+{
+    HRESULT GetSerializedUserCredential([out] WRDS_SERIALIZED_USER_CREDENTIAL **userCredential);
+}
+
+[
+    object,
+    uuid(3aa87da3-f60b-4280-b385-f1cc22ad5d9f),
+    pointer_default(unique)
+]
+interface IWRdsProtocolConnection3_Experimental : IWRdsProtocolConnection2
+{
+    HRESULT GetSerializedUserCredentialInteractively([in] const GUID *scenarioId,
+                                                     [in, string] const WCHAR *usernameHint,
+                                                     [out] WRDS_SERIALIZED_USER_CREDENTIAL **userCredential);
+}
