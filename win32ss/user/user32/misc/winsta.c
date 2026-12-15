@@ -10,6 +10,33 @@
 
 WINE_DEFAULT_DEBUG_CHANNEL(winsta);
 
+/**
+ * @brief
+ * Builds the name of the WindowStations directory of the caller's session.
+ * Session 0 keeps it at \Windows, every other session under \Sessions\N.
+ */
+static
+NTSTATUS
+UserGetWindowStationsDirectory(
+    _Out_writes_(Count) PWSTR Buffer,
+    _In_ SIZE_T Count,
+    _Out_ PUNICODE_STRING Directory)
+{
+    ULONG SessionId = NtCurrentPeb()->SessionId;
+    int Written;
+
+    if (SessionId == 0)
+        Written = _snwprintf(Buffer, Count, L"\\Windows\\WindowStations");
+    else
+        Written = _snwprintf(Buffer, Count, L"\\Sessions\\%lu\\Windows\\WindowStations", SessionId);
+
+    if (Written < 0 || (SIZE_T)Written >= Count)
+        return STATUS_NAME_TOO_LONG;
+
+    RtlInitUnicodeString(Directory, Buffer);
+    return STATUS_SUCCESS;
+}
+
 /*
  * @implemented
  */
@@ -60,8 +87,8 @@ CreateWindowStationW(
     NTSTATUS Status;
     HWINSTA hWinSta;
     UNICODE_STRING WindowStationName;
-    // FIXME: We should cache a per-session directory (see ntuser\winsta.c!UserCreateWinstaDirectory).
-    UNICODE_STRING WindowStationsDir = RTL_CONSTANT_STRING(L"\\Windows\\WindowStations");
+    WCHAR DirectoryBuffer[64];
+    UNICODE_STRING WindowStationsDir;
     OBJECT_ATTRIBUTES ObjectAttributes;
     HANDLE hWindowStationsDir;
 
@@ -75,6 +102,13 @@ CreateWindowStationW(
      */
     if (lpwinsta && *lpwinsta)
     {
+        Status = UserGetWindowStationsDirectory(DirectoryBuffer, _countof(DirectoryBuffer), &WindowStationsDir);
+        if (!NT_SUCCESS(Status))
+        {
+            SetLastError(RtlNtStatusToDosError(Status));
+            return NULL;
+        }
+
         /* Open WindowStations directory */
         InitializeObjectAttributes(&ObjectAttributes,
                                    &WindowStationsDir,
@@ -367,10 +401,17 @@ OpenWindowStationW(
     NTSTATUS Status;
     HWINSTA hWinSta;
     UNICODE_STRING WindowStationName;
-    // FIXME: We should cache a per-session directory (see ntuser\winsta.c!UserCreateWinstaDirectory).
-    UNICODE_STRING WindowStationsDir = RTL_CONSTANT_STRING(L"\\Windows\\WindowStations");
+    WCHAR DirectoryBuffer[64];
+    UNICODE_STRING WindowStationsDir;
     OBJECT_ATTRIBUTES ObjectAttributes;
     HANDLE hWindowStationsDir;
+
+    Status = UserGetWindowStationsDirectory(DirectoryBuffer, _countof(DirectoryBuffer), &WindowStationsDir);
+    if (!NT_SUCCESS(Status))
+    {
+        SetLastError(RtlNtStatusToDosError(Status));
+        return NULL;
+    }
 
     /* Open WindowStations directory */
     InitializeObjectAttributes(&ObjectAttributes,

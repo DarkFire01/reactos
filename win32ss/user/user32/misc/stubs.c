@@ -352,13 +352,19 @@ BOOL WINAPI ReasonCodeNeedsComment(ULONG reasoncode)
   return FALSE;
 }
 
-/*
- * @unimplemented
+/**
+ * @brief
+ * csrss of a session other than 0 calls this after the first terminal
+ * connect. This user32 has no drawing state that waits for the display,
+ * so there is nothing left to set up.
+ *
+ * @implemented
  */
-BOOL WINAPI CtxInitUser32(VOID)
+BOOL
+WINAPI
+CtxInitUser32(VOID)
 {
-  UNIMPLEMENTED;
-  return FALSE;
+    return TRUE;
 }
 
 /*
