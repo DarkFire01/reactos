@@ -55,6 +55,7 @@ list(APPEND SOURCE
     dbgbuffer.c
     debug.c
     dos8dot3.c
+    elevation.c
     encode.c
     env.c
     error.c
