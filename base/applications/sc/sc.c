@@ -280,6 +280,54 @@ ScControl(LPCTSTR Server,       // remote machine name
         else
             SetDescriptionUsage();
     }
+    else if (!lstrcmpi(Command, _T("qsidtype")))
+    {
+        if (ArgCount > 0)
+        {
+            ServiceName = *ServiceArgs++;
+            ArgCount--;
+
+            QuerySidType(ServiceName);
+        }
+        else
+            QuerySidTypeUsage();
+    }
+    else if (!lstrcmpi(Command, _T("sidtype")))
+    {
+        if (ArgCount > 1)
+        {
+            ServiceName = *ServiceArgs++;
+            ArgCount--;
+
+            SetSidType(ServiceName, *ServiceArgs);
+        }
+        else
+            SetSidTypeUsage();
+    }
+    else if (!lstrcmpi(Command, _T("qprivs")))
+    {
+        if (ArgCount > 0)
+        {
+            ServiceName = *ServiceArgs++;
+            ArgCount--;
+
+            QueryPrivileges(ServiceName);
+        }
+        else
+            QueryPrivilegesUsage();
+    }
+    else if (!lstrcmpi(Command, _T("privs")))
+    {
+        if (ArgCount > 1)
+        {
+            ServiceName = *ServiceArgs++;
+            ArgCount--;
+
+            SetPrivileges(ServiceName, *ServiceArgs);
+        }
+        else
+            SetPrivilegesUsage();
+    }
     else if (!lstrcmpi(Command, _T("config")))
     {
         SetConfig(ServiceArgs, ArgCount);

@@ -55,6 +55,24 @@ BOOL GetDisplayName(LPCTSTR ServiceName);
 BOOL GetKeyName(LPCTSTR ServiceName);
 BOOL EnumDepend(LPCTSTR ServiceName);
 
+BOOL
+QuerySidType(
+    _In_ LPCTSTR ServiceName);
+
+BOOL
+SetSidType(
+    _In_ LPCTSTR ServiceName,
+    _In_ LPCTSTR SidType);
+
+BOOL
+QueryPrivileges(
+    _In_ LPCTSTR ServiceName);
+
+BOOL
+SetPrivileges(
+    _In_ LPCTSTR ServiceName,
+    _In_ LPCTSTR Privileges);
+
 /* print and error functions */
 VOID PrintService(LPCTSTR ServiceName, LPCTSTR DisplayName, LPSERVICE_STATUS_PROCESS pStatus, BOOL bExtended);
 VOID PrintServiceStatus(LPSERVICE_STATUS pStatus);
@@ -96,5 +114,9 @@ VOID SetFailureUsage(VOID);
 VOID GetDisplayNameUsage(VOID);
 VOID GetKeyNameUsage(VOID);
 VOID EnumDependUsage(VOID);
+VOID QuerySidTypeUsage(VOID);
+VOID SetSidTypeUsage(VOID);
+VOID QueryPrivilegesUsage(VOID);
+VOID SetPrivilegesUsage(VOID);
 
 #endif /* _SC_PCH_ */

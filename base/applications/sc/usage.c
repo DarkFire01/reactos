@@ -36,9 +36,13 @@ VOID MainUsage(VOID)
     _T("\t  config         : Changes the configuration of a service (persistent).\n")
     _T("\t  description    : Changes the description of a service.\n")
     _T("\t  failure        : Changes the actions taken by a service upon failure.\n")
+    _T("\t  sidtype        : Changes the service SID type of a service.\n")
+    _T("\t  privs          : Changes the required privileges of a service.\n")
     _T("\t  qc             : Queries the configuration information for a service.\n")
     _T("\t  qdescription   : Queries the description for a service.\n")
     _T("\t  qfailure       : Queries the actions taken by a service upon failure.\n")
+    _T("\t  qsidtype       : Queries the service SID type of a service.\n")
+    _T("\t  qprivs         : Queries the required privileges of a service.\n")
     _T("\t  delete         : Deletes a service (from the registry).\n")
     _T("\t  create         : Creates a service (adds it to the registry).\n")
     _T("\t  control        : Sends a control to a service.\n")
@@ -288,4 +292,57 @@ VOID EnumDependUsage(VOID)
              _T("        Enumerates te Services that are dependent on this one.\n")
              _T("USAGE:\n")
              _T("        sc <server> EnumDepend <service display name> <bufsize>\n"));
+}
+
+VOID QuerySidTypeUsage(VOID)
+{
+    _tprintf(_T("DESCRIPTION:\n")
+             _T("        Queries the service security identifier (SID) type of a service.\n")
+             _T("        See \"sc sidtype\" for the meaning of each type.\n")
+             _T("USAGE:\n")
+             _T("        sc <server> qsidtype [service name]\n"));
+}
+
+VOID SetSidTypeUsage(VOID)
+{
+    _tprintf(_T("DESCRIPTION:\n")
+             _T("        Changes the service security identifier (SID) type of a service.\n")
+             _T("        \"unrestricted\" adds the service SID to the process token the next\n")
+             _T("        time the process starts. \"restricted\" also makes the token write\n")
+             _T("        restricted, which takes effect only when every service sharing the\n")
+             _T("        process is restricted. \"none\" leaves the SID out. Only Win32\n")
+             _T("        services can have a SID type.\n")
+             _T("USAGE:\n")
+             _T("        sc <server> sidtype [service name] [type]\n")
+             _T("\n")
+             _T("OPTIONS:\n")
+             _T("        type = <none|unrestricted|restricted>\n"));
+}
+
+VOID QueryPrivilegesUsage(VOID)
+{
+    _tprintf(_T("DESCRIPTION:\n")
+             _T("        Queries the required privileges setting of a service.\n")
+             _T("        When the first service of a process starts, the SCM takes the\n")
+             _T("        union of the privileges every service of that process requires\n")
+             _T("        and removes all others from the process token. A service without\n")
+             _T("        this setting may use every privilege of its account.\n")
+             _T("USAGE:\n")
+             _T("        sc <server> qprivs [service name] <bufferSize>\n"));
+}
+
+VOID SetPrivilegesUsage(VOID)
+{
+    _tprintf(_T("DESCRIPTION:\n")
+             _T("        Changes the required privileges setting of a service.\n")
+             _T("        When the first service of a process starts, the SCM takes the\n")
+             _T("        union of the privileges every service of that process requires\n")
+             _T("        and removes all others from the process token. A service without\n")
+             _T("        this setting may use every privilege of its account.\n")
+             _T("USAGE:\n")
+             _T("        sc <server> privs [service name] [privileges]\n")
+             _T("\n")
+             _T("OPTIONS:\n")
+             _T("        privileges = <Privileges(separated by / (forward slash))>\n")
+             _T("                     [E.g., SeBackupPrivilege/SeRestorePrivilege]\n"));
 }
