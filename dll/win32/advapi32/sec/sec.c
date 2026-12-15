@@ -13,6 +13,22 @@
 #include <advapi32.h>
 WINE_DEFAULT_DEBUG_CHANNEL(advapi);
 
+#ifndef ATTRIBUTE_SECURITY_INFORMATION
+#define ATTRIBUTE_SECURITY_INFORMATION (0x00000020L)
+#endif
+#ifndef SCOPE_SECURITY_INFORMATION
+#define SCOPE_SECURITY_INFORMATION (0x00000040L)
+#endif
+#ifndef PROCESS_TRUST_LABEL_SECURITY_INFORMATION
+#define PROCESS_TRUST_LABEL_SECURITY_INFORMATION (0x00000080L)
+#endif
+#ifndef ACCESS_FILTER_SECURITY_INFORMATION
+#define ACCESS_FILTER_SECURITY_INFORMATION (0x00000100L)
+#endif
+#ifndef BACKUP_SECURITY_INFORMATION
+#define BACKUP_SECURITY_INFORMATION (0x00010000L)
+#endif
+
 /*
  * @implemented
  */
@@ -377,16 +393,27 @@ WINAPI
 QuerySecurityAccessMask(IN SECURITY_INFORMATION SecurityInformation,
                         OUT LPDWORD DesiredAccess)
 {
-    *DesiredAccess = 0;
+    DWORD Access = 0;
+
+    if (SecurityInformation & BACKUP_SECURITY_INFORMATION)
+        Access |= READ_CONTROL | ACCESS_SYSTEM_SECURITY;
 
     if (SecurityInformation & (OWNER_SECURITY_INFORMATION |
-                               GROUP_SECURITY_INFORMATION | DACL_SECURITY_INFORMATION))
+                               GROUP_SECURITY_INFORMATION |
+                               DACL_SECURITY_INFORMATION |
+                               LABEL_SECURITY_INFORMATION |
+                               ATTRIBUTE_SECURITY_INFORMATION |
+                               SCOPE_SECURITY_INFORMATION |
+                               PROCESS_TRUST_LABEL_SECURITY_INFORMATION |
+                               ACCESS_FILTER_SECURITY_INFORMATION))
     {
-        *DesiredAccess |= READ_CONTROL;
+        Access |= READ_CONTROL;
     }
 
     if (SecurityInformation & SACL_SECURITY_INFORMATION)
-        *DesiredAccess |= ACCESS_SYSTEM_SECURITY;
+        Access |= ACCESS_SYSTEM_SECURITY;
+
+    *DesiredAccess = Access;
 }
 
 
@@ -398,16 +425,43 @@ WINAPI
 SetSecurityAccessMask(IN SECURITY_INFORMATION SecurityInformation,
                       OUT LPDWORD DesiredAccess)
 {
-    *DesiredAccess = 0;
+    DWORD Access = 0;
 
-    if (SecurityInformation & (OWNER_SECURITY_INFORMATION | GROUP_SECURITY_INFORMATION))
-        *DesiredAccess |= WRITE_OWNER;
+    if (SecurityInformation & BACKUP_SECURITY_INFORMATION)
+        Access |= WRITE_DAC | WRITE_OWNER | ACCESS_SYSTEM_SECURITY;
 
-    if (SecurityInformation & DACL_SECURITY_INFORMATION)
-        *DesiredAccess |= WRITE_DAC;
+    if (SecurityInformation & (OWNER_SECURITY_INFORMATION |
+                               GROUP_SECURITY_INFORMATION |
+                               LABEL_SECURITY_INFORMATION))
+    {
+        Access |= WRITE_OWNER;
+    }
 
-    if (SecurityInformation & SACL_SECURITY_INFORMATION)
-        *DesiredAccess |= ACCESS_SYSTEM_SECURITY;
+    if (SecurityInformation & (DACL_SECURITY_INFORMATION |
+                               ATTRIBUTE_SECURITY_INFORMATION |
+                               PROCESS_TRUST_LABEL_SECURITY_INFORMATION |
+                               ACCESS_FILTER_SECURITY_INFORMATION))
+    {
+        Access |= WRITE_DAC;
+    }
+
+    if (SecurityInformation & (SACL_SECURITY_INFORMATION | SCOPE_SECURITY_INFORMATION))
+        Access |= ACCESS_SYSTEM_SECURITY;
+
+    /* Changing SACL protection on top of other info also needs the SACL right */
+    if ((SecurityInformation & (SACL_SECURITY_INFORMATION |
+                                LABEL_SECURITY_INFORMATION |
+                                ATTRIBUTE_SECURITY_INFORMATION |
+                                SCOPE_SECURITY_INFORMATION |
+                                PROCESS_TRUST_LABEL_SECURITY_INFORMATION |
+                                ACCESS_FILTER_SECURITY_INFORMATION)) &&
+        (SecurityInformation & (PROTECTED_SACL_SECURITY_INFORMATION |
+                                UNPROTECTED_SACL_SECURITY_INFORMATION)))
+    {
+        Access |= ACCESS_SYSTEM_SECURITY;
+    }
+
+    *DesiredAccess = Access;
 }
 
 
