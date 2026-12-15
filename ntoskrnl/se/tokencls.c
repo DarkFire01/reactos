@@ -56,9 +56,9 @@ static const INFORMATION_CLASS_INFO SeTokenInformationClass[] = {
     /* TokenOrigin */
     IQS_SAME(TOKEN_ORIGIN, ULONG, ICIF_QUERY | ICIF_SET),
     /* TokenElevationType */
-    IQS_SAME(ULONG, ULONG, ICIF_QUERY),
+    IQS_SAME(ULONG, ULONG, ICIF_QUERY | ICIF_QUERY_SIZE_VARIABLE),
     /* TokenLinkedToken */
-    IQS_NONE,
+    IQS_SAME(TOKEN_LINKED_TOKEN, ULONG, ICIF_QUERY | ICIF_SET | ICIF_SIZE_VARIABLE),
     /* TokenElevation */
     IQS_SAME(TOKEN_ELEVATION, ULONG, ICIF_QUERY),
     /* TokenHasRestrictions */
@@ -72,7 +72,7 @@ static const INFORMATION_CLASS_INFO SeTokenInformationClass[] = {
     /* TokenIntegrityLevel */
     IQS_SAME(TOKEN_MANDATORY_LABEL, ULONG, ICIF_QUERY | ICIF_SET | ICIF_SIZE_VARIABLE),
     /* TokenUIAccess */
-    IQS_SAME(ULONG, ULONG, ICIF_QUERY),
+    IQS_SAME(ULONG, ULONG, ICIF_QUERY | ICIF_SET),
     /* TokenMandatoryPolicy */
     IQS_SAME(TOKEN_MANDATORY_POLICY, ULONG, ICIF_QUERY | ICIF_SET | ICIF_SIZE_VARIABLE),
     /* TokenLogonSid */
@@ -102,6 +102,107 @@ static const INFORMATION_CLASS_INFO SeTokenInformationClass[] = {
         TOKEN_SECURITY_ATTRIBUTES_AND_OPERATION_INFORMATION, ULONG,
         ICIF_QUERY | ICIF_SET | ICIF_SIZE_VARIABLE),
 };
+
+/* PRIVATE FUNCTIONS ****************************************************************/
+
+/**
+ * @brief
+ * Opens the other half of a split token for NtQueryInformationToken.
+ *
+ * @param[in] Token
+ * The token being queried.
+ *
+ * @param[out] LinkedToken
+ * Caller buffer that receives the new handle.
+ *
+ * @param[in] Length
+ * Size of the caller buffer.
+ *
+ * @param[out] ReturnLength
+ * Caller pointer that receives the needed size.
+ *
+ * @param[in] PreviousMode
+ * Mode of the caller. Without SeTcbPrivilege the handle names an
+ * identification level impersonation token instead of a primary token.
+ *
+ * @return
+ * STATUS_SUCCESS, STATUS_INFO_LENGTH_MISMATCH, STATUS_NO_SUCH_LOGON_SESSION
+ * when the token is not linked, or another failure code.
+ */
+static
+NTSTATUS
+SepQueryLinkedToken(
+    _In_ PTOKEN Token,
+    _Out_writes_bytes_(Length) PTOKEN_LINKED_TOKEN LinkedToken,
+    _In_ ULONG Length,
+    _Out_ PULONG ReturnLength,
+    _In_ KPROCESSOR_MODE PreviousMode)
+{
+    NTSTATUS Status;
+    BOOLEAN HasTcb;
+    PTOKEN Partner;
+    PTOKEN NewToken;
+    HANDLE NewHandle;
+    OBJECT_ATTRIBUTES ObjectAttributes;
+
+    _SEH2_TRY
+    {
+        *ReturnLength = sizeof(*LinkedToken);
+    }
+    _SEH2_EXCEPT(EXCEPTION_EXECUTE_HANDLER)
+    {
+        _SEH2_YIELD(return _SEH2_GetExceptionCode());
+    }
+    _SEH2_END;
+
+    if (Length != sizeof(*LinkedToken))
+        return STATUS_INFO_LENGTH_MISMATCH;
+
+    HasTcb = SeSinglePrivilegeCheck(SeTcbPrivilege, PreviousMode);
+
+    Status = SepRmReferenceLinkedToken(&Token->AuthenticationId, &Partner);
+    if (!NT_SUCCESS(Status))
+        return Status;
+
+    InitializeObjectAttributes(&ObjectAttributes,
+                               NULL,
+                               (PreviousMode == KernelMode) ? OBJ_KERNEL_HANDLE : 0,
+                               NULL,
+                               NULL);
+
+    Status = SepDuplicateToken(Partner,
+                               &ObjectAttributes,
+                               FALSE,
+                               HasTcb ? TokenPrimary : TokenImpersonation,
+                               SecurityIdentification,
+                               PreviousMode,
+                               &NewToken);
+    ObDereferenceObject(Partner);
+    if (!NT_SUCCESS(Status))
+        return Status;
+
+    Status = ObInsertObject(NewToken,
+                            NULL,
+                            TOKEN_ALL_ACCESS,
+                            0,
+                            NULL,
+                            &NewHandle);
+    if (!NT_SUCCESS(Status))
+        return Status;
+
+    _SEH2_TRY
+    {
+        LinkedToken->LinkedToken = NewHandle;
+    }
+    _SEH2_EXCEPT(EXCEPTION_EXECUTE_HANDLER)
+    {
+        ObCloseHandle(NewHandle, PreviousMode);
+        Status = _SEH2_GetExceptionCode();
+    }
+    _SEH2_END;
+
+    return Status;
+}
 
 /* PUBLIC FUNCTIONS *****************************************************************/
 
@@ -658,6 +759,18 @@ NtQueryInformationToken(
                                        (TokenInformationClass == TokenSource) ? TOKEN_QUERY_SOURCE : TOKEN_QUERY,
                                        PreviousMode,
                                        &Token);
+    if (NT_SUCCESS(Status) && TokenInformationClass == TokenLinkedToken)
+    {
+        /* Opening the partner token needs no lock on this one */
+        Status = SepQueryLinkedToken(Token,
+                                     (PTOKEN_LINKED_TOKEN)TokenInformation,
+                                     TokenInformationLength,
+                                     ReturnLength,
+                                     PreviousMode);
+        ObDereferenceObject(Token);
+        return Status;
+    }
+
     if (NT_SUCCESS(Status))
     {
         /* Lock the token */
@@ -1169,16 +1282,29 @@ NtQueryInformationToken(
                 break;
             }
 
-            /* Without UAC a token is never split, so it is the default kind and elevated when it is an admin */
+            /* The link state lives in the logon session shared by both halves of a split token */
             case TokenElevationType:
             {
+                ULONG LinkFlags;
+                ULONG ElevationType;
+
                 DPRINT("NtQueryInformationToken(TokenElevationType)\n");
+
+                SepRmQueryLogonSessionLink(&Token->AuthenticationId, &LinkFlags);
+                if (LinkFlags & SEP_LOGON_SESSION_LIMITED_TOKEN)
+                    ElevationType = SEP_ELEVATION_TYPE_LIMITED;
+                else if (LinkFlags & SEP_LOGON_SESSION_FULL_TOKEN)
+                    ElevationType = SEP_ELEVATION_TYPE_FULL;
+                else
+                    ElevationType = SEP_ELEVATION_TYPE_DEFAULT;
 
                 _SEH2_TRY
                 {
-                    /* TokenElevationTypeDefault */
-                    *(PULONG)TokenInformation = 1;
                     *ReturnLength = sizeof(ULONG);
+                    if (TokenInformationLength < sizeof(ULONG))
+                        Status = STATUS_BUFFER_TOO_SMALL;
+                    else
+                        *(PULONG)TokenInformation = ElevationType;
                 }
                 _SEH2_EXCEPT(EXCEPTION_EXECUTE_HANDLER)
                 {
@@ -1195,7 +1321,7 @@ NtQueryInformationToken(
 
                 _SEH2_TRY
                 {
-                    ((PTOKEN_ELEVATION)TokenInformation)->TokenIsElevated = SeTokenIsAdmin(Token);
+                    ((PTOKEN_ELEVATION)TokenInformation)->TokenIsElevated = SepTokenIsElevated(Token);
                     *ReturnLength = sizeof(TOKEN_ELEVATION);
                 }
                 _SEH2_EXCEPT(EXCEPTION_EXECUTE_HANDLER)
@@ -1207,14 +1333,13 @@ NtQueryInformationToken(
                 break;
             }
 
-            /* UI access is only granted through UAC, so no token has it */
             case TokenUIAccess:
             {
                 DPRINT("NtQueryInformationToken(TokenUIAccess)\n");
 
                 _SEH2_TRY
                 {
-                    *(PULONG)TokenInformation = 0;
+                    *(PULONG)TokenInformation = BooleanFlagOn(Token->TokenFlags, TOKEN_UIACCESS);
                     *ReturnLength = sizeof(ULONG);
                 }
                 _SEH2_EXCEPT(EXCEPTION_EXECUTE_HANDLER)
@@ -1589,6 +1714,10 @@ NtSetInformationToken(
     if (TokenInformationClass == TokenSessionId)
     {
         NeededAccess |= TOKEN_ADJUST_SESSIONID;
+    }
+    else if (TokenInformationClass == TokenLinkedToken)
+    {
+        NeededAccess |= TOKEN_QUERY;
     }
 
     Status = ObReferenceObjectByHandle(TokenHandle,
@@ -2103,11 +2232,12 @@ NtSetInformationToken(
                 }
                 _SEH2_END;
 
-                /* Only a mandatory label SID names an integrity level */
-                if (!SepIsMandatorySid(NewSid))
+                /* Only the mandatory label authority names levels, and none is above system */
+                NewLevel = SepGetIntegrityRid(NewSid);
+                if (!SepIsIntegrityAuthoritySid(NewSid) ||
+                    NewLevel > SECURITY_MANDATORY_SYSTEM_RID)
                 {
-                    DPRINT1("NtSetInformationToken(TokenIntegrityLevel): not a mandatory SID\n");
-                    Status = STATUS_INVALID_PARAMETER;
+                    Status = STATUS_INVALID_LABEL;
                     break;
                 }
 
@@ -2118,36 +2248,97 @@ NtSetInformationToken(
                 if (Integrity == NULL)
                 {
                     SepReleaseTokenLock(Token);
+                    Status = STATUS_INVALID_LABEL;
+                    break;
+                }
+
+                CurrentLevel = SepGetIntegrityRid(Integrity->Sid);
+
+                if (NewLevel > CurrentLevel)
+                {
+                    /* Raising takes TCB, and a running process keeps the level it started with */
+                    if (!SeSinglePrivilegeCheck(SeTcbPrivilege, PreviousMode))
+                    {
+                        SepReleaseTokenLock(Token);
+                        Status = STATUS_PRIVILEGE_NOT_HELD;
+                        break;
+                    }
+
+                    if (Token->TokenInUse)
+                    {
+                        SepReleaseTokenLock(Token);
+                        Status = STATUS_TOKEN_ALREADY_IN_USE;
+                        break;
+                    }
+                }
+                else if (NewLevel < CurrentLevel)
+                {
+                    /* Going down gives up UI access */
+                    Token->TokenFlags &= ~TOKEN_UIACCESS;
+                }
+
+                if (*RtlSubAuthorityCountSid(Integrity->Sid) == 0)
+                {
+                    SepReleaseTokenLock(Token);
                     Status = STATUS_INVALID_PARAMETER;
                     break;
                 }
 
-                NewLevel = *RtlSubAuthoritySid(NewSid, 0);
-                CurrentLevel = *RtlSubAuthoritySid(Integrity->Sid, 0);
+                /* All level SIDs have the same length, so the level changes in place */
+                *RtlSubAuthoritySid(Integrity->Sid, *RtlSubAuthorityCountSid(Integrity->Sid) - 1) = NewLevel;
 
-                /*
-                 * A token may lower its own integrity level freely, but raising
-                 * it is a relabel, which needs the privilege for it.
-                 */
-                if (NewLevel > CurrentLevel &&
-                    !SeSinglePrivilegeCheck(SeRelabelPrivilege, PreviousMode))
-                {
-                    SepReleaseTokenLock(Token);
-                    Status = STATUS_PRIVILEGE_NOT_HELD;
-                    break;
-                }
+                if (NewLevel >= SECURITY_MANDATORY_MEDIUM_RID)
+                    Token->TokenFlags |= TOKEN_NOT_LOW;
+                else
+                    Token->TokenFlags &= ~TOKEN_NOT_LOW;
 
-                /*
-                 * Every mandatory SID has exactly one sub-authority, so they are
-                 * all the same length and the level can be changed in place.
-                 */
-                *RtlSubAuthoritySid(Integrity->Sid, 0) = NewLevel;
+                SepDisablePrivilegesForIntegrity(Token, NewLevel);
 
                 ExAllocateLocallyUniqueId(&Token->ModifiedId);
 
                 /* Unlock the token */
                 SepReleaseTokenLock(Token);
 
+                break;
+            }
+
+            case TokenUIAccess:
+            {
+                ULONG UIAccess;
+
+                if (TokenInformationLength != sizeof(ULONG))
+                {
+                    Status = STATUS_INFO_LENGTH_MISMATCH;
+                    break;
+                }
+
+                _SEH2_TRY
+                {
+                    UIAccess = *(PULONG)TokenInformation;
+                }
+                _SEH2_EXCEPT(EXCEPTION_EXECUTE_HANDLER)
+                {
+                    Status = _SEH2_GetExceptionCode();
+                    _SEH2_YIELD(goto Cleanup);
+                }
+                _SEH2_END;
+
+                /* Anyone may drop UI access, granting it takes TCB */
+                if (UIAccess && !SeSinglePrivilegeCheck(SeTcbPrivilege, PreviousMode))
+                {
+                    Status = STATUS_PRIVILEGE_NOT_HELD;
+                    break;
+                }
+
+                SepAcquireTokenLockExclusive(Token);
+
+                if (UIAccess)
+                    Token->TokenFlags |= TOKEN_UIACCESS;
+                else
+                    Token->TokenFlags &= ~TOKEN_UIACCESS;
+
+                ExAllocateLocallyUniqueId(&Token->ModifiedId);
+                SepReleaseTokenLock(Token);
                 break;
             }
 
@@ -2188,6 +2379,49 @@ NtSetInformationToken(
                 Token->MandatoryPolicy = Policy;
                 ExAllocateLocallyUniqueId(&Token->ModifiedId);
                 SepReleaseTokenLock(Token);
+                break;
+            }
+
+            /* LSA pairs an elevated token with its filtered copy */
+            case TokenLinkedToken:
+            {
+                HANDLE LinkedHandle;
+                PTOKEN LinkedToken;
+
+                if (TokenInformationLength != sizeof(TOKEN_LINKED_TOKEN))
+                {
+                    Status = STATUS_INFO_LENGTH_MISMATCH;
+                    break;
+                }
+
+                _SEH2_TRY
+                {
+                    LinkedHandle = ((PTOKEN_LINKED_TOKEN)TokenInformation)->LinkedToken;
+                }
+                _SEH2_EXCEPT(EXCEPTION_EXECUTE_HANDLER)
+                {
+                    Status = _SEH2_GetExceptionCode();
+                    _SEH2_YIELD(goto Cleanup);
+                }
+                _SEH2_END;
+
+                if (!SeSinglePrivilegeCheck(SeCreateTokenPrivilege, PreviousMode))
+                {
+                    Status = STATUS_PRIVILEGE_NOT_HELD;
+                    break;
+                }
+
+                Status = ObReferenceObjectByHandle(LinkedHandle,
+                                                   TOKEN_QUERY | TOKEN_ADJUST_DEFAULT,
+                                                   SeTokenObjectType,
+                                                   PreviousMode,
+                                                   (PVOID*)&LinkedToken,
+                                                   NULL);
+                if (!NT_SUCCESS(Status))
+                    break;
+
+                Status = SepRmLinkLogonSessions(Token, LinkedToken);
+                ObDereferenceObject(LinkedToken);
                 break;
             }
 

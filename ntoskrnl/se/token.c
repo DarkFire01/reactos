@@ -20,10 +20,12 @@ TOKEN_SOURCE SeSystemTokenSource = {"*SYSTEM*", {0}};
 LUID SeSystemAuthenticationId = SYSTEM_LUID;
 LUID SeAnonymousAuthenticationId = ANONYMOUS_LOGON_LUID;
 
+/* Duplicate and use rights count as read and execute, so a lower integrity caller keeps them */
 static GENERIC_MAPPING SepTokenMapping = {
-    TOKEN_READ,
-    TOKEN_WRITE,
-    TOKEN_EXECUTE,
+    STANDARD_RIGHTS_READ | TOKEN_DUPLICATE | TOKEN_QUERY | TOKEN_QUERY_SOURCE,
+    STANDARD_RIGHTS_WRITE | TOKEN_ADJUST_PRIVILEGES | TOKEN_ADJUST_GROUPS |
+    TOKEN_ADJUST_DEFAULT | TOKEN_ADJUST_SESSIONID,
+    STANDARD_RIGHTS_EXECUTE | TOKEN_ASSIGN_PRIMARY | TOKEN_IMPERSONATE,
     TOKEN_ALL_ACCESS
 };
 
@@ -1857,19 +1859,21 @@ SepCreateSystemProcessToken(VOID)
     /* Owner is Administrators */
     Owner = SeAliasAdminsSid;
 
-    /* Groups are Administrators, World, and Authenticated Users */
+    /* Groups are Administrators, World, and Authenticated Users, at system integrity */
     SID_AND_ATTRIBUTES Groups[] =
     {
         {SeAliasAdminsSid, OwnerAttributes},
         {SeWorldSid, GroupAttributes},
         {SeAuthenticatedUsersSid, GroupAttributes},
-        {SeLocalSid, SE_GROUP_ENABLED} // HACK: Temporarily add the local group. See CORE-18250.
+        {SeLocalSid, SE_GROUP_ENABLED}, // HACK: Temporarily add the local group. See CORE-18250.
+        {SeSystemMandatorySid, SE_GROUP_INTEGRITY | SE_GROUP_INTEGRITY_ENABLED}
     };
     GroupsLength = sizeof(SID_AND_ATTRIBUTES) +
                    SeLengthSid(Groups[0].Sid) +
                    SeLengthSid(Groups[1].Sid) +
                    SeLengthSid(Groups[2].Sid) +
-                   SeLengthSid(Groups[3].Sid); // HACK
+                   SeLengthSid(Groups[3].Sid) + // HACK
+                   SeLengthSid(Groups[4].Sid);
     ASSERT(GroupsLength <= (sizeof(Groups) * sizeof(ULONG)));
 
     /* Setup the privileges */
@@ -1927,6 +1931,9 @@ SepCreateSystemProcessToken(VOID)
                             &SeSystemTokenSource,
                             TRUE);
     ASSERT(Status == STATUS_SUCCESS);
+
+    /* The system only refuses writes up, it starts no process below its own level */
+    Token->MandatoryPolicy.Policy = TOKEN_MANDATORY_POLICY_NO_WRITE_UP;
 
     /* Return the token */
     return Token;
@@ -1999,6 +2006,9 @@ SepCreateSystemAnonymousLogonToken(VOID)
                             TRUE);
     ASSERT(Status == STATUS_SUCCESS);
 
+    /* Like any token made without a policy, it is not held to integrity checks */
+    Token->MandatoryPolicy.Policy = TOKEN_MANDATORY_POLICY_OFF;
+
     /* Return the anonymous logon token */
     return Token;
 }
@@ -2059,8 +2069,314 @@ SepCreateSystemAnonymousLogonTokenNoEveryone(VOID)
                             TRUE);
     ASSERT(Status == STATUS_SUCCESS);
 
+    Token->MandatoryPolicy.Policy = TOKEN_MANDATORY_POLICY_OFF;
+
     /* Return the anonymous (not including everyone) logon token */
     return Token;
+}
+
+/**
+ * @brief
+ * Tells whether a privilege is one that UAC reserves for elevated tokens.
+ *
+ * @param[in] Luid
+ * The privilege.
+ *
+ * @return
+ * TRUE for an elevated privilege.
+ */
+BOOLEAN
+NTAPI
+SepPrivilegeIsElevated(
+    _In_ PLUID Luid)
+{
+    if (Luid->HighPart != 0)
+        return FALSE;
+
+    switch (Luid->LowPart)
+    {
+        case SE_CREATE_TOKEN_PRIVILEGE:
+        case SE_TCB_PRIVILEGE:
+        case SE_TAKE_OWNERSHIP_PRIVILEGE:
+        case SE_LOAD_DRIVER_PRIVILEGE:
+        case SE_BACKUP_PRIVILEGE:
+        case SE_RESTORE_PRIVILEGE:
+        case SE_DEBUG_PRIVILEGE:
+        case SE_IMPERSONATE_PRIVILEGE:
+        case SE_RELABEL_PRIVILEGE:
+        case SEP_DELEGATE_SESSION_USER_IMPERSONATE_PRIVILEGE:
+            return TRUE;
+
+        default:
+            return FALSE;
+    }
+}
+
+/**
+ * @brief
+ * Disables the privileges a token may not hold enabled at its integrity level.
+ * They stay present. The caller holds the token lock or owns a new token.
+ *
+ * @param[in,out] Token
+ * The token to adjust.
+ *
+ * @param[in] IntegrityRid
+ * The integrity level the token now has.
+ */
+VOID
+NTAPI
+SepDisablePrivilegesForIntegrity(
+    _Inout_ PTOKEN Token,
+    _In_ ULONG IntegrityRid)
+{
+    PLUID_AND_ATTRIBUTES Privilege;
+    BOOLEAN Keep;
+    ULONG Index;
+
+    if (IntegrityRid >= SECURITY_MANDATORY_HIGH_RID)
+        return;
+
+    for (Index = 0; Index < Token->PrivilegeCount; Index++)
+    {
+        Privilege = &Token->Privileges[Index];
+
+        if (IntegrityRid >= SECURITY_MANDATORY_MEDIUM_RID)
+        {
+            Keep = !SepPrivilegeIsElevated(&Privilege->Luid);
+        }
+        else
+        {
+            /* Below medium only a few harmless privileges may stay on */
+            Keep = (Privilege->Luid.HighPart == 0 &&
+                    (Privilege->Luid.LowPart == SE_CHANGE_NOTIFY_PRIVILEGE ||
+                     Privilege->Luid.LowPart == SE_UNDOCK_PRIVILEGE ||
+                     Privilege->Luid.LowPart == SE_INC_WORKING_SET_PRIVILEGE));
+        }
+
+        if (!Keep)
+            Privilege->Attributes &= ~(SE_PRIVILEGE_ENABLED | SE_PRIVILEGE_ENABLED_BY_DEFAULT);
+    }
+
+    SepUpdatePrivilegeFlagsToken(Token);
+}
+
+/**
+ * @brief
+ * Queries the mandatory label of an image file.
+ *
+ * @param[in] FileObject
+ * The image file.
+ *
+ * @param[out] LabelRid
+ * Receives the level of the label.
+ *
+ * @return
+ * TRUE when the file system returned a label.
+ */
+static
+BOOLEAN
+SepQueryFileLabel(
+    _In_ PFILE_OBJECT FileObject,
+    _Out_ PULONG LabelRid)
+{
+    UCHAR LocalBuffer[128];
+    PSECURITY_DESCRIPTOR Descriptor = (PSECURITY_DESCRIPTOR)LocalBuffer;
+    PSYSTEM_MANDATORY_LABEL_ACE Label = NULL;
+    PACE_HEADER Ace;
+    PACL Sacl;
+    BOOLEAN Present, Defaulted;
+    ULONG Length = sizeof(LocalBuffer);
+    ULONG AceIndex;
+    NTSTATUS Status;
+
+    Status = ObQuerySecurityObject(FileObject,
+                                   LABEL_SECURITY_INFORMATION,
+                                   Descriptor,
+                                   Length,
+                                   &Length);
+    if (Status == STATUS_BUFFER_TOO_SMALL)
+    {
+        Descriptor = ExAllocatePoolWithTag(PagedPool, Length, TAG_SE);
+        if (!Descriptor)
+            return FALSE;
+
+        Status = ObQuerySecurityObject(FileObject,
+                                       LABEL_SECURITY_INFORMATION,
+                                       Descriptor,
+                                       Length,
+                                       &Length);
+    }
+
+    if (NT_SUCCESS(Status) &&
+        NT_SUCCESS(RtlGetSaclSecurityDescriptor(Descriptor, &Present, &Sacl, &Defaulted)) &&
+        Present && Sacl)
+    {
+        for (AceIndex = 0; AceIndex < Sacl->AceCount; AceIndex++)
+        {
+            if (!NT_SUCCESS(RtlGetAce(Sacl, AceIndex, (PVOID*)&Ace)))
+                break;
+
+            if (Ace->AceType == SYSTEM_MANDATORY_LABEL_ACE_TYPE)
+            {
+                Label = (PSYSTEM_MANDATORY_LABEL_ACE)Ace;
+                break;
+            }
+        }
+    }
+
+    if (Label && SepIsIntegrityAuthoritySid((PSID)&Label->SidStart))
+        *LabelRid = SepGetIntegrityRid((PSID)&Label->SidStart);
+    else
+        Label = NULL;
+
+    if (Descriptor != (PSECURITY_DESCRIPTOR)LocalBuffer)
+        ExFreePoolWithTag(Descriptor, TAG_SE);
+
+    return Label != NULL;
+}
+
+/**
+ * @brief
+ * Sets the integrity level of a token that nobody else uses yet.
+ */
+static
+VOID
+SepSetNewTokenIntegrity(
+    _Inout_ PTOKEN Token,
+    _In_ PSID_AND_ATTRIBUTES Integrity,
+    _In_ ULONG Rid)
+{
+    *RtlSubAuthoritySid(Integrity->Sid, 0) = Rid;
+
+    if (Rid >= SECURITY_MANDATORY_MEDIUM_RID)
+        Token->TokenFlags |= TOKEN_NOT_LOW;
+    else
+        Token->TokenFlags &= ~TOKEN_NOT_LOW;
+}
+
+/**
+ * @brief
+ * Applies the integrity rules for the primary token of a new process: the
+ * NEW_PROCESS_MIN policy against the label of the image file, and the limits
+ * on children of a non-admin UIAccess process.
+ *
+ * @param[in] ParentToken
+ * The token the new one was inherited from, or NULL when the creator passed one.
+ *
+ * @param[in,out] NewToken
+ * The primary token of the new process. Not yet in use by anybody else.
+ *
+ * @param[in] Process
+ * The new process, its section is set.
+ *
+ * @param[out] LevelSet
+ * TRUE when a rule decided the level of the token.
+ *
+ * @return
+ * STATUS_SUCCESS.
+ */
+NTSTATUS
+NTAPI
+SeApplySubProcessIntegrity(
+    _In_opt_ PTOKEN ParentToken,
+    _Inout_ PTOKEN NewToken,
+    _In_ PEPROCESS Process,
+    _Out_ PBOOLEAN LevelSet)
+{
+    PSID_AND_ATTRIBUTES Integrity;
+    PFILE_OBJECT FileObject;
+    PTOKEN LinkedToken;
+    ULONG LabelRid, TokenRid, LinkedRid;
+
+    PAGED_CODE();
+
+    *LevelSet = FALSE;
+    Integrity = SepGetIntegrityLevelFromToken(NewToken);
+
+    /* The child never runs above the label of its program file */
+    if (Integrity &&
+        (NewToken->MandatoryPolicy.Policy & TOKEN_MANDATORY_POLICY_NEW_PROCESS_MIN) &&
+        Process->SectionObject &&
+        NT_SUCCESS(PsReferenceProcessFilePointer(Process, &FileObject)))
+    {
+        if (SepQueryFileLabel(FileObject, &LabelRid) &&
+            SepGetIntegrityRid(Integrity->Sid) >= LabelRid)
+        {
+            SepSetNewTokenIntegrity(NewToken, Integrity, LabelRid);
+            *LevelSet = TRUE;
+        }
+
+        ObDereferenceObject(FileObject);
+    }
+
+    /* UIAccess is not passed on by a process that is not an administrator */
+    if (!ParentToken ||
+        !(ParentToken->TokenFlags & TOKEN_UIACCESS) ||
+        SeTokenIsAdmin(ParentToken))
+    {
+        return STATUS_SUCCESS;
+    }
+
+    NewToken->TokenFlags &= ~TOKEN_UIACCESS;
+    if (!Integrity)
+        return STATUS_SUCCESS;
+
+    TokenRid = SepGetIntegrityRid(Integrity->Sid);
+
+    /* Keep the child at or below the other half of a split logon, else at medium */
+    if (NT_SUCCESS(SepRmReferenceLinkedToken(&NewToken->AuthenticationId, &LinkedToken)))
+    {
+        SepAcquireTokenLockShared(LinkedToken);
+        LinkedRid = SepGetIntegrityRid(SepGetTokenIntegritySid(LinkedToken));
+        SepReleaseTokenLock(LinkedToken);
+        ObDereferenceObject(LinkedToken);
+
+        if (TokenRid > LinkedRid)
+        {
+            SepSetNewTokenIntegrity(NewToken, Integrity, LinkedRid);
+            *LevelSet = TRUE;
+        }
+    }
+    else if (TokenRid > SECURITY_MANDATORY_MEDIUM_RID)
+    {
+        *RtlSubAuthoritySid(Integrity->Sid, 0) = SECURITY_MANDATORY_MEDIUM_RID;
+        *LevelSet = TRUE;
+    }
+
+    return STATUS_SUCCESS;
+}
+
+/**
+ * @brief
+ * Computes what TokenElevation reports: a token is elevated when it holds an
+ * elevated privilege or an enabled privileged group.
+ *
+ * @param[in] Token
+ * The token. The caller holds its lock.
+ *
+ * @return
+ * TRUE when the token is elevated.
+ */
+BOOLEAN
+NTAPI
+SepTokenIsElevated(
+    _In_ PTOKEN Token)
+{
+    ULONG Index;
+
+    for (Index = 0; Index < Token->PrivilegeCount; Index++)
+    {
+        if (SepPrivilegeIsElevated(&Token->Privileges[Index].Luid))
+            return TRUE;
+    }
+
+    for (Index = 0; Index < Token->UserAndGroupCount; Index++)
+    {
+        if (RtlIsElevatedRid(&Token->UserAndGroups[Index]))
+            return TRUE;
+    }
+
+    return FALSE;
 }
 
 /* PUBLIC FUNCTIONS ***********************************************************/
@@ -2166,10 +2482,8 @@ SeTokenType(
 
 /**
  * @brief
- * Determines if a token is either an admin token or not. Such
- * condition is checked based upon TOKEN_HAS_ADMIN_GROUP flag,
- * which means if the respective access token belongs to an
- * administrator group or not.
+ * Determines if a token is either an admin token or not, that is,
+ * whether the Administrators group is enabled in it.
  *
  * @param[in] Token
  * A valid access token to determine if such token is admin or not.
@@ -2182,11 +2496,28 @@ NTAPI
 SeTokenIsAdmin(
     _In_ PACCESS_TOKEN Token)
 {
+    PTOKEN AccessToken = (PTOKEN)Token;
+
     PAGED_CODE();
 
-    // NOTE: Win7+ instead really checks the list of groups in the token
-    // (since TOKEN_HAS_ADMIN_GROUP == TOKEN_WRITE_RESTRICTED ...)
-    return (((PTOKEN)Token)->TokenFlags & TOKEN_HAS_ADMIN_GROUP) != 0;
+    /* An AppContainer, or a token the holder cannot act as, is never an admin */
+    if (AccessToken->TokenFlags & TOKEN_LOWBOX)
+        return FALSE;
+
+    if (AccessToken->TokenType == TokenImpersonation &&
+        AccessToken->ImpersonationLevel < SecurityImpersonation)
+    {
+        return FALSE;
+    }
+
+    if (!SepSidInTokenEx(AccessToken, NULL, SeAliasAdminsSid, FALSE, FALSE))
+        return FALSE;
+
+    /* A restricted token must also name Administrators among its restricting SIDs */
+    if (AccessToken->TokenFlags & TOKEN_IS_RESTRICTED)
+        return SepSidInTokenEx(AccessToken, NULL, SeAliasAdminsSid, FALSE, TRUE);
+
+    return TRUE;
 }
 
 /**
@@ -2232,9 +2563,7 @@ SeTokenIsWriteRestricted(
 {
     PAGED_CODE();
 
-    // NOTE: NT 5.1 SP2 x86 checks the SE_BACKUP_PRIVILEGES_CHECKED flag
-    // while Vista+ checks the TOKEN_WRITE_RESTRICTED flag as one expects.
-    return (((PTOKEN)Token)->TokenFlags & SE_BACKUP_PRIVILEGES_CHECKED) != 0;
+    return (((PTOKEN)Token)->TokenFlags & TOKEN_WRITE_RESTRICTED) != 0;
 }
 
 /**

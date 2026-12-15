@@ -385,7 +385,6 @@ PspCreateProcessCore(
     ULONG_PTR DirectoryTableBase[2] = {0,0};
     KAFFINITY Affinity;
     HANDLE_TABLE_ENTRY CidEntry;
-    PETHREAD CurrentThread = PsGetCurrentThread();
     KPROCESSOR_MODE PreviousMode = ExGetPreviousMode();
     PEPROCESS CurrentProcess = PsGetCurrentProcess();
     ULONG MinWs, MaxWs;
@@ -397,6 +396,8 @@ PspCreateProcessCore(
     PSECURITY_DESCRIPTOR SecurityDescriptor;
     SECURITY_SUBJECT_CONTEXT SubjectContext;
     BOOLEAN NeedsPeb = FALSE;
+    BOOLEAN OwnSecurity = FALSE;
+    PEPROCESS AccessSubject;
     INITIAL_PEB InitialPeb;
 
     PAGED_CODE();
@@ -558,7 +559,7 @@ PspCreateProcessCore(
                                       SEM_NOALIGNMENTFAULTEXCEPT));
 
     /* Duplicate Parent Token */
-    Status = PspInitializeProcessSecurity(Process, Parent, BaseToken);
+    Status = PspInitializeProcessSecurity(Process, Parent, BaseToken, &OwnSecurity);
     if (!NT_SUCCESS(Status)) goto CleanupWithRef;
 
     /* Set default priority class */
@@ -770,11 +771,20 @@ PspCreateProcessCore(
     ExReleasePushLockExclusive(&Process->ProcessLock);
     KeLeaveCriticalRegion();
 
-    /* Create an access state */
-    Status = SeCreateAccessStateEx(CurrentThread,
-                                   ((Parent) &&
-                                   (Parent == PsInitialSystemProcess)) ?
-                                    Parent : CurrentProcess,
+    /*
+     * The handle is granted as the system for children of the system process,
+     * as the new process when it got a token of its own, else as the creator.
+     */
+    if (Parent && Parent == PsInitialSystemProcess)
+        AccessSubject = Parent;
+    else if (OwnSecurity)
+        AccessSubject = Process;
+    else
+        AccessSubject = CurrentProcess;
+
+    /* Create an access state, without the creator's impersonation */
+    Status = SeCreateAccessStateEx(NULL,
+                                   AccessSubject,
                                    &LocalAccessState,
                                    &AuxData,
                                    DesiredAccess,
@@ -915,8 +925,17 @@ PspCreateProcess(
 
     PAGED_CODE();
 
-    /* Validate flags */
-    if (Flags & ~PROCESS_CREATE_FLAGS_LEGAL_MASK) return STATUS_INVALID_PARAMETER;
+    /* Validate flags, a session of its own is only possible through this path */
+    if (Flags & ~(PROCESS_CREATE_FLAGS_LEGAL_MASK | PROCESS_CREATE_FLAGS_CREATE_SESSION))
+        return STATUS_INVALID_PARAMETER;
+
+    /* Only the session leader or a caller that may load drivers starts a session */
+    if ((Flags & PROCESS_CREATE_FLAGS_CREATE_SESSION) &&
+        !MmIsSessionLeaderProcess(PsGetCurrentProcess()) &&
+        !SeSinglePrivilegeCheck(SeLoadDriverPrivilege, PreviousMode))
+    {
+        return STATUS_PRIVILEGE_NOT_HELD;
+    }
 
     if (ParentProcess)
     {

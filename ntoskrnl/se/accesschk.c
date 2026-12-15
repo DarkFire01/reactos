@@ -13,7 +13,418 @@
 #define NDEBUG
 #include <debug.h>
 
+/* Rights left to a token on one object by their integrity levels */
+typedef struct _SEP_INTEGRITY_ACCESS
+{
+    ACCESS_MASK AllowedAccess;
+    ULONG TokenPolicy;
+    ULONG ObjectRid;
+    BOOLEAN CanRead;
+    BOOLEAN CanWrite;
+    BOOLEAN CanExecute;
+} SEP_INTEGRITY_ACCESS, *PSEP_INTEGRITY_ACCESS;
+
 /* PRIVATE FUNCTIONS **********************************************************/
+
+/**
+ * @brief
+ * Returns the rights that the restricting SIDs of a token get to judge.
+ *
+ * @param[in] Token
+ * A restricted token.
+ *
+ * @param[in] GenericMapping
+ * The generic mapping of the object being checked.
+ *
+ * @return
+ * The writing rights for a write-restricted token, every right otherwise.
+ */
+static
+ACCESS_MASK
+SepRestrictedSidsAccessMask(
+    _In_ PTOKEN Token,
+    _In_ PGENERIC_MAPPING GenericMapping)
+{
+    if (Token->TokenFlags & TOKEN_WRITE_RESTRICTED)
+    {
+        return (GenericMapping->GenericWrite &
+                ~(GenericMapping->GenericRead | GenericMapping->GenericExecute)) |
+               DELETE | WRITE_DAC | WRITE_OWNER | ACCESS_SYSTEM_SECURITY;
+    }
+
+    return GenericMapping->GenericAll | STANDARD_RIGHTS_ALL | SPECIFIC_RIGHTS_ALL;
+}
+
+/**
+ * @brief
+ * Finds the mandatory label that applies to an object.
+ *
+ * @param[in] SecurityDescriptor
+ * The security descriptor of the object.
+ *
+ * @return
+ * The first label ACE of the SACL, or NULL when there is none or it only
+ * applies to children.
+ */
+static
+PSYSTEM_MANDATORY_LABEL_ACE
+SepFindObjectLabel(
+    _In_ PSECURITY_DESCRIPTOR SecurityDescriptor)
+{
+    PACL Sacl;
+    PACE_HEADER Ace;
+    ULONG AceIndex;
+
+    Sacl = SepGetSaclFromDescriptor(SecurityDescriptor);
+    if (!Sacl)
+        return NULL;
+
+    for (AceIndex = 0; AceIndex < Sacl->AceCount; AceIndex++)
+    {
+        if (!NT_SUCCESS(RtlGetAce(Sacl, AceIndex, (PVOID*)&Ace)))
+            return NULL;
+
+        if (Ace->AceType != SYSTEM_MANDATORY_LABEL_ACE_TYPE)
+            continue;
+
+        if (Ace->AceFlags & INHERIT_ONLY_ACE)
+            return NULL;
+
+        return (PSYSTEM_MANDATORY_LABEL_ACE)Ace;
+    }
+
+    return NULL;
+}
+
+/**
+ * @brief
+ * Tells whether a token holds a privilege in its enabled state. The caller
+ * holds the token lock.
+ *
+ * @param[in] Token
+ * The token to look in.
+ *
+ * @param[in] Privilege
+ * The privilege to look for.
+ *
+ * @return
+ * TRUE if the privilege is present and enabled.
+ */
+BOOLEAN
+NTAPI
+SepTokenHasEnabledPrivilege(
+    _In_ PTOKEN Token,
+    _In_ LUID Privilege)
+{
+    ULONG Index;
+
+    for (Index = 0; Index < Token->PrivilegeCount; Index++)
+    {
+        if (RtlEqualLuid(&Token->Privileges[Index].Luid, &Privilege))
+            return (Token->Privileges[Index].Attributes & SE_PRIVILEGE_ENABLED) != 0;
+    }
+
+    return FALSE;
+}
+
+/**
+ * @brief
+ * Works out which rights the integrity level of a token leaves it on an
+ * object, from the object's mandatory label and the token's mandatory policy.
+ * The caller holds the token lock.
+ *
+ * @param[in] SecurityDescriptor
+ * The security descriptor of the object.
+ *
+ * @param[in] Token
+ * The token asking for access.
+ *
+ * @param[in] GenericMapping
+ * The generic mapping of the object type.
+ *
+ * @param[out] Integrity
+ * Receives the rights that pass and what the label refused.
+ *
+ * @return
+ * STATUS_SUCCESS, or STATUS_INVALID_PARAMETER when the label or the token
+ * level is not an integrity SID.
+ */
+static
+NTSTATUS
+SepCheckObjectIntegrity(
+    _In_ PSECURITY_DESCRIPTOR SecurityDescriptor,
+    _In_ PTOKEN Token,
+    _In_ PGENERIC_MAPPING GenericMapping,
+    _Out_ PSEP_INTEGRITY_ACCESS Integrity)
+{
+    PSYSTEM_MANDATORY_LABEL_ACE LabelAce;
+    PSID LabelSid;
+    PSID TokenSid;
+    ACCESS_MASK LabelPolicy;
+    ACCESS_MASK ReadRights;
+    ACCESS_MASK ExecuteRights;
+    ACCESS_MASK WriteRights;
+    ACCESS_MASK KeptRights;
+    ULONG TokenRid;
+    BOOLEAN Dominates;
+
+    RtlZeroMemory(Integrity, sizeof(*Integrity));
+    Integrity->TokenPolicy = Token->MandatoryPolicy.Policy;
+
+    /* A token that does not refuse writes up is held to nothing */
+    if ((Integrity->TokenPolicy & ~TOKEN_MANDATORY_POLICY_NEW_PROCESS_MIN) == 0)
+    {
+        Integrity->AllowedAccess = GenericMapping->GenericAll;
+        Integrity->CanRead = TRUE;
+        Integrity->CanWrite = TRUE;
+        Integrity->CanExecute = TRUE;
+        return STATUS_SUCCESS;
+    }
+
+    /* An object without a label sits at medium and refuses writes up */
+    LabelAce = SepFindObjectLabel(SecurityDescriptor);
+    if (LabelAce)
+    {
+        LabelSid = (PSID)&LabelAce->SidStart;
+        LabelPolicy = LabelAce->Mask;
+    }
+    else
+    {
+        LabelSid = SeMediumMandatorySid;
+        LabelPolicy = SYSTEM_MANDATORY_LABEL_NO_WRITE_UP;
+    }
+
+    Integrity->ObjectRid = SepGetIntegrityRid(LabelSid);
+
+    /* A token that carries no level is untrusted */
+    TokenSid = SepGetTokenIntegritySid(Token);
+
+    if (RtlEqualSid(TokenSid, LabelSid))
+    {
+        Dominates = TRUE;
+    }
+    else
+    {
+        if (!SepIsIntegrityAuthoritySid(TokenSid) || !SepIsIntegrityAuthoritySid(LabelSid))
+            return STATUS_INVALID_PARAMETER;
+
+        TokenRid = SepGetIntegrityRid(TokenSid);
+        Dominates = (*RtlSubAuthorityCountSid(LabelSid) == 0) || (TokenRid >= Integrity->ObjectRid);
+    }
+
+    ReadRights = GenericMapping->GenericRead | READ_CONTROL;
+    ExecuteRights = (GenericMapping->GenericExecute & ~GenericMapping->GenericRead) | SYNCHRONIZE;
+    WriteRights = GenericMapping->GenericWrite | DELETE | WRITE_DAC | WRITE_OWNER | ACCESS_SYSTEM_SECURITY;
+
+    if (Integrity->TokenPolicy & TOKEN_MANDATORY_POLICY_NO_WRITE_UP)
+    {
+        if (Dominates)
+        {
+            Integrity->AllowedAccess = ReadRights | ExecuteRights | GenericMapping->GenericAll |
+                                       ACCESS_SYSTEM_SECURITY | STANDARD_RIGHTS_ALL | SPECIFIC_RIGHTS_ALL;
+            Integrity->CanRead = TRUE;
+            Integrity->CanWrite = TRUE;
+            Integrity->CanExecute = TRUE;
+        }
+        else
+        {
+            /* Below the object: reading and running stay unless the label refuses them, writing never does */
+            Integrity->CanRead = !(LabelPolicy & SYSTEM_MANDATORY_LABEL_NO_READ_UP);
+            Integrity->CanExecute = !(LabelPolicy & SYSTEM_MANDATORY_LABEL_NO_EXECUTE_UP);
+            Integrity->AllowedAccess = ReadRights | ExecuteRights;
+
+            if (LabelPolicy & SYSTEM_MANDATORY_LABEL_NO_READ_UP)
+                Integrity->AllowedAccess &= ~ReadRights | (Integrity->CanExecute ? ExecuteRights : 0);
+
+            if (LabelPolicy & SYSTEM_MANDATORY_LABEL_NO_EXECUTE_UP)
+                Integrity->AllowedAccess &= ~(ExecuteRights & ~(Integrity->CanRead ? ReadRights : 0));
+
+            if (LabelPolicy & SYSTEM_MANDATORY_LABEL_NO_WRITE_UP)
+            {
+                KeptRights = (Integrity->CanRead ? ReadRights : 0) |
+                             (Integrity->CanExecute ? ExecuteRights : 0);
+                Integrity->AllowedAccess &= ~(WriteRights & ~KeptRights);
+            }
+        }
+    }
+
+    /* Relabeling an object needs its owner to be writable */
+    if (SepTokenHasEnabledPrivilege(Token, SeRelabelPrivilege))
+        Integrity->AllowedAccess |= WRITE_OWNER;
+
+    return STATUS_SUCCESS;
+}
+
+/**
+ * @brief
+ * Checks a request against the rights the integrity check left.
+ *
+ * @param[in] Integrity
+ * The result of SepCheckObjectIntegrity.
+ *
+ * @param[in] DesiredAccess
+ * The mapped rights asked for.
+ *
+ * @return
+ * TRUE if every asked right is allowed or the token has no policy.
+ */
+static
+BOOLEAN
+SepIntegrityAllowsAccess(
+    _In_ PSEP_INTEGRITY_ACCESS Integrity,
+    _In_ ACCESS_MASK DesiredAccess)
+{
+    ACCESS_MASK Wanted = DesiredAccess & ~MAXIMUM_ALLOWED;
+
+    if (Integrity->TokenPolicy == 0)
+        return TRUE;
+
+    return (Wanted & Integrity->AllowedAccess) == Wanted;
+}
+
+/**
+ * @brief
+ * Cuts back the rights granted to a MAXIMUM_ALLOWED request to what the
+ * integrity check left.
+ *
+ * @param[in] Integrity
+ * The result of SepCheckObjectIntegrity.
+ *
+ * @param[in,out] GrantedAccessList
+ * The granted rights, one per entry.
+ *
+ * @param[in,out] AccessStatusList
+ * The access status, one per entry.
+ *
+ * @param[in] Count
+ * The number of entries.
+ */
+static
+VOID
+SepConstrainByIntegrity(
+    _In_ PSEP_INTEGRITY_ACCESS Integrity,
+    _Inout_updates_(Count) PACCESS_MASK GrantedAccessList,
+    _Inout_updates_(Count) PNTSTATUS AccessStatusList,
+    _In_ ULONG Count)
+{
+    ULONG Index;
+    ACCESS_MASK Kept;
+
+    if (Integrity->TokenPolicy == 0 ||
+        (Integrity->CanRead && Integrity->CanWrite && Integrity->CanExecute))
+    {
+        return;
+    }
+
+    for (Index = 0; Index < Count; Index++)
+    {
+        Kept = GrantedAccessList[Index] & Integrity->AllowedAccess;
+        if (Kept == GrantedAccessList[Index])
+            continue;
+
+        GrantedAccessList[Index] = Kept;
+        AccessStatusList[Index] = Kept ? STATUS_SUCCESS : STATUS_ACCESS_DENIED;
+    }
+}
+
+/**
+ * @brief
+ * Tells whether an AppContainer is let past the integrity check, so that
+ * its package and capabilities alone decide access.
+ *
+ * @param[in] Token
+ * The token asking for access.
+ *
+ * @param[in] Integrity
+ * The result of SepCheckObjectIntegrity.
+ *
+ * @param[in] DesiredAccess
+ * The rights asked for.
+ *
+ * @param[in] Allowed
+ * Whether the integrity check let the request through.
+ *
+ * @return
+ * TRUE when the object sits at medium or below and the check refused the
+ * request or the caller asked for the maximum.
+ */
+static
+BOOLEAN
+SepIntegrityWaivedForLowBox(
+    _In_ PTOKEN Token,
+    _In_ PSEP_INTEGRITY_ACCESS Integrity,
+    _In_ ACCESS_MASK DesiredAccess,
+    _In_ BOOLEAN Allowed)
+{
+    if (!(Token->TokenFlags & TOKEN_LOWBOX))
+        return FALSE;
+
+    if (Integrity->ObjectRid > SECURITY_MANDATORY_MEDIUM_RID)
+        return FALSE;
+
+    return !Allowed || (DesiredAccess & MAXIMUM_ALLOWED);
+}
+
+/**
+ * @brief
+ * Runs the integrity check of a request before the owner and the DACL are
+ * looked at. The caller holds the token lock.
+ *
+ * @param[in] SecurityDescriptor
+ * The security descriptor of the object.
+ *
+ * @param[in] Token
+ * The token asking for access.
+ *
+ * @param[in] DesiredAccess
+ * The rights asked for, generic rights allowed.
+ *
+ * @param[in] GenericMapping
+ * The generic mapping of the object type.
+ *
+ * @param[out] Integrity
+ * Receives the result of the integrity check.
+ *
+ * @param[out] ConstrainResult
+ * Receives TRUE when the granted rights of a MAXIMUM_ALLOWED request must
+ * be cut back with SepConstrainByIntegrity.
+ *
+ * @return
+ * STATUS_SUCCESS when the DACL gets to decide, STATUS_ACCESS_DENIED when
+ * the integrity level refuses the request, or the error of the label check.
+ */
+static
+NTSTATUS
+SepIntegrityPrecheck(
+    _In_ PSECURITY_DESCRIPTOR SecurityDescriptor,
+    _In_ PTOKEN Token,
+    _In_ ACCESS_MASK DesiredAccess,
+    _In_ PGENERIC_MAPPING GenericMapping,
+    _Out_ PSEP_INTEGRITY_ACCESS Integrity,
+    _Out_ PBOOLEAN ConstrainResult)
+{
+    ACCESS_MASK MappedAccess = DesiredAccess;
+    NTSTATUS Status;
+    BOOLEAN Allowed;
+
+    *ConstrainResult = FALSE;
+    RtlMapGenericMask(&MappedAccess, GenericMapping);
+
+    Status = SepCheckObjectIntegrity(SecurityDescriptor, Token, GenericMapping, Integrity);
+    if (!NT_SUCCESS(Status))
+        return Status;
+
+    Allowed = SepIntegrityAllowsAccess(Integrity, MappedAccess);
+    if (SepIntegrityWaivedForLowBox(Token, Integrity, MappedAccess, Allowed))
+        return STATUS_SUCCESS;
+
+    if (!Allowed)
+        return STATUS_ACCESS_DENIED;
+
+    *ConstrainResult = (MappedAccess & MAXIMUM_ALLOWED) != 0;
+    return STATUS_SUCCESS;
+}
+
 
 /**
  * @brief
@@ -968,6 +1379,9 @@ SepAccessCheckWorker(
     BOOLEAN AccessIsGranted = FALSE;
     BOOLEAN LowBox;
     ACCESS_MASK AppContainerAccess;
+    ACCESS_MASK RestrictedMask;
+    ACCESS_MASK RestrictedAccess;
+    ACCESS_MASK NormalGranted;
     PACCESS_TOKEN Token = NULL;
     ACCESS_CHECK_RIGHTS AccessCheckRights = {0};
 
@@ -1165,6 +1579,17 @@ SepAccessCheckWorker(
          */
         if (SeTokenIsRestricted(Token))
         {
+            /* Keep the normal grants aside, the restricting SIDs only get to cut them */
+            RestrictedMask = SepRestrictedSidsAccessMask(Token, GenericMapping);
+            NormalGranted = AccessCheckRights.GrantedAccessRights;
+            AccessCheckRights.GrantedAccessRights = 0;
+            for (ObjectTypeIndex = 0; ObjectTypeIndex < ObjectTypeListLength; ObjectTypeIndex++)
+            {
+                ObjectTypeList[ObjectTypeIndex].ObjectAccessRights.RemainingAccessRights =
+                    ObjectTypeList[ObjectTypeIndex].ObjectAccessRights.GrantedAccessRights;
+                ObjectTypeList[ObjectTypeIndex].ObjectAccessRights.GrantedAccessRights = 0;
+            }
+
             SepAnalyzeAcesFromDacl(AccessCheckMaximum,
                                    0,
                                    Dacl,
@@ -1177,6 +1602,16 @@ SepAccessCheckWorker(
                                    ObjectTypeListLength,
                                    UseResultList,
                                    &AccessCheckRights);
+
+            AccessCheckRights.GrantedAccessRights =
+                NormalGranted & (AccessCheckRights.GrantedAccessRights | ~RestrictedMask);
+            for (ObjectTypeIndex = 0; ObjectTypeIndex < ObjectTypeListLength; ObjectTypeIndex++)
+            {
+                ObjectTypeList[ObjectTypeIndex].ObjectAccessRights.GrantedAccessRights =
+                    ObjectTypeList[ObjectTypeIndex].ObjectAccessRights.RemainingAccessRights &
+                    (ObjectTypeList[ObjectTypeIndex].ObjectAccessRights.GrantedAccessRights | ~RestrictedMask);
+                ObjectTypeList[ObjectTypeIndex].ObjectAccessRights.RemainingAccessRights = 0;
+            }
         }
 
         if (LowBox)
@@ -1379,13 +1814,17 @@ SepAccessCheckWorker(
     }
 
     /*
-     * Perform further access checks if this token
-     * has restricted SIDs.
+     * Perform further access checks if this token has restricted SIDs.
+     * A write-restricted token only lets them judge the writing rights.
      */
+    RestrictedAccess = 0;
     if (SeTokenIsRestricted(Token))
+        RestrictedAccess = RemainingAccess & SepRestrictedSidsAccessMask(Token, GenericMapping);
+
+    if (RestrictedAccess != 0)
     {
         SepAnalyzeAcesFromDacl(AccessCheckRegular,
-                               RemainingAccess,
+                               RestrictedAccess,
                                Dacl,
                                Token,
                                PrimaryAccessToken,
@@ -1642,8 +2081,13 @@ SepAccessCheck(
     PPRIVILEGE_SET Privileges = NULL;
     ULONG CapturedPrivilegeSetLength, RequiredPrivilegeSetLength;
     ULONG ResultListIndex;
+    ULONG ResultCount;
     PTOKEN Token;
     NTSTATUS Status;
+    GENERIC_MAPPING CapturedMapping;
+    ACCESS_MASK RequestedAccess;
+    SEP_INTEGRITY_ACCESS Integrity;
+    BOOLEAN ConstrainResult;
 
     PAGED_CODE();
 
@@ -1700,6 +2144,7 @@ SepAccessCheck(
 
         /* Capture the privilege set length and the mapping */
         CapturedPrivilegeSetLength = *PrivilegeSetLength;
+        CapturedMapping = *GenericMapping;
     }
     _SEH2_EXCEPT(EXCEPTION_EXECUTE_HANDLER)
     {
@@ -1714,6 +2159,10 @@ SepAccessCheck(
         DPRINT1("Some generic rights are not mapped\n");
         return STATUS_GENERIC_NOT_MAPPED;
     }
+
+    GenericMapping = &CapturedMapping;
+    RequestedAccess = DesiredAccess;
+    ResultCount = UseResultList ? ObjectTypeListLength : 1;
 
     /* Reference the token */
     Status = SepReferenceTokenByHandle(ClientToken,
@@ -1895,6 +2344,24 @@ SepAccessCheck(
     /* Lock the token */
     SepAcquireTokenLockShared(Token);
 
+    /* The integrity level is checked before the owner and the DACL */
+    Status = SepIntegrityPrecheck(CapturedSecurityDescriptor,
+                                  Token,
+                                  RequestedAccess,
+                                  GenericMapping,
+                                  &Integrity,
+                                  &ConstrainResult);
+    if (!NT_SUCCESS(Status))
+    {
+        for (ResultListIndex = 0; ResultListIndex < ResultCount; ResultListIndex++)
+        {
+            AccessStatus[ResultListIndex] = Status;
+            GrantedAccess[ResultListIndex] = 0;
+        }
+
+        goto Cleanup;
+    }
+
     /* Check if the token is the owner and grant WRITE_DAC and READ_CONTROL rights */
     if (DesiredAccess & (WRITE_DAC | READ_CONTROL | MAXIMUM_ALLOWED))
     {
@@ -1950,6 +2417,10 @@ SepAccessCheck(
                              AccessStatus);
     }
 
+    if (ConstrainResult)
+        SepConstrainByIntegrity(&Integrity, GrantedAccess, AccessStatus, ResultCount);
+
+Cleanup:
     /* Release subject context and unlock the token */
     SeReleaseSubjectContext(&SubjectSecurityContext);
     SepReleaseTokenLock(Token);
@@ -2034,6 +2505,10 @@ SeAccessCheck(
     _Out_ PNTSTATUS AccessStatus)
 {
     BOOLEAN ret;
+    PTOKEN Token;
+    NTSTATUS Status;
+    SEP_INTEGRITY_ACCESS Integrity;
+    BOOLEAN ConstrainResult;
 
     PAGED_CODE();
 
@@ -2079,12 +2554,29 @@ SeAccessCheck(
     if (!SubjectContextLocked)
         SeLockSubjectContext(SubjectSecurityContext);
 
+    Token = SubjectSecurityContext->ClientToken ?
+        SubjectSecurityContext->ClientToken : SubjectSecurityContext->PrimaryToken;
+
+    /* The integrity level is checked before the owner and the DACL */
+    Status = SepIntegrityPrecheck(SecurityDescriptor,
+                                  Token,
+                                  DesiredAccess,
+                                  GenericMapping,
+                                  &Integrity,
+                                  &ConstrainResult);
+    if (!NT_SUCCESS(Status))
+    {
+        if (!SubjectContextLocked)
+            SeUnlockSubjectContext(SubjectSecurityContext);
+
+        *GrantedAccess = 0;
+        *AccessStatus = Status;
+        return FALSE;
+    }
+
     /* Check if the token is the owner and grant WRITE_DAC and READ_CONTROL rights */
     if (DesiredAccess & (WRITE_DAC | READ_CONTROL | MAXIMUM_ALLOWED))
     {
-         PACCESS_TOKEN Token = SubjectSecurityContext->ClientToken ?
-             SubjectSecurityContext->ClientToken : SubjectSecurityContext->PrimaryToken;
-
         if (SepTokenIsOwner(Token,
                             SecurityDescriptor,
                             FALSE))
@@ -2132,6 +2624,12 @@ SeAccessCheck(
                                    Privileges,
                                    GrantedAccess,
                                    AccessStatus);
+    }
+
+    if (ConstrainResult)
+    {
+        SepConstrainByIntegrity(&Integrity, GrantedAccess, AccessStatus, 1);
+        ret = NT_SUCCESS(*AccessStatus);
     }
 
     /* Release the lock if needed */

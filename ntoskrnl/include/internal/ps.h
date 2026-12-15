@@ -317,7 +317,8 @@ NTAPI
 PspInitializeProcessSecurity(
     _In_ PEPROCESS Process,
     _In_opt_ PEPROCESS Parent,
-    _In_opt_ PACCESS_TOKEN BaseToken
+    _In_opt_ PACCESS_TOKEN BaseToken,
+    _Out_ PBOOLEAN OwnSecurity
 );
 
 VOID

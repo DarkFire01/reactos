@@ -153,10 +153,8 @@ $if (_WINNT_)
 /* Privilege token filtering flags */
 #define DISABLE_MAX_PRIVILEGE 0x1
 #define SANDBOX_INERT         0x2
-#if (NTDDI_VERSION >= NTDDI_LONGHORN)
 #define LUA_TOKEN             0x4
 #define WRITE_RESTRICTED      0x8
-#endif
 
 $endif (_WINNT_)
 

@@ -71,12 +71,17 @@ NTAPI
 PspInitializeProcessSecurity(
     _In_ PEPROCESS Process,
     _In_opt_ PEPROCESS Parent,
-    _In_opt_ PACCESS_TOKEN BaseToken)
+    _In_opt_ PACCESS_TOKEN BaseToken,
+    _Out_ PBOOLEAN OwnSecurity)
 {
     NTSTATUS Status = STATUS_SUCCESS;
     PTOKEN NewToken, ParentToken;
+    BOOLEAN LevelSet = FALSE;
     PAGED_CODE();
     PSTRACE(PS_SECURITY_DEBUG, "Process: %p\n", Process);
+
+    /* The creator's view of the new process differs when its token was given or relabeled */
+    *OwnSecurity = FALSE;
 
     /* If we have a parent, then duplicate the Token */
     if (Parent)
@@ -90,6 +95,10 @@ PspInitializeProcessSecurity(
                                    TRUE,
                                    MmGetSessionId(Process));
 
+        /* Lower the level to the image label, UIAccess rules only apply when inherited */
+        if (NT_SUCCESS(Status))
+            SeApplySubProcessIntegrity(BaseToken ? NULL : ParentToken, NewToken, Process, &LevelSet);
+
         /* Dereference the Parent */
         if (!BaseToken)
             ObFastDereferenceObject(&Parent->Token, ParentToken);
@@ -99,6 +108,7 @@ PspInitializeProcessSecurity(
         {
             /* Initialize the fast reference */
             ObInitializeFastReference(&Process->Token, NewToken);
+            *OwnSecurity = (BaseToken != NULL) || LevelSet;
         }
     }
     else
@@ -227,6 +237,7 @@ PspSetPrimaryToken(IN PEPROCESS Process,
     BOOLEAN Result, SdAllocated;
     PSECURITY_DESCRIPTOR SecurityDescriptor = NULL;
     SECURITY_SUBJECT_CONTEXT SubjectContext;
+    PETHREAD Thread;
 
     PSTRACE(PS_SECURITY_DEBUG, "Process: %p Token: %p\n", Process, Token);
 
@@ -282,6 +293,19 @@ PspSetPrimaryToken(IN PEPROCESS Process,
     Status = PspAssignPrimaryToken(Process, NULL, NewToken);
     if (NT_SUCCESS(Status))
     {
+        /* The process and its threads take the level of the token, as if they were created with it */
+        SeLabelObjectFromToken(Process,
+                               NewToken,
+                               SYSTEM_MANDATORY_LABEL_NO_WRITE_UP | SYSTEM_MANDATORY_LABEL_NO_READ_UP);
+        for (Thread = PsGetNextProcessThread(Process, NULL);
+             Thread != NULL;
+             Thread = PsGetNextProcessThread(Process, Thread))
+        {
+            SeLabelObjectFromToken(Thread,
+                                   NewToken,
+                                   SYSTEM_MANDATORY_LABEL_NO_WRITE_UP | SYSTEM_MANDATORY_LABEL_NO_READ_UP);
+        }
+
         /*
          * We need to completely reverify if the process still has access to
          * itself under this new token.

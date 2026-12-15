@@ -197,10 +197,8 @@ typedef struct _TOKEN_ACCESS_INFORMATION
 //
 #define DISABLE_MAX_PRIVILEGE 0x1
 #define SANDBOX_INERT         0x2
-#if (NTDDI_VERSION >= NTDDI_LONGHORN)
 #define LUA_TOKEN             0x4
 #define WRITE_RESTRICTED      0x8
-#endif
 
 //
 // Proxy Class enumeration
@@ -256,6 +254,8 @@ typedef struct _SEP_LOGON_SESSION_REFERENCES
     ULONG Flags;
     PDEVICE_MAP pDeviceMap;
     LIST_ENTRY TokenList;
+    LUID BuddyLogonId;
+    PVOID Token;
 } SEP_LOGON_SESSION_REFERENCES, *PSEP_LOGON_SESSION_REFERENCES;
 
 typedef struct _SE_AUDIT_PROCESS_CREATION_INFO

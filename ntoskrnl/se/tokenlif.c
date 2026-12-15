@@ -130,6 +130,7 @@ SepCreateToken(
     ULONG i;
     BOOLEAN HasIntegrityGroup = FALSE;
     ULONG IntegrityGroupCount;
+    ULONG IntegrityRid;
 
     PAGED_CODE();
 
@@ -143,16 +144,19 @@ SepCreateToken(
             Groups[i].Attributes |= (SE_GROUP_ENABLED | SE_GROUP_ENABLED_BY_DEFAULT);
         }
 
-        /* Check of the group is an admin group */
-        if (RtlEqualSid(SeAliasAdminsSid, Groups[i].Sid))
+        /* No label goes above system */
+        if (SepIsIntegrityAuthoritySid(Groups[i].Sid) &&
+            SepGetIntegrityRid(Groups[i].Sid) > SECURITY_MANDATORY_SYSTEM_RID)
         {
-            /* Remember this so we can optimize queries later */
-            TokenFlags |= TOKEN_HAS_ADMIN_GROUP;
+            return STATUS_INVALID_LABEL;
         }
 
-        /* Remember whether the caller gave us an integrity level */
+        /* Remember whether the caller gave us an integrity level, a token has one at most */
         if (Groups[i].Attributes & SE_GROUP_INTEGRITY)
         {
+            if (HasIntegrityGroup)
+                return STATUS_INVALID_PARAMETER;
+
             HasIntegrityGroup = TRUE;
         }
     }
@@ -386,6 +390,13 @@ SepCreateToken(
             goto Quit;
     }
 
+    /* Below high the token keeps its powerful privileges disabled, below medium nearly all */
+    IntegrityRid = SepGetIntegrityRid(SepGetTokenIntegritySid(AccessToken));
+    if (IntegrityRid >= SECURITY_MANDATORY_MEDIUM_RID)
+        AccessToken->TokenFlags |= TOKEN_NOT_LOW;
+
+    SepDisablePrivilegesForIntegrity(AccessToken, IntegrityRid);
+
     /* Find the token primary group and default owner */
     Status = SepFindPrimaryGroupAndDefaultOwner(AccessToken,
                                                 PrimaryGroup,
@@ -474,6 +485,80 @@ Quit:
     }
 
     return Status;
+}
+
+/**
+ * @brief
+ * Tells whether a SID appears in a caller supplied group list.
+ *
+ * @param[in] Sid
+ * The SID to look for.
+ *
+ * @param[in] Groups
+ * The list.
+ *
+ * @param[in] Count
+ * Number of entries in the list.
+ *
+ * @return
+ * TRUE when the SID is in the list.
+ */
+static
+BOOLEAN
+SepSidInGroupList(
+    _In_ PSID Sid,
+    _In_reads_(Count) PSID_AND_ATTRIBUTES Groups,
+    _In_ ULONG Count)
+{
+    ULONG Index;
+
+    for (Index = 0; Index < Count; Index++)
+    {
+        if (RtlEqualSid(Sid, Groups[Index].Sid))
+            return TRUE;
+    }
+
+    return FALSE;
+}
+
+/**
+ * @brief
+ * Decides whether LUA filtering removes a privilege.
+ *
+ * @param[in] Luid
+ * The privilege.
+ *
+ * @param[in] OnlyBasic
+ * TRUE to keep only the privileges a standard user gets, FALSE to drop
+ * only the elevated ones.
+ *
+ * @return
+ * TRUE when the privilege goes away.
+ */
+static
+BOOLEAN
+SepLuaTokenDropsPrivilege(
+    _In_ PLUID Luid,
+    _In_ BOOLEAN OnlyBasic)
+{
+    if (!OnlyBasic)
+        return SepPrivilegeIsElevated(Luid);
+
+    if (Luid->HighPart != 0)
+        return TRUE;
+
+    switch (Luid->LowPart)
+    {
+        case SE_SHUTDOWN_PRIVILEGE:
+        case SE_CHANGE_NOTIFY_PRIVILEGE:
+        case SE_UNDOCK_PRIVILEGE:
+        case SE_INC_WORKING_SET_PRIVILEGE:
+        case SE_TIME_ZONE_PRIVILEGE:
+            return FALSE;
+
+        default:
+            return TRUE;
+    }
 }
 
 /**
@@ -813,20 +898,6 @@ SepDuplicateToken(
                 (AccessToken->UserAndGroups[GroupsIndex].Attributes & SE_GROUP_ENABLED) == 0)
             {
                 /*
-                 * If this group is an administrators group
-                 * and the token belongs to such group,
-                 * we've to take away TOKEN_HAS_ADMIN_GROUP
-                 * for the fact that's not enabled and as
-                 * such the token no longer belongs to
-                 * this group.
-                 */
-                if (RtlEqualSid(SeAliasAdminsSid,
-                                AccessToken->UserAndGroups[GroupsIndex].Sid))
-                {
-                    AccessToken->TokenFlags &= ~TOKEN_HAS_ADMIN_GROUP;
-                }
-
-                /*
                  * A group is not enabled, it's time to remove
                  * from the token and update the groups index
                  * accordingly and continue with the next group.
@@ -961,16 +1032,25 @@ SepPerformTokenFiltering(
     ULONG RestrictedSidsInToken;
     ULONG VariableLength, TotalSize;
     ULONG PrivsInToken, PrivsInList;
-    ULONG GroupsInToken, GroupsInList;
+    ULONG GroupsInToken;
     BOOLEAN WantPrivilegesDisabled;
     BOOLEAN FoundPrivilege;
     BOOLEAN FoundGroup;
+    BOOLEAN LuaElevatedGroup = FALSE;
 
     PAGED_CODE();
 
     /* Ensure that the source token is valid, and lock it */
     ASSERT(Token);
     SepAcquireTokenLockShared(Token);
+
+    /* Only an unrestricted, non-inert token can be made write-restricted */
+    if ((PrivilegeFlags & WRITE_RESTRICTED) &&
+        (Token->TokenFlags & (TOKEN_WRITE_RESTRICTED | TOKEN_IS_RESTRICTED | TOKEN_SANDBOX_INERT)))
+    {
+        SepReleaseTokenLock(Token);
+        return STATUS_INVALID_PARAMETER;
+    }
 
     /* Assume the caller doesn't want privileges disabled */
     WantPrivilegesDisabled = FALSE;
@@ -1069,9 +1149,11 @@ SepPerformTokenFiltering(
 
     AccessToken->ExpirationTime = Token->ExpirationTime;
 
-    /* Copy the mutable fields */
+    /* Copy the mutable fields, write restriction is only kept when asked for again */
     AccessToken->SessionId = Token->SessionId;
-    AccessToken->TokenFlags = Token->TokenFlags & ~TOKEN_SESSION_NOT_REFERENCED;
+    AccessToken->TokenFlags = Token->TokenFlags & ~(TOKEN_SESSION_NOT_REFERENCED |
+                                                    TOKEN_WRITE_RESTRICTED |
+                                                    TOKEN_VIRTUALIZE_ENABLED);
 
     /* Reference the logon session */
     Status = SepRmReferenceLogonSession(&AccessToken->AuthenticationId);
@@ -1258,7 +1340,13 @@ SepPerformTokenFiltering(
          * As we added restricted SIDs into the token, mark
          * it as restricted.
          */
-        AccessToken->TokenFlags |= TOKEN_IS_RESTRICTED;
+        AccessToken->TokenFlags |= TOKEN_IS_RESTRICTED | TOKEN_IS_FILTERED;
+    }
+
+    /* The restricting SIDs of a write-restricted token only judge write access */
+    if (PrivilegeFlags & WRITE_RESTRICTED)
+    {
+        AccessToken->TokenFlags |= TOKEN_WRITE_RESTRICTED | TOKEN_IS_RESTRICTED;
     }
 
     /* Search for the primary group */
@@ -1331,6 +1419,28 @@ SepPerformTokenFiltering(
     }
 
     /*
+     * A LUA token keeps only the basic user privileges when it has a privileged
+     * group the caller did not list, since that group goes deny-only on its own.
+     */
+    if (PrivilegeFlags & LUA_TOKEN)
+    {
+        for (GroupsInToken = 0; GroupsInToken < AccessToken->UserAndGroupCount; GroupsInToken++)
+        {
+            if (!RtlIsElevatedRid(&AccessToken->UserAndGroups[GroupsInToken]))
+                continue;
+
+            if (SidsToBeDisabled == NULL ||
+                !SepSidInGroupList(AccessToken->UserAndGroups[GroupsInToken].Sid,
+                                   SidsToBeDisabled,
+                                   RegularGroupsSidCount))
+            {
+                LuaElevatedGroup = TRUE;
+                break;
+            }
+        }
+    }
+
+    /*
      * Now it's time to filter the token's privileges.
      * Loop all the privileges in the token.
      */
@@ -1367,7 +1477,13 @@ SepPerformTokenFiltering(
         }
         else
         {
-            if (PrivilegesToBeDeleted != NULL)
+            if (PrivilegeFlags & LUA_TOKEN)
+            {
+                FoundPrivilege = SepLuaTokenDropsPrivilege(&AccessToken->Privileges[PrivsInToken].Luid,
+                                                           LuaElevatedGroup);
+            }
+
+            if (!FoundPrivilege && PrivilegesToBeDeleted != NULL)
             {
                 /* Loop the privileges we've got to delete */
                 for (PrivsInList = 0; PrivsInList < PrivilegesCount; PrivsInList++)
@@ -1404,6 +1520,7 @@ SepPerformTokenFiltering(
 
             /* Delete the privilege */
             SepRemovePrivilegeToken(AccessToken, PrivsInToken);
+            AccessToken->TokenFlags |= TOKEN_IS_FILTERED;
 
             /*
              * Adjust the index and reset the FoundPrivilege indicator
@@ -1419,24 +1536,24 @@ SepPerformTokenFiltering(
      * Loop the group SIDs that we want to disable as
      * per on the request by the caller.
      */
-    if (SidsToBeDisabled != NULL)
+    if (SidsToBeDisabled != NULL || (PrivilegeFlags & LUA_TOKEN))
     {
         for (GroupsInToken = 0; GroupsInToken < AccessToken->UserAndGroupCount; GroupsInToken++)
         {
-            for (GroupsInList = 0; GroupsInList < RegularGroupsSidCount; GroupsInList++)
+            /* Does this group SID exist in the list? */
+            if (SidsToBeDisabled != NULL)
             {
-                /* Does this group SID exist in the token? */
-                if (RtlEqualSid(AccessToken->UserAndGroups[GroupsInToken].Sid,
-                                SidsToBeDisabled[GroupsInList].Sid))
-                {
-                    /* Mark that we found it */
-                    FoundGroup = TRUE;
-                    break;
-                }
+                FoundGroup = SepSidInGroupList(AccessToken->UserAndGroups[GroupsInToken].Sid,
+                                               SidsToBeDisabled,
+                                               RegularGroupsSidCount);
             }
 
+            /* A LUA token also loses every privileged group */
+            if (!FoundGroup && (PrivilegeFlags & LUA_TOKEN))
+                FoundGroup = RtlIsElevatedRid(&AccessToken->UserAndGroups[GroupsInToken]);
+
             /* Did we find the group? */
-            if (GroupsInList == RegularGroupsSidCount)
+            if (!FoundGroup)
             {
                 /* We didn't, continue with next one */
                 continue;
@@ -1445,17 +1562,6 @@ SepPerformTokenFiltering(
             /* If we have found the group, disable it */
             if (FoundGroup)
             {
-                /*
-                 * If the acess token belongs to the administrators
-                 * group and this is the target group, we must take
-                 * away TOKEN_HAS_ADMIN_GROUP flag from the token.
-                 */
-                if (RtlEqualSid(SeAliasAdminsSid,
-                                AccessToken->UserAndGroups[GroupsInToken].Sid))
-                {
-                    AccessToken->TokenFlags &= ~TOKEN_HAS_ADMIN_GROUP;
-                }
-
                 /*
                  * If the target group that we have found it is the
                  * owner then from now on it no longer is but the user.
@@ -1473,8 +1579,10 @@ SepPerformTokenFiltering(
                  * SE_GROUP_USE_FOR_DENY_ONLY. This renders
                  * SID a "Deny only" SID.
                  */
-                AccessToken->UserAndGroups[GroupsInToken].Attributes &= ~(SE_GROUP_ENABLED | SE_GROUP_ENABLED_BY_DEFAULT);
+                AccessToken->UserAndGroups[GroupsInToken].Attributes &= ~(SE_GROUP_MANDATORY | SE_GROUP_ENABLED_BY_DEFAULT |
+                                                                          SE_GROUP_ENABLED | SE_GROUP_OWNER);
                 AccessToken->UserAndGroups[GroupsInToken].Attributes |= SE_GROUP_USE_FOR_DENY_ONLY;
+                AccessToken->TokenFlags |= TOKEN_IS_FILTERED;
 
                 /* The group stays in place, so move on to the next one */
                 FoundGroup = FALSE;

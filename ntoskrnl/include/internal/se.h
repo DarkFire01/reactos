@@ -137,6 +137,24 @@ typedef struct _SEP_LOWBOX_HANDLES_ENTRY
 #define TOKEN_FILTER_METHOD    0xFUL
 
 //
+// UAC link state of a logon session
+//
+#define SEP_LOGON_SESSION_FULL_TOKEN    0x0002
+#define SEP_LOGON_SESSION_LIMITED_TOKEN 0x0004
+
+/* TOKEN_ELEVATION_TYPE values, the enum lives in the user mode headers only */
+#define SEP_ELEVATION_TYPE_DEFAULT 1
+#define SEP_ELEVATION_TYPE_FULL    2
+#define SEP_ELEVATION_TYPE_LIMITED 3
+
+#ifndef LUA_TOKEN
+#define LUA_TOKEN 0x4
+#endif
+
+/* SeDelegateSessionUserImpersonatePrivilege */
+#define SEP_DELEGATE_SESSION_USER_IMPERSONATE_PRIVILEGE 36
+
+//
 // Security descriptor internal helpers
 //
 FORCEINLINE
@@ -269,6 +287,8 @@ extern PSID SeAnonymousLogonSid;
 extern PSID SeLocalServiceSid;
 extern PSID SeNetworkServiceSid;
 extern PSID SeMediumMandatorySid;
+extern PSID SeSystemMandatorySid;
+extern PSID SeUntrustedMandatorySid;
 
 //
 // Privileges
@@ -815,6 +835,10 @@ BOOLEAN
 NTAPI
 SeRmInitPhase1(VOID);
 
+VOID
+NTAPI
+SeInitializeElevationFlags(VOID);
+
 NTSTATUS
 NTAPI
 SepRmInsertLogonSessionIntoToken(
@@ -832,6 +856,48 @@ SepRmReferenceLogonSession(
 NTSTATUS
 SepRmDereferenceLogonSession(
     _Inout_ PLUID LogonLuid);
+
+NTSTATUS
+NTAPI
+SepRmQueryLogonSessionLink(
+    _In_ PLUID LogonLuid,
+    _Out_ PULONG LinkFlags);
+
+NTSTATUS
+NTAPI
+SepRmReferenceLinkedToken(
+    _In_ PLUID LogonLuid,
+    _Out_ PTOKEN *LinkedToken);
+
+NTSTATUS
+NTAPI
+SepRmLinkLogonSessions(
+    _In_ PTOKEN FullToken,
+    _In_ PTOKEN LimitedToken);
+
+BOOLEAN
+NTAPI
+SepPrivilegeIsElevated(
+    _In_ PLUID Luid);
+
+VOID
+NTAPI
+SepDisablePrivilegesForIntegrity(
+    _Inout_ PTOKEN Token,
+    _In_ ULONG IntegrityRid);
+
+NTSTATUS
+NTAPI
+SeApplySubProcessIntegrity(
+    _In_opt_ PTOKEN ParentToken,
+    _Inout_ PTOKEN NewToken,
+    _In_ PEPROCESS Process,
+    _Out_ PBOOLEAN LevelSet);
+
+BOOLEAN
+NTAPI
+SepTokenIsElevated(
+    _In_ PTOKEN Token);
 
 NTSTATUS
 NTAPI
@@ -971,6 +1037,46 @@ PSID_AND_ATTRIBUTES
 NTAPI
 SepGetIntegrityLevelFromToken(
     _In_ PTOKEN Token);
+
+BOOLEAN
+NTAPI
+SepIsIntegrityAuthoritySid(
+    _In_ PSID Sid);
+
+ULONG
+NTAPI
+SepGetIntegrityRid(
+    _In_ PSID Sid);
+
+PSID
+NTAPI
+SepGetTokenIntegritySid(
+    _In_ PTOKEN Token);
+
+BOOLEAN
+NTAPI
+SepTokenHasEnabledPrivilege(
+    _In_ PTOKEN Token,
+    _In_ LUID Privilege);
+
+NTSTATUS
+NTAPI
+SepAssignSecurityWithLabel(
+    _In_opt_ PSECURITY_DESCRIPTOR ParentDescriptor,
+    _In_opt_ PSECURITY_DESCRIPTOR ExplicitDescriptor,
+    _Out_ PSECURITY_DESCRIPTOR *NewDescriptor,
+    _In_ BOOLEAN IsDirectoryObject,
+    _In_ ULONG AutoInheritFlags,
+    _In_ PSECURITY_SUBJECT_CONTEXT SubjectContext,
+    _In_ PGENERIC_MAPPING GenericMapping,
+    _In_opt_ PSID LabelCeiling);
+
+VOID
+NTAPI
+SeLabelObjectFromToken(
+    _In_ PVOID Object,
+    _In_ PACCESS_TOKEN Token,
+    _In_ ACCESS_MASK Policy);
 
 //
 // Token security attribute functions

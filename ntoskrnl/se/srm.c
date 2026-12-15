@@ -263,6 +263,54 @@ Cleanup:
 
 /**
  * @brief
+ * Publishes the UAC switches in the shared user data page once the
+ * system hives are loaded. Nothing is published unless LSA marked UAC
+ * as installed. A switch that is missing or not a REG_DWORD counts as on.
+ */
+VOID
+NTAPI
+SeInitializeElevationFlags(VOID)
+{
+    static const struct
+    {
+        PCWSTR ValueName;
+        LONG SharedBit;
+    } Switches[] =
+    {
+        { L"EnableLUA", 1 },
+        { L"EnableVirtualization", 2 },
+        { L"EnableInstallerDetection", 3 },
+    };
+    ULONG Installed = 0;
+    ULONG Value;
+    ULONG Index;
+    NTSTATUS Status;
+
+    PAGED_CODE();
+
+    Status = SepRegQueryHelper(L"\\Registry\\Machine\\SYSTEM\\CurrentControlSet\\Control\\LsaInformation",
+                               L"UACInstalled",
+                               REG_DWORD,
+                               sizeof(Installed),
+                               &Installed);
+    if (!NT_SUCCESS(Status) || Installed == 0)
+        return;
+
+    for (Index = 0; Index < RTL_NUMBER_OF(Switches); Index++)
+    {
+        Value = 0;
+        Status = SepRegQueryHelper(L"\\Registry\\Machine\\Software\\Microsoft\\Windows\\CurrentVersion\\Policies\\System",
+                                   Switches[Index].ValueName,
+                                   REG_DWORD,
+                                   sizeof(Value),
+                                   &Value);
+        if (!NT_SUCCESS(Status) || Value != 0)
+            InterlockedBitTestAndSet((PLONG)&SharedUserData->SharedDataFlags, Switches[Index].SharedBit);
+    }
+}
+
+/**
+ * @brief
  * Manages the phase 0 initialization of the security reference
  * monitoring module of the kernel.
  *
@@ -523,6 +571,8 @@ SepRmInsertLogonSessionIntoToken(
     Token->LogonSession->ReferenceCount = LogonSession->ReferenceCount;
     Token->LogonSession->Flags = LogonSession->Flags;
     Token->LogonSession->pDeviceMap = LogonSession->pDeviceMap;
+    Token->LogonSession->BuddyLogonId = LogonSession->BuddyLogonId;
+    Token->LogonSession->Token = NULL;
     InsertHeadList(&LogonSession->TokenList, &Token->LogonSession->TokenList);
 
     /* Release the database lock and we're done */
@@ -583,6 +633,7 @@ SepRmRemoveLogonSessionFromToken(
     /* Now it's time to delete the logon session from the token */
     RemoveEntryList(&Token->LogonSession->TokenList);
     ExFreePoolWithTag(Token->LogonSession, TAG_LOGON_SESSION);
+    Token->LogonSession = NULL;
 
     /* Release the database lock and we're done */
     KeReleaseGuardedMutex(&SepRmDbLock);
@@ -634,6 +685,9 @@ SepRmCreateLogonSession(
     NewSession->Flags = 0;
     NewSession->pDeviceMap = NULL;
     InitializeListHead(&NewSession->TokenList);
+    NewSession->BuddyLogonId.LowPart = 0;
+    NewSession->BuddyLogonId.HighPart = 0;
+    NewSession->Token = NULL;
 
     /* Acquire the database lock */
     KeAcquireGuardedMutex(&SepRmDbLock);
@@ -1125,6 +1179,8 @@ SepRmDereferenceLogonSession(
     ULONG RefCount;
     PDEVICE_MAP DeviceMap;
     PSEP_LOGON_SESSION_REFERENCES CurrentSession;
+    PVOID LinkedToken = NULL;
+    LUID HeldBuddy = {0, 0};
 
     DPRINT("SepRmDereferenceLogonSession(%08lx:%08lx)\n",
            LogonLuid->HighPart, LogonLuid->LowPart);
@@ -1144,12 +1200,31 @@ SepRmDereferenceLogonSession(
             RefCount = --CurrentSession->ReferenceCount;
             DPRINT("ReferenceCount: %lu\n", CurrentSession->ReferenceCount);
 
+            /* A dead session drops its UAC link, the work happens once the lock is gone */
+            if (RefCount == 0)
+            {
+                LinkedToken = CurrentSession->Token;
+                CurrentSession->Token = NULL;
+                if (CurrentSession->Flags & SEP_LOGON_SESSION_LIMITED_TOKEN)
+                    HeldBuddy = CurrentSession->BuddyLogonId;
+                CurrentSession->BuddyLogonId.LowPart = 0;
+                CurrentSession->BuddyLogonId.HighPart = 0;
+                CurrentSession->Flags &= ~(SEP_LOGON_SESSION_FULL_TOKEN | SEP_LOGON_SESSION_LIMITED_TOKEN);
+            }
+
             /* Release the database lock */
             KeReleaseGuardedMutex(&SepRmDbLock);
 
             /* We're done with the session */
             if (RefCount == 0)
             {
+                if (LinkedToken != NULL)
+                    ObDereferenceObject(LinkedToken);
+
+                /* The limited half kept the full session alive */
+                if (HeldBuddy.LowPart != 0 || HeldBuddy.HighPart != 0)
+                    SepRmDereferenceLogonSession(&HeldBuddy);
+
                 /* Get rid of the LUID device map */
                 DeviceMap = CurrentSession->pDeviceMap;
                 if (DeviceMap != NULL)
@@ -1171,6 +1246,269 @@ SepRmDereferenceLogonSession(
     KeReleaseGuardedMutex(&SepRmDbLock);
 
     return STATUS_NO_SUCH_LOGON_SESSION;
+}
+
+/**
+ * @brief
+ * Finds a logon session in the database. The caller holds SepRmDbLock.
+ *
+ * @param[in] LogonLuid
+ * The logon ID to look for.
+ *
+ * @return
+ * The session, or NULL when there is none.
+ */
+static
+PSEP_LOGON_SESSION_REFERENCES
+SepRmFindLogonSession(
+    _In_ PLUID LogonLuid)
+{
+    PSEP_LOGON_SESSION_REFERENCES Session;
+
+    Session = SepLogonSessions[LogonLuid->LowPart % MAX_LOGON_SESSION_LISTS_IN_ARRAY];
+    while (Session != NULL && !RtlEqualLuid(&Session->LogonId, LogonLuid))
+        Session = Session->Next;
+
+    return Session;
+}
+
+/**
+ * @brief
+ * Reads the UAC link flags of a logon session.
+ *
+ * @param[in] LogonLuid
+ * The logon session.
+ *
+ * @param[out] LinkFlags
+ * Receives SEP_LOGON_SESSION_FULL_TOKEN and SEP_LOGON_SESSION_LIMITED_TOKEN.
+ *
+ * @return
+ * STATUS_SUCCESS, or STATUS_NO_SUCH_LOGON_SESSION.
+ */
+NTSTATUS
+NTAPI
+SepRmQueryLogonSessionLink(
+    _In_ PLUID LogonLuid,
+    _Out_ PULONG LinkFlags)
+{
+    PSEP_LOGON_SESSION_REFERENCES Session;
+    NTSTATUS Status = STATUS_NO_SUCH_LOGON_SESSION;
+
+    PAGED_CODE();
+
+    *LinkFlags = 0;
+
+    KeAcquireGuardedMutex(&SepRmDbLock);
+    Session = SepRmFindLogonSession(LogonLuid);
+    if (Session != NULL)
+    {
+        *LinkFlags = Session->Flags & (SEP_LOGON_SESSION_FULL_TOKEN | SEP_LOGON_SESSION_LIMITED_TOKEN);
+        Status = STATUS_SUCCESS;
+    }
+    KeReleaseGuardedMutex(&SepRmDbLock);
+
+    return Status;
+}
+
+/**
+ * @brief
+ * References the token kept by the session linked to a logon session.
+ *
+ * @param[in] LogonLuid
+ * The logon session whose partner is wanted.
+ *
+ * @param[out] LinkedToken
+ * Receives a referenced token. The caller dereferences it.
+ *
+ * @return
+ * STATUS_SUCCESS, or STATUS_NO_SUCH_LOGON_SESSION when the session has no live partner.
+ */
+NTSTATUS
+NTAPI
+SepRmReferenceLinkedToken(
+    _In_ PLUID LogonLuid,
+    _Out_ PTOKEN *LinkedToken)
+{
+    PSEP_LOGON_SESSION_REFERENCES Session;
+    PSEP_LOGON_SESSION_REFERENCES Partner = NULL;
+    NTSTATUS Status = STATUS_NO_SUCH_LOGON_SESSION;
+
+    PAGED_CODE();
+
+    *LinkedToken = NULL;
+
+    KeAcquireGuardedMutex(&SepRmDbLock);
+
+    Session = SepRmFindLogonSession(LogonLuid);
+    if (Session != NULL &&
+        (Session->BuddyLogonId.LowPart != 0 || Session->BuddyLogonId.HighPart != 0))
+    {
+        Partner = SepRmFindLogonSession(&Session->BuddyLogonId);
+    }
+
+    if (Partner != NULL && Partner->Token != NULL)
+    {
+        ObReferenceObject(Partner->Token);
+        *LinkedToken = Partner->Token;
+        Status = STATUS_SUCCESS;
+    }
+
+    KeReleaseGuardedMutex(&SepRmDbLock);
+    return Status;
+}
+
+/**
+ * @brief
+ * Makes a private copy of a token that does not keep its own logon session alive.
+ *
+ * @param[in] Token
+ * The token to copy.
+ *
+ * @param[out] Copy
+ * Receives the copy.
+ *
+ * @return
+ * STATUS_SUCCESS, or the duplication failure.
+ */
+static
+NTSTATUS
+SepRmCopyTokenForLink(
+    _In_ PTOKEN Token,
+    _Out_ PTOKEN *Copy)
+{
+    NTSTATUS Status;
+    PTOKEN NewToken;
+
+    Status = SepDuplicateToken(Token,
+                               NULL,
+                               FALSE,
+                               TokenPrimary,
+                               SecurityAnonymous,
+                               KernelMode,
+                               &NewToken);
+    if (!NT_SUCCESS(Status))
+        return Status;
+
+    /* The session owns this copy, so the copy must not own the session */
+    if (!(NewToken->TokenFlags & TOKEN_SESSION_NOT_REFERENCED))
+    {
+        NewToken->TokenFlags |= TOKEN_SESSION_NOT_REFERENCED;
+        if (NewToken->LogonSession != NULL)
+            SepRmRemoveLogonSessionFromToken(NewToken);
+        SepRmDereferenceLogonSession(&NewToken->AuthenticationId);
+    }
+
+    *Copy = NewToken;
+    return STATUS_SUCCESS;
+}
+
+/**
+ * @brief
+ * Links the logon session of an elevated token with the one of its filtered token.
+ *
+ * @param[in] FullToken
+ * The unfiltered token. Its session becomes the full half.
+ *
+ * @param[in] LimitedToken
+ * The filtered token. Its session becomes the limited half.
+ *
+ * @return
+ * STATUS_SUCCESS, STATUS_INVALID_PARAMETER when either session is linked already
+ * or a token is not primary, or another failure code.
+ */
+NTSTATUS
+NTAPI
+SepRmLinkLogonSessions(
+    _In_ PTOKEN FullToken,
+    _In_ PTOKEN LimitedToken)
+{
+    PSEP_LOGON_SESSION_REFERENCES FullSession;
+    PSEP_LOGON_SESSION_REFERENCES LimitedSession;
+    PTOKEN FullCopy = NULL;
+    PTOKEN LimitedCopy = NULL;
+    NTSTATUS Status;
+
+    PAGED_CODE();
+
+    KeAcquireGuardedMutex(&SepRmDbLock);
+
+    FullSession = SepRmFindLogonSession(&FullToken->AuthenticationId);
+    LimitedSession = SepRmFindLogonSession(&LimitedToken->AuthenticationId);
+    if (FullSession == NULL || LimitedSession == NULL)
+    {
+        KeReleaseGuardedMutex(&SepRmDbLock);
+        return STATUS_NO_SUCH_LOGON_SESSION;
+    }
+
+    if (FullSession->Token != NULL || LimitedSession->Token != NULL)
+    {
+        KeReleaseGuardedMutex(&SepRmDbLock);
+        return STATUS_INVALID_PARAMETER;
+    }
+
+    /* A token linked with its own session only marks the session as filtered */
+    if (FullSession == LimitedSession)
+    {
+        FullSession->Flags |= SEP_LOGON_SESSION_LIMITED_TOKEN;
+        KeReleaseGuardedMutex(&SepRmDbLock);
+        return STATUS_SUCCESS;
+    }
+
+    KeReleaseGuardedMutex(&SepRmDbLock);
+
+    if (FullToken->TokenType != TokenPrimary || LimitedToken->TokenType != TokenPrimary)
+        return STATUS_INVALID_PARAMETER;
+
+    Status = SepRmCopyTokenForLink(FullToken, &FullCopy);
+    if (!NT_SUCCESS(Status))
+        return Status;
+
+    Status = SepRmCopyTokenForLink(LimitedToken, &LimitedCopy);
+    if (!NT_SUCCESS(Status))
+    {
+        ObDereferenceObject(FullCopy);
+        return Status;
+    }
+
+    KeAcquireGuardedMutex(&SepRmDbLock);
+
+    /* Look again, the lock was dropped while copying */
+    FullSession = SepRmFindLogonSession(&FullToken->AuthenticationId);
+    LimitedSession = SepRmFindLogonSession(&LimitedToken->AuthenticationId);
+    if (FullSession == NULL || LimitedSession == NULL)
+    {
+        Status = STATUS_NO_SUCH_LOGON_SESSION;
+    }
+    else if (FullSession->Token != NULL || LimitedSession->Token != NULL)
+    {
+        Status = STATUS_INVALID_PARAMETER;
+    }
+    else
+    {
+        /* The limited half keeps the full half alive until it goes away */
+        FullSession->ReferenceCount++;
+
+        FullSession->Token = FullCopy;
+        FullSession->BuddyLogonId = LimitedSession->LogonId;
+        FullSession->Flags |= SEP_LOGON_SESSION_FULL_TOKEN;
+
+        LimitedSession->Token = LimitedCopy;
+        LimitedSession->BuddyLogonId = FullSession->LogonId;
+        LimitedSession->Flags |= SEP_LOGON_SESSION_LIMITED_TOKEN;
+
+        FullCopy = NULL;
+        LimitedCopy = NULL;
+        Status = STATUS_SUCCESS;
+    }
+
+    KeReleaseGuardedMutex(&SepRmDbLock);
+
+    if (FullCopy != NULL)
+        ObDereferenceObject(FullCopy);
+    if (LimitedCopy != NULL)
+        ObDereferenceObject(LimitedCopy);
+
+    return Status;
 }
 
 /**

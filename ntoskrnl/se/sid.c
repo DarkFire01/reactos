@@ -53,6 +53,8 @@ PSID SeAnonymousLogonSid = NULL;
 PSID SeLocalServiceSid = NULL;
 PSID SeNetworkServiceSid = NULL;
 PSID SeMediumMandatorySid = NULL;
+PSID SeSystemMandatorySid = NULL;
+PSID SeUntrustedMandatorySid = NULL;
 
 typedef struct _SID_VALIDATE
 {
@@ -102,6 +104,8 @@ FreeInitializedSids(VOID)
     if (SeRestrictedSid) ExFreePoolWithTag(SeRestrictedSid, TAG_SID);
     if (SeAnonymousLogonSid) ExFreePoolWithTag(SeAnonymousLogonSid, TAG_SID);
     if (SeMediumMandatorySid) ExFreePoolWithTag(SeMediumMandatorySid, TAG_SID);
+    if (SeSystemMandatorySid) ExFreePoolWithTag(SeSystemMandatorySid, TAG_SID);
+    if (SeUntrustedMandatorySid) ExFreePoolWithTag(SeUntrustedMandatorySid, TAG_SID);
 }
 
 /**
@@ -158,6 +162,8 @@ SepInitSecurityIDs(VOID)
     SeLocalServiceSid = ExAllocatePoolWithTag(PagedPool, SidLength1, TAG_SID);
     SeNetworkServiceSid = ExAllocatePoolWithTag(PagedPool, SidLength1, TAG_SID);
     SeMediumMandatorySid = ExAllocatePoolWithTag(PagedPool, SidLength1, TAG_SID);
+    SeSystemMandatorySid = ExAllocatePoolWithTag(PagedPool, SidLength1, TAG_SID);
+    SeUntrustedMandatorySid = ExAllocatePoolWithTag(PagedPool, SidLength1, TAG_SID);
 
     if (SeNullSid == NULL || SeWorldSid == NULL ||
         SeLocalSid == NULL || SeCreatorOwnerSid == NULL ||
@@ -173,7 +179,8 @@ SepInitSecurityIDs(VOID)
         SeAliasPrintOpsSid == NULL || SeAliasBackupOpsSid == NULL ||
         SeAuthenticatedUsersSid == NULL || SeRestrictedSid == NULL ||
         SeAnonymousLogonSid == NULL || SeLocalServiceSid == NULL ||
-        SeNetworkServiceSid == NULL || SeMediumMandatorySid == NULL)
+        SeNetworkServiceSid == NULL || SeMediumMandatorySid == NULL ||
+        SeSystemMandatorySid == NULL || SeUntrustedMandatorySid == NULL)
     {
         FreeInitializedSids();
         return FALSE;
@@ -210,6 +217,8 @@ SepInitSecurityIDs(VOID)
     RtlInitializeSid(SeLocalServiceSid, &SeNtSidAuthority, 1);
     RtlInitializeSid(SeNetworkServiceSid, &SeNtSidAuthority, 1);
     RtlInitializeSid(SeMediumMandatorySid, &SeMandatorySidAuthority, 1);
+    RtlInitializeSid(SeSystemMandatorySid, &SeMandatorySidAuthority, 1);
+    RtlInitializeSid(SeUntrustedMandatorySid, &SeMandatorySidAuthority, 1);
 
     SubAuthority = RtlSubAuthoritySid(SeNullSid, 0);
     *SubAuthority = SECURITY_NULL_RID;
@@ -287,6 +296,10 @@ SepInitSecurityIDs(VOID)
     *SubAuthority = SECURITY_NETWORK_SERVICE_RID;
     SubAuthority = RtlSubAuthoritySid(SeMediumMandatorySid, 0);
     *SubAuthority = SECURITY_MANDATORY_MEDIUM_RID;
+    SubAuthority = RtlSubAuthoritySid(SeSystemMandatorySid, 0);
+    *SubAuthority = SECURITY_MANDATORY_SYSTEM_RID;
+    SubAuthority = RtlSubAuthoritySid(SeUntrustedMandatorySid, 0);
+    *SubAuthority = SECURITY_MANDATORY_UNTRUSTED_RID;
 
     return TRUE;
 }
@@ -1053,6 +1066,67 @@ SepGetIntegrityLevelFromToken(
     }
 
     return NULL;
+}
+
+/**
+ * @brief
+ * Tells whether a SID is issued by the mandatory label authority, whatever
+ * its sub-authorities are.
+ *
+ * @param[in] Sid
+ * A valid SID.
+ *
+ * @return
+ * TRUE for an integrity level SID.
+ */
+BOOLEAN
+NTAPI
+SepIsIntegrityAuthoritySid(
+    _In_ PSID Sid)
+{
+    return RtlEqualMemory(RtlIdentifierAuthoritySid(Sid),
+                          &SeMandatorySidAuthority,
+                          sizeof(SID_IDENTIFIER_AUTHORITY));
+}
+
+/**
+ * @brief
+ * Returns the level an integrity SID stands for.
+ *
+ * @param[in] Sid
+ * A valid SID.
+ *
+ * @return
+ * The last sub-authority, or 0 when there is none.
+ */
+ULONG
+NTAPI
+SepGetIntegrityRid(
+    _In_ PSID Sid)
+{
+    UCHAR Count = *RtlSubAuthorityCountSid(Sid);
+
+    return Count ? *RtlSubAuthoritySid(Sid, Count - 1) : 0;
+}
+
+/**
+ * @brief
+ * Returns the integrity level SID of a token. The caller holds the token lock.
+ *
+ * @param[in] Token
+ * The token to look in.
+ *
+ * @return
+ * The integrity SID of the token, or the untrusted SID when it carries none.
+ */
+PSID
+NTAPI
+SepGetTokenIntegritySid(
+    _In_ PTOKEN Token)
+{
+    PSID_AND_ATTRIBUTES Integrity = SepGetIntegrityLevelFromToken(Token);
+
+    return Integrity ? Integrity->Sid : SeUntrustedMandatorySid;
 }
 
 /* EOF */

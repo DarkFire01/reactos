@@ -266,6 +266,648 @@ SeSetWorldSecurityDescriptor(
     return STATUS_SUCCESS;
 }
 
+/**
+ * @brief
+ * Finds the first mandatory label ACE of an ACL.
+ *
+ * @param[in] Acl
+ * The ACL to look in, may be NULL.
+ *
+ * @return
+ * The label ACE, or NULL when there is none.
+ */
+static
+PSYSTEM_MANDATORY_LABEL_ACE
+SepFindLabelAce(
+    _In_opt_ PACL Acl)
+{
+    PACE_HEADER Ace;
+    ULONG AceIndex;
+
+    if (!Acl)
+        return NULL;
+
+    for (AceIndex = 0; AceIndex < Acl->AceCount; AceIndex++)
+    {
+        if (!NT_SUCCESS(RtlGetAce(Acl, AceIndex, (PVOID*)&Ace)))
+            return NULL;
+
+        if (Ace->AceType == SYSTEM_MANDATORY_LABEL_ACE_TYPE)
+            return (PSYSTEM_MANDATORY_LABEL_ACE)Ace;
+    }
+
+    return NULL;
+}
+
+/**
+ * @brief
+ * Checks that a label ACE names an integrity level and asks for known
+ * policies only.
+ *
+ * @param[in] LabelAce
+ * The label ACE to check.
+ *
+ * @param[in] Policy
+ * The policy the label will carry.
+ *
+ * @return
+ * STATUS_SUCCESS, STATUS_INVALID_SID or STATUS_INVALID_PARAMETER.
+ */
+static
+NTSTATUS
+SepValidateLabelAce(
+    _In_ PSYSTEM_MANDATORY_LABEL_ACE LabelAce,
+    _In_ ACCESS_MASK Policy)
+{
+    PSID Sid = (PSID)&LabelAce->SidStart;
+
+    if (!RtlValidSid(Sid))
+        return STATUS_INVALID_SID;
+
+    if (!SepIsIntegrityAuthoritySid(Sid) ||
+        (LabelAce->Header.AceFlags & ~VALID_INHERIT_FLAGS) ||
+        (Policy & ~SYSTEM_MANDATORY_LABEL_VALID_MASK))
+    {
+        return STATUS_INVALID_PARAMETER;
+    }
+
+    return STATUS_SUCCESS;
+}
+
+/**
+ * @brief
+ * Picks the mandatory label of a new object.
+ *
+ * @param[in] ExplicitDescriptor
+ * The descriptor the creator asked for, if any.
+ *
+ * @param[in] AutoInheritFlags
+ * The SEF_MACL_* flags carry the policies the object type wants.
+ *
+ * @param[in] CreatorSid
+ * The integrity level of the creator.
+ *
+ * @param[in] DefaultSid
+ * The level given to labels the creator did not spell out.
+ *
+ * @param[out] LabelSid
+ * Receives the level of the label, or NULL when the object gets none.
+ *
+ * @param[out] LabelFlags
+ * Receives the ACE flags of the label.
+ *
+ * @param[out] LabelPolicy
+ * Receives the policies of the label.
+ *
+ * @return
+ * STATUS_SUCCESS, STATUS_INVALID_LABEL for an inheritable label set below
+ * medium, or the error of the label checks.
+ */
+static
+NTSTATUS
+SepSelectNewObjectLabel(
+    _In_opt_ PISECURITY_DESCRIPTOR ExplicitDescriptor,
+    _In_ ULONG AutoInheritFlags,
+    _In_ PSID CreatorSid,
+    _In_ PSID DefaultSid,
+    _Out_ PSID *LabelSid,
+    _Out_ PUCHAR LabelFlags,
+    _Out_ PACCESS_MASK LabelPolicy)
+{
+    PSYSTEM_MANDATORY_LABEL_ACE ExplicitLabel = NULL;
+    ACCESS_MASK TypePolicy = 0;
+    ACCESS_MASK Policy = 0;
+    UCHAR Flags = 0;
+    BOOLEAN BelowMedium;
+    NTSTATUS Status;
+
+    *LabelSid = NULL;
+    *LabelFlags = 0;
+    *LabelPolicy = 0;
+
+    if (AutoInheritFlags & SEF_MACL_NO_WRITE_UP)
+        TypePolicy |= SYSTEM_MANDATORY_LABEL_NO_WRITE_UP;
+    if (AutoInheritFlags & SEF_MACL_NO_READ_UP)
+        TypePolicy |= SYSTEM_MANDATORY_LABEL_NO_READ_UP;
+    if (AutoInheritFlags & SEF_MACL_NO_EXECUTE_UP)
+        TypePolicy |= SYSTEM_MANDATORY_LABEL_NO_EXECUTE_UP;
+
+    if (ExplicitDescriptor)
+        ExplicitLabel = SepFindLabelAce(SepGetSaclFromDescriptor(ExplicitDescriptor));
+
+    /* The policies of the object type join an explicit label rather than replace it */
+    if (TypePolicy && !ExplicitLabel)
+    {
+        *LabelSid = DefaultSid;
+        *LabelPolicy = TypePolicy;
+        return STATUS_SUCCESS;
+    }
+
+    BelowMedium = SepGetIntegrityRid(CreatorSid) < SECURITY_MANDATORY_MEDIUM_RID;
+
+    if (ExplicitLabel)
+    {
+        Flags = ExplicitLabel->Header.AceFlags;
+        Policy = ExplicitLabel->Mask | TypePolicy;
+
+        /* A label inherited from elsewhere or meant only for children does not apply */
+        if (Flags == INHERIT_ONLY_ACE || (Flags & INHERITED_ACE))
+        {
+            ExplicitLabel = NULL;
+            Flags = 0;
+            Policy = 0;
+        }
+        else if ((Flags & INHERIT_ONLY_ACE) && BelowMedium)
+        {
+            return STATUS_INVALID_LABEL;
+        }
+    }
+
+    /* Whatever a creator below medium makes refuses writes from above it */
+    if (Policy == 0)
+    {
+        if (BelowMedium)
+            Policy = SYSTEM_MANDATORY_LABEL_NO_WRITE_UP;
+        else if (!ExplicitLabel)
+            return STATUS_SUCCESS;
+    }
+
+    if (!ExplicitLabel)
+    {
+        *LabelSid = DefaultSid;
+        *LabelPolicy = Policy;
+        return STATUS_SUCCESS;
+    }
+
+    Status = SepValidateLabelAce(ExplicitLabel, Policy);
+    if (!NT_SUCCESS(Status))
+        return Status;
+
+    *LabelSid = (PSID)&ExplicitLabel->SidStart;
+    *LabelFlags = Flags;
+    *LabelPolicy = Policy;
+    return STATUS_SUCCESS;
+}
+
+/**
+ * @brief
+ * Builds the SACL of a new object with its mandatory label in front of the
+ * audit ACEs it got from the creator or the parent.
+ *
+ * @param[in] Sacl
+ * The SACL selected by SepSelectAcl, may be NULL.
+ *
+ * @param[in] SaclLength
+ * Its propagated length.
+ *
+ * @param[in] SaclIsInherited
+ * Whether it comes from the parent.
+ *
+ * @param[in] Owner
+ * The owner of the new object.
+ *
+ * @param[in] Group
+ * The group of the new object.
+ *
+ * @param[in] IsDirectoryObject
+ * Whether the new object is a container.
+ *
+ * @param[in] GenericMapping
+ * The generic mapping of the object type.
+ *
+ * @param[in] LabelSid
+ * The level of the label.
+ *
+ * @param[in] LabelFlags
+ * The ACE flags of the label.
+ *
+ * @param[in] LabelPolicy
+ * The policies of the label.
+ *
+ * @param[out] LabeledSacl
+ * Receives the new SACL, to be freed with TAG_ACL.
+ *
+ * @return
+ * STATUS_SUCCESS or STATUS_INSUFFICIENT_RESOURCES.
+ */
+static
+NTSTATUS
+SepBuildLabeledSacl(
+    _In_opt_ PACL Sacl,
+    _In_ ULONG SaclLength,
+    _In_ BOOLEAN SaclIsInherited,
+    _In_ PSID Owner,
+    _In_ PSID Group,
+    _In_ BOOLEAN IsDirectoryObject,
+    _In_ PGENERIC_MAPPING GenericMapping,
+    _In_ PSID LabelSid,
+    _In_ UCHAR LabelFlags,
+    _In_ ACCESS_MASK LabelPolicy,
+    _Out_ PACL *LabeledSacl)
+{
+    PACL Propagated = NULL;
+    PACL NewSacl;
+    PSYSTEM_MANDATORY_LABEL_ACE LabelAce;
+    PACE_HEADER Ace;
+    PUCHAR Current;
+    ULONG LabelAceSize;
+    ULONG Size;
+    ULONG AceIndex;
+    UCHAR Revision = ACL_REVISION;
+    NTSTATUS Status;
+
+    *LabeledSacl = NULL;
+
+    LabelAceSize = FIELD_OFFSET(SYSTEM_MANDATORY_LABEL_ACE, SidStart) + RtlLengthSid(LabelSid);
+    Size = sizeof(ACL) + LabelAceSize;
+
+    if (Sacl && SaclLength > sizeof(ACL))
+    {
+        Propagated = ExAllocatePoolWithTag(PagedPool, SaclLength, TAG_ACL);
+        if (!Propagated)
+            return STATUS_INSUFFICIENT_RESOURCES;
+
+        Status = SepPropagateAcl(Propagated,
+                                 &SaclLength,
+                                 Sacl,
+                                 Owner,
+                                 Group,
+                                 SaclIsInherited,
+                                 IsDirectoryObject,
+                                 GenericMapping);
+        ASSERT(NT_SUCCESS(Status));
+
+        Size += SaclLength - sizeof(ACL);
+        if (Propagated->AclRevision > Revision)
+            Revision = Propagated->AclRevision;
+    }
+
+    NewSacl = ExAllocatePoolWithTag(PagedPool, Size, TAG_ACL);
+    if (!NewSacl)
+    {
+        if (Propagated)
+            ExFreePoolWithTag(Propagated, TAG_ACL);
+        return STATUS_INSUFFICIENT_RESOURCES;
+    }
+
+    RtlCreateAcl(NewSacl, Size, Revision);
+
+    LabelAce = (PSYSTEM_MANDATORY_LABEL_ACE)(NewSacl + 1);
+    LabelAce->Header.AceType = SYSTEM_MANDATORY_LABEL_ACE_TYPE;
+    LabelAce->Header.AceFlags = LabelFlags;
+    LabelAce->Header.AceSize = (USHORT)LabelAceSize;
+    LabelAce->Mask = LabelPolicy;
+    RtlCopySid(RtlLengthSid(LabelSid), (PSID)&LabelAce->SidStart, LabelSid);
+    NewSacl->AceCount = 1;
+    Current = (PUCHAR)LabelAce + LabelAceSize;
+
+    /* The audit ACEs follow, other labels make way for the new one */
+    if (Propagated)
+    {
+        for (AceIndex = 0; AceIndex < Propagated->AceCount; AceIndex++)
+        {
+            if (!NT_SUCCESS(RtlGetAce(Propagated, AceIndex, (PVOID*)&Ace)))
+                break;
+
+            if (Ace->AceType == SYSTEM_MANDATORY_LABEL_ACE_TYPE)
+                continue;
+
+            RtlCopyMemory(Current, Ace, Ace->AceSize);
+            Current += Ace->AceSize;
+            NewSacl->AceCount++;
+        }
+
+        ExFreePoolWithTag(Propagated, TAG_ACL);
+    }
+
+    NewSacl->AclSize = (USHORT)(Current - (PUCHAR)NewSacl);
+    *LabeledSacl = NewSacl;
+    return STATUS_SUCCESS;
+}
+
+/**
+ * @brief
+ * Tells whether a subject may put a level on an object: levels up to its own
+ * are free, higher ones take SeRelabelPrivilege.
+ *
+ * @param[in] LevelRid
+ * The level of the label.
+ *
+ * @param[in] SubjectRid
+ * The integrity level of the subject.
+ *
+ * @param[in] SubjectContext
+ * The subject, for the privilege check.
+ *
+ * @return
+ * TRUE when the level is allowed.
+ */
+static
+BOOLEAN
+SepLevelWithinSubject(
+    _In_ ULONG LevelRid,
+    _In_ ULONG SubjectRid,
+    _In_ PSECURITY_SUBJECT_CONTEXT SubjectContext)
+{
+    PRIVILEGE_SET Relabel;
+
+    if (LevelRid <= SubjectRid)
+        return TRUE;
+
+    Relabel.PrivilegeCount = 1;
+    Relabel.Control = PRIVILEGE_SET_ALL_NECESSARY;
+    Relabel.Privilege[0].Luid = SeRelabelPrivilege;
+    Relabel.Privilege[0].Attributes = 0;
+    return SePrivilegeCheck(&Relabel, SubjectContext, UserMode);
+}
+
+/**
+ * @brief
+ * Same as SepLevelWithinSubject for a label ACE, NULL passes.
+ */
+static
+BOOLEAN
+SepLabelWithinSubject(
+    _In_opt_ PSYSTEM_MANDATORY_LABEL_ACE LabelAce,
+    _In_ ULONG SubjectRid,
+    _In_ PSECURITY_SUBJECT_CONTEXT SubjectContext)
+{
+    PSID Sid;
+
+    if (!LabelAce)
+        return TRUE;
+
+    Sid = (PSID)&LabelAce->SidStart;
+    if (!SepIsIntegrityAuthoritySid(Sid))
+        return SepLevelWithinSubject(MAXULONG, SubjectRid, SubjectContext);
+
+    return SepLevelWithinSubject(SepGetIntegrityRid(Sid), SubjectRid, SubjectContext);
+}
+
+/**
+ * @brief
+ * Checks the labels a caller sets on an existing object. Each label, and the
+ * medium level that a missing label stands for, must not be above the caller
+ * unless it holds SeRelabelPrivilege.
+ *
+ * @param[in] LabelSource
+ * The SACL that carries the new labels, may be NULL.
+ *
+ * @return
+ * STATUS_SUCCESS, STATUS_INVALID_ACL or STATUS_INVALID_LABEL.
+ */
+static
+NTSTATUS
+SepCheckLabelChange(
+    _In_opt_ PACL LabelSource)
+{
+    SECURITY_SUBJECT_CONTEXT SubjectContext;
+    PSYSTEM_MANDATORY_LABEL_ACE LabelAce;
+    PACE_HEADER Ace;
+    PTOKEN Token;
+    PSID Sid;
+    ULONG SubjectRid, LevelRid;
+    ULONG AceIndex;
+    BOOLEAN SawLabel = FALSE;
+    NTSTATUS Status = STATUS_SUCCESS;
+
+    PAGED_CODE();
+
+    SeCaptureSubjectContext(&SubjectContext);
+    SeLockSubjectContext(&SubjectContext);
+
+    Token = SubjectContext.ClientToken ? SubjectContext.ClientToken : SubjectContext.PrimaryToken;
+
+    /* An identification level token cannot vouch for a level */
+    if (Token->TokenType == TokenImpersonation &&
+        Token->ImpersonationLevel < SecurityImpersonation)
+    {
+        Status = STATUS_INVALID_LABEL;
+        goto Quit;
+    }
+
+    SubjectRid = SepGetIntegrityRid(SepGetTokenIntegritySid(Token));
+
+    for (AceIndex = 0; LabelSource && AceIndex < LabelSource->AceCount; AceIndex++)
+    {
+        if (!NT_SUCCESS(RtlGetAce(LabelSource, AceIndex, (PVOID*)&Ace)))
+        {
+            Status = STATUS_INVALID_ACL;
+            goto Quit;
+        }
+
+        if (Ace->AceType != SYSTEM_MANDATORY_LABEL_ACE_TYPE)
+            continue;
+
+        SawLabel = TRUE;
+        LabelAce = (PSYSTEM_MANDATORY_LABEL_ACE)Ace;
+        Sid = (PSID)&LabelAce->SidStart;
+
+        if ((LabelAce->Mask & ~SYSTEM_MANDATORY_LABEL_VALID_MASK) ||
+            !SepIsIntegrityAuthoritySid(Sid))
+        {
+            Status = STATUS_INVALID_LABEL;
+            goto Quit;
+        }
+
+        /* A label meant for children counts as at least medium */
+        LevelRid = SepGetIntegrityRid(Sid);
+        if ((Ace->AceFlags & INHERIT_ONLY_ACE) && LevelRid < SECURITY_MANDATORY_MEDIUM_RID)
+            LevelRid = SECURITY_MANDATORY_MEDIUM_RID;
+
+        if (!SepLevelWithinSubject(LevelRid, SubjectRid, &SubjectContext))
+        {
+            Status = STATUS_INVALID_LABEL;
+            goto Quit;
+        }
+    }
+
+    /* Taking the label away leaves the object at medium */
+    if (!SawLabel &&
+        !SepLevelWithinSubject(SECURITY_MANDATORY_MEDIUM_RID, SubjectRid, &SubjectContext))
+    {
+        Status = STATUS_INVALID_LABEL;
+    }
+
+Quit:
+    SeUnlockSubjectContext(&SubjectContext);
+    SeReleaseSubjectContext(&SubjectContext);
+    return Status;
+}
+
+/**
+ * @brief
+ * Builds a SACL out of the label ACEs of one ACL and the other ACEs of
+ * another, so labels and audit ACEs can be set on their own.
+ *
+ * @param[in] AuditSource
+ * Where the audit ACEs come from, may be NULL.
+ *
+ * @param[in] LabelSource
+ * Where the label ACEs come from, may be NULL.
+ *
+ * @param[in] CheckLabels
+ * TRUE to reject label ACEs that are not valid integrity labels.
+ *
+ * @param[in] PoolType
+ * The pool to allocate the new SACL from.
+ *
+ * @param[out] MergedSacl
+ * Receives the new SACL, to be freed with TAG_ACL, or NULL when both
+ * sources are absent.
+ *
+ * @return
+ * STATUS_SUCCESS, STATUS_INSUFFICIENT_RESOURCES or the error of the label
+ * checks.
+ */
+static
+NTSTATUS
+SepMergeSaclLabels(
+    _In_opt_ PACL AuditSource,
+    _In_opt_ PACL LabelSource,
+    _In_ BOOLEAN CheckLabels,
+    _In_ POOL_TYPE PoolType,
+    _Out_ PACL *MergedSacl)
+{
+    PACL NewSacl;
+    PACE_HEADER Ace;
+    PUCHAR Current;
+    ULONG Size = sizeof(ACL);
+    ULONG AceIndex;
+    UCHAR Revision = ACL_REVISION;
+    NTSTATUS Status;
+
+    *MergedSacl = NULL;
+
+    if (!AuditSource && !LabelSource)
+        return STATUS_SUCCESS;
+
+    if (LabelSource)
+    {
+        if (LabelSource->AclRevision > Revision)
+            Revision = LabelSource->AclRevision;
+        for (AceIndex = 0; AceIndex < LabelSource->AceCount; AceIndex++)
+        {
+            if (!NT_SUCCESS(RtlGetAce(LabelSource, AceIndex, (PVOID*)&Ace)))
+                return STATUS_INVALID_ACL;
+
+            if (Ace->AceType != SYSTEM_MANDATORY_LABEL_ACE_TYPE)
+                continue;
+
+            if (CheckLabels)
+            {
+                Status = SepValidateLabelAce((PSYSTEM_MANDATORY_LABEL_ACE)Ace,
+                                             ((PSYSTEM_MANDATORY_LABEL_ACE)Ace)->Mask);
+                if (!NT_SUCCESS(Status))
+                    return Status;
+            }
+
+            Size += Ace->AceSize;
+        }
+    }
+
+    if (AuditSource)
+    {
+        if (AuditSource->AclRevision > Revision)
+            Revision = AuditSource->AclRevision;
+        for (AceIndex = 0; AceIndex < AuditSource->AceCount; AceIndex++)
+        {
+            if (!NT_SUCCESS(RtlGetAce(AuditSource, AceIndex, (PVOID*)&Ace)))
+                return STATUS_INVALID_ACL;
+
+            if (Ace->AceType != SYSTEM_MANDATORY_LABEL_ACE_TYPE)
+                Size += Ace->AceSize;
+        }
+    }
+
+    NewSacl = ExAllocatePoolWithTag(PoolType, Size, TAG_ACL);
+    if (!NewSacl)
+        return STATUS_INSUFFICIENT_RESOURCES;
+
+    RtlCreateAcl(NewSacl, Size, Revision);
+    Current = (PUCHAR)(NewSacl + 1);
+
+    if (LabelSource)
+    {
+        for (AceIndex = 0; AceIndex < LabelSource->AceCount; AceIndex++)
+        {
+            RtlGetAce(LabelSource, AceIndex, (PVOID*)&Ace);
+            if (Ace->AceType != SYSTEM_MANDATORY_LABEL_ACE_TYPE)
+                continue;
+
+            RtlCopyMemory(Current, Ace, Ace->AceSize);
+            Current += Ace->AceSize;
+            NewSacl->AceCount++;
+        }
+    }
+
+    if (AuditSource)
+    {
+        for (AceIndex = 0; AceIndex < AuditSource->AceCount; AceIndex++)
+        {
+            RtlGetAce(AuditSource, AceIndex, (PVOID*)&Ace);
+            if (Ace->AceType == SYSTEM_MANDATORY_LABEL_ACE_TYPE)
+                continue;
+
+            RtlCopyMemory(Current, Ace, Ace->AceSize);
+            Current += Ace->AceSize;
+            NewSacl->AceCount++;
+        }
+    }
+
+    *MergedSacl = NewSacl;
+    return STATUS_SUCCESS;
+}
+
+/**
+ * @brief
+ * Sets the mandatory label of an object to the integrity level of a token.
+ * Used when a process gets a new primary token after it was created.
+ *
+ * @param[in] Object
+ * The object to relabel.
+ *
+ * @param[in] Token
+ * The token whose level the object takes.
+ *
+ * @param[in] Policy
+ * The SYSTEM_MANDATORY_LABEL_* policies of the label.
+ */
+VOID
+NTAPI
+SeLabelObjectFromToken(
+    _In_ PVOID Object,
+    _In_ PACCESS_TOKEN Token,
+    _In_ ACCESS_MASK Policy)
+{
+    UCHAR SaclBuffer[sizeof(ACL) + sizeof(SYSTEM_MANDATORY_LABEL_ACE) + SECURITY_MAX_SID_SIZE];
+    SECURITY_DESCRIPTOR Descriptor;
+    PACL Sacl = (PACL)SaclBuffer;
+    NTSTATUS Status;
+
+    PAGED_CODE();
+
+    RtlCreateAcl(Sacl, sizeof(SaclBuffer), ACL_REVISION);
+
+    SepAcquireTokenLockShared((PTOKEN)Token);
+    Status = RtlAddMandatoryAce(Sacl,
+                                ACL_REVISION,
+                                0,
+                                SepGetTokenIntegritySid(Token),
+                                SYSTEM_MANDATORY_LABEL_ACE_TYPE,
+                                Policy);
+    SepReleaseTokenLock((PTOKEN)Token);
+    if (!NT_SUCCESS(Status))
+        return;
+
+    RtlCreateSecurityDescriptor(&Descriptor, SECURITY_DESCRIPTOR_REVISION);
+    RtlSetSaclSecurityDescriptor(&Descriptor, TRUE, Sacl, FALSE);
+
+    Status = ObSetSecurityObjectByPointer(Object, LABEL_SECURITY_INFORMATION, &Descriptor);
+    if (!NT_SUCCESS(Status) && Status != STATUS_NO_SECURITY_ON_OBJECT)
+        DPRINT1("Relabeling object %p failed (Status 0x%08lx)\n", Object, Status);
+}
+
 /* PUBLIC FUNCTIONS ***********************************************************/
 
 /**
@@ -955,6 +1597,9 @@ SeSetSecurityDescriptorInfoEx(
     SECURITY_DESCRIPTOR_CONTROL Control = 0;
     ULONG Current;
     SECURITY_INFORMATION SecurityInformation;
+    PACL ObjectSacl;
+    PACL MergedSacl = NULL;
+    NTSTATUS Status;
 
     PAGED_CODE();
 
@@ -1020,6 +1665,33 @@ SeSetSecurityDescriptorInfoEx(
         Sacl = SepGetSaclFromDescriptor(ObjectSd);
         Control |= (ObjectSd->Control & (SE_SACL_DEFAULTED | SE_SACL_PRESENT));
     }
+
+    /* Labels above the caller's own level take SeRelabelPrivilege */
+    if (SecurityInformation & LABEL_SECURITY_INFORMATION)
+    {
+        Status = SepCheckLabelChange(SepGetSaclFromDescriptor(SecurityDescriptor));
+        if (!NT_SUCCESS(Status))
+            return Status;
+    }
+
+    /* The label and the audit ACEs share the SACL but are set separately */
+    ObjectSacl = SepGetSaclFromDescriptor(ObjectSd);
+    if ((SecurityInformation & LABEL_SECURITY_INFORMATION) ||
+        ((SecurityInformation & SACL_SECURITY_INFORMATION) && SepFindLabelAce(ObjectSacl)))
+    {
+        Status = SepMergeSaclLabels(Sacl,
+                                    (SecurityInformation & LABEL_SECURITY_INFORMATION) ?
+                                        SepGetSaclFromDescriptor(SecurityDescriptor) : ObjectSacl,
+                                    (SecurityInformation & LABEL_SECURITY_INFORMATION) != 0,
+                                    PagedPool,
+                                    &MergedSacl);
+        if (!NT_SUCCESS(Status))
+            return Status;
+
+        Sacl = MergedSacl;
+        if (MergedSacl)
+            Control |= SE_SACL_PRESENT;
+    }
     SaclLength = Sacl ? ROUND_UP((ULONG)Sacl->AclSize, 4) : 0;
 
     NewSd = ExAllocatePoolWithTag(PoolType,
@@ -1029,6 +1701,8 @@ SeSetSecurityDescriptorInfoEx(
                                   TAG_SD);
     if (NewSd == NULL)
     {
+        if (MergedSacl)
+            ExFreePoolWithTag(MergedSacl, TAG_ACL);
         return STATUS_INSUFFICIENT_RESOURCES;
     }
 
@@ -1063,6 +1737,9 @@ SeSetSecurityDescriptorInfoEx(
         NewSd->Sacl = Current;
         Current += SaclLength;
     }
+
+    if (MergedSacl)
+        ExFreePoolWithTag(MergedSacl, TAG_ACL);
 
     NewSd->Control |= Control;
     *ObjectsSecurityDescriptor = NewSd;
@@ -1301,9 +1978,6 @@ SeDeassignSecurity(
  * @param[out] NewDescriptor
  * The new allocated security descriptor.
  *
- * @param[in] ObjectType
- * The type of the new object.
- *
  * @param[in] IsDirectoryObject
  * Set this to TRUE if the newly created object is a directory
  * object, otherwise set this to FALSE.
@@ -1318,8 +1992,9 @@ SeDeassignSecurity(
  * @param[in] GenericMapping
  * Generic mapping of access mask rights.
  *
- * @param[in] PoolType
- * This parameter is unused.
+ * @param[in] LabelCeiling
+ * Optional integrity level that a label made up for the object may not
+ * exceed. Token objects pass their own level here.
  *
  * @return
  * Returns STATUS_SUCCESS if the operations have been completed
@@ -1341,16 +2016,15 @@ SeDeassignSecurity(
 _IRQL_requires_max_(PASSIVE_LEVEL)
 NTSTATUS
 NTAPI
-SeAssignSecurityEx(
+SepAssignSecurityWithLabel(
     _In_opt_ PSECURITY_DESCRIPTOR _ParentDescriptor,
     _In_opt_ PSECURITY_DESCRIPTOR _ExplicitDescriptor,
     _Out_ PSECURITY_DESCRIPTOR *NewDescriptor,
-    _In_opt_ GUID *ObjectType,
     _In_ BOOLEAN IsDirectoryObject,
     _In_ ULONG AutoInheritFlags,
     _In_ PSECURITY_SUBJECT_CONTEXT SubjectContext,
     _In_ PGENERIC_MAPPING GenericMapping,
-    _In_ POOL_TYPE PoolType)
+    _In_opt_ PSID LabelCeiling)
 {
     PISECURITY_DESCRIPTOR ParentDescriptor = _ParentDescriptor;
     PISECURITY_DESCRIPTOR ExplicitDescriptor = _ExplicitDescriptor;
@@ -1376,10 +2050,13 @@ SeAssignSecurityEx(
     BOOLEAN DaclPresent;
     BOOLEAN SaclPresent;
     NTSTATUS Status;
-
-    DBG_UNREFERENCED_PARAMETER(ObjectType);
-    DBG_UNREFERENCED_PARAMETER(AutoInheritFlags);
-    UNREFERENCED_PARAMETER(PoolType);
+    PSID_AND_ATTRIBUTES CreatorLevel;
+    PSID CreatorSid;
+    PSID DefaultLabelSid;
+    PSID LabelSid;
+    UCHAR LabelFlags;
+    ACCESS_MASK LabelPolicy;
+    PACL LabeledSacl = NULL;
 
     PAGED_CODE();
 
@@ -1542,6 +2219,49 @@ SeAssignSecurityEx(
         Control |= SE_SACL_PRESENT;
     ASSERT(SaclLength % sizeof(ULONG) == 0);
 
+    /* A creator without a level counts as medium */
+    CreatorLevel = SepGetIntegrityLevelFromToken(Token);
+    CreatorSid = CreatorLevel ? CreatorLevel->Sid : SeMediumMandatorySid;
+    DefaultLabelSid = CreatorSid;
+    if (LabelCeiling && SepGetIntegrityRid(LabelCeiling) < SepGetIntegrityRid(CreatorSid))
+        DefaultLabelSid = LabelCeiling;
+
+    Status = SepSelectNewObjectLabel(ExplicitDescriptor,
+                                     AutoInheritFlags,
+                                     CreatorSid,
+                                     DefaultLabelSid,
+                                     &LabelSid,
+                                     &LabelFlags,
+                                     &LabelPolicy);
+    if (!NT_SUCCESS(Status))
+    {
+        SeUnlockSubjectContext(SubjectContext);
+        return Status;
+    }
+
+    if (LabelSid)
+    {
+        Status = SepBuildLabeledSacl(SaclLength ? Sacl : NULL,
+                                     SaclLength,
+                                     SaclIsInherited,
+                                     Owner,
+                                     Group,
+                                     IsDirectoryObject,
+                                     GenericMapping,
+                                     LabelSid,
+                                     LabelFlags,
+                                     LabelPolicy,
+                                     &LabeledSacl);
+        if (!NT_SUCCESS(Status))
+        {
+            SeUnlockSubjectContext(SubjectContext);
+            return Status;
+        }
+
+        SaclLength = LabeledSacl->AclSize;
+        Control |= SE_SACL_PRESENT;
+    }
+
     /* Allocate and initialize the new security descriptor */
     Length = sizeof(SECURITY_DESCRIPTOR_RELATIVE) +
         OwnerLength + GroupLength + DaclLength + SaclLength;
@@ -1557,6 +2277,8 @@ SeAssignSecurityEx(
     if (Descriptor == NULL)
     {
         DPRINT1("ExAlloctePool() failed\n");
+        if (LabeledSacl)
+            ExFreePoolWithTag(LabeledSacl, TAG_ACL);
         SeUnlockSubjectContext(SubjectContext);
         return STATUS_INSUFFICIENT_RESOURCES;
     }
@@ -1568,7 +2290,14 @@ SeAssignSecurityEx(
 
     Current = sizeof(SECURITY_DESCRIPTOR_RELATIVE);
 
-    if (SaclLength != 0)
+    if (LabeledSacl)
+    {
+        RtlCopyMemory((PUCHAR)Descriptor + Current, LabeledSacl, SaclLength);
+        ExFreePoolWithTag(LabeledSacl, TAG_ACL);
+        Descriptor->Sacl = Current;
+        Current += SaclLength;
+    }
+    else if (SaclLength != 0)
     {
         Status = SepPropagateAcl((PACL)((PUCHAR)Descriptor + Current),
                                  &SaclLength,
@@ -1616,6 +2345,18 @@ SeAssignSecurityEx(
         Descriptor->Group = Current;
     }
 
+    /* A user mode creator needs SeRelabelPrivilege for a label above its own, given or inherited */
+    if (!(AutoInheritFlags & SEF_AVOID_PRIVILEGE_CHECK) &&
+        ExGetPreviousMode() == UserMode &&
+        !SepLabelWithinSubject(SepFindLabelAce(SepGetSaclFromDescriptor(Descriptor)),
+                               SepGetIntegrityRid(CreatorSid),
+                               SubjectContext))
+    {
+        SeUnlockSubjectContext(SubjectContext);
+        ExFreePoolWithTag(Descriptor, TAG_SD);
+        return STATUS_PRIVILEGE_NOT_HELD;
+    }
+
     /* Unlock subject context */
     SeUnlockSubjectContext(SubjectContext);
 
@@ -1625,6 +2366,70 @@ SeAssignSecurityEx(
     ASSERT(RtlLengthSecurityDescriptor(Descriptor));
 
     return STATUS_SUCCESS;
+}
+
+/**
+ * @brief
+ * An extended function that assigns a security descriptor for a new
+ * object.
+ *
+ * @param[in] ParentDescriptor
+ * A security descriptor of the parent object that is being created.
+ *
+ * @param[in] ExplicitDescriptor
+ * An explicit security descriptor that is applied to a new object.
+ *
+ * @param[out] NewDescriptor
+ * The new allocated security descriptor.
+ *
+ * @param[in] ObjectType
+ * The type of the new object.
+ *
+ * @param[in] IsDirectoryObject
+ * Set this to TRUE if the newly created object is a directory object.
+ *
+ * @param[in] AutoInheritFlags
+ * Automatic inheritance flags, SEF_MACL_* included.
+ *
+ * @param[in] SubjectContext
+ * Security subject context of the new object.
+ *
+ * @param[in] GenericMapping
+ * Generic mapping of access mask rights.
+ *
+ * @param[in] PoolType
+ * This parameter is unused.
+ *
+ * @return
+ * See SepAssignSecurityWithLabel.
+ */
+_IRQL_requires_max_(PASSIVE_LEVEL)
+NTSTATUS
+NTAPI
+SeAssignSecurityEx(
+    _In_opt_ PSECURITY_DESCRIPTOR ParentDescriptor,
+    _In_opt_ PSECURITY_DESCRIPTOR ExplicitDescriptor,
+    _Out_ PSECURITY_DESCRIPTOR *NewDescriptor,
+    _In_opt_ GUID *ObjectType,
+    _In_ BOOLEAN IsDirectoryObject,
+    _In_ ULONG AutoInheritFlags,
+    _In_ PSECURITY_SUBJECT_CONTEXT SubjectContext,
+    _In_ PGENERIC_MAPPING GenericMapping,
+    _In_ POOL_TYPE PoolType)
+{
+    DBG_UNREFERENCED_PARAMETER(ObjectType);
+    UNREFERENCED_PARAMETER(PoolType);
+
+    PAGED_CODE();
+
+    return SepAssignSecurityWithLabel(ParentDescriptor,
+                                      ExplicitDescriptor,
+                                      NewDescriptor,
+                                      IsDirectoryObject,
+                                      AutoInheritFlags,
+                                      SubjectContext,
+                                      GenericMapping,
+                                      NULL);
 }
 
 /**

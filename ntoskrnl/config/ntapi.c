@@ -1456,6 +1456,9 @@ NtInitializeRegistry(IN USHORT Flag)
 
     /* Release the registry lock */
     CmpUnlockRegistry();
+
+    /* The policy hives are in, so UAC can be published */
+    SeInitializeElevationFlags();
     return STATUS_SUCCESS;
 }
 
@@ -1884,6 +1887,7 @@ NtUnloadKey2(IN POBJECT_ATTRIBUTES TargetKey,
     KPROCESSOR_MODE PreviousMode = ExGetPreviousMode();
     PCM_KEY_BODY KeyBody = NULL;
     HANDLE Handle;
+    PUNICODE_STRING HiveName;
 
     PAGED_CODE();
 
@@ -1973,6 +1977,18 @@ NtUnloadKey2(IN POBJECT_ATTRIBUTES TargetKey,
     /* Return if a failure was encountered */
     if (!NT_SUCCESS(Status))
         return Status;
+
+    /* Let notification stores that live in this hive close their keys */
+    CmpLockRegistry();
+    CmpAcquireKcbLockShared(KeyBody->KeyControlBlock);
+    HiveName = CmpConstructName(KeyBody->KeyControlBlock);
+    CmpReleaseKcbLock(KeyBody->KeyControlBlock);
+    CmpUnlockRegistry();
+    if (HiveName)
+    {
+        ExWnfHiveUnloaded(HiveName);
+        ExFreePoolWithTag(HiveName, TAG_CM);
+    }
 
     /*
      * Lock down the entire registry when we unload a hive.

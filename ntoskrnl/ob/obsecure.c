@@ -555,16 +555,38 @@ ObAssignSecurity(IN PACCESS_STATE AccessState,
     PSECURITY_DESCRIPTOR NewDescriptor;
     NTSTATUS Status;
     KIRQL CalloutIrql;
+    ULONG LabelFlags = 0;
+    PSID LabelCeiling = NULL;
+    PSID_AND_ATTRIBUTES TokenLevel;
     PAGED_CODE();
 
+    /* Processes and threads refuse reads and writes from lower levels, jobs and tokens only writes */
+    if (Type == PsProcessType || Type == PsThreadType)
+    {
+        LabelFlags = SEF_MACL_NO_WRITE_UP | SEF_MACL_NO_READ_UP;
+    }
+    else if (Type == PsJobType)
+    {
+        LabelFlags = SEF_MACL_NO_WRITE_UP;
+    }
+    else if (Type == SeTokenObjectType)
+    {
+        /* A token is never labeled above its own level, so its holder can still adjust it */
+        LabelFlags = SEF_MACL_NO_WRITE_UP;
+        TokenLevel = SepGetIntegrityLevelFromToken(Object);
+        if (TokenLevel)
+            LabelCeiling = TokenLevel->Sid;
+    }
+
     /* Build the new security descriptor */
-    Status = SeAssignSecurity(SecurityDescriptor,
-                              AccessState->SecurityDescriptor,
-                              &NewDescriptor,
-                              (Type == ObpDirectoryObjectType),
-                              &AccessState->SubjectSecurityContext,
-                              &Type->TypeInfo.GenericMapping,
-                              PagedPool);
+    Status = SepAssignSecurityWithLabel(SecurityDescriptor,
+                                        AccessState->SecurityDescriptor,
+                                        &NewDescriptor,
+                                        (Type == ObpDirectoryObjectType),
+                                        LabelFlags,
+                                        &AccessState->SubjectSecurityContext,
+                                        &Type->TypeInfo.GenericMapping,
+                                        LabelCeiling);
     if (!NT_SUCCESS(Status)) return Status;
 
     /* Call the security method */
@@ -774,6 +796,54 @@ ObSetSecurityObjectByPointer(IN PVOID Object,
                                             Type->TypeInfo.PoolType,
                                             &Type->TypeInfo.GenericMapping,
                                             ExGetPreviousMode());
+}
+
+/**
+ * @brief
+ * Reads the security of an object by pointer into a kernel buffer.
+ *
+ * @param[in] Object
+ * The object.
+ *
+ * @param[in] SecurityInformation
+ * The parts wanted.
+ *
+ * @param[out] SecurityDescriptor
+ * Receives a self-relative descriptor.
+ *
+ * @param[in] Length
+ * Size of the buffer.
+ *
+ * @param[out] ReturnLength
+ * Receives the size used, or the size needed on STATUS_BUFFER_TOO_SMALL.
+ *
+ * @return
+ * The status of the type's security procedure.
+ */
+NTSTATUS
+NTAPI
+ObQuerySecurityObject(
+    _In_ PVOID Object,
+    _In_ SECURITY_INFORMATION SecurityInformation,
+    _Out_writes_bytes_(Length) PSECURITY_DESCRIPTOR SecurityDescriptor,
+    _In_ ULONG Length,
+    _Out_ PULONG ReturnLength)
+{
+    POBJECT_HEADER Header = OBJECT_TO_OBJECT_HEADER(Object);
+    POBJECT_TYPE Type = Header->Type;
+
+    PAGED_CODE();
+
+    *ReturnLength = Length;
+    return Type->TypeInfo.SecurityProcedure(Object,
+                                            QuerySecurityDescriptor,
+                                            &SecurityInformation,
+                                            SecurityDescriptor,
+                                            ReturnLength,
+                                            &Header->SecurityDescriptor,
+                                            Type->TypeInfo.PoolType,
+                                            &Type->TypeInfo.GenericMapping,
+                                            KernelMode);
 }
 
 /*++

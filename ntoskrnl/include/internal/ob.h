@@ -544,6 +544,16 @@ ObpReferenceSecurityDescriptor(
 //
 // Object Security Routines
 //
+NTSTATUS
+NTAPI
+ObQuerySecurityObject(
+    _In_ PVOID Object,
+    _In_ SECURITY_INFORMATION SecurityInformation,
+    _Out_writes_bytes_(Length) PSECURITY_DESCRIPTOR SecurityDescriptor,
+    _In_ ULONG Length,
+    _Out_ PULONG ReturnLength
+);
+
 BOOLEAN
 NTAPI
 ObCheckObjectAccess(
