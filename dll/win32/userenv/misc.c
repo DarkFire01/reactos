@@ -556,4 +556,49 @@ UnloadDynamicImports(PDYN_FUNCS DynFuncs)
     }
 }
 
+/**
+ * @brief Gives AppData\LocalLow of a profile its inheritable Low no-write-up label.
+ */
+BOOL
+SetLocalLowIntegrityLabel(
+    _In_ PCWSTR ProfilePath)
+{
+    SID_IDENTIFIER_AUTHORITY LabelAuthority = {SECURITY_MANDATORY_LABEL_AUTHORITY};
+    UCHAR SaclBuffer[sizeof(ACL) + sizeof(SYSTEM_MANDATORY_LABEL_ACE) + SECURITY_MAX_SID_SIZE];
+    PACL Sacl = (PACL)SaclBuffer;
+    SECURITY_DESCRIPTOR Descriptor;
+    WCHAR Path[MAX_PATH];
+    PSID LowSid;
+    BOOL Result = FALSE;
+
+    if (FAILED(StringCchCopyW(Path, ARRAYSIZE(Path), ProfilePath)) ||
+        FAILED(StringCchCatW(Path, ARRAYSIZE(Path), L"\\AppData\\LocalLow")))
+    {
+        SetLastError(ERROR_BUFFER_OVERFLOW);
+        return FALSE;
+    }
+
+    if (!AllocateAndInitializeSid(&LabelAuthority, 1, SECURITY_MANDATORY_LOW_RID,
+                                  0, 0, 0, 0, 0, 0, 0, &LowSid))
+    {
+        return FALSE;
+    }
+
+    if (InitializeSecurityDescriptor(&Descriptor, SECURITY_DESCRIPTOR_REVISION) &&
+        InitializeAcl(Sacl, sizeof(SaclBuffer), ACL_REVISION) &&
+        NT_SUCCESS(RtlAddMandatoryAce(Sacl,
+                                      ACL_REVISION,
+                                      OBJECT_INHERIT_ACE | CONTAINER_INHERIT_ACE,
+                                      LowSid,
+                                      SYSTEM_MANDATORY_LABEL_ACE_TYPE,
+                                      SYSTEM_MANDATORY_LABEL_NO_WRITE_UP)) &&
+        SetSecurityDescriptorSacl(&Descriptor, TRUE, Sacl, FALSE))
+    {
+        Result = SetFileSecurityW(Path, LABEL_SECURITY_INFORMATION, &Descriptor);
+    }
+
+    FreeSid(LowSid);
+    return Result;
+}
+
 /* EOF */

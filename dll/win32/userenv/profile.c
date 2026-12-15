@@ -685,6 +685,9 @@ CopySystemProfile(
         goto done;
     }
 
+    if (!SetLocalLowIntegrityLabel(szProfilePath))
+        DPRINT1("Failed to label LocalLow (Error %lu)\n", GetLastError());
+
     bResult = TRUE;
 
 done:
@@ -1007,6 +1010,10 @@ CreateUserProfileExW(
         DPRINT1("Error: %lu\n", GetLastError());
         return FALSE;
     }
+
+    /* The copy drops labels, so put the LocalLow one back */
+    if (!SetLocalLowIntegrityLabel(szUserProfilePath))
+        DPRINT1("Failed to label LocalLow (Error %lu)\n", GetLastError());
 
     /* Add profile to profile list */
     if (!ConvertSidToStringSidW(pSid,

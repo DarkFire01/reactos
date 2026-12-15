@@ -246,6 +246,12 @@ CreateStandardProfile(
         if (lpFolderData->bHidden)
             SetFileAttributesW(szBuffer, FILE_ATTRIBUTE_HIDDEN);
 
+        if (!_wcsicmp(lpFolderData->lpPath, L"AppData\\LocalLow") &&
+            !SetLocalLowIntegrityLabel(szProfilePath))
+        {
+            DPRINT1("Failed to label %ws, error: %lu\n", szBuffer, GetLastError());
+        }
+
         lpFolderData++;
     }
 

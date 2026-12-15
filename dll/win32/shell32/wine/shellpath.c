@@ -3875,6 +3875,30 @@ cleanup:
     return hr;
 }
 
+#ifdef __REACTOS__
+/* Apply the label the LocalLow known folder is defined with */
+static
+VOID
+SHELL_SetLocalLowLabel(
+    _In_ PCWSTR Path)
+{
+    PSECURITY_DESCRIPTOR Descriptor;
+
+    if (!ConvertStringSecurityDescriptorToSecurityDescriptorW(L"S:AI(ML;OICI;NW;;;LW)",
+                                                              SDDL_REVISION_1,
+                                                              &Descriptor,
+                                                              NULL))
+    {
+        return;
+    }
+
+    if (!SetFileSecurityW(Path, LABEL_SECURITY_INFORMATION, Descriptor))
+        WARN("Failed to label %s (%lu)\n", debugstr_w(Path), GetLastError());
+
+    LocalFree(Descriptor);
+}
+#endif
+
 /*************************************************************************
  * SHGetFolderPathAndSubDirW		[SHELL32.@]
  */
@@ -4002,6 +4026,10 @@ HRESULT WINAPI SHGetFolderPathAndSubDirW(
     }
 
     TRACE("Created missing system directory %s\n", debugstr_w(szBuildPath));
+#ifdef __REACTOS__
+    if (folder == CSIDL_APPDATA_LOCALLOW && !pszSubPath)
+        SHELL_SetLocalLowLabel(szBuildPath);
+#endif
 end:
 #ifdef __REACTOS__
     /* create desktop.ini for custom icon */
@@ -4603,6 +4631,11 @@ HRESULT WINAPI SHGetKnownFolderPath(REFKNOWNFOLDERID rfid, DWORD flags, HANDLE t
     if (folder < 0)
         return HRESULT_FROM_WIN32( ERROR_FILE_NOT_FOUND );
 
+#ifdef __REACTOS__
+    /* Redirection only applies to packaged and app container callers, which get the plain paths here */
+    flags &= ~(KF_FLAG_NO_APPCONTAINER_REDIRECTION | KF_FLAG_FORCE_APPCONTAINER_REDIRECTION |
+               KF_FLAG_RETURN_FILTER_REDIRECTION_TARGET | KF_FLAG_FORCE_APP_DATA_REDIRECTION);
+#endif
     if (flags & ~(KF_FLAG_CREATE|KF_FLAG_SIMPLE_IDLIST|KF_FLAG_DONT_UNEXPAND|
         KF_FLAG_DONT_VERIFY|KF_FLAG_NO_ALIAS|KF_FLAG_INIT|KF_FLAG_DEFAULT_PATH|KF_FLAG_NOT_PARENT_RELATIVE))
     {

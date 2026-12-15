@@ -80,6 +80,10 @@ AppendBackslash(LPWSTR String);
 PSECURITY_DESCRIPTOR
 CreateDefaultSecurityDescriptor(VOID);
 
+BOOL
+SetLocalLowIntegrityLabel(
+    _In_ PCWSTR ProfilePath);
+
 
 typedef struct _POLICY_VALUES
 {
