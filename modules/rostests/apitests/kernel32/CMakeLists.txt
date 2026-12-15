@@ -10,6 +10,7 @@ list(APPEND SOURCE
     DeviceIoControl.c
     DnsHostnameToComputerName.c
     dosdev.c
+    ElevationRequired.c
     EnumSystemCodePages.c
     FindActCtxSectionStringW.c
     FindFiles.c
