@@ -165,15 +165,16 @@
 # @ stub CredGetTargetInfoW
 @ stdcall CredIsMarshaledCredentialA(str)
 @ stdcall CredIsMarshaledCredentialW(wstr)
-# @ stub CredIsProtectedA
-# @ stub CredIsProtectedW
+@ stdcall CredIsProtectedA(str ptr)
+@ stdcall CredIsProtectedW(wstr ptr)
 @ stdcall CredMarshalCredentialA(long ptr ptr)
 @ stdcall CredMarshalCredentialW(long ptr ptr)
 @ stub CredProfileLoaded
 # @ stub CredProfileLoadedEx
 # @ stub CredProfileUnloaded
-# @ stub CredProtectA
-# @ stub CredProtectW
+@ stdcall CredProtectA(long str long ptr ptr ptr)
+@ stdcall CredProtectW(long wstr long ptr ptr ptr)
+@ stdcall CredProtectEx(long wstr long ptr ptr ptr)
 @ stdcall CredReadA(str long long ptr)
 # @ stub CredReadByTokenHandle
 @ stdcall CredReadDomainCredentialsA(ptr long ptr ptr)
@@ -184,8 +185,9 @@
 # @ stub CredRestoreCredentials
 @ stdcall CredUnmarshalCredentialA(str ptr ptr)
 @ stdcall CredUnmarshalCredentialW(wstr ptr ptr)
-# @ stub CredUnprotectA
-# @ stub CredUnprotectW
+@ stdcall CredUnprotectA(long str long ptr ptr)
+@ stdcall CredUnprotectW(long wstr long ptr ptr)
+@ stdcall CredUnprotectEx(long wstr long ptr ptr)
 @ stdcall CredWriteA(ptr long)
 # @ stub CredWriteDomainCredentialsA
 # @ stub CredWriteDomainCredentialsW
@@ -396,7 +398,7 @@
 @ stdcall I_ScPnPGetServiceName(ptr wstr long)
 # @ stub I_ScQueryServiceConfig
 # @ stub I_ScRegisterPreshutdownRestart
-# @ stub I_ScReparseServiceDatabase
+@ stdcall I_ScReparseServiceDatabase(long)
 @ stdcall I_ScSendPnPMessage(ptr long long ptr)
 # @ stub I_ScSendTSMessage
 @ stub I_ScSetServiceBit
@@ -429,15 +431,17 @@
 @ stdcall -import IsWellKnownSid(ptr long)
 @ stdcall LockServiceDatabase(ptr)
 @ stdcall LogonUserA(str str str long long ptr)
-# @ stub LogonUserExA
-# @ stub LogonUserExExW
-# @ stub LogonUserExW
+@ stdcall LogonUserExA(str str str long long ptr ptr ptr ptr ptr)
+@ stdcall LogonUserExExW(wstr wstr wstr long long ptr ptr ptr ptr ptr ptr) sspicli.LogonUserExExW
+@ stdcall LogonUserExW(wstr wstr wstr long long ptr ptr ptr ptr ptr)
 @ stdcall LogonUserW(wstr wstr wstr long long ptr)
 @ stdcall LookupAccountNameA(str str ptr ptr ptr ptr ptr)
+@ stdcall LookupAccountNameLocalA(str ptr ptr ptr ptr ptr)
+@ stdcall LookupAccountNameLocalW(wstr ptr ptr ptr ptr ptr)
 @ stdcall LookupAccountNameW(wstr wstr ptr ptr ptr ptr ptr)
 @ stdcall LookupAccountSidA(str ptr ptr ptr ptr ptr ptr)
-@ stdcall -stub LookupAccountSidLocalA(ptr ptr ptr ptr ptr ptr)
-@ stdcall -stub LookupAccountSidLocalW(ptr ptr ptr ptr ptr ptr)
+@ stdcall LookupAccountSidLocalA(ptr ptr ptr ptr ptr ptr)
+@ stdcall LookupAccountSidLocalW(ptr ptr ptr ptr ptr ptr)
 @ stdcall LookupAccountSidW(wstr ptr ptr ptr ptr ptr ptr)
 @ stdcall LookupPrivilegeDisplayNameA(str str ptr ptr ptr)
 @ stdcall LookupPrivilegeDisplayNameW(wstr wstr ptr ptr ptr)
@@ -479,6 +483,7 @@
 @ stdcall LsaLookupPrivilegeName(ptr ptr ptr)
 @ stdcall LsaLookupPrivilegeValue(ptr ptr ptr)
 @ stdcall LsaLookupSids(ptr long ptr ptr ptr)
+@ stdcall LsaManageSidNameMapping(long ptr ptr)
 @ stdcall LsaNtStatusToWinError(long)
 @ stdcall LsaOpenAccount(ptr ptr long ptr)
 @ stdcall LsaOpenPolicy(ptr ptr long ptr)
@@ -524,9 +529,9 @@
 @ stdcall MapGenericMask(ptr ptr) ntdll.RtlMapGenericMask
 @ stdcall NotifyBootConfigStatus(long)
 @ stdcall NotifyChangeEventLog (long long)
-# @ stub NotifyServiceStatusChange
-# @ stub NotifyServiceStatusChangeA
-@ stdcall -import -stub NotifyServiceStatusChangeW(ptr long ptr)
+@ stdcall NotifyServiceStatusChange(ptr long ptr) NotifyServiceStatusChangeW
+@ stdcall NotifyServiceStatusChangeA(ptr long ptr)
+@ stdcall NotifyServiceStatusChangeW(ptr long ptr)
 # @ stub NpGetUserName
 @ stdcall ObjectCloseAuditAlarmA(str ptr long)
 @ stdcall -import ObjectCloseAuditAlarmW(wstr ptr long)
@@ -709,6 +714,7 @@
 # @ stub RemoteRegQueryInfoKeyWrapper
 # @ stub RemoteRegQueryValueWrapper
 @ stub RemoveTraceCallback
+@ stdcall ReparseServiceConfig(ptr wstr wstr)
 # @ stub RemoveUsersFromEncryptedFile
 @ stdcall ReportEventA(long long long long ptr long long ptr ptr)
 @ stdcall ReportEventW(long long long long ptr long long ptr ptr)

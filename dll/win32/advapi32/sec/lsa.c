@@ -2255,4 +2255,91 @@ done:
     return Status;
 }
 
+/* Public LsaManageSidNameMapping types, which the SDK ntsecapi.h does not carry */
+typedef enum _LSA_SID_NAME_MAPPING_OPERATION_TYPE
+{
+    LsaSidNameMappingOperation_Add,
+    LsaSidNameMappingOperation_Remove,
+    LsaSidNameMappingOperation_AddMultiple
+} LSA_SID_NAME_MAPPING_OPERATION_TYPE;
+
+typedef enum _LSA_SID_NAME_MAPPING_OPERATION_ERROR
+{
+    LsaSidNameMappingOperation_Success,
+    LsaSidNameMappingOperation_NonMappingError,
+    LsaSidNameMappingOperation_NameCollision,
+    LsaSidNameMappingOperation_SidCollision,
+    LsaSidNameMappingOperation_DomainNotFound,
+    LsaSidNameMappingOperation_DomainSidPrefixMismatch,
+    LsaSidNameMappingOperation_MappingNotFound
+} LSA_SID_NAME_MAPPING_OPERATION_ERROR;
+
+typedef struct _LSA_SID_NAME_MAPPING_OPERATION_GENERIC_OUTPUT
+{
+    LSA_SID_NAME_MAPPING_OPERATION_ERROR ErrorCode;
+} LSA_SID_NAME_MAPPING_OPERATION_GENERIC_OUTPUT, *PLSA_SID_NAME_MAPPING_OPERATION_OUTPUT;
+
+C_ASSERT(sizeof(LSA_SID_NAME_MAPPING_OPERATION_GENERIC_OUTPUT) == sizeof(LSAPR_SID_NAME_MAPPING_OUTPUT));
+
+/*
+ * @implemented
+ */
+NTSTATUS
+WINAPI
+LsaManageSidNameMapping(
+    _In_ LSA_SID_NAME_MAPPING_OPERATION_TYPE OpType,
+    _In_ PVOID OpInput,
+    _Out_ PLSA_SID_NAME_MAPPING_OPERATION_OUTPUT *OpOutput)
+{
+    PLSA_SID_NAME_MAPPING_OPERATION_OUTPUT Fallback;
+    PLSAPR_SID_NAME_MAPPING_OUTPUT Output = NULL;
+    NTSTATUS Status;
+
+    TRACE("LsaManageSidNameMapping(%d %p %p)\n", OpType, OpInput, OpOutput);
+
+    if (OpType > LsaSidNameMappingOperation_AddMultiple ||
+        OpInput == NULL ||
+        OpOutput == NULL)
+    {
+        return STATUS_INVALID_PARAMETER;
+    }
+
+    /* Handed out instead when the server sends no output */
+    Fallback = RtlAllocateHeap(RtlGetProcessHeap(), HEAP_ZERO_MEMORY, sizeof(*Fallback));
+    if (Fallback == NULL)
+        return STATUS_NO_MEMORY;
+
+    RpcTryExcept
+    {
+        Status = LsarManageSidNameMapping(NULL,
+                                          OpType,
+                                          (PLSAPR_SID_NAME_MAPPING_INPUT)OpInput,
+                                          &Output);
+    }
+    RpcExcept(EXCEPTION_EXECUTE_HANDLER)
+    {
+        Status = I_RpcMapWin32Status(RpcExceptionCode());
+    }
+    RpcEndExcept;
+
+    if (Output == NULL)
+    {
+        Fallback->ErrorCode = LsaSidNameMappingOperation_NonMappingError;
+        *OpOutput = Fallback;
+        return Status;
+    }
+
+    RtlFreeHeap(RtlGetProcessHeap(), 0, Fallback);
+
+    /* The status and the error code have to agree, else the reply is bogus */
+    if (NT_SUCCESS(Status) != (Output->ErrorCode == LsaSidNameMappingOperation_Success))
+    {
+        Output->ErrorCode = LsaSidNameMappingOperation_NonMappingError;
+        Status = STATUS_INVALID_NETWORK_RESPONSE;
+    }
+
+    *OpOutput = (PLSA_SID_NAME_MAPPING_OPERATION_OUTPUT)Output;
+    return Status;
+}
+
 /* EOF */

@@ -9,85 +9,7 @@
 #include <advapi32.h>
 WINE_DEFAULT_DEBUG_CHANNEL(advapi);
 
-/* GLOBALS *****************************************************************/
-
-static const CHAR AdvapiTokenSourceName[] = "Advapi  ";
-C_ASSERT(sizeof(AdvapiTokenSourceName) == RTL_FIELD_SIZE(TOKEN_SOURCE, SourceName) + 1);
-
-HANDLE LsaHandle = NULL;
-ULONG AuthenticationPackage = 0;
-
 /* FUNCTIONS ***************************************************************/
-
-static
-NTSTATUS
-OpenLogonLsaHandle(VOID)
-{
-    LSA_STRING LogonProcessName;
-    LSA_STRING PackageName;
-    LSA_OPERATIONAL_MODE SecurityMode = 0;
-    NTSTATUS Status;
-
-    RtlInitAnsiString((PANSI_STRING)&LogonProcessName,
-                      "User32LogonProcess");
-
-    Status = LsaRegisterLogonProcess(&LogonProcessName,
-                                     &LsaHandle,
-                                     &SecurityMode);
-    if (!NT_SUCCESS(Status))
-    {
-        TRACE("LsaRegisterLogonProcess failed (Status 0x%08lx)\n", Status);
-        goto done;
-    }
-
-    RtlInitAnsiString((PANSI_STRING)&PackageName,
-                      MSV1_0_PACKAGE_NAME);
-
-    Status = LsaLookupAuthenticationPackage(LsaHandle,
-                                            &PackageName,
-                                            &AuthenticationPackage);
-    if (!NT_SUCCESS(Status))
-    {
-        TRACE("LsaLookupAuthenticationPackage failed (Status 0x%08lx)\n", Status);
-        goto done;
-    }
-
-    TRACE("AuthenticationPackage: 0x%08lx\n", AuthenticationPackage);
-
-done:
-    if (!NT_SUCCESS(Status))
-    {
-        if (LsaHandle != NULL)
-        {
-            Status = LsaDeregisterLogonProcess(LsaHandle);
-            if (!NT_SUCCESS(Status))
-            {
-                TRACE("LsaDeregisterLogonProcess failed (Status 0x%08lx)\n", Status);
-            }
-        }
-    }
-
-    return Status;
-}
-
-
-NTSTATUS
-CloseLogonLsaHandle(VOID)
-{
-    NTSTATUS Status = STATUS_SUCCESS;
-
-    if (LsaHandle != NULL)
-    {
-        Status = LsaDeregisterLogonProcess(LsaHandle);
-        if (!NT_SUCCESS(Status))
-        {
-            TRACE("LsaDeregisterLogonProcess failed (Status 0x%08lx)\n", Status);
-        }
-    }
-
-    return Status;
-}
-
 
 /**
  * @brief
@@ -694,8 +616,6 @@ CreateProcessAsUserCommon(
 {
     NTSTATUS Status = STATUS_SUCCESS, StatusOnExit;
     BOOL Success;
-    TOKEN_TYPE Type;
-    ULONG ReturnLength;
     OBJECT_ATTRIBUTES ObjectAttributes;
     PSECURITY_DESCRIPTOR DefaultSd = NULL, ProcessSd, ThreadSd;
     HANDLE hTokenDup = NULL;
@@ -704,27 +624,10 @@ CreateProcessAsUserCommon(
 
     if (hToken != NULL)
     {
-        /* Check whether the user-provided token is a primary token */
-        // GetTokenInformation();
-        Status = NtQueryInformationToken(hToken,
-                                         TokenType,
-                                         &Type,
-                                         sizeof(Type),
-                                         &ReturnLength);
-        if (!NT_SUCCESS(Status))
-        {
-            ERR("NtQueryInformationToken() failed, Status 0x%08x\n", Status);
-            Success = FALSE;
-            goto Quit;
-        }
-
-        if (Type != TokenPrimary)
-        {
-            ERR("Wrong token type for token 0x%p, expected TokenPrimary, got %ld\n", hToken, Type);
-            Status = STATUS_BAD_TOKEN_TYPE;
-            Success = FALSE;
-            goto Quit;
-        }
+        /*
+         * Impersonation tokens are accepted too, the primary duplicate made
+         * below fails for identification level ones.
+         */
 
         /*
          * Open the original token of the calling thread
@@ -1157,6 +1060,299 @@ CreateProcessAsUserW(
 }
 
 
+/* Name MPR gives the logon notification and the MSV1_0 credential layout */
+static const WCHAR LogonNotifyProvider[] = L"Windows NT Network Provider";
+static const WCHAR LogonNotifyAuthType[] = L"MSV1_0:Interactive";
+static const WCHAR LogonNotifyStation[] = L"SvcCtl";
+
+typedef DWORD (WINAPI *PWNET_LOGON_NOTIFY)(LPCWSTR, PLUID, LPCWSTR, LPVOID,
+                                           LPCWSTR, LPVOID, LPWSTR, LPVOID, LPWSTR *);
+
+static PWNET_LOGON_NOTIFY LogonNotifyRoutine;
+static LONG LogonNotifyLoaded;
+
+static
+PWNET_LOGON_NOTIFY
+LogonGetMprNotify(VOID)
+{
+    HMODULE Mpr;
+
+    if (InterlockedCompareExchange(&LogonNotifyLoaded, 1, 0) == 0)
+    {
+        Mpr = LoadLibraryExW(L"mpr.dll", NULL, LOAD_LIBRARY_SEARCH_SYSTEM32);
+        if (Mpr != NULL)
+        {
+            InterlockedExchangePointer((PVOID *)&LogonNotifyRoutine,
+                                       (PVOID)GetProcAddress(Mpr, "WNetLogonNotify"));
+        }
+    }
+
+    return LogonNotifyRoutine;
+}
+
+/**
+ * @brief Returns the local account domain name in a buffer freed with LsaFreeMemory.
+ */
+static
+BOOL
+LogonGetAccountDomain(
+    _Out_ PPOLICY_ACCOUNT_DOMAIN_INFO *DomainInfo)
+{
+    LSA_OBJECT_ATTRIBUTES ObjectAttributes;
+    LSA_HANDLE PolicyHandle;
+    NTSTATUS Status;
+
+    RtlZeroMemory(&ObjectAttributes, sizeof(ObjectAttributes));
+
+    Status = LsaOpenPolicy(NULL,
+                           &ObjectAttributes,
+                           POLICY_VIEW_LOCAL_INFORMATION,
+                           &PolicyHandle);
+    if (NT_SUCCESS(Status))
+    {
+        Status = LsaQueryInformationPolicy(PolicyHandle,
+                                           PolicyAccountDomainInformation,
+                                           (PVOID *)DomainInfo);
+        LsaClose(PolicyHandle);
+    }
+
+    if (!NT_SUCCESS(Status))
+    {
+        SetLastError(RtlNtStatusToDosError(Status));
+        return FALSE;
+    }
+
+    return TRUE;
+}
+
+/**
+ * @brief Hands the new logon and its credentials to the network providers.
+ */
+static
+VOID
+LogonNotifyNetworkProviders(
+    _In_ LPCWSTR UserName,
+    _In_opt_ LPCWSTR Domain,
+    _In_opt_ LPCWSTR Password,
+    _In_ HANDLE Token)
+{
+    PPOLICY_ACCOUNT_DOMAIN_INFO DomainInfo = NULL;
+    MSV1_0_INTERACTIVE_LOGON PreviousInfo;
+    PMSV1_0_INTERACTIVE_LOGON LogonInfo;
+    PWNET_LOGON_NOTIFY LogonNotify;
+    TOKEN_STATISTICS Statistics;
+    UNICODE_STRING UserString;
+    UNICODE_STRING DomainString;
+    UNICODE_STRING PasswordString;
+    LPWSTR LogonScripts = NULL;
+    LUID LocalServiceLuid = LOCALSERVICE_LUID;
+    LUID NetworkServiceLuid = NETWORKSERVICE_LUID;
+    DWORD Length;
+    ULONG InfoLength;
+    PUCHAR Cursor;
+
+    if (!GetTokenInformation(Token, TokenStatistics, &Statistics, sizeof(Statistics), &Length))
+        return;
+
+    /* The service accounts carry no credentials worth passing on */
+    if (RtlEqualLuid(&Statistics.AuthenticationId, &LocalServiceLuid) ||
+        RtlEqualLuid(&Statistics.AuthenticationId, &NetworkServiceLuid))
+    {
+        return;
+    }
+
+    if (Domain != NULL && wcscmp(Domain, L".") == 0)
+    {
+        if (!LogonGetAccountDomain(&DomainInfo))
+            return;
+
+        DomainString = DomainInfo->DomainName;
+    }
+    else if (!NT_SUCCESS(RtlInitUnicodeStringEx(&DomainString, Domain)))
+    {
+        return;
+    }
+
+    if (!NT_SUCCESS(RtlInitUnicodeStringEx(&UserString, UserName)) ||
+        !NT_SUCCESS(RtlInitUnicodeStringEx(&PasswordString, Password)))
+    {
+        goto done;
+    }
+
+    InfoLength = sizeof(*LogonInfo) + UserString.Length + DomainString.Length + PasswordString.Length;
+    LogonInfo = RtlAllocateHeap(RtlGetProcessHeap(), HEAP_ZERO_MEMORY, InfoLength);
+    if (LogonInfo == NULL)
+        goto done;
+
+    LogonInfo->MessageType = MsV1_0InteractiveLogon;
+    Cursor = (PUCHAR)(LogonInfo + 1);
+
+    LogonInfo->UserName.Buffer = (PWSTR)Cursor;
+    LogonInfo->UserName.Length = UserString.Length;
+    LogonInfo->UserName.MaximumLength = UserString.Length;
+    RtlCopyMemory(Cursor, UserString.Buffer, UserString.Length);
+    Cursor += UserString.Length;
+
+    if (DomainString.Length != 0)
+    {
+        LogonInfo->LogonDomainName.Buffer = (PWSTR)Cursor;
+        LogonInfo->LogonDomainName.Length = DomainString.Length;
+        LogonInfo->LogonDomainName.MaximumLength = DomainString.Length;
+        RtlCopyMemory(Cursor, DomainString.Buffer, DomainString.Length);
+        Cursor += DomainString.Length;
+    }
+
+    if (PasswordString.Length != 0)
+    {
+        LogonInfo->Password.Buffer = (PWSTR)Cursor;
+        LogonInfo->Password.Length = PasswordString.Length;
+        LogonInfo->Password.MaximumLength = PasswordString.Length;
+        RtlCopyMemory(Cursor, PasswordString.Buffer, PasswordString.Length);
+    }
+
+    LogonNotify = LogonGetMprNotify();
+    if (LogonNotify != NULL)
+    {
+        PreviousInfo = *LogonInfo;
+        if (LogonNotify(LogonNotifyProvider,
+                        &Statistics.AuthenticationId,
+                        LogonNotifyAuthType,
+                        LogonInfo,
+                        LogonNotifyAuthType,
+                        &PreviousInfo,
+                        (LPWSTR)LogonNotifyStation,
+                        NULL,
+                        &LogonScripts) == ERROR_SUCCESS &&
+            LogonScripts != NULL)
+        {
+            LocalFree(LogonScripts);
+        }
+    }
+
+    RtlSecureZeroMemory(LogonInfo, InfoLength);
+    RtlFreeHeap(RtlGetProcessHeap(), 0, LogonInfo);
+
+done:
+    if (DomainInfo != NULL)
+        LsaFreeMemory(DomainInfo);
+}
+
+static
+BOOL
+LogonUserCommonW(
+    _In_ LPWSTR lpszUsername,
+    _In_opt_ LPWSTR lpszDomain,
+    _In_opt_ LPWSTR lpszPassword,
+    _In_ DWORD dwLogonType,
+    _In_ DWORD dwLogonProvider,
+    _Out_opt_ PHANDLE phToken,
+    _Out_opt_ PSID *ppLogonSid,
+    _Out_opt_ PVOID *ppProfileBuffer,
+    _Out_opt_ LPDWORD pdwProfileLength,
+    _Out_opt_ PQUOTA_LIMITS pQuotaLimits)
+{
+    HANDLE Token = NULL;
+
+    if (!LogonUserExExW(lpszUsername,
+                        lpszDomain,
+                        lpszPassword,
+                        dwLogonType,
+                        dwLogonProvider,
+                        NULL,
+                        &Token,
+                        ppLogonSid,
+                        ppProfileBuffer,
+                        pdwProfileLength,
+                        pQuotaLimits))
+    {
+        return FALSE;
+    }
+
+    /* Network, service and virtual logons are not reported to MPR */
+    if (dwLogonProvider != LOGON32_PROVIDER_VIRTUAL &&
+        dwLogonType != LOGON32_LOGON_NETWORK &&
+        dwLogonType != LOGON32_LOGON_SERVICE)
+    {
+        LogonNotifyNetworkProviders(lpszUsername, lpszDomain, lpszPassword, Token);
+    }
+
+    if (phToken != NULL)
+        *phToken = Token;
+    else
+        CloseHandle(Token);
+
+    return TRUE;
+}
+
+static
+BOOL
+LogonUserCommonA(
+    _In_ LPSTR lpszUsername,
+    _In_opt_ LPSTR lpszDomain,
+    _In_opt_ LPSTR lpszPassword,
+    _In_ DWORD dwLogonType,
+    _In_ DWORD dwLogonProvider,
+    _Out_opt_ PHANDLE phToken,
+    _Out_opt_ PSID *ppLogonSid,
+    _Out_opt_ PVOID *ppProfileBuffer,
+    _Out_opt_ LPDWORD pdwProfileLength,
+    _Out_opt_ PQUOTA_LIMITS pQuotaLimits)
+{
+    UNICODE_STRING UserName = { 0 };
+    UNICODE_STRING Domain = { 0 };
+    UNICODE_STRING Password = { 0 };
+    ANSI_STRING Source;
+    NTSTATUS Status;
+    BOOL Result = FALSE;
+
+    RtlInitAnsiString(&Source, lpszUsername);
+    Status = RtlAnsiStringToUnicodeString(&UserName, &Source, TRUE);
+    if (NT_SUCCESS(Status))
+    {
+        RtlInitAnsiString(&Source, lpszDomain);
+        Status = RtlAnsiStringToUnicodeString(&Domain, &Source, TRUE);
+    }
+
+    if (NT_SUCCESS(Status))
+    {
+        RtlInitAnsiString(&Source, lpszPassword);
+        Status = RtlAnsiStringToUnicodeString(&Password, &Source, TRUE);
+    }
+
+    if (NT_SUCCESS(Status))
+    {
+        Result = LogonUserCommonW(UserName.Buffer,
+                                  Domain.Buffer,
+                                  Password.Buffer,
+                                  dwLogonType,
+                                  dwLogonProvider,
+                                  phToken,
+                                  ppLogonSid,
+                                  ppProfileBuffer,
+                                  pdwProfileLength,
+                                  pQuotaLimits);
+    }
+    else
+    {
+        SetLastError(RtlNtStatusToDosError(Status));
+    }
+
+    if (UserName.Buffer != NULL)
+        RtlFreeUnicodeString(&UserName);
+
+    if (Domain.Buffer != NULL)
+        RtlFreeUnicodeString(&Domain);
+
+    if (Password.Buffer != NULL)
+    {
+        RtlSecureZeroMemory(Password.Buffer, Password.Length);
+        RtlFreeUnicodeString(&Password);
+    }
+
+    return Result;
+}
+
+
 /*
  * @implemented
  */
@@ -1170,16 +1366,18 @@ LogonUserA(
     _In_ DWORD dwLogonProvider,
     _Out_opt_ PHANDLE phToken)
 {
-    return LogonUserExA(lpszUsername,
-                        lpszDomain,
-                        lpszPassword,
-                        dwLogonType,
-                        dwLogonProvider,
-                        phToken,
-                        NULL,
-                        NULL,
-                        NULL,
-                        NULL);
+    *phToken = NULL;
+
+    return LogonUserCommonA(lpszUsername,
+                            lpszDomain,
+                            lpszPassword,
+                            dwLogonType,
+                            dwLogonProvider,
+                            phToken,
+                            NULL,
+                            NULL,
+                            NULL,
+                            NULL);
 }
 
 
@@ -1200,57 +1398,16 @@ LogonUserExA(
     _Out_opt_ LPDWORD pdwProfileLength,
     _Out_opt_ PQUOTA_LIMITS pQuotaLimits)
 {
-    UNICODE_STRING UserName;
-    UNICODE_STRING Domain;
-    UNICODE_STRING Password;
-    BOOL ret = FALSE;
-
-    UserName.Buffer = NULL;
-    Domain.Buffer = NULL;
-    Password.Buffer = NULL;
-
-    if (!RtlCreateUnicodeStringFromAsciiz(&UserName, lpszUsername))
-    {
-        SetLastError(ERROR_NOT_ENOUGH_MEMORY);
-        goto UsernameDone;
-    }
-
-    if (!RtlCreateUnicodeStringFromAsciiz(&Domain, lpszDomain))
-    {
-        SetLastError(ERROR_NOT_ENOUGH_MEMORY);
-        goto DomainDone;
-    }
-
-    if (!RtlCreateUnicodeStringFromAsciiz(&Password, lpszPassword))
-    {
-        SetLastError(ERROR_NOT_ENOUGH_MEMORY);
-        goto PasswordDone;
-    }
-
-    ret = LogonUserExW(UserName.Buffer,
-                       Domain.Buffer,
-                       Password.Buffer,
-                       dwLogonType,
-                       dwLogonProvider,
-                       phToken,
-                       ppLogonSid,
-                       ppProfileBuffer,
-                       pdwProfileLength,
-                       pQuotaLimits);
-
-    if (Password.Buffer != NULL)
-        RtlFreeUnicodeString(&Password);
-
-PasswordDone:
-    if (Domain.Buffer != NULL)
-        RtlFreeUnicodeString(&Domain);
-
-DomainDone:
-    if (UserName.Buffer != NULL)
-        RtlFreeUnicodeString(&UserName);
-
-UsernameDone:
-    return ret;
+    return LogonUserCommonA(lpszUsername,
+                            lpszDomain,
+                            lpszPassword,
+                            dwLogonType,
+                            dwLogonProvider,
+                            phToken,
+                            ppLogonSid,
+                            ppProfileBuffer,
+                            pdwProfileLength,
+                            pQuotaLimits);
 }
 
 
@@ -1267,16 +1424,18 @@ LogonUserW(
     _In_ DWORD dwLogonProvider,
     _Out_opt_ PHANDLE phToken)
 {
-    return LogonUserExW(lpszUsername,
-                        lpszDomain,
-                        lpszPassword,
-                        dwLogonType,
-                        dwLogonProvider,
-                        phToken,
-                        NULL,
-                        NULL,
-                        NULL,
-                        NULL);
+    *phToken = NULL;
+
+    return LogonUserCommonW(lpszUsername,
+                            lpszDomain,
+                            lpszPassword,
+                            dwLogonType,
+                            dwLogonProvider,
+                            phToken,
+                            NULL,
+                            NULL,
+                            NULL,
+                            NULL);
 }
 
 
@@ -1297,349 +1456,16 @@ LogonUserExW(
     _Out_opt_ LPDWORD pdwProfileLength,
     _Out_opt_ PQUOTA_LIMITS pQuotaLimits)
 {
-    SID_IDENTIFIER_AUTHORITY LocalAuthority = {SECURITY_LOCAL_SID_AUTHORITY};
-    SID_IDENTIFIER_AUTHORITY SystemAuthority = {SECURITY_NT_AUTHORITY};
-    PSID LogonSid = NULL;
-    PSID LocalSid = NULL;
-    LSA_STRING OriginName;
-    UNICODE_STRING DomainName;
-    UNICODE_STRING UserName;
-    UNICODE_STRING Password;
-    PMSV1_0_INTERACTIVE_LOGON IntAuthInfo = NULL;
-    PMSV1_0_LM20_LOGON NetAuthInfo = NULL;
-    PVOID AuthInfo = NULL;
-    ULONG AuthInfoLength;
-    ULONG_PTR Ptr;
-    WCHAR ComputerName[MAX_COMPUTERNAME_LENGTH + 1];
-    DWORD ComputerNameLength;
-    TOKEN_SOURCE TokenSource;
-    PTOKEN_GROUPS TokenGroups = NULL;
-    PMSV1_0_INTERACTIVE_PROFILE ProfileBuffer = NULL;
-    ULONG ProfileBufferLength = 0;
-    LUID Luid = {0, 0};
-    LUID LogonId = {0, 0};
-    HANDLE TokenHandle = NULL;
-    QUOTA_LIMITS QuotaLimits;
-    SECURITY_LOGON_TYPE LogonType;
-    NTSTATUS SubStatus = STATUS_SUCCESS;
-    NTSTATUS Status;
-
-    if ((ppProfileBuffer != NULL && pdwProfileLength == NULL) ||
-        (ppProfileBuffer == NULL && pdwProfileLength != NULL))
-    {
-        SetLastError(ERROR_INVALID_PARAMETER);
-        return FALSE;
-    }
-
-    if (ppProfileBuffer != NULL && pdwProfileLength != NULL)
-    {
-        *ppProfileBuffer = NULL;
-        *pdwProfileLength = 0;
-    }
-
-    if (phToken != NULL)
-        *phToken = NULL;
-
-    switch (dwLogonType)
-    {
-        case LOGON32_LOGON_INTERACTIVE:
-            LogonType = Interactive;
-            break;
-
-        case LOGON32_LOGON_NETWORK:
-            LogonType = Network;
-            break;
-
-        case LOGON32_LOGON_BATCH:
-            LogonType = Batch;
-            break;
-
-        case LOGON32_LOGON_SERVICE:
-            LogonType = Service;
-            break;
-
-       default:
-            ERR("Invalid logon type: %ul\n", dwLogonType);
-            Status = STATUS_INVALID_PARAMETER;
-            goto done;
-    }
-
-    if (LsaHandle == NULL)
-    {
-        Status = OpenLogonLsaHandle();
-        if (!NT_SUCCESS(Status))
-            goto done;
-    }
-
-    RtlInitAnsiString((PANSI_STRING)&OriginName,
-                      "Advapi32 Logon");
-
-    RtlInitUnicodeString(&DomainName,
-                         lpszDomain);
-
-    RtlInitUnicodeString(&UserName,
-                         lpszUsername);
-
-    RtlInitUnicodeString(&Password,
-                         lpszPassword);
-
-    if (dwLogonType == LOGON32_LOGON_NETWORK)
-    {
-        ComputerNameLength = MAX_COMPUTERNAME_LENGTH + 1;
-        if (!GetComputerNameW(ComputerName, &ComputerNameLength))
-        {
-            Status = STATUS_INVALID_PARAMETER;
-            goto done;
-        }
-
-        AuthInfoLength = sizeof(MSV1_0_LM20_LOGON)+
-                         DomainName.MaximumLength +
-                         UserName.MaximumLength +
-                         ((ComputerNameLength + 1) * sizeof(WCHAR)) +
-                         Password.MaximumLength;
-
-        NetAuthInfo = RtlAllocateHeap(RtlGetProcessHeap(),
-                                      HEAP_ZERO_MEMORY,
-                                      AuthInfoLength);
-        if (NetAuthInfo == NULL)
-        {
-            Status = STATUS_INSUFFICIENT_RESOURCES;
-            goto done;
-        }
-
-        NetAuthInfo->MessageType = MsV1_0NetworkLogon;
-
-        Ptr = (ULONG_PTR)NetAuthInfo + sizeof(MSV1_0_LM20_LOGON);
-
-        NetAuthInfo->LogonDomainName.Length = DomainName.Length;
-        NetAuthInfo->LogonDomainName.MaximumLength = DomainName.MaximumLength;
-        NetAuthInfo->LogonDomainName.Buffer = (DomainName.Buffer == NULL) ? NULL : (PWCHAR)Ptr;
-        if (DomainName.MaximumLength > 0)
-        {
-            RtlCopyMemory(NetAuthInfo->LogonDomainName.Buffer,
-                          DomainName.Buffer,
-                          DomainName.MaximumLength);
-
-            Ptr += DomainName.MaximumLength;
-        }
-
-        NetAuthInfo->UserName.Length = UserName.Length;
-        NetAuthInfo->UserName.MaximumLength = UserName.MaximumLength;
-        NetAuthInfo->UserName.Buffer = (PWCHAR)Ptr;
-        if (UserName.MaximumLength > 0)
-            RtlCopyMemory(NetAuthInfo->UserName.Buffer,
-                          UserName.Buffer,
-                          UserName.MaximumLength);
-
-        Ptr += UserName.MaximumLength;
-
-        NetAuthInfo->Workstation.Length = ComputerNameLength * sizeof(WCHAR);
-        NetAuthInfo->Workstation.MaximumLength = (ComputerNameLength + 1) * sizeof(WCHAR);
-        NetAuthInfo->Workstation.Buffer = (PWCHAR)Ptr;
-        if (ComputerNameLength > 0)
-            RtlCopyMemory(NetAuthInfo->Workstation.Buffer,
-                          ComputerName,
-                          (ComputerNameLength + 1) * sizeof(WCHAR));
-
-        Ptr += ((ComputerNameLength + 1) * sizeof(WCHAR));
-
-        NetAuthInfo->CaseSensitiveChallengeResponse.Length = Password.Length;
-        NetAuthInfo->CaseSensitiveChallengeResponse.MaximumLength = Password.MaximumLength;
-        NetAuthInfo->CaseSensitiveChallengeResponse.Buffer = (PCHAR)Ptr;
-        if (Password.MaximumLength > 0)
-            RtlCopyMemory(NetAuthInfo->CaseSensitiveChallengeResponse.Buffer,
-                          Password.Buffer,
-                          Password.MaximumLength);
-
-        Ptr += Password.MaximumLength;
-
-        NetAuthInfo->ParameterControl = MSV1_0_CLEARTEXT_PASSWORD_ALLOWED |
-                                        MSV1_0_ALLOW_SERVER_TRUST_ACCOUNT |
-                                        MSV1_0_ALLOW_WORKSTATION_TRUST_ACCOUNT;
-
-        AuthInfo = NetAuthInfo;
-    }
-    else
-    {
-        AuthInfoLength = sizeof(MSV1_0_INTERACTIVE_LOGON)+
-                         DomainName.MaximumLength +
-                         UserName.MaximumLength +
-                         Password.MaximumLength;
-
-        IntAuthInfo = RtlAllocateHeap(RtlGetProcessHeap(),
-                                      HEAP_ZERO_MEMORY,
-                                      AuthInfoLength);
-        if (IntAuthInfo == NULL)
-        {
-            Status = STATUS_INSUFFICIENT_RESOURCES;
-            goto done;
-        }
-
-        IntAuthInfo->MessageType = MsV1_0InteractiveLogon;
-
-        Ptr = (ULONG_PTR)IntAuthInfo + sizeof(MSV1_0_INTERACTIVE_LOGON);
-
-        IntAuthInfo->LogonDomainName.Length = DomainName.Length;
-        IntAuthInfo->LogonDomainName.MaximumLength = DomainName.MaximumLength;
-        IntAuthInfo->LogonDomainName.Buffer = (DomainName.Buffer == NULL) ? NULL : (PWCHAR)Ptr;
-        if (DomainName.MaximumLength > 0)
-        {
-            RtlCopyMemory(IntAuthInfo->LogonDomainName.Buffer,
-                          DomainName.Buffer,
-                          DomainName.MaximumLength);
-
-            Ptr += DomainName.MaximumLength;
-        }
-
-        IntAuthInfo->UserName.Length = UserName.Length;
-        IntAuthInfo->UserName.MaximumLength = UserName.MaximumLength;
-        IntAuthInfo->UserName.Buffer = (PWCHAR)Ptr;
-        if (UserName.MaximumLength > 0)
-            RtlCopyMemory(IntAuthInfo->UserName.Buffer,
-                          UserName.Buffer,
-                          UserName.MaximumLength);
-
-        Ptr += UserName.MaximumLength;
-
-        IntAuthInfo->Password.Length = Password.Length;
-        IntAuthInfo->Password.MaximumLength = Password.MaximumLength;
-        IntAuthInfo->Password.Buffer = (PWCHAR)Ptr;
-        if (Password.MaximumLength > 0)
-            RtlCopyMemory(IntAuthInfo->Password.Buffer,
-                          Password.Buffer,
-                          Password.MaximumLength);
-
-        AuthInfo = IntAuthInfo;
-    }
-
-    /* Create the Logon SID */
-    AllocateLocallyUniqueId(&LogonId);
-    Status = RtlAllocateAndInitializeSid(&SystemAuthority,
-                                         SECURITY_LOGON_IDS_RID_COUNT,
-                                         SECURITY_LOGON_IDS_RID,
-                                         LogonId.HighPart,
-                                         LogonId.LowPart,
-                                         SECURITY_NULL_RID,
-                                         SECURITY_NULL_RID,
-                                         SECURITY_NULL_RID,
-                                         SECURITY_NULL_RID,
-                                         SECURITY_NULL_RID,
-                                         &LogonSid);
-    if (!NT_SUCCESS(Status))
-        goto done;
-
-    /* Create the Local SID */
-    Status = RtlAllocateAndInitializeSid(&LocalAuthority,
-                                         1,
-                                         SECURITY_LOCAL_RID,
-                                         SECURITY_NULL_RID,
-                                         SECURITY_NULL_RID,
-                                         SECURITY_NULL_RID,
-                                         SECURITY_NULL_RID,
-                                         SECURITY_NULL_RID,
-                                         SECURITY_NULL_RID,
-                                         SECURITY_NULL_RID,
-                                         &LocalSid);
-    if (!NT_SUCCESS(Status))
-        goto done;
-
-    /* Allocate and set the token groups */
-    TokenGroups = RtlAllocateHeap(RtlGetProcessHeap(),
-                                  HEAP_ZERO_MEMORY,
-                                  sizeof(TOKEN_GROUPS) + ((2 - ANYSIZE_ARRAY) * sizeof(SID_AND_ATTRIBUTES)));
-    if (TokenGroups == NULL)
-    {
-        Status = STATUS_INSUFFICIENT_RESOURCES;
-        goto done;
-    }
-
-    TokenGroups->GroupCount = 2;
-    TokenGroups->Groups[0].Sid = LogonSid;
-    TokenGroups->Groups[0].Attributes = SE_GROUP_MANDATORY | SE_GROUP_ENABLED |
-                                        SE_GROUP_ENABLED_BY_DEFAULT | SE_GROUP_LOGON_ID;
-    TokenGroups->Groups[1].Sid = LocalSid;
-    TokenGroups->Groups[1].Attributes = SE_GROUP_MANDATORY | SE_GROUP_ENABLED |
-                                        SE_GROUP_ENABLED_BY_DEFAULT;
-
-    /* Set the token source */
-    RtlCopyMemory(TokenSource.SourceName,
-                  AdvapiTokenSourceName,
-                  sizeof(TokenSource.SourceName));
-    AllocateLocallyUniqueId(&TokenSource.SourceIdentifier);
-
-    Status = LsaLogonUser(LsaHandle,
-                          &OriginName,
-                          LogonType,
-                          AuthenticationPackage,
-                          AuthInfo,
-                          AuthInfoLength,
-                          TokenGroups,
-                          &TokenSource,
-                          (PVOID*)&ProfileBuffer,
-                          &ProfileBufferLength,
-                          &Luid,
-                          &TokenHandle,
-                          &QuotaLimits,
-                          &SubStatus);
-    if (!NT_SUCCESS(Status))
-    {
-        ERR("LsaLogonUser failed (Status 0x%08lx)\n", Status);
-        goto done;
-    }
-
-    if (ProfileBuffer != NULL)
-    {
-        TRACE("ProfileBuffer: %p\n", ProfileBuffer);
-        TRACE("MessageType: %u\n", ProfileBuffer->MessageType);
-
-        TRACE("FullName: %p\n", ProfileBuffer->FullName.Buffer);
-        TRACE("FullName: %S\n", ProfileBuffer->FullName.Buffer);
-
-        TRACE("LogonServer: %p\n", ProfileBuffer->LogonServer.Buffer);
-        TRACE("LogonServer: %S\n", ProfileBuffer->LogonServer.Buffer);
-    }
-
-    TRACE("Luid: 0x%08lx%08lx\n", Luid.HighPart, Luid.LowPart);
-
-    if (TokenHandle != NULL)
-    {
-        TRACE("TokenHandle: %p\n", TokenHandle);
-    }
-
-    if (phToken != NULL)
-        *phToken = TokenHandle;
-
-    /* FIXME: return ppLogonSid and pQuotaLimits */
-
-done:
-    if (ProfileBuffer != NULL)
-        LsaFreeReturnBuffer(ProfileBuffer);
-
-    if (!NT_SUCCESS(Status))
-    {
-        if (TokenHandle != NULL)
-            CloseHandle(TokenHandle);
-    }
-
-    if (TokenGroups != NULL)
-        RtlFreeHeap(RtlGetProcessHeap(), 0, TokenGroups);
-
-    if (LocalSid != NULL)
-        RtlFreeSid(LocalSid);
-
-    if (LogonSid != NULL)
-        RtlFreeSid(LogonSid);
-
-    if (AuthInfo != NULL)
-        RtlFreeHeap(RtlGetProcessHeap(), 0, AuthInfo);
-
-    if (!NT_SUCCESS(Status))
-    {
-        SetLastError(RtlNtStatusToDosError(Status));
-        return FALSE;
-    }
-
-    return TRUE;
+    return LogonUserCommonW(lpszUsername,
+                            lpszDomain,
+                            lpszPassword,
+                            dwLogonType,
+                            dwLogonProvider,
+                            phToken,
+                            ppLogonSid,
+                            ppProfileBuffer,
+                            pdwProfileLength,
+                            pQuotaLimits);
 }
 
 /* EOF */

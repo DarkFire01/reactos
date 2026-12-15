@@ -3216,3 +3216,66 @@ DWORD WINAPI WNetGetProviderNameW( DWORD dwNetType,
     TRACE("Returning %d\n", ret);
     return ret;
 }
+
+#ifdef __REACTOS__
+/*********************************************************************
+ * WNetLogonNotify [MPR.@]
+ *
+ * Tells every loaded network provider that a user logged on.
+ */
+DWORD
+WINAPI
+WNetLogonNotify(
+    _In_ LPCWSTR lpPrimaryAuthenticator,
+    _In_ PLUID lpLogonId,
+    _In_ LPCWSTR lpAuthentInfoType,
+    _In_ LPVOID lpAuthentInfo,
+    _In_opt_ LPCWSTR lpPreviousAuthentInfoType,
+    _In_opt_ LPVOID lpPreviousAuthentInfo,
+    _In_ LPWSTR lpStationName,
+    _In_opt_ LPVOID StationHandle,
+    _Out_ LPWSTR *lpLogonScripts)
+{
+    PF_NPLogonNotify LogonNotify;
+    LPWSTR Script;
+    DWORD Index;
+
+    TRACE("(%s, %p, %s, %p, %s, %p, %s, %p, %p)\n",
+          debugstr_w(lpPrimaryAuthenticator), lpLogonId,
+          debugstr_w(lpAuthentInfoType), lpAuthentInfo,
+          debugstr_w(lpPreviousAuthentInfoType), lpPreviousAuthentInfo,
+          debugstr_w(lpStationName), StationHandle, lpLogonScripts);
+
+    if (lpLogonScripts == NULL)
+        return WN_BAD_POINTER;
+
+    *lpLogonScripts = NULL;
+
+    if (providerTable == NULL)
+        return WN_SUCCESS;
+
+    for (Index = 0; Index < providerTable->numProviders; Index++)
+    {
+        LogonNotify = (PF_NPLogonNotify)GetProcAddress(providerTable->table[Index].hLib,
+                                                       "NPLogonNotify");
+        if (LogonNotify == NULL)
+            continue;
+
+        Script = NULL;
+        LogonNotify(lpLogonId,
+                    lpAuthentInfoType,
+                    lpAuthentInfo,
+                    lpPreviousAuthentInfoType,
+                    lpPreviousAuthentInfo,
+                    lpStationName,
+                    StationHandle,
+                    &Script);
+
+        /* Logon scripts are not run from here */
+        if (Script != NULL)
+            LocalFree(Script);
+    }
+
+    return WN_SUCCESS;
+}
+#endif /* __REACTOS__ */
