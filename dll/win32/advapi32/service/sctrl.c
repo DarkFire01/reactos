@@ -52,6 +52,12 @@ typedef struct _ACTIVE_SERVICE
     BOOL bUnicode;
     BOOL bOwnProcess;
     DWORD dwServiceTag;
+
+    /* Name the SCM started an own process service under, if it differs */
+    PWSTR pszStartName;
+
+    /* The service SID is a group of the process token */
+    BOOL bSidInToken;
 } ACTIVE_SERVICE, *PACTIVE_SERVICE;
 
 
@@ -61,6 +67,9 @@ static DWORD dwActiveServiceCount = 0;
 static PACTIVE_SERVICE lpActiveServices = NULL;
 static handle_t hStatusBinding = NULL;
 static BOOL bSecurityServiceProcess = FALSE;
+
+/* Process token, kept while it carries service SIDs to switch on and off */
+static HANDLE hServiceSidToken = NULL;
 
 
 /* FUNCTIONS *****************************************************************/
@@ -138,6 +147,209 @@ ScDestroyStatusBinding(VOID)
     }
 
     return status;
+}
+
+
+static
+PCWSTR
+ScGetServiceSidName(
+    _In_ PACTIVE_SERVICE lpService)
+{
+    if (lpService->pszStartName != NULL)
+        return lpService->pszStartName;
+
+    return lpService->ServiceName.Buffer;
+}
+
+
+/**
+ * @brief
+ * Creates NT SERVICE\<pszServiceName> in a buffer the caller frees with LocalFree.
+ */
+static
+DWORD
+ScCreateServiceSid(
+    _In_ PCWSTR pszServiceName,
+    _Outptr_ PSID *ppSid)
+{
+    UNICODE_STRING ServiceName;
+    ULONG SidLength = 0;
+    NTSTATUS Status;
+    PSID pSid;
+
+    *ppSid = NULL;
+
+    RtlInitUnicodeString(&ServiceName, pszServiceName);
+
+    Status = RtlCreateServiceSid(&ServiceName, NULL, &SidLength);
+    if (Status != STATUS_BUFFER_TOO_SMALL)
+        return ERROR_INVALID_DATA;
+
+    pSid = LocalAlloc(LPTR, SidLength);
+    if (pSid == NULL)
+        return ERROR_NOT_ENOUGH_MEMORY;
+
+    Status = RtlCreateServiceSid(&ServiceName, pSid, &SidLength);
+    if (!NT_SUCCESS(Status))
+    {
+        LocalFree(pSid);
+        return RtlNtStatusToDosError(Status);
+    }
+
+    *ppSid = pSid;
+    return ERROR_SUCCESS;
+}
+
+
+/**
+ * @brief
+ * Marks the services whose SID the SCM put in the process token. The token
+ * stays open so the SIDs can follow the running state of their services.
+ */
+static
+DWORD
+ScCheckServiceSids(VOID)
+{
+    PTOKEN_GROUPS pGroups = NULL;
+    HANDLE hToken = NULL;
+    PSID pServiceSid;
+    DWORD dwLength = 0;
+    DWORD dwError = ERROR_SUCCESS;
+    DWORD i;
+    DWORD j;
+    BOOL bAnyServiceSid = FALSE;
+    BOOL bFound = FALSE;
+
+    if (hServiceSidToken != NULL)
+        return ERROR_SUCCESS;
+
+    if (!OpenProcessToken(GetCurrentProcess(), TOKEN_ADJUST_GROUPS | TOKEN_QUERY, &hToken))
+        return GetLastError();
+
+    if (!GetTokenInformation(hToken, TokenGroups, NULL, 0, &dwLength) &&
+        GetLastError() != ERROR_INSUFFICIENT_BUFFER)
+    {
+        dwError = ERROR_INVALID_DATA;
+        goto done;
+    }
+
+    pGroups = LocalAlloc(LPTR, dwLength);
+    if (pGroups == NULL)
+    {
+        dwError = GetLastError();
+        goto done;
+    }
+
+    if (!GetTokenInformation(hToken, TokenGroups, pGroups, dwLength, &dwLength))
+    {
+        dwError = GetLastError();
+        goto done;
+    }
+
+    for (i = 0; i < pGroups->GroupCount && !bAnyServiceSid; i++)
+    {
+        bAnyServiceSid = (*GetSidSubAuthorityCount(pGroups->Groups[i].Sid) != 0 &&
+                          *GetSidSubAuthority(pGroups->Groups[i].Sid, 0) == SECURITY_SERVICE_ID_BASE_RID);
+    }
+
+    if (!bAnyServiceSid)
+        goto done;
+
+    for (i = 0; i < dwActiveServiceCount; i++)
+    {
+        dwError = ScCreateServiceSid(ScGetServiceSidName(&lpActiveServices[i]), &pServiceSid);
+        if (dwError != ERROR_SUCCESS)
+            goto done;
+
+        for (j = 0; j < pGroups->GroupCount; j++)
+        {
+            if (EqualSid(pGroups->Groups[j].Sid, pServiceSid))
+            {
+                lpActiveServices[i].bSidInToken = TRUE;
+                bFound = TRUE;
+                break;
+            }
+        }
+
+        LocalFree(pServiceSid);
+    }
+
+    if (bFound)
+    {
+        hServiceSidToken = hToken;
+        hToken = NULL;
+    }
+
+done:
+    if (hToken != NULL)
+        CloseHandle(hToken);
+
+    if (pGroups != NULL)
+        LocalFree(pGroups);
+
+    return dwError;
+}
+
+
+/**
+ * @brief
+ * Turns the service SID of a running service on, or off once it stops, so
+ * code of one service in a shared process does not act as another.
+ */
+static
+DWORD
+ScAdjustServiceSid(
+    _In_opt_ PACTIVE_SERVICE lpService,
+    _In_ BOOL bEnable,
+    _Out_opt_ PBOOL pbChanged)
+{
+    TOKEN_GROUPS Groups;
+    PSID pServiceSid;
+    DWORD dwError;
+
+    if (hServiceSidToken == NULL || lpService == NULL || !lpService->bSidInToken)
+        return ERROR_SUCCESS;
+
+    dwError = ScCreateServiceSid(ScGetServiceSidName(lpService), &pServiceSid);
+    if (dwError != ERROR_SUCCESS)
+        return dwError;
+
+    Groups.GroupCount = 1;
+    Groups.Groups[0].Sid = pServiceSid;
+    Groups.Groups[0].Attributes = bEnable ? SE_GROUP_ENABLED : 0;
+
+    if (AdjustTokenGroups(hServiceSidToken, FALSE, &Groups, 0, NULL, NULL))
+    {
+        if (pbChanged != NULL)
+            *pbChanged = TRUE;
+    }
+    else
+    {
+        dwError = GetLastError();
+    }
+
+    LocalFree(pServiceSid);
+    return dwError;
+}
+
+
+static
+VOID
+ScReleaseServiceSidState(VOID)
+{
+    DWORD i;
+
+    for (i = 0; i < dwActiveServiceCount; i++)
+    {
+        if (lpActiveServices[i].pszStartName != NULL)
+            RtlFreeHeap(RtlGetProcessHeap(), 0, lpActiveServices[i].pszStartName);
+    }
+
+    if (hServiceSidToken != NULL)
+    {
+        CloseHandle(hServiceSidToken);
+        hServiceSidToken = NULL;
+    }
 }
 
 
@@ -498,6 +710,7 @@ ScStartService(PACTIVE_SERVICE lpService,
     DWORD dwError;
     PSERVICE_THREAD_PARAMSA ThreadParamsA;
     PSERVICE_THREAD_PARAMSW ThreadParamsW;
+    BOOL bSidEnabled = FALSE;
 
     TRACE("ScStartService(%p %p)\n",
           lpService, ControlPacket);
@@ -529,6 +742,16 @@ ScStartService(PACTIVE_SERVICE lpService,
         }
         ThreadParamsW->lpServiceMain = lpService->ServiceMain.W;
         ThreadParamsW->dwServiceTag = ControlPacket->dwServiceTag;
+
+        dwError = ScAdjustServiceSid(lpService, TRUE, &bSidEnabled);
+        if (dwError != ERROR_SUCCESS)
+        {
+            if (ThreadParamsW->lpArgVector != NULL)
+                HeapFree(GetProcessHeap(), 0, ThreadParamsW->lpArgVector);
+            HeapFree(GetProcessHeap(), 0, ThreadParamsW);
+            return dwError;
+        }
+
         ThreadHandle = CreateThread(NULL,
                                     0,
                                     ScServiceMainStubW,
@@ -542,6 +765,9 @@ ScStartService(PACTIVE_SERVICE lpService,
                 HeapFree(GetProcessHeap(), 0, ThreadParamsW->lpArgVector);
             }
             HeapFree(GetProcessHeap(), 0, ThreadParamsW);
+
+            if (bSidEnabled)
+                ScAdjustServiceSid(lpService, FALSE, NULL);
 
             return ERROR_SERVICE_NO_THREAD;
         }
@@ -563,6 +789,16 @@ ScStartService(PACTIVE_SERVICE lpService,
         }
         ThreadParamsA->lpServiceMain = lpService->ServiceMain.A;
         ThreadParamsA->dwServiceTag = ControlPacket->dwServiceTag;
+
+        dwError = ScAdjustServiceSid(lpService, TRUE, &bSidEnabled);
+        if (dwError != ERROR_SUCCESS)
+        {
+            if (ThreadParamsA->lpArgVector != NULL)
+                HeapFree(GetProcessHeap(), 0, ThreadParamsA->lpArgVector);
+            HeapFree(GetProcessHeap(), 0, ThreadParamsA);
+            return dwError;
+        }
+
         ThreadHandle = CreateThread(NULL,
                                     0,
                                     ScServiceMainStubA,
@@ -576,6 +812,9 @@ ScStartService(PACTIVE_SERVICE lpService,
                 HeapFree(GetProcessHeap(), 0, ThreadParamsA->lpArgVector);
             }
             HeapFree(GetProcessHeap(), 0, ThreadParamsA);
+
+            if (bSidEnabled)
+                ScAdjustServiceSid(lpService, FALSE, NULL);
 
             return ERROR_SERVICE_NO_THREAD;
         }
@@ -672,6 +911,24 @@ ScControlService(PACTIVE_SERVICE lpService,
 }
 
 
+static
+DWORD
+ScSetOwnStartName(
+    _Inout_ PACTIVE_SERVICE lpService,
+    _In_ PCWSTR pszServiceName)
+{
+    SIZE_T cbName = (wcslen(pszServiceName) + 1) * sizeof(WCHAR);
+
+    lpService->pszStartName = RtlAllocateHeap(RtlGetProcessHeap(), 0, cbName);
+    if (lpService->pszStartName == NULL)
+        return ERROR_NOT_ENOUGH_MEMORY;
+
+    RtlCopyMemory(lpService->pszStartName, pszServiceName, cbName);
+
+    return ScCheckServiceSids();
+}
+
+
 static BOOL
 ScServiceDispatcher(HANDLE hPipe,
                     PSCM_CONTROL_PACKET ControlPacket,
@@ -721,7 +978,22 @@ ScServiceDispatcher(HANDLE hPipe,
                 lpActiveServices[0].bOwnProcess = TRUE;
 
             lpService = ScLookupServiceByServiceName(lpServiceName);
-            if (lpService != NULL)
+            dwError = ERROR_SUCCESS;
+
+            /* An own process service may run under another name, its SID follows that name */
+            if (lpService != NULL &&
+                ControlPacket->dwControl == SERVICE_CONTROL_START_OWN &&
+                lpService->pszStartName == NULL &&
+                _wcsicmp(lpService->ServiceName.Buffer, lpServiceName) != 0)
+            {
+                dwError = ScSetOwnStartName(lpService, lpServiceName);
+            }
+
+            if (dwError != ERROR_SUCCESS)
+            {
+                ERR("Service SID setup for %S failed (Error %lu)\n", lpServiceName, dwError);
+            }
+            else if (lpService != NULL)
             {
                 /* Execute command */
                 switch (ControlPacket->dwControl)
@@ -1064,10 +1336,19 @@ BOOL WINAPI
 SetServiceStatus(SERVICE_STATUS_HANDLE hServiceStatus,
                  LPSERVICE_STATUS lpServiceStatus)
 {
+    PACTIVE_SERVICE lpService = NULL;
+    BOOL bSidDisabled = FALSE;
     DWORD dwError;
 
     TRACE("SetServiceStatus(%lu %p)\n",
           hServiceStatus, lpServiceStatus);
+
+    /* A stopped service gives up its SID before the SCM can reuse the process */
+    if (lpServiceStatus->dwCurrentState == SERVICE_STOPPED && lpActiveServices != NULL)
+    {
+        lpService = ScLookupServiceByStatusHandle(hServiceStatus);
+        ScAdjustServiceSid(lpService, FALSE, &bSidDisabled);
+    }
 
     RpcTryExcept
     {
@@ -1082,6 +1363,9 @@ SetServiceStatus(SERVICE_STATUS_HANDLE hServiceStatus,
 
     if (dwError != ERROR_SUCCESS)
     {
+        if (bSidDisabled)
+            ScAdjustServiceSid(lpService, TRUE, NULL);
+
         ERR("RSetServiceStatus() failed (Error %lu)\n", dwError);
         SetLastError(dwError);
         return FALSE;
@@ -1140,6 +1424,15 @@ StartServiceCtrlDispatcherA(const SERVICE_TABLE_ENTRYA *lpServiceStartTable)
         lpActiveServices[i].bOwnProcess = FALSE;
     }
 
+    /* A process that cannot see its own token groups does not run its services */
+    dwError = ScCheckServiceSids();
+    if (dwError != ERROR_SUCCESS)
+    {
+        ERR("ScCheckServiceSids() failed (Error %lu)\n", dwError);
+        bRet = FALSE;
+        goto done;
+    }
+
     /* Connect to the SCM */
     dwError = ScConnectControlPipe(&hPipe);
     if (dwError != ERROR_SUCCESS)
@@ -1176,6 +1469,8 @@ StartServiceCtrlDispatcherA(const SERVICE_TABLE_ENTRYA *lpServiceStartTable)
     RtlFreeHeap(RtlGetProcessHeap(), 0, ControlPacket);
 
 done:
+    ScReleaseServiceSidState();
+
     /* Free the service table */
     for (i = 0; i < dwActiveServiceCount; i++)
     {
@@ -1239,6 +1534,15 @@ StartServiceCtrlDispatcherW(const SERVICE_TABLE_ENTRYW *lpServiceStartTable)
         lpActiveServices[i].bOwnProcess = FALSE;
     }
 
+    /* A process that cannot see its own token groups does not run its services */
+    dwError = ScCheckServiceSids();
+    if (dwError != ERROR_SUCCESS)
+    {
+        ERR("ScCheckServiceSids() failed (Error %lu)\n", dwError);
+        bRet = FALSE;
+        goto done;
+    }
+
     /* Connect to the SCM */
     dwError = ScConnectControlPipe(&hPipe);
     if (dwError != ERROR_SUCCESS)
@@ -1274,6 +1578,8 @@ StartServiceCtrlDispatcherW(const SERVICE_TABLE_ENTRYW *lpServiceStartTable)
     RtlFreeHeap(RtlGetProcessHeap(), 0, ControlPacket);
 
 done:
+    ScReleaseServiceSidState();
+
     /* Free the service table */
     for (i = 0; i < dwActiveServiceCount; i++)
     {

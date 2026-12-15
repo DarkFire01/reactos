@@ -262,6 +262,8 @@ ScmServiceProcessExited(
         Service->Status.dwCheckPoint = 0;
         Service->Status.dwWaitHint = 0;
 
+        ScmNotifyServiceStatus(Service);
+
         ScmHandleServiceCrash(Service, PreviousState[i]);
 
         /* The stop sequence drops the running reference and the image, as for a reported stop */

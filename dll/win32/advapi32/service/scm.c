@@ -28,6 +28,52 @@ SystemFunction028(
 
 /* FUNCTIONS *****************************************************************/
 
+/**
+ * @brief
+ * Tells whether a machine name means this machine, which the manager serves over LRPC.
+ */
+static
+BOOL
+ScIsLocalMachineW(
+    _In_opt_ PCWSTR pszMachineName)
+{
+    WCHAR szComputerName[MAX_COMPUTERNAME_LENGTH + 1];
+    DWORD cchComputerName = ARRAYSIZE(szComputerName);
+
+    if (pszMachineName == NULL || *pszMachineName == UNICODE_NULL)
+        return TRUE;
+
+    while (*pszMachineName == L'\\')
+        pszMachineName++;
+
+    if (!GetComputerNameW(szComputerName, &cchComputerName))
+        return FALSE;
+
+    return (_wcsicmp(pszMachineName, szComputerName) == 0);
+}
+
+
+static
+BOOL
+ScIsLocalMachineA(
+    _In_opt_ PCSTR pszMachineName)
+{
+    CHAR szComputerName[MAX_COMPUTERNAME_LENGTH + 1];
+    DWORD cchComputerName = ARRAYSIZE(szComputerName);
+
+    if (pszMachineName == NULL || *pszMachineName == ANSI_NULL)
+        return TRUE;
+
+    while (*pszMachineName == '\\')
+        pszMachineName++;
+
+    if (!GetComputerNameA(szComputerName, &cchComputerName))
+        return FALSE;
+
+    return (_stricmp(pszMachineName, szComputerName) == 0);
+}
+
+
 handle_t __RPC_USER
 SVCCTL_HANDLEA_bind(SVCCTL_HANDLEA szMachineName)
 {
@@ -38,12 +84,25 @@ SVCCTL_HANDLEA_bind(SVCCTL_HANDLEA szMachineName)
     TRACE("SVCCTL_HANDLEA_bind(%s)\n",
           debugstr_a(szMachineName));
 
-    status = RpcStringBindingComposeA(NULL,
-                                      (RPC_CSTR)"ncacn_np",
-                                      (RPC_CSTR)szMachineName,
-                                      (RPC_CSTR)"\\pipe\\ntsvcs",
-                                      NULL,
-                                      &pszStringBinding);
+    /* The local manager is reached over LRPC, a remote one over named pipes */
+    if (ScIsLocalMachineA(szMachineName))
+    {
+        status = RpcStringBindingComposeA(NULL,
+                                          (RPC_CSTR)"ncalrpc",
+                                          NULL,
+                                          (RPC_CSTR)"ntsvcs",
+                                          NULL,
+                                          &pszStringBinding);
+    }
+    else
+    {
+        status = RpcStringBindingComposeA(NULL,
+                                          (RPC_CSTR)"ncacn_np",
+                                          (RPC_CSTR)szMachineName,
+                                          (RPC_CSTR)"\\pipe\\ntsvcs",
+                                          NULL,
+                                          &pszStringBinding);
+    }
     if (status != RPC_S_OK)
     {
         ERR("RpcStringBindingCompose returned 0x%x\n", status);
@@ -95,12 +154,25 @@ SVCCTL_HANDLEW_bind(SVCCTL_HANDLEW szMachineName)
     TRACE("SVCCTL_HANDLEW_bind(%s)\n",
           debugstr_w(szMachineName));
 
-    status = RpcStringBindingComposeW(NULL,
-                                      L"ncacn_np",
-                                      szMachineName,
-                                      L"\\pipe\\ntsvcs",
-                                      NULL,
-                                      &pszStringBinding);
+    /* The local manager is reached over LRPC, a remote one over named pipes */
+    if (ScIsLocalMachineW(szMachineName))
+    {
+        status = RpcStringBindingComposeW(NULL,
+                                          L"ncalrpc",
+                                          NULL,
+                                          SCM_LRPC_ENDPOINT,
+                                          NULL,
+                                          &pszStringBinding);
+    }
+    else
+    {
+        status = RpcStringBindingComposeW(NULL,
+                                          L"ncacn_np",
+                                          szMachineName,
+                                          L"\\pipe\\ntsvcs",
+                                          NULL,
+                                          &pszStringBinding);
+    }
     if (status != RPC_S_OK)
     {
         ERR("RpcStringBindingCompose returned 0x%x\n", status);
@@ -238,6 +310,79 @@ ScmEncryptPassword(
 }
 
 
+/**
+ * @brief
+ * Returns the size in bytes of a double terminated wide list, terminators included.
+ */
+static
+DWORD
+ScmGetMultiSzSizeW(
+    _In_opt_ PCWSTR pszList)
+{
+    PCWSTR pszName;
+
+    if (pszList == NULL)
+        return 0;
+
+    for (pszName = pszList; *pszName != UNICODE_NULL; pszName += wcslen(pszName) + 1)
+        ;
+
+    return (DWORD)((pszName - pszList + 1) * sizeof(WCHAR));
+}
+
+
+/**
+ * @brief
+ * Converts a double terminated ANSI list to a wide one the caller frees with HeapFree.
+ */
+static
+DWORD
+ScmMultiSzAnsiToWide(
+    _In_ PCSTR pszList,
+    _Outptr_ PWSTR *ppszWide,
+    _Out_ PDWORD pcbWide)
+{
+    PCSTR pszName;
+    PWSTR pszWide;
+    PWSTR pszOut;
+    DWORD cchTotal = 1;
+    int cchName;
+
+    *ppszWide = NULL;
+    *pcbWide = 0;
+
+    for (pszName = pszList; *pszName != ANSI_NULL; pszName += strlen(pszName) + 1)
+    {
+        cchName = MultiByteToWideChar(CP_ACP, 0, pszName, -1, NULL, 0);
+        if (cchName == 0)
+            return GetLastError();
+
+        cchTotal += cchName;
+    }
+
+    pszWide = HeapAlloc(GetProcessHeap(), HEAP_ZERO_MEMORY, cchTotal * sizeof(WCHAR));
+    if (pszWide == NULL)
+        return ERROR_NOT_ENOUGH_MEMORY;
+
+    pszOut = pszWide;
+    for (pszName = pszList; *pszName != ANSI_NULL; pszName += strlen(pszName) + 1)
+    {
+        cchName = MultiByteToWideChar(CP_ACP, 0, pszName, -1, pszOut, cchTotal - (DWORD)(pszOut - pszWide));
+        if (cchName == 0)
+        {
+            HeapFree(GetProcessHeap(), 0, pszWide);
+            return GetLastError();
+        }
+
+        pszOut += cchName;
+    }
+
+    *ppszWide = pszWide;
+    *pcbWide = cchTotal * sizeof(WCHAR);
+    return ERROR_SUCCESS;
+}
+
+
 /**********************************************************************
  *  ChangeServiceConfig2A
  *
@@ -249,6 +394,9 @@ ChangeServiceConfig2A(SC_HANDLE hService,
                       LPVOID lpInfo)
 {
     SC_RPC_CONFIG_INFOA Info;
+    SERVICE_RPC_REQUIRED_PRIVILEGES_INFO PrivilegesInfo;
+    LPSERVICE_REQUIRED_PRIVILEGES_INFOA lpPrivileges;
+    PWSTR pszWide = NULL;
     DWORD dwError;
 
     TRACE("ChangeServiceConfig2A(%p %lu %p)\n",
@@ -268,6 +416,30 @@ ChangeServiceConfig2A(SC_HANDLE hService,
             Info.psfa = lpInfo;
             break;
 
+        case SERVICE_CONFIG_SERVICE_SID_INFO:
+            Info.pssid = lpInfo;
+            break;
+
+        /* The service takes the list as wide strings from either entry */
+        case SERVICE_CONFIG_REQUIRED_PRIVILEGES_INFO:
+            lpPrivileges = lpInfo;
+            ZeroMemory(&PrivilegesInfo, sizeof(PrivilegesInfo));
+            if (lpPrivileges->pmszRequiredPrivileges != NULL)
+            {
+                dwError = ScmMultiSzAnsiToWide(lpPrivileges->pmszRequiredPrivileges,
+                                               &pszWide,
+                                               &PrivilegesInfo.cbRequiredPrivileges);
+                if (dwError != ERROR_SUCCESS)
+                {
+                    SetLastError(dwError);
+                    return FALSE;
+                }
+
+                PrivilegesInfo.pRequiredPrivileges = (PBYTE)pszWide;
+            }
+            Info.psrp = &PrivilegesInfo;
+            break;
+
         default:
             WARN("Unknown info level 0x%lx\n", dwInfoLevel);
             SetLastError(ERROR_INVALID_PARAMETER);
@@ -284,6 +456,9 @@ ChangeServiceConfig2A(SC_HANDLE hService,
         dwError = ScmRpcStatusToWinError(RpcExceptionCode());
     }
     RpcEndExcept;
+
+    if (pszWide != NULL)
+        HeapFree(GetProcessHeap(), 0, pszWide);
 
     if (dwError != ERROR_SUCCESS)
     {
@@ -307,6 +482,8 @@ ChangeServiceConfig2W(SC_HANDLE hService,
                       LPVOID lpInfo)
 {
     SC_RPC_CONFIG_INFOW Info;
+    SERVICE_RPC_REQUIRED_PRIVILEGES_INFO PrivilegesInfo;
+    LPSERVICE_REQUIRED_PRIVILEGES_INFOW lpPrivileges;
     DWORD dwError;
 
     TRACE("ChangeServiceConfig2W(%p %lu %p)\n",
@@ -324,6 +501,17 @@ ChangeServiceConfig2W(SC_HANDLE hService,
 
         case SERVICE_CONFIG_FAILURE_ACTIONS:
             Info.psfa = lpInfo;
+            break;
+
+        case SERVICE_CONFIG_SERVICE_SID_INFO:
+            Info.pssid = lpInfo;
+            break;
+
+        case SERVICE_CONFIG_REQUIRED_PRIVILEGES_INFO:
+            lpPrivileges = lpInfo;
+            PrivilegesInfo.cbRequiredPrivileges = ScmGetMultiSzSizeW(lpPrivileges->pmszRequiredPrivileges);
+            PrivilegesInfo.pRequiredPrivileges = (PBYTE)lpPrivileges->pmszRequiredPrivileges;
+            Info.psrp = &PrivilegesInfo;
             break;
 
         default:
@@ -579,6 +767,7 @@ done:
 BOOL WINAPI
 CloseServiceHandle(SC_HANDLE hSCObject)
 {
+    BOOL bClosed = FALSE;
     DWORD dwError;
 
     TRACE("CloseServiceHandle(%p)\n",
@@ -590,15 +779,25 @@ CloseServiceHandle(SC_HANDLE hSCObject)
         return FALSE;
     }
 
-    RpcTryExcept
+    /* A handle with a notification out also drops the notification */
+    dwError = ScCloseNotifyServiceHandle(&hSCObject, &bClosed);
+
+    if (!bClosed)
     {
-        dwError = RCloseServiceHandle((LPSC_RPC_HANDLE)&hSCObject);
+        RpcTryExcept
+        {
+            dwError = RCloseServiceHandle((LPSC_RPC_HANDLE)&hSCObject);
+        }
+        RpcExcept(EXCEPTION_EXECUTE_HANDLER)
+        {
+            dwError = ScmRpcStatusToWinError(RpcExceptionCode());
+        }
+        RpcEndExcept;
     }
-    RpcExcept(EXCEPTION_EXECUTE_HANDLER)
-    {
-        dwError = ScmRpcStatusToWinError(RpcExceptionCode());
-    }
-    RpcEndExcept;
+
+    /* These close results also mean success */
+    if (dwError == SCM_CLOSE_NOTIFY_QUEUE_GONE || dwError == SCM_CLOSE_NOTIFY_BLOCK_GONE)
+        dwError = ERROR_SUCCESS;
 
     if (dwError)
     {
@@ -2451,6 +2650,8 @@ QueryServiceConfig2A(SC_HANDLE hService,
 {
     SERVICE_DESCRIPTIONA ServiceDescription;
     SERVICE_FAILURE_ACTIONSA ServiceFailureActions;
+    SERVICE_SID_INFO ServiceSidInfo;
+    SERVICE_REQUIRED_PRIVILEGES_INFOA ServicePrivileges;
     LPBYTE lpTempBuffer;
     BOOL bUseTempBuffer = FALSE;
     DWORD dwBufferSize;
@@ -2478,6 +2679,24 @@ QueryServiceConfig2A(SC_HANDLE hService,
             {
                 lpTempBuffer = (LPBYTE)&ServiceFailureActions;
                 dwBufferSize = sizeof(SERVICE_FAILURE_ACTIONSA);
+                bUseTempBuffer = TRUE;
+            }
+            break;
+
+        case SERVICE_CONFIG_SERVICE_SID_INFO:
+            if ((lpBuffer == NULL) || (cbBufSize < sizeof(ServiceSidInfo)))
+            {
+                lpTempBuffer = (LPBYTE)&ServiceSidInfo;
+                dwBufferSize = sizeof(ServiceSidInfo);
+                bUseTempBuffer = TRUE;
+            }
+            break;
+
+        case SERVICE_CONFIG_REQUIRED_PRIVILEGES_INFO:
+            if ((lpBuffer == NULL) || (cbBufSize < sizeof(ServicePrivileges)))
+            {
+                lpTempBuffer = (LPBYTE)&ServicePrivileges;
+                dwBufferSize = sizeof(ServicePrivileges);
                 bUseTempBuffer = TRUE;
             }
             break;
@@ -2546,6 +2765,16 @@ QueryServiceConfig2A(SC_HANDLE hService,
                         (LPSC_ACTION)((ULONG_PTR)lpPtr + (ULONG_PTR)lpPtr->lpsaActions);
             }
             break;
+
+        case SERVICE_CONFIG_REQUIRED_PRIVILEGES_INFO:
+            {
+                LPSERVICE_REQUIRED_PRIVILEGES_INFOA lpPtr = (LPSERVICE_REQUIRED_PRIVILEGES_INFOA)lpTempBuffer;
+
+                if (lpPtr->pmszRequiredPrivileges != NULL)
+                    lpPtr->pmszRequiredPrivileges =
+                        (LPSTR)((ULONG_PTR)lpPtr + (ULONG_PTR)lpPtr->pmszRequiredPrivileges);
+            }
+            break;
     }
 
     TRACE("QueryServiceConfig2A() done\n");
@@ -2568,6 +2797,8 @@ QueryServiceConfig2W(SC_HANDLE hService,
 {
     SERVICE_DESCRIPTIONW ServiceDescription;
     SERVICE_FAILURE_ACTIONSW ServiceFailureActions;
+    SERVICE_SID_INFO ServiceSidInfo;
+    SERVICE_REQUIRED_PRIVILEGES_INFOW ServicePrivileges;
     LPBYTE lpTempBuffer;
     BOOL bUseTempBuffer = FALSE;
     DWORD dwBufferSize;
@@ -2595,6 +2826,24 @@ QueryServiceConfig2W(SC_HANDLE hService,
             {
                 lpTempBuffer = (LPBYTE)&ServiceFailureActions;
                 dwBufferSize = sizeof(SERVICE_FAILURE_ACTIONSW);
+                bUseTempBuffer = TRUE;
+            }
+            break;
+
+        case SERVICE_CONFIG_SERVICE_SID_INFO:
+            if ((lpBuffer == NULL) || (cbBufSize < sizeof(ServiceSidInfo)))
+            {
+                lpTempBuffer = (LPBYTE)&ServiceSidInfo;
+                dwBufferSize = sizeof(ServiceSidInfo);
+                bUseTempBuffer = TRUE;
+            }
+            break;
+
+        case SERVICE_CONFIG_REQUIRED_PRIVILEGES_INFO:
+            if ((lpBuffer == NULL) || (cbBufSize < sizeof(ServicePrivileges)))
+            {
+                lpTempBuffer = (LPBYTE)&ServicePrivileges;
+                dwBufferSize = sizeof(ServicePrivileges);
                 bUseTempBuffer = TRUE;
             }
             break;
@@ -2661,6 +2910,16 @@ QueryServiceConfig2W(SC_HANDLE hService,
                 if (lpPtr->lpsaActions != NULL)
                     lpPtr->lpsaActions =
                         (LPSC_ACTION)((ULONG_PTR)lpPtr + (ULONG_PTR)lpPtr->lpsaActions);
+            }
+            break;
+
+        case SERVICE_CONFIG_REQUIRED_PRIVILEGES_INFO:
+            {
+                LPSERVICE_REQUIRED_PRIVILEGES_INFOW lpPtr = (LPSERVICE_REQUIRED_PRIVILEGES_INFOW)lpTempBuffer;
+
+                if (lpPtr->pmszRequiredPrivileges != NULL)
+                    lpPtr->pmszRequiredPrivileges =
+                        (LPWSTR)((ULONG_PTR)lpPtr + (ULONG_PTR)lpPtr->pmszRequiredPrivileges);
             }
             break;
     }
@@ -3281,6 +3540,75 @@ I_QueryTagInformation(PVOID Unused,
 
     /* Call internal function for the RPC call */
     return I_ScQueryServiceTagInfo(Unused, TagInfoLevelNameFromTag, InOutParams);
+}
+
+/**
+ * @brief
+ * Asks the SCM to reload the services listed in TransactedServices
+ * (dwIndex 0) or TransactedServices01 (dwIndex 1) of the Services key.
+ *
+ * @return
+ * A Win32 error code.
+ */
+DWORD
+WINAPI
+I_ScReparseServiceDatabase(
+    _In_ DWORD dwIndex)
+{
+    SC_HANDLE hManager;
+    DWORD dwError;
+
+    hManager = OpenSCManagerA(NULL, NULL, SC_MANAGER_CREATE_SERVICE);
+    if (hManager == NULL)
+        return GetLastError();
+
+    RpcTryExcept
+    {
+        dwError = RI_ScReparseServiceDatabase((SC_RPC_HANDLE)hManager, dwIndex);
+    }
+    RpcExcept(EXCEPTION_EXECUTE_HANDLER)
+    {
+        dwError = ScmRpcStatusToWinError(RpcExceptionCode());
+    }
+    RpcEndExcept;
+
+    CloseServiceHandle(hManager);
+    return dwError;
+}
+
+
+/**
+ * @brief
+ * Asks the SCM to reload one service of a configuration root.
+ *
+ * @return
+ * A Win32 error code.
+ */
+DWORD
+WINAPI
+ReparseServiceConfig(
+    _In_ SC_HANDLE hSCManager,
+    _In_ LPCWSTR pszConfigRoot,
+    _In_ LPCWSTR pszServiceName)
+{
+    DWORD dwError;
+
+    if (hSCManager == NULL || pszConfigRoot == NULL || pszServiceName == NULL)
+        return ERROR_INVALID_PARAMETER;
+
+    RpcTryExcept
+    {
+        dwError = RReparseServiceConfig((SC_RPC_HANDLE)hSCManager,
+                                        (LPWSTR)pszConfigRoot,
+                                        (LPWSTR)pszServiceName);
+    }
+    RpcExcept(EXCEPTION_EXECUTE_HANDLER)
+    {
+        dwError = ScmRpcStatusToWinError(RpcExceptionCode());
+    }
+    RpcEndExcept;
+
+    return dwError;
 }
 
 /* EOF */

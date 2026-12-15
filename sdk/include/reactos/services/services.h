@@ -25,6 +25,16 @@
  */
 #define SCM_START_EVENT L"SvcctrlStartEvent_A3752DX"
 
+/* Local clients reach the manager over LRPC on this endpoint */
+#define SCM_LRPC_ENDPOINT L"ntsvcs"
+
+/*
+ * RCloseServiceHandle results that count as success. They tell the client that
+ * the close also dropped its queued notification, or the whole result queue.
+ */
+#define SCM_CLOSE_NOTIFY_QUEUE_GONE 0xFFFF75FD
+#define SCM_CLOSE_NOTIFY_BLOCK_GONE 0xFFFF75FE
+
 typedef struct _SCM_CONTROL_PACKET
 {
     DWORD dwSize;

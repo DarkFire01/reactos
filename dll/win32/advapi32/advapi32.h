@@ -57,8 +57,21 @@
 
 /* logon.c */
 
-NTSTATUS
-CloseLogonLsaHandle(VOID);
+/* Implemented by sspicli, not declared by the SDK */
+BOOL
+WINAPI
+LogonUserExExW(
+    _In_ LPWSTR lpszUsername,
+    _In_opt_ LPWSTR lpszDomain,
+    _In_opt_ LPWSTR lpszPassword,
+    _In_ DWORD dwLogonType,
+    _In_ DWORD dwLogonProvider,
+    _In_opt_ PTOKEN_GROUPS pTokenGroups,
+    _Out_opt_ PHANDLE phToken,
+    _Out_opt_ PSID *ppLogonSid,
+    _Out_opt_ PVOID *ppProfileBuffer,
+    _Out_opt_ LPDWORD pdwProfileLength,
+    _Out_opt_ PQUOTA_LIMITS pQuotaLimits);
 
 /* rpc.c */
 
@@ -73,6 +86,15 @@ RPC_STATUS EvtUnbindLocalHandle(void);
 /* scm.c */
 DWORD
 ScmRpcStatusToWinError(RPC_STATUS Status);
+
+/* notify.c */
+VOID
+ScNotifyProcessAttach(VOID);
+
+DWORD
+ScCloseNotifyServiceHandle(
+    _Inout_ SC_HANDLE *phService,
+    _Out_ PBOOL pbClosed);
 
 /* Interface to ntmarta.dll **************************************************/
 

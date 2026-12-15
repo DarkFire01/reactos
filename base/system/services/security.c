@@ -10,6 +10,8 @@
 
 #include "services.h"
 
+#include <sddl.h>
+
 #define NDEBUG
 #include <debug.h>
 
@@ -25,6 +27,7 @@ static PACL pPipeDacl = NULL;
 
 static PSECURITY_DESCRIPTOR pDefaultSD = NULL;
 PSECURITY_DESCRIPTOR pPipeSD = NULL;
+PSECURITY_DESCRIPTOR pManagerSD = NULL;
 
 
 /* FUNCTIONS ****************************************************************/
@@ -369,6 +372,29 @@ done:
 }
 
 
+/**
+ * @brief
+ * Builds the default manager security: connect for authenticated users and
+ * app containers, read for interactive and service users and SYSTEM, full
+ * access for administrators.
+ */
+static
+DWORD
+ScmCreateManagerSD(VOID)
+{
+    if (!ConvertStringSecurityDescriptorToSecurityDescriptorW(
+            L"O:SYG:SYD:(A;;CC;;;AU)(A;;CCLCRPRC;;;IU)(A;;CCLCRPRC;;;SU)(A;;CCLCRPWPRC;;;SY)(A;;KA;;;BA)(A;;CC;;;AC)",
+            SDDL_REVISION_1,
+            &pManagerSD,
+            NULL))
+    {
+        return GetLastError();
+    }
+
+    return ERROR_SUCCESS;
+}
+
+
 DWORD
 ScmInitializeSecurity(VOID)
 {
@@ -390,6 +416,10 @@ ScmInitializeSecurity(VOID)
     if (dwError != ERROR_SUCCESS)
         return dwError;
 
+    dwError = ScmCreateManagerSD();
+    if (dwError != ERROR_SUCCESS)
+        return dwError;
+
     return ERROR_SUCCESS;
 }
 
@@ -397,6 +427,12 @@ ScmInitializeSecurity(VOID)
 VOID
 ScmShutdownSecurity(VOID)
 {
+    if (pManagerSD != NULL)
+    {
+        LocalFree(pManagerSD);
+        pManagerSD = NULL;
+    }
+
     ScmFreePipeSD();
     ScmFreeDefaultSD();
     ScmFreeAcls();

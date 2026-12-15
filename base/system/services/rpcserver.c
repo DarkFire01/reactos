@@ -31,6 +31,7 @@ typedef struct _SCMGR_HANDLE
 {
     DWORD Tag;
     DWORD DesiredAccess;
+    PSCM_HANDLE_NOTIFY Notify;
 } SCMGR_HANDLE;
 
 
@@ -88,13 +89,13 @@ typedef struct _SERVICE_HANDLE
 
 /* VARIABLES ***************************************************************/
 
-static GENERIC_MAPPING
+GENERIC_MAPPING
 ScmManagerMapping = {SC_MANAGER_READ,
                      SC_MANAGER_WRITE,
                      SC_MANAGER_EXECUTE,
                      SC_MANAGER_ALL_ACCESS};
 
-static GENERIC_MAPPING
+GENERIC_MAPPING
 ScmServiceMapping = {SERVICE_READ,
                      SERVICE_WRITE,
                      SERVICE_EXECUTE,
@@ -104,10 +105,105 @@ DWORD g_dwServiceBits = 0;
 
 /* FUNCTIONS ***************************************************************/
 
+/**
+ * @brief
+ * Checks that the caller of an RPC may connect to the manager.
+ */
+static
+DWORD
+ScmCheckClientConnectAccess(
+    _In_ RPC_BINDING_HANDLE hBinding)
+{
+    PRIVILEGE_SET Privileges;
+    DWORD dwPrivilegesLength = sizeof(Privileges);
+    DWORD dwGranted = 0;
+    BOOL bGranted = FALSE;
+    HANDLE hToken = NULL;
+    DWORD dwError;
+
+    if (pManagerSD == NULL)
+        return ERROR_ACCESS_DENIED;
+
+    dwError = RpcImpersonateClient(hBinding);
+    if (dwError != RPC_S_OK)
+        return dwError;
+
+    if (!OpenThreadToken(GetCurrentThread(), TOKEN_QUERY, TRUE, &hToken))
+        dwError = GetLastError();
+
+    RpcRevertToSelfEx(hBinding);
+
+    if (dwError != ERROR_SUCCESS)
+        return dwError;
+
+    if (!AccessCheck(pManagerSD,
+                     hToken,
+                     SC_MANAGER_CONNECT,
+                     &ScmManagerMapping,
+                     &Privileges,
+                     &dwPrivilegesLength,
+                     &dwGranted,
+                     &bGranted))
+    {
+        dwError = GetLastError();
+    }
+    else if (!bGranted)
+    {
+        dwError = ERROR_ACCESS_DENIED;
+    }
+
+    CloseHandle(hToken);
+    return dwError;
+}
+
+
+/**
+ * @brief
+ * Security callback of the manager interface. Named pipe calls, and local or TCP
+ * calls with privacy, go on to the connect check. Everything else is denied.
+ */
+static
+RPC_STATUS
+RPC_ENTRY
+ScmRpcInterfaceSecurityCallback(
+    _In_ RPC_IF_HANDLE InterfaceUuid,
+    _In_ PVOID Context)
+{
+    RPC_CALL_ATTRIBUTES_V3_W Attributes;
+    RPC_STATUS Status;
+
+    RtlZeroMemory(&Attributes, sizeof(Attributes));
+    Attributes.Version = 3;
+    Attributes.Flags = RPC_QUERY_NO_AUTH_REQUIRED;
+
+    Status = RpcServerInqCallAttributesW(Context, &Attributes);
+    if (Status != RPC_S_OK)
+    {
+        DPRINT1("RpcServerInqCallAttributesW() failed (Status %lu)\n", Status);
+        return Status;
+    }
+
+    if (Attributes.ProtocolSequence == RPC_PROTSEQ_NMP)
+        return ScmCheckClientConnectAccess(Context);
+
+    if ((Attributes.ProtocolSequence == RPC_PROTSEQ_TCP ||
+         Attributes.ProtocolSequence == RPC_PROTSEQ_LRPC) &&
+        Attributes.AuthenticationService != RPC_C_AUTHN_NONE &&
+        Attributes.AuthenticationLevel >= RPC_C_AUTHN_LEVEL_PKT_PRIVACY &&
+        !Attributes.NullSession)
+    {
+        return ScmCheckClientConnectAccess(Context);
+    }
+
+    return ERROR_ACCESS_DENIED;
+}
+
+
 VOID
 ScmStartRpcServer(VOID)
 {
     PSECURITY_DESCRIPTOR PipeSd = NULL;
+    PSECURITY_DESCRIPTOR LrpcSd = NULL;
     RPC_STATUS Status;
 
     DPRINT("ScmStartRpcServer() called\n");
@@ -135,21 +231,46 @@ ScmStartRpcServer(VOID)
         return;
     }
 
-    Status = RpcServerRegisterIf(svcctl_v2_0_s_ifspec,
-                                 NULL,
-                                 NULL);
-    if (Status != RPC_S_OK)
+    /*
+     * Local clients bind over LRPC. SYSTEM and administrators get full access, everyone,
+     * app containers and the lpacServicesManagement capability get read, write and execute.
+     */
+    if (!ConvertStringSecurityDescriptorToSecurityDescriptorW(
+            L"D:(A;;GA;;;SY)(A;;GA;;;BA)(A;;0xe0100000;;;WD)(A;;0xe0100000;;;AC)"
+            L"(A;;0xe0100000;;;S-1-15-3-1024-528118966-3876874398-709513571-1907873084-3598227634-3698730060-278077788-3990600205)",
+            SDDL_REVISION_1,
+            &LrpcSd,
+            NULL))
     {
-        DPRINT1("RpcServerRegisterIf() failed (Status %lx)\n", Status);
-        return;
+        DPRINT1("LRPC endpoint security failed (Error %lu)\n", GetLastError());
+        LrpcSd = NULL;
     }
 
-    Status = RpcServerListen(1, 20, TRUE);
+    Status = RpcServerUseProtseqEpW(L"ncalrpc",
+                                    10,
+                                    SCM_LRPC_ENDPOINT,
+                                    LrpcSd);
     if (Status != RPC_S_OK)
     {
-        DPRINT1("RpcServerListen() failed (Status %lx)\n", Status);
-        return;
+        DPRINT1("LRPC endpoint failed (Status %lx)\n", Status);
+        goto done;
     }
+
+    /* The interface listens on its own once registered */
+    Status = RpcServerRegisterIf3(svcctl_v2_0_s_ifspec,
+                                  NULL,
+                                  NULL,
+                                  RPC_IF_AUTOLISTEN | RPC_IF_ALLOW_CALLBACKS_WITH_NO_AUTH,
+                                  RPC_C_LISTEN_MAX_CALLS_DEFAULT,
+                                  0,
+                                  ScmRpcInterfaceSecurityCallback,
+                                  LrpcSd);
+    if (Status != RPC_S_OK)
+        DPRINT1("RpcServerRegisterIf3() failed (Status %lx)\n", Status);
+
+done:
+    if (LrpcSd)
+        LocalFree(LrpcSd);
 
     DPRINT("ScmStartRpcServer() done\n");
 }
@@ -953,6 +1074,7 @@ RCloseServiceHandle(
     PMANAGER_HANDLE hManager;
     PSERVICE_HANDLE hService;
     PSERVICE lpService;
+    DWORD dwResult;
 
     DPRINT("RCloseServiceHandle() called\n");
 
@@ -968,6 +1090,8 @@ RCloseServiceHandle(
     {
         DPRINT("Found manager handle\n");
 
+        dwResult = ScmNotifyHandleClosed(&hManager->Handle.Notify, TRUE);
+
         /* Make sure we don't access stale memory if someone tries to use this handle again. */
         hManager->Handle.Tag = INVALID_TAG;
 
@@ -977,7 +1101,7 @@ RCloseServiceHandle(
         *hSCObject = NULL;
 
         DPRINT("RCloseServiceHandle() done\n");
-        return ERROR_SUCCESS;
+        return dwResult;
     }
     else if (hService != NULL)
     {
@@ -988,6 +1112,8 @@ RCloseServiceHandle(
 
         /* Get the pointer to the service record */
         lpService = hService->ServiceEntry;
+
+        dwResult = ScmNotifyHandleClosed(&hService->Handle.Notify, FALSE);
 
         /* Make sure we don't access stale memory if someone tries to use this handle again. */
         hService->Handle.Tag = INVALID_TAG;
@@ -1005,7 +1131,7 @@ RCloseServiceHandle(
         *hSCObject = NULL;
 
         DPRINT("RCloseServiceHandle() done\n");
-        return ERROR_SUCCESS;
+        return dwResult;
     }
 
     DPRINT("Invalid handle tag (Tag %lx)\n", hManager->Handle.Tag);
@@ -1296,10 +1422,15 @@ RDeleteService(
     lpService->bDeleted = TRUE;
 
     dwError = ScmMarkServiceForDelete(lpService);
+    if (dwError == ERROR_SUCCESS)
+        ScmNotifyDeletePending(lpService);
 
 Done:
     /* Unlock the service database */
     ScmUnlockDatabase();
+
+    if (dwError == ERROR_SUCCESS && (lpService->Status.dwServiceType & SERVICE_WIN32))
+        ScmUpdateServiceSidName(ScmGetServiceSidName(lpService), FALSE);
 
     DPRINT("RDeleteService() done\n");
 
@@ -1812,6 +1943,8 @@ RSetServiceStatus(
     /* Restore the previous service type */
     lpService->Status.dwServiceType = dwPreviousType;
 
+    ScmNotifyServiceStatus(lpService);
+
     DPRINT("Service %S changed state %d to %d\n", lpService->lpServiceName, dwPreviousState, lpServiceStatus->dwCurrentState);
 
     /* The running reference is taken when the SCM moves the service to START_PENDING */
@@ -2313,6 +2446,9 @@ done:
     if (hServiceKey != NULL)
         RegCloseKey(hServiceKey);
 
+    if (dwError == ERROR_SUCCESS)
+        ScmNotifyPropertyChange(lpService);
+
     /* Unlock the service database */
     ScmUnlockDatabase();
 
@@ -2702,6 +2838,8 @@ RCreateServiceW(
     /* Get the service tag (if Win32) */
     ScmGenerateServiceTag(lpService);
 
+    ScmNotifyCreateDelete(lpService, TRUE);
+
     DPRINT("CreateService - lpService->RefCount %u\n", lpService->RefCount);
 
 done:
@@ -2726,6 +2864,9 @@ done:
 
         if (lpdwTagId != NULL)
             *lpdwTagId = lpService->dwTag;
+
+        if (dwServiceType & SERVICE_WIN32)
+            ScmUpdateServiceSidName(lpServiceName, TRUE);
     }
     else
     {
@@ -5083,13 +5224,21 @@ RChangeServiceConfig2A(
     DPRINT("RChangeServiceConfig2A() called\n");
     DPRINT("dwInfoLevel = %lu\n", Info.dwInfoLevel);
 
-    if ((Info.dwInfoLevel < SERVICE_CONFIG_DESCRIPTION) ||
-        (Info.dwInfoLevel > SERVICE_CONFIG_FAILURE_ACTIONS))
+    if (((Info.dwInfoLevel < SERVICE_CONFIG_DESCRIPTION) ||
+         (Info.dwInfoLevel > SERVICE_CONFIG_FAILURE_ACTIONS)) &&
+        (Info.dwInfoLevel != SERVICE_CONFIG_SERVICE_SID_INFO) &&
+        (Info.dwInfoLevel != SERVICE_CONFIG_REQUIRED_PRIVILEGES_INFO))
     {
         return ERROR_INVALID_LEVEL;
     }
 
     InfoW.dwInfoLevel = Info.dwInfoLevel;
+
+    /* The SID type has no strings to convert and the privilege list comes in wide */
+    if (Info.dwInfoLevel == SERVICE_CONFIG_SERVICE_SID_INFO)
+        InfoW.pssid = Info.pssid;
+    else if (Info.dwInfoLevel == SERVICE_CONFIG_REQUIRED_PRIVILEGES_INFO)
+        InfoW.psrp = Info.psrp;
 
     if (InfoW.dwInfoLevel == SERVICE_CONFIG_DESCRIPTION)
     {
@@ -5489,8 +5638,10 @@ RChangeServiceConfig2W(
     if (ScmShutdown)
         return ERROR_SHUTDOWN_IN_PROGRESS;
 
-    if ((Info.dwInfoLevel < SERVICE_CONFIG_DESCRIPTION) ||
-        (Info.dwInfoLevel > SERVICE_CONFIG_FAILURE_ACTIONS))
+    if (((Info.dwInfoLevel < SERVICE_CONFIG_DESCRIPTION) ||
+         (Info.dwInfoLevel > SERVICE_CONFIG_FAILURE_ACTIONS)) &&
+        (Info.dwInfoLevel != SERVICE_CONFIG_SERVICE_SID_INFO) &&
+        (Info.dwInfoLevel != SERVICE_CONFIG_REQUIRED_PRIVILEGES_INFO))
     {
         return ERROR_INVALID_LEVEL;
     }
@@ -5532,6 +5683,28 @@ RChangeServiceConfig2W(
         if (lpService->Status.dwServiceType & SERVICE_DRIVER)
             return ERROR_CANNOT_DETECT_DRIVER_FAILURE;
     }
+
+    if (Info.dwInfoLevel == SERVICE_CONFIG_SERVICE_SID_INFO)
+    {
+        /* Nothing to change */
+        if (Info.pssid == NULL)
+            return ERROR_SUCCESS;
+
+        if (Info.pssid->dwServiceSidType != SERVICE_SID_TYPE_NONE &&
+            Info.pssid->dwServiceSidType != SERVICE_SID_TYPE_UNRESTRICTED &&
+            Info.pssid->dwServiceSidType != SERVICE_SID_TYPE_RESTRICTED)
+        {
+            return ERROR_INVALID_PARAMETER;
+        }
+
+        /* Drivers have no process token to carry a SID */
+        if (!(lpService->Status.dwServiceType & SERVICE_WIN32))
+            return ERROR_INVALID_PARAMETER;
+    }
+
+    /* Nothing to change */
+    if (Info.dwInfoLevel == SERVICE_CONFIG_REQUIRED_PRIVILEGES_INFO && Info.psrp == NULL)
+        return ERROR_SUCCESS;
 
     /* Lock the service database exclusively */
     ScmLockDatabaseExclusive();
@@ -5588,10 +5761,31 @@ RChangeServiceConfig2W(
         dwError = ScmSetFailureActions(hServiceKey,
                                        (LPSERVICE_FAILURE_ACTIONSW)Info.psfa);
     }
+    else if (Info.dwInfoLevel == SERVICE_CONFIG_SERVICE_SID_INFO)
+    {
+        dwError = RegSetValueExW(hServiceKey,
+                                 L"ServiceSidType",
+                                 0,
+                                 REG_DWORD,
+                                 (LPBYTE)&Info.pssid->dwServiceSidType,
+                                 sizeof(Info.pssid->dwServiceSidType));
+        if (dwError == ERROR_SUCCESS)
+            lpService->dwServiceSidType = Info.pssid->dwServiceSidType;
+    }
+    else if (Info.dwInfoLevel == SERVICE_CONFIG_REQUIRED_PRIVILEGES_INFO)
+    {
+        dwError = ScmWriteRequiredPrivileges(hServiceKey,
+                                             lpService,
+                                             (PCWSTR)Info.psrp->pRequiredPrivileges,
+                                             Info.psrp->cbRequiredPrivileges);
+    }
 
 done:
     if (hServiceKey != NULL)
         RegCloseKey(hServiceKey);
+
+    if (dwError == ERROR_SUCCESS)
+        ScmNotifyPropertyChange(lpService);
 
     /* Unlock the service database */
     ScmUnlockDatabase();
@@ -5631,8 +5825,10 @@ RQueryServiceConfig2A(
     if (ScmShutdown)
         return ERROR_SHUTDOWN_IN_PROGRESS;
 
-    if ((dwInfoLevel < SERVICE_CONFIG_DESCRIPTION) ||
-        (dwInfoLevel > SERVICE_CONFIG_FAILURE_ACTIONS))
+    if (((dwInfoLevel < SERVICE_CONFIG_DESCRIPTION) ||
+         (dwInfoLevel > SERVICE_CONFIG_FAILURE_ACTIONS)) &&
+        (dwInfoLevel != SERVICE_CONFIG_SERVICE_SID_INFO) &&
+        (dwInfoLevel != SERVICE_CONFIG_REQUIRED_PRIVILEGES_INFO))
     {
         return ERROR_INVALID_LEVEL;
     }
@@ -5667,7 +5863,26 @@ RQueryServiceConfig2A(
     if (dwError != ERROR_SUCCESS)
         goto done;
 
-    if (dwInfoLevel == SERVICE_CONFIG_DESCRIPTION)
+    if (dwInfoLevel == SERVICE_CONFIG_SERVICE_SID_INFO)
+    {
+        *pcbBytesNeeded = sizeof(SERVICE_SID_INFO);
+        if (cbBufSize < sizeof(SERVICE_SID_INFO))
+        {
+            dwError = ERROR_INSUFFICIENT_BUFFER;
+            goto done;
+        }
+
+        ((LPSERVICE_SID_INFO)lpBuffer)->dwServiceSidType = lpService->dwServiceSidType;
+    }
+    else if (dwInfoLevel == SERVICE_CONFIG_REQUIRED_PRIVILEGES_INFO)
+    {
+        dwError = ScmQueryRequiredPrivilegesInfo(hServiceKey,
+                                                 TRUE,
+                                                 lpBuffer,
+                                                 cbBufSize,
+                                                 pcbBytesNeeded);
+    }
+    else if (dwInfoLevel == SERVICE_CONFIG_DESCRIPTION)
     {
         LPSERVICE_DESCRIPTIONA lpServiceDescription = (LPSERVICE_DESCRIPTIONA)lpBuffer;
         LPSTR lpStr;
@@ -5877,8 +6092,10 @@ RQueryServiceConfig2W(
     if (ScmShutdown)
         return ERROR_SHUTDOWN_IN_PROGRESS;
 
-    if ((dwInfoLevel < SERVICE_CONFIG_DESCRIPTION) ||
-        (dwInfoLevel > SERVICE_CONFIG_FAILURE_ACTIONS))
+    if (((dwInfoLevel < SERVICE_CONFIG_DESCRIPTION) ||
+         (dwInfoLevel > SERVICE_CONFIG_FAILURE_ACTIONS)) &&
+        (dwInfoLevel != SERVICE_CONFIG_SERVICE_SID_INFO) &&
+        (dwInfoLevel != SERVICE_CONFIG_REQUIRED_PRIVILEGES_INFO))
     {
         return ERROR_INVALID_LEVEL;
     }
@@ -5913,7 +6130,26 @@ RQueryServiceConfig2W(
     if (dwError != ERROR_SUCCESS)
         goto done;
 
-    if (dwInfoLevel == SERVICE_CONFIG_DESCRIPTION)
+    if (dwInfoLevel == SERVICE_CONFIG_SERVICE_SID_INFO)
+    {
+        *pcbBytesNeeded = sizeof(SERVICE_SID_INFO);
+        if (cbBufSize < sizeof(SERVICE_SID_INFO))
+        {
+            dwError = ERROR_INSUFFICIENT_BUFFER;
+            goto done;
+        }
+
+        ((LPSERVICE_SID_INFO)lpBuffer)->dwServiceSidType = lpService->dwServiceSidType;
+    }
+    else if (dwInfoLevel == SERVICE_CONFIG_REQUIRED_PRIVILEGES_INFO)
+    {
+        dwError = ScmQueryRequiredPrivilegesInfo(hServiceKey,
+                                                 FALSE,
+                                                 lpBuffer,
+                                                 cbBufSize,
+                                                 pcbBytesNeeded);
+    }
+    else if (dwInfoLevel == SERVICE_CONFIG_DESCRIPTION)
     {
         LPSERVICE_DESCRIPTIONW lpServiceDescription = (LPSERVICE_DESCRIPTIONW)lpBuffer;
         LPWSTR lpStr;
@@ -6698,8 +6934,77 @@ RNotifyServiceStatusChange(
     PBOOL pfCreateRemoteQueue,
     LPSC_NOTIFY_RPC_HANDLE phNotify)
 {
-    UNIMPLEMENTED;
-    return ERROR_CALL_NOT_IMPLEMENTED;
+    SERVICE_NOTIFY_STATUS_CHANGE_PARAMS_2 Params;
+    PMANAGER_HANDLE hManager;
+    PSERVICE_HANDLE hSvc;
+    SCMGR_HANDLE *Handle;
+    PSERVICE lpService = NULL;
+    PVOID Context = NULL;
+    DWORD dwError;
+
+    DPRINT("RNotifyServiceStatusChange() called\n");
+
+    if (ScmShutdown)
+        return ERROR_SHUTDOWN_IN_PROGRESS;
+
+    hSvc = ScmGetServiceFromHandle(hService);
+    if (hSvc != NULL)
+    {
+        lpService = hSvc->ServiceEntry;
+        if (lpService == NULL)
+            return ERROR_INVALID_HANDLE;
+
+        Handle = &hSvc->Handle;
+    }
+    else
+    {
+        hManager = ScmGetServiceManagerFromHandle(hService);
+        if (hManager == NULL)
+            return ERROR_INVALID_HANDLE;
+
+        Handle = &hManager->Handle;
+    }
+
+    /* SERVICE_QUERY_STATUS and SC_MANAGER_ENUMERATE_SERVICE are the same bit */
+    if (!RtlAreAllAccessesGranted(Handle->DesiredAccess, SERVICE_QUERY_STATUS))
+        return ERROR_ACCESS_DENIED;
+
+    if (NotifyParams.dwInfoLevel > SERVICE_NOTIFY_STATUS_CHANGE_2)
+        return ERROR_NOT_SUPPORTED;
+
+    if (NotifyParams.pStatusChangeParam2 == NULL)
+        return ERROR_INVALID_PARAMETER;
+
+    RtlZeroMemory(&Params, sizeof(Params));
+    if (NotifyParams.dwInfoLevel == SERVICE_NOTIFY_STATUS_CHANGE_1)
+        RtlCopyMemory(&Params, NotifyParams.pStatusChangeParam1, sizeof(*NotifyParams.pStatusChangeParam1));
+    else if (NotifyParams.dwInfoLevel == SERVICE_NOTIFY_STATUS_CHANGE_2)
+        Params = *NotifyParams.pStatusChangeParam2;
+    else
+        return ERROR_INVALID_LEVEL;
+
+    *phNotify = NULL;
+    *pfCreateRemoteQueue = FALSE;
+
+    /* Status changes are posted under the database lock */
+    ScmLockDatabaseShared();
+
+    dwError = ScmNotifyRegister(&Handle->Notify,
+                                lpService,
+                                NotifyParams.dwInfoLevel,
+                                &Params,
+                                pClientProcessGuid,
+                                pSCMProcessGuid,
+                                pfCreateRemoteQueue,
+                                &Context);
+
+    ScmUnlockDatabase();
+
+    if (dwError == ERROR_SUCCESS)
+        *phNotify = (SC_NOTIFY_RPC_HANDLE)Context;
+
+    DPRINT("RNotifyServiceStatusChange() done (Error %lu)\n", dwError);
+    return dwError;
 }
 
 
@@ -6710,8 +7015,12 @@ RGetNotifyResults(
     SC_NOTIFY_RPC_HANDLE hNotify,
     PSC_RPC_NOTIFY_PARAMS_LIST *ppNotifyParams)
 {
-    UNIMPLEMENTED;
-    return ERROR_CALL_NOT_IMPLEMENTED;
+    DPRINT("RGetNotifyResults() called\n");
+
+    if (ScmShutdown)
+        return ERROR_SHUTDOWN_IN_PROGRESS;
+
+    return ScmNotifyGetResults(hNotify, ppNotifyParams);
 }
 
 
@@ -6722,8 +7031,9 @@ RCloseNotifyHandle(
     LPSC_NOTIFY_RPC_HANDLE phNotify,
     PBOOL pfApcFired)
 {
-    UNIMPLEMENTED;
-    return ERROR_CALL_NOT_IMPLEMENTED;
+    DPRINT("RCloseNotifyHandle() called\n");
+
+    return ScmNotifyClose((PVOID *)phNotify, pfApcFired);
 }
 
 
@@ -6917,11 +7227,400 @@ ROpenServiceStatusHandle(
 /* Function 55 */
 DWORD
 WINAPI
-RFunction55(
-    handle_t BindingHandle)  /* FIXME */
+RI_ScQueryServiceConfig(
+    SC_RPC_HANDLE hService,
+    DWORD dwInfoLevel,
+    PSC_RPC_CONFIG_STATE_INFO pInfo)
+{
+    PMANAGER_HANDLE hManager;
+    PSERVICE_HANDLE hSvc = NULL;
+    SCMGR_HANDLE *Handle;
+    ACCESS_MASK Access;
+    unsigned int bLocal = FALSE;
+    BOOL bManager;
+    PULONGLONG pStateName;
+    DWORD dwError;
+
+    DPRINT("RI_ScQueryServiceConfig(%p %lu %p)\n", hService, dwInfoLevel, pInfo);
+
+    /* Level 2 takes a manager handle, the others a service handle */
+    switch (dwInfoLevel)
+    {
+        case 1:
+        case 4:
+            Access = SERVICE_QUERY_CONFIG;
+            bManager = FALSE;
+            break;
+
+        case 2:
+            Access = SC_MANAGER_ENUMERATE_SERVICE;
+            bManager = TRUE;
+            break;
+
+        case 3:
+            Access = SERVICE_QUERY_STATUS;
+            bManager = FALSE;
+            break;
+
+        default:
+            return ERROR_INVALID_LEVEL;
+    }
+
+    if (bManager)
+    {
+        hManager = ScmGetServiceManagerFromHandle(hService);
+        Handle = (hManager != NULL) ? &hManager->Handle : NULL;
+    }
+    else
+    {
+        hSvc = ScmGetServiceFromHandle(hService);
+        Handle = (hSvc != NULL) ? &hSvc->Handle : NULL;
+    }
+
+    if (Handle == NULL)
+        return ERROR_INVALID_HANDLE;
+
+    if (I_RpcBindingIsClientLocal(NULL, &bLocal) != RPC_S_OK ||
+        !bLocal ||
+        !RtlAreAllAccessesGranted(Handle->DesiredAccess, Access))
+    {
+        return ERROR_ACCESS_DENIED;
+    }
+
+    if (pInfo == NULL)
+        return ERROR_INVALID_PARAMETER;
+
+    /* The raw configuration of level 1 is not kept by this manager */
+    if (dwInfoLevel == 1)
+        return ERROR_INVALID_LEVEL;
+
+    pStateName = midl_user_allocate(sizeof(*pStateName));
+    if (pStateName == NULL)
+        return ERROR_NOT_ENOUGH_MEMORY;
+
+    ScmLockDatabaseShared();
+    dwError = ScmGetStateName(hSvc ? hSvc->ServiceEntry : NULL, dwInfoLevel, pStateName);
+    ScmUnlockDatabase();
+
+    if (dwError != ERROR_SUCCESS)
+    {
+        midl_user_free(pStateName);
+        return dwError;
+    }
+
+    pInfo->pStateName = pStateName;
+    return ERROR_SUCCESS;
+}
+
+
+/* Function 56 */
+DWORD
+WINAPI
+RFunction56(
+    handle_t BindingHandle)  /* FIXME: RQueryServiceConfigEx */
 {
     UNIMPLEMENTED;
     return ERROR_CALL_NOT_IMPLEMENTED;
+}
+
+
+/* Function 57 */
+DWORD
+WINAPI
+RFunction57(
+    handle_t BindingHandle)  /* FIXME: RI_ScRegisterPreshutdownRestart */
+{
+    UNIMPLEMENTED;
+    return ERROR_CALL_NOT_IMPLEMENTED;
+}
+
+
+/**
+ * @brief
+ * Checks that the RPC caller runs on this machine.
+ *
+ * @return
+ * ERROR_SUCCESS for a local caller, ERROR_ACCESS_DENIED for a remote one,
+ * or the error the call attributes query failed with.
+ */
+static
+DWORD
+ScmCheckLocalRpcCaller(VOID)
+{
+    RPC_CALL_ATTRIBUTES_V3_W Attributes;
+    RPC_STATUS Status;
+
+    RtlZeroMemory(&Attributes, sizeof(Attributes));
+    Attributes.Version = 3;
+    Attributes.Flags = RPC_QUERY_IS_CLIENT_LOCAL | RPC_QUERY_NO_AUTH_REQUIRED;
+
+    Status = RpcServerInqCallAttributesW(NULL, &Attributes);
+    if (Status != RPC_S_OK)
+        return Status;
+
+    return (Attributes.IsClientLocal == rcclLocal) ? ERROR_SUCCESS : ERROR_ACCESS_DENIED;
+}
+
+
+/**
+ * @brief
+ * Tells whether the RPC caller holds the enabled TCB privilege.
+ */
+static
+BOOL
+ScmCallerHasTcbPrivilege(VOID)
+{
+    PRIVILEGE_SET PrivilegeSet;
+    HANDLE hToken = NULL;
+    BOOL bResult = FALSE;
+
+    if (RpcImpersonateClient(NULL) != RPC_S_OK)
+        return FALSE;
+
+    if (OpenThreadToken(GetCurrentThread(), TOKEN_QUERY, TRUE, &hToken))
+    {
+        PrivilegeSet.PrivilegeCount = 1;
+        PrivilegeSet.Control = PRIVILEGE_SET_ALL_NECESSARY;
+        PrivilegeSet.Privilege[0].Luid.LowPart = SE_TCB_PRIVILEGE;
+        PrivilegeSet.Privilege[0].Luid.HighPart = 0;
+        PrivilegeSet.Privilege[0].Attributes = 0;
+
+        if (!PrivilegeCheck(hToken, &PrivilegeSet, &bResult))
+            bResult = FALSE;
+
+        CloseHandle(hToken);
+    }
+
+    RpcRevertToSelf();
+    return bResult;
+}
+
+
+/* Function 58 */
+DWORD
+WINAPI
+RI_ScReparseServiceDatabase(
+    SC_RPC_HANDLE hSCManager,
+    DWORD dwIndex)
+{
+    static const PCWSTR ValueNames[] = {L"TransactedServices", L"TransactedServices01"};
+    PMANAGER_HANDLE hMgr;
+    PCWSTR *ppszNames = NULL;
+    PWSTR pszList = NULL;
+    PWSTR pszName;
+    HKEY hServicesKey;
+    DWORD dwSize = 0;
+    DWORD dwType = 0;
+    DWORD dwCount = 0;
+    DWORD dwError;
+
+    DPRINT("RI_ScReparseServiceDatabase(%p %lu)\n", hSCManager, dwIndex);
+
+    dwError = ScmCheckLocalRpcCaller();
+    if (dwError != ERROR_SUCCESS)
+        return dwError;
+
+    if (dwIndex >= ARRAYSIZE(ValueNames))
+        return ERROR_INVALID_PARAMETER;
+
+    hMgr = ScmGetServiceManagerFromHandle(hSCManager);
+    if (hMgr == NULL)
+        return ERROR_INVALID_HANDLE;
+
+    if (!RtlAreAllAccessesGranted(hMgr->Handle.DesiredAccess, SC_MANAGER_CREATE_SERVICE))
+        return ERROR_ACCESS_DENIED;
+
+    /* The value lists the services a transaction changed */
+    dwError = RegOpenKeyExW(HKEY_LOCAL_MACHINE,
+                            L"System\\CurrentControlSet\\Services",
+                            0,
+                            KEY_QUERY_VALUE,
+                            &hServicesKey);
+    if (dwError != ERROR_SUCCESS)
+        return ERROR_INVALID_PARAMETER;
+
+    dwError = RegQueryValueExW(hServicesKey, ValueNames[dwIndex], NULL, &dwType, NULL, &dwSize);
+    if (dwError == ERROR_SUCCESS && (dwType != REG_MULTI_SZ || dwSize == 0))
+        dwError = ERROR_INVALID_DATA;
+
+    if (dwError == ERROR_SUCCESS)
+    {
+        pszList = HeapAlloc(GetProcessHeap(), HEAP_ZERO_MEMORY, dwSize);
+        if (pszList == NULL)
+            dwError = ERROR_NOT_ENOUGH_MEMORY;
+        else
+            dwError = RegQueryValueExW(hServicesKey, ValueNames[dwIndex], NULL, NULL, (LPBYTE)pszList, &dwSize);
+    }
+
+    RegCloseKey(hServicesKey);
+
+    if (dwError != ERROR_SUCCESS)
+    {
+        DPRINT1("Reading %S failed (Error %lu)\n", ValueNames[dwIndex], dwError);
+        dwError = ERROR_INVALID_PARAMETER;
+        goto done;
+    }
+
+    if ((dwSize & 1) || dwSize < 2 * sizeof(WCHAR) ||
+        pszList[dwSize / sizeof(WCHAR) - 1] != UNICODE_NULL ||
+        pszList[dwSize / sizeof(WCHAR) - 2] != UNICODE_NULL)
+    {
+        dwError = ERROR_INVALID_PARAMETER;
+        goto done;
+    }
+
+    for (pszName = pszList; *pszName != UNICODE_NULL; pszName += wcslen(pszName) + 1)
+        dwCount++;
+
+    if (dwCount == 0)
+        goto done;
+
+    ppszNames = HeapAlloc(GetProcessHeap(), 0, dwCount * sizeof(*ppszNames));
+    if (ppszNames == NULL)
+    {
+        dwError = ERROR_NOT_ENOUGH_MEMORY;
+        goto done;
+    }
+
+    dwCount = 0;
+    for (pszName = pszList; *pszName != UNICODE_NULL; pszName += wcslen(pszName) + 1)
+        ppszNames[dwCount++] = pszName;
+
+    dwError = ScmReparseServices(ppszNames, dwCount);
+
+done:
+    if (ppszNames != NULL)
+        HeapFree(GetProcessHeap(), 0, (PVOID)ppszNames);
+
+    if (pszList != NULL)
+        HeapFree(GetProcessHeap(), 0, pszList);
+
+    return dwError;
+}
+
+
+/* Function 59 */
+DWORD
+WINAPI
+RFunction59(
+    handle_t BindingHandle)  /* FIXME: RQueryUserServiceName */
+{
+    UNIMPLEMENTED;
+    return ERROR_CALL_NOT_IMPLEMENTED;
+}
+
+
+/* Function 60 */
+DWORD
+WINAPI
+RFunction60(
+    handle_t BindingHandle)  /* FIXME: RCreateWowService */
+{
+    UNIMPLEMENTED;
+    return ERROR_CALL_NOT_IMPLEMENTED;
+}
+
+
+/* Function 61 */
+DWORD
+WINAPI
+RFunction61(
+    handle_t BindingHandle)  /* FIXME: RGetServiceRegistryStateKey */
+{
+    UNIMPLEMENTED;
+    return ERROR_CALL_NOT_IMPLEMENTED;
+}
+
+
+/* Function 62 */
+DWORD
+WINAPI
+RFunction62(
+    handle_t BindingHandle)  /* FIXME: RGetServiceDirectory */
+{
+    UNIMPLEMENTED;
+    return ERROR_CALL_NOT_IMPLEMENTED;
+}
+
+
+/* Function 63 */
+DWORD
+WINAPI
+RFunction63(
+    handle_t BindingHandle)  /* FIXME: RGetServiceProcessToken */
+{
+    UNIMPLEMENTED;
+    return ERROR_CALL_NOT_IMPLEMENTED;
+}
+
+
+/* Function 64 */
+DWORD
+WINAPI
+RFunction64(
+    handle_t BindingHandle)  /* FIXME: ROpenSCManager2 */
+{
+    UNIMPLEMENTED;
+    return ERROR_CALL_NOT_IMPLEMENTED;
+}
+
+
+/* Function 65 */
+DWORD
+WINAPI
+RFunction65(
+    handle_t BindingHandle)  /* FIXME: RGetSharedServiceRegistryStateKey */
+{
+    UNIMPLEMENTED;
+    return ERROR_CALL_NOT_IMPLEMENTED;
+}
+
+
+/* Function 66 */
+DWORD
+WINAPI
+RFunction66(
+    handle_t BindingHandle)  /* FIXME: RGetSharedServiceDirectory */
+{
+    UNIMPLEMENTED;
+    return ERROR_CALL_NOT_IMPLEMENTED;
+}
+
+
+/* Function 67 */
+DWORD
+WINAPI
+RReparseServiceConfig(
+    SC_RPC_HANDLE hSCManager,
+    LPWSTR pszConfigRoot,
+    LPWSTR pszServiceName)
+{
+    PMANAGER_HANDLE hMgr;
+    PCWSTR pszName;
+    DWORD dwError;
+
+    DPRINT("RReparseServiceConfig(%p %S %S)\n", hSCManager, pszConfigRoot, pszServiceName);
+
+    dwError = ScmCheckLocalRpcCaller();
+    if (dwError != ERROR_SUCCESS)
+        return dwError;
+
+    if (!ScmCallerHasTcbPrivilege())
+        return ERROR_ACCESS_DENIED;
+
+    hMgr = ScmGetServiceManagerFromHandle(hSCManager);
+    if (hMgr == NULL)
+        return ERROR_INVALID_HANDLE;
+
+    if (!RtlAreAllAccessesGranted(hMgr->Handle.DesiredAccess, SC_MANAGER_CREATE_SERVICE))
+        return ERROR_ACCESS_DENIED;
+
+    /* The SYSTEM hive is the only configuration root */
+    if (pszConfigRoot == NULL || pszServiceName == NULL || wcscmp(pszConfigRoot, L"SYSTEM") != 0)
+        return ERROR_INVALID_PARAMETER;
+
+    pszName = pszServiceName;
+    return ScmReparseServices(&pszName, 1);
 }
 
 
@@ -6953,6 +7652,10 @@ void __RPC_USER SC_RPC_LOCK_rundown(SC_RPC_LOCK Lock)
 
 void __RPC_USER SC_NOTIFY_RPC_HANDLE_rundown(SC_NOTIFY_RPC_HANDLE hNotify)
 {
+    BOOL bApcFired;
+
+    /* The client went away without closing its notification */
+    ScmNotifyClose((PVOID *)&hNotify, &bApcFired);
 }
 
 /* EOF */

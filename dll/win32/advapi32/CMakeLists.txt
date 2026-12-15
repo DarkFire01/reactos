@@ -28,12 +28,14 @@ list(APPEND SOURCE
     sec/ac.c
     sec/audit.c
     sec/capability.c
+    sec/credprot.c
     sec/lsa.c
     sec/misc.c
     sec/safer.c
     sec/sec.c
     sec/trustee.c
     service/eventlog.c
+    service/notify.c
     service/rpc.c
     service/scm.c
     service/sctrl.c
@@ -82,6 +84,6 @@ target_link_libraries(advapi32 win32_registry cryptlib wine ${PSEH_LIB})
 if(DLL_EXPORT_VERSION GREATER_EQUAL 0x600)
     target_link_libraries(advapi32 etwtrace)
 endif()
-add_delay_importlibs(advapi32 secur32)
+add_delay_importlibs(advapi32 sspicli)
 add_importlibs(advapi32 advapi32_vista rpcrt4 kernelbase ntdll)
 add_cd_file(TARGET advapi32 DESTINATION reactos/system32 FOR all)

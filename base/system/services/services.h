@@ -59,8 +59,18 @@ typedef struct _SERVICE_IMAGE
     /* Wait on the process, so a crash runs the failure actions */
     HANDLE hProcessWait;
     HANDLE hWatchProcess;
+
+    /* Logon SID of hToken, kept until the process exists */
+    PSID pLogonSid;
+    BOOL bRestrictedToken;
+
+    /* The token was made without service SIDs */
+    BOOL bSkipSidChecks;
 } SERVICE_IMAGE, *PSERVICE_IMAGE;
 
+
+/* Notify state of a service or manager handle */
+typedef struct _SCM_HANDLE_NOTIFY SCM_HANDLE_NOTIFY, *PSCM_HANDLE_NOTIFY;
 
 typedef struct _SERVICE
 {
@@ -86,6 +96,22 @@ typedef struct _SERVICE
     ULONG Flags;
 
     PSECURITY_DESCRIPTOR pSecurityDescriptor;
+
+    DWORD dwServiceSidType;
+    BOOL bRequiredPrivileges;
+
+    /* Names the service SID in place of lpServiceName */
+    PWSTR pszOriginalName;
+
+    /* Adds a second service SID */
+    PWSTR pszAliasName;
+
+    /* Counts status posts, so a handle is not told the same state twice */
+    DWORD dwNotifySequence;
+
+    /* WNF names local clients watch for state and property changes */
+    WNF_STATE_NAME StatusStateName;
+    WNF_STATE_NAME PropertyStateName;
 
     BOOLEAN ServiceVisited;
 
@@ -113,6 +139,7 @@ extern BOOL ScmShutdown;
 extern BOOL ScmLiveSetup;
 extern BOOL ScmSetupInProgress;
 extern PSECURITY_DESCRIPTOR pPipeSD;
+extern PSECURITY_DESCRIPTOR pManagerSD;
 
 
 /* FUNCTIONS ***************************************************************/
@@ -213,6 +240,11 @@ DWORD ScmCreateNewServiceRecord(LPCWSTR lpServiceName,
                                 DWORD dwServiceType,
                                 DWORD dwStartType);
 VOID ScmDeleteServiceRecord(PSERVICE lpService);
+
+DWORD
+ScmReparseServices(
+    _In_reads_(dwCount) PCWSTR *ppszNames,
+    _In_ DWORD dwCount);
 DWORD ScmMarkServiceForDelete(PSERVICE pService);
 
 DWORD
@@ -280,7 +312,68 @@ VOID ScmQueryServiceLockStatusW(OUT LPQUERY_SERVICE_LOCK_STATUSW lpLockStatus);
 VOID ScmQueryServiceLockStatusA(OUT LPQUERY_SERVICE_LOCK_STATUSA lpLockStatus);
 
 
+/* notify.c */
+
+VOID ScmInitNotifications(VOID);
+
+DWORD
+ScmNotifyRegister(
+    _Inout_ PSCM_HANDLE_NOTIFY *ppHandleNotify,
+    _In_opt_ PSERVICE pService,
+    _In_ DWORD dwInfoLevel,
+    _In_ PSERVICE_NOTIFY_STATUS_CHANGE_PARAMS_2 pParams,
+    _In_ const GUID *pClientId,
+    _Out_ GUID *pScmGuid,
+    _Out_ PBOOL pbCreateQueue,
+    _Out_ PVOID *ppContext);
+
+DWORD
+ScmNotifyGetResults(
+    _In_ PVOID ContextHandle,
+    _Out_ PSC_RPC_NOTIFY_PARAMS_LIST *ppList);
+
+DWORD
+ScmNotifyClose(
+    _Inout_ PVOID *pContextHandle,
+    _Out_ PBOOL pbApcFired);
+
+DWORD
+ScmNotifyHandleClosed(
+    _Inout_ PSCM_HANDLE_NOTIFY *ppHandleNotify,
+    _In_ BOOL bManager);
+
+VOID
+ScmNotifyServiceStatus(
+    _In_ PSERVICE pService);
+
+VOID
+ScmNotifyDeletePending(
+    _In_ PSERVICE pService);
+
+VOID
+ScmNotifyCreateDelete(
+    _In_ PSERVICE pService,
+    _In_ BOOL bCreated);
+
+DWORD
+ScmGetStateName(
+    _In_opt_ PSERVICE pService,
+    _In_ DWORD dwInfoLevel,
+    _Out_ PULONGLONG pStateName);
+
+VOID
+ScmNotifyPropertyChange(
+    _In_ PSERVICE pService);
+
+VOID
+ScmDeleteStateNames(
+    _In_ PSERVICE pService);
+
+
 /* rpcserver.c */
+
+extern GENERIC_MAPPING ScmManagerMapping;
+extern GENERIC_MAPPING ScmServiceMapping;
 
 VOID ScmStartRpcServer(VOID);
 DWORD WINAPI ScmStopThread(PVOID pParam);
@@ -294,6 +387,82 @@ VOID ScmShutdownSecurity(VOID);
 DWORD
 ScmCreateDefaultServiceSD(
     PSECURITY_DESCRIPTOR *ppSecurityDescriptor);
+
+
+/* servicesid.c */
+
+DWORD
+ScmReadServiceSidType(
+    _In_ HKEY hServiceKey,
+    _Out_ PDWORD pdwSidType);
+
+BOOL
+ScmHasRequiredPrivileges(
+    _In_ HKEY hServiceKey);
+
+DWORD
+ScmReadServiceSidNames(
+    _In_ HKEY hServiceKey,
+    _In_ DWORD dwSidType,
+    _Outptr_result_maybenull_ PWSTR *ppszOriginalName,
+    _Outptr_result_maybenull_ PWSTR *ppszAliasName);
+
+PCWSTR
+ScmGetServiceSidName(
+    _In_ PSERVICE pService);
+
+DWORD
+ScmQueryRequiredPrivileges(
+    _In_ HKEY hServiceKey,
+    _Outptr_result_maybenull_ PWSTR *ppszPrivileges,
+    _Out_opt_ PDWORD pcbPrivileges);
+
+DWORD
+ScmQueryRequiredPrivilegesInfo(
+    _In_ HKEY hServiceKey,
+    _In_ BOOL bAnsi,
+    _Out_writes_bytes_opt_(cbBufSize) LPBYTE lpBuffer,
+    _In_ DWORD cbBufSize,
+    _Out_ LPDWORD pcbBytesNeeded);
+
+DWORD
+ScmWriteRequiredPrivileges(
+    _In_ HKEY hServiceKey,
+    _Inout_ PSERVICE pService,
+    _In_reads_bytes_opt_(cbPrivileges) PCWSTR pszPrivileges,
+    _In_ DWORD cbPrivileges);
+
+DWORD
+ScmLogonServiceImage(
+    _In_ PSERVICE pService,
+    _Inout_ PSERVICE_IMAGE pImage,
+    _In_ BOOL bLocalSystem);
+
+DWORD
+ScmRemoveServicePrivileges(
+    _In_ PSERVICE pService,
+    _In_ PCWSTR pszImagePath,
+    _In_opt_ PCWSTR pszAccountName,
+    _In_opt_ HANDLE hProcess,
+    _In_opt_ HANDLE hToken);
+
+DWORD
+ScmCheckJoinServiceImage(
+    _In_ PSERVICE pService,
+    _In_ PSERVICE_IMAGE pImage);
+
+DWORD
+ScmAdjustTokenObjectSecurity(
+    _In_ HANDLE hProcess,
+    _In_ PSID pLogonSid);
+
+VOID
+ScmRegisterServiceSidNames(VOID);
+
+VOID
+ScmUpdateServiceSidName(
+    _In_ PCWSTR pszServiceName,
+    _In_ BOOL bAdd);
 
 
 /* services.c */

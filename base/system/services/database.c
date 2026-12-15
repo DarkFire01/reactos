@@ -353,6 +353,37 @@ done:
 }
 
 
+/**
+ * @brief
+ * Unloads the profile, closes the logon token and frees the logon SID of an image.
+ */
+static
+VOID
+ScmReleaseServiceLogon(
+    _Inout_ PSERVICE_IMAGE pImage)
+{
+    if (pImage->hProfile != NULL)
+    {
+        ScmEnableBackupRestorePrivileges(pImage->hToken, TRUE);
+        UnloadUserProfile(pImage->hToken, pImage->hProfile);
+        ScmEnableBackupRestorePrivileges(pImage->hToken, FALSE);
+        pImage->hProfile = NULL;
+    }
+
+    if (pImage->hToken != NULL)
+    {
+        CloseHandle(pImage->hToken);
+        pImage->hToken = NULL;
+    }
+
+    if (pImage->pLogonSid != NULL)
+    {
+        LocalFree(pImage->pLogonSid);
+        pImage->pLogonSid = NULL;
+    }
+}
+
+
 static
 DWORD
 ScmLogonService(
@@ -360,94 +391,74 @@ ScmLogonService(
     IN PSERVICE_IMAGE pImage)
 {
     PROFILEINFOW ProfileInfo;
-    PWSTR pszUserName = NULL;
-    PWSTR pszDomainName = NULL;
-    PWSTR pszPassword = NULL;
-    PWSTR ptr;
-    DWORD dwError = ERROR_SUCCESS;
+    PWSTR pszUserName;
+    BOOL bLocalSystem;
+    DWORD dwError;
 
     DPRINT("ScmLogonService(%p %p)\n", pService, pImage);
     DPRINT("Service %S\n", pService->lpServiceName);
 
-    if (ScmIsLocalSystemAccount(pImage->pszAccountName) || ScmLiveSetup || ScmSetupInProgress)
+    /* Setup has no LSA logons, so its services keep the SCM token */
+    if (ScmLiveSetup || ScmSetupInProgress)
+    {
+        pImage->bSkipSidChecks = TRUE;
         return ERROR_SUCCESS;
-
-    /* Get the user and domain names */
-    ptr = wcschr(pImage->pszAccountName, L'\\');
-    if (ptr != NULL)
-    {
-        *ptr = L'\0';
-        pszUserName = ptr + 1;
-        pszDomainName = pImage->pszAccountName;
-    }
-    else
-    {
-        // ERROR_INVALID_SERVICE_ACCOUNT
-        pszUserName = pImage->pszAccountName;
-        pszDomainName = NULL;
     }
 
-    /* Build the service 'password' */
-    pszPassword = HeapAlloc(GetProcessHeap(),
-                            HEAP_ZERO_MEMORY,
-                            (wcslen(pService->lpServiceName) + 5) * sizeof(WCHAR));
-    if (pszPassword == NULL)
+    /* The security process is already running under its own token */
+    if (ScmIsSecurityService(pImage))
     {
-        dwError = ERROR_NOT_ENOUGH_MEMORY;
-        goto done;
+        pImage->bSkipSidChecks = TRUE;
+        return ERROR_SUCCESS;
     }
 
-    wcscpy(pszPassword, L"_SC_");
-    wcscat(pszPassword, pService->lpServiceName);
+    bLocalSystem = ScmIsLocalSystemAccount(pImage->pszAccountName);
 
-    DPRINT("Domain: %S  User: %S  Password: %S\n", pszDomainName, pszUserName, pszPassword);
-
-    /* Do the service logon */
-    if (!LogonUserW(pszUserName,
-                    pszDomainName,
-                    pszPassword,
-                    LOGON32_LOGON_SERVICE,
-                    LOGON32_PROVIDER_DEFAULT,
-                    &pImage->hToken))
-    {
-        dwError = GetLastError();
-        DPRINT1("LogonUserW() failed (Error %lu)\n", dwError);
-
-        /* Normalize the returned error */
-        dwError = ERROR_SERVICE_LOGON_FAILED;
-        goto done;
-    }
-
-    /* Load the user profile; the per-user environment variables are thus correctly initialized */
-    ZeroMemory(&ProfileInfo, sizeof(ProfileInfo));
-    ProfileInfo.dwSize = sizeof(ProfileInfo);
-    ProfileInfo.dwFlags = PI_NOUI;
-    ProfileInfo.lpUserName = pszUserName;
-    // ProfileInfo.lpProfilePath = NULL;
-    // ProfileInfo.lpDefaultPath = NULL;
-    // ProfileInfo.lpServerName = NULL;
-    // ProfileInfo.lpPolicyPath = NULL;
-    // ProfileInfo.hProfile = NULL;
-
-    ScmEnableBackupRestorePrivileges(pImage->hToken, TRUE);
-    if (!LoadUserProfileW(pImage->hToken, &ProfileInfo))
-        dwError = GetLastError();
-    ScmEnableBackupRestorePrivileges(pImage->hToken, FALSE);
-
+    dwError = ScmLogonServiceImage(pService, pImage, bLocalSystem);
     if (dwError != ERROR_SUCCESS)
-    {
-        DPRINT1("LoadUserProfileW() failed (Error %lu)\n", dwError);
         goto done;
+
+    /* SYSTEM has no profile to load */
+    if (!bLocalSystem && pImage->hToken != NULL)
+    {
+        pszUserName = wcsrchr(pImage->pszAccountName, L'\\');
+        pszUserName = (pszUserName != NULL) ? pszUserName + 1 : pImage->pszAccountName;
+
+        /* Load the user profile; the per-user environment variables are thus correctly initialized */
+        ZeroMemory(&ProfileInfo, sizeof(ProfileInfo));
+        ProfileInfo.dwSize = sizeof(ProfileInfo);
+        ProfileInfo.dwFlags = PI_NOUI;
+        ProfileInfo.lpUserName = pszUserName;
+
+        ScmEnableBackupRestorePrivileges(pImage->hToken, TRUE);
+        if (!LoadUserProfileW(pImage->hToken, &ProfileInfo))
+            dwError = GetLastError();
+        ScmEnableBackupRestorePrivileges(pImage->hToken, FALSE);
+
+        if (dwError != ERROR_SUCCESS)
+        {
+            DPRINT1("LoadUserProfileW() failed (Error %lu)\n", dwError);
+            goto done;
+        }
+
+        pImage->hProfile = ProfileInfo.hProfile;
     }
 
-    pImage->hProfile = ProfileInfo.hProfile;
+    /* A logon token loses the unneeded privileges before the process exists */
+    if (pImage->hToken != NULL)
+    {
+        dwError = ScmRemoveServicePrivileges(pService,
+                                             pImage->pszImagePath,
+                                             pImage->pszAccountName,
+                                             NULL,
+                                             pImage->hToken);
+        if (dwError != ERROR_SUCCESS)
+            DPRINT1("ScmRemoveServicePrivileges() failed (Error %lu)\n", dwError);
+    }
 
 done:
-    if (pszPassword != NULL)
-        HeapFree(GetProcessHeap(), 0, pszPassword);
-
-    if (ptr != NULL)
-        *ptr = L'\\';
+    if (dwError != ERROR_SUCCESS)
+        ScmReleaseServiceLogon(pImage);
 
     return dwError;
 }
@@ -555,17 +566,7 @@ ScmCreateOrReferenceServiceImage(PSERVICE pService)
         {
             DPRINT1("ScmCreateNewControlPipe() failed (Error %lu)\n", dwError);
 
-            /* Unload the user profile */
-            if (pServiceImage->hProfile != NULL)
-            {
-                ScmEnableBackupRestorePrivileges(pServiceImage->hToken, TRUE);
-                UnloadUserProfile(pServiceImage->hToken, pServiceImage->hProfile);
-                ScmEnableBackupRestorePrivileges(pServiceImage->hToken, FALSE);
-            }
-
-            /* Close the logon token */
-            if (pServiceImage->hToken != NULL)
-                CloseHandle(pServiceImage->hToken);
+            ScmReleaseServiceLogon(pServiceImage);
 
             /* Release the service image */
             HeapFree(GetProcessHeap(), 0, pServiceImage);
@@ -595,6 +596,11 @@ ScmCreateOrReferenceServiceImage(PSERVICE pService)
             dwError = ERROR_DIFFERENT_SERVICE_ACCOUNT;
             goto done;
         }
+
+        /* The running process needs the SID and privileges of the service */
+        dwError = ScmCheckJoinServiceImage(pService, pServiceImage);
+        if (dwError != ERROR_SUCCESS)
+            goto done;
 
         /* Increment the run counter */
         pServiceImage->dwImageRunCount++;
@@ -637,17 +643,7 @@ ScmRemoveServiceImage(PSERVICE_IMAGE pServiceImage)
     if (pServiceImage->hControlPipe != INVALID_HANDLE_VALUE)
         CloseHandle(pServiceImage->hControlPipe);
 
-    /* Unload the user profile */
-    if (pServiceImage->hProfile != NULL)
-    {
-        ScmEnableBackupRestorePrivileges(pServiceImage->hToken, TRUE);
-        UnloadUserProfile(pServiceImage->hToken, pServiceImage->hProfile);
-        ScmEnableBackupRestorePrivileges(pServiceImage->hToken, FALSE);
-    }
-
-    /* Close the logon token */
-    if (pServiceImage->hToken != NULL)
-        CloseHandle(pServiceImage->hToken);
+    ScmReleaseServiceLogon(pServiceImage);
 
     /* Release the service image */
     HeapFree(GetProcessHeap(), 0, pServiceImage);
@@ -813,10 +809,31 @@ ScmCreateNewServiceRecord(LPCWSTR lpServiceName,
 }
 
 
+static
+VOID
+ScmFreeServiceSidNames(
+    _Inout_ PSERVICE pService)
+{
+    if (pService->pszOriginalName != NULL)
+    {
+        HeapFree(GetProcessHeap(), 0, pService->pszOriginalName);
+        pService->pszOriginalName = NULL;
+    }
+
+    if (pService->pszAliasName != NULL)
+    {
+        HeapFree(GetProcessHeap(), 0, pService->pszAliasName);
+        pService->pszAliasName = NULL;
+    }
+}
+
+
 VOID
 ScmDeleteServiceRecord(PSERVICE lpService)
 {
     DPRINT("Deleting Service %S\n", lpService->lpServiceName);
+
+    ScmNotifyCreateDelete(lpService, FALSE);
 
     /* Delete the display name */
     if (lpService->lpDisplayName != NULL &&
@@ -840,6 +857,11 @@ ScmDeleteServiceRecord(PSERVICE lpService)
     /* Release the SecurityDescriptor */
     if (lpService->pSecurityDescriptor != NULL)
         HeapFree(GetProcessHeap(), 0, lpService->pSecurityDescriptor);
+
+    ScmFreeServiceSidNames(lpService);
+
+    /* Subscribers see the names go away as a delete */
+    ScmDeleteStateNames(lpService);
 
     /* Remove the Service from the List */
     RemoveEntryList(&lpService->ServiceListEntry);
@@ -952,6 +974,15 @@ ScmDereferenceService(PSERVICE lpService)
     return ref;
 }
 
+/* One service of a reparse */
+typedef struct _SCM_REPARSE_ENTRY
+{
+    PWSTR pszOriginalName;
+    BOOL bRemoved;
+    BOOL bLoaded;
+} SCM_REPARSE_ENTRY, *PSCM_REPARSE_ENTRY;
+
+
 static DWORD
 CreateServiceListEntry(LPCWSTR lpServiceName,
                        HKEY hServiceKey)
@@ -965,6 +996,9 @@ CreateServiceListEntry(LPCWSTR lpServiceName,
     DWORD dwStartType;
     DWORD dwErrorControl;
     DWORD dwTagId;
+    DWORD dwSidType = SERVICE_SID_TYPE_NONE;
+    PWSTR pszOriginalName = NULL;
+    PWSTR pszAliasName = NULL;
 
     DPRINT("Service: '%S'\n", lpServiceName);
     if (*lpServiceName == L'{')
@@ -1039,6 +1073,20 @@ CreateServiceListEntry(LPCWSTR lpServiceName,
 
     DPRINT("Display name: %S\n", lpDisplayName);
 
+    if (dwServiceType & SERVICE_WIN32)
+    {
+        ScmReadServiceSidType(hServiceKey, &dwSidType);
+
+        /* A bad original name leaves the service out of the database */
+        dwError = ScmReadServiceSidNames(hServiceKey, dwSidType, &pszOriginalName, &pszAliasName);
+        if (dwError != ERROR_SUCCESS)
+        {
+            DPRINT1("Service %S has a bad OriginalServiceName (Error %lu)\n", lpServiceName, dwError);
+            dwError = ERROR_SUCCESS;
+            goto done;
+        }
+    }
+
     dwError = ScmCreateNewServiceRecord(lpServiceName,
                                         &lpService,
                                         dwServiceType,
@@ -1080,6 +1128,13 @@ CreateServiceListEntry(LPCWSTR lpServiceName,
 
     if (lpService->Status.dwServiceType & SERVICE_WIN32)
     {
+        lpService->dwServiceSidType = dwSidType;
+        lpService->pszOriginalName = pszOriginalName;
+        lpService->pszAliasName = pszAliasName;
+        pszOriginalName = NULL;
+        pszAliasName = NULL;
+        lpService->bRequiredPrivileges = ScmHasRequiredPrivileges(hServiceKey);
+
         dwError = ScmReadSecurityDescriptor(hServiceKey,
                                             &lpService->pSecurityDescriptor);
         if (dwError != ERROR_SUCCESS)
@@ -1106,6 +1161,12 @@ done:
 
     if (lpDisplayName != NULL)
         HeapFree(GetProcessHeap(), 0, lpDisplayName);
+
+    if (pszOriginalName != NULL)
+        HeapFree(GetProcessHeap(), 0, pszOriginalName);
+
+    if (pszAliasName != NULL)
+        HeapFree(GetProcessHeap(), 0, pszAliasName);
 
     if (lpService != NULL)
     {
@@ -1146,6 +1207,7 @@ ScmDeleteMarkedServices(VOID)
                 if (dwError == ERROR_SUCCESS && CurrentService->RefCount == 0)
                 {
                     RemoveEntryList(&CurrentService->ServiceListEntry);
+                    ScmFreeServiceSidNames(CurrentService);
                     HeapFree(GetProcessHeap(), 0, CurrentService);
                 }
             }
@@ -1154,6 +1216,122 @@ ScmDeleteMarkedServices(VOID)
                 DPRINT1("Delete service failed: %S\n", CurrentService->lpServiceName);
         }
     }
+}
+
+
+/**
+ * @brief
+ * Reloads the records of services whose keys changed outside the SCM and
+ * brings their NT SERVICE names up to date. A record that is running or
+ * still referenced keeps its old configuration.
+ *
+ * @return
+ * ERROR_SUCCESS, ERROR_SUCCESS_REBOOT_REQUIRED when a record was kept or
+ * could not be loaded, or ERROR_INVALID_PARAMETER for a name the database
+ * cannot look up.
+ */
+DWORD
+ScmReparseServices(
+    _In_reads_(dwCount) PCWSTR *ppszNames,
+    _In_ DWORD dwCount)
+{
+    PSCM_REPARSE_ENTRY pEntries;
+    PSERVICE lpService;
+    HKEY hServicesKey = NULL;
+    HKEY hServiceKey;
+    PCWSTR pszSidName;
+    DWORD dwResult = ERROR_SUCCESS;
+    DWORD i;
+
+    pEntries = HeapAlloc(GetProcessHeap(), HEAP_ZERO_MEMORY, dwCount * sizeof(*pEntries));
+    if (pEntries == NULL)
+        return ERROR_NOT_ENOUGH_MEMORY;
+
+    ScmLockDatabaseExclusive();
+
+    if (RegOpenKeyExW(HKEY_LOCAL_MACHINE,
+                      L"System\\CurrentControlSet\\Services",
+                      0,
+                      KEY_READ,
+                      &hServicesKey) != ERROR_SUCCESS)
+    {
+        hServicesKey = NULL;
+    }
+
+    for (i = 0; i < dwCount; i++)
+    {
+        if (*ppszNames[i] == UNICODE_NULL || wcslen(ppszNames[i]) > 256)
+        {
+            dwResult = ERROR_INVALID_PARAMETER;
+            break;
+        }
+
+        lpService = ScmGetServiceEntryByName(ppszNames[i]);
+        if (lpService != NULL)
+        {
+            if (lpService->Status.dwCurrentState != SERVICE_STOPPED ||
+                lpService->RefCount != 0 ||
+                lpService->bDeleted)
+            {
+                DPRINT1("Service %S is in use, its new configuration waits\n", ppszNames[i]);
+                dwResult = ERROR_SUCCESS_REBOOT_REQUIRED;
+                continue;
+            }
+
+            ScmDeleteServiceRecord(lpService);
+            pEntries[i].bRemoved = TRUE;
+        }
+
+        if (hServicesKey == NULL ||
+            RegOpenKeyExW(hServicesKey, ppszNames[i], 0, KEY_READ, &hServiceKey) != ERROR_SUCCESS)
+        {
+            continue;
+        }
+
+        if (CreateServiceListEntry(ppszNames[i], hServiceKey) != ERROR_SUCCESS)
+            dwResult = ERROR_SUCCESS_REBOOT_REQUIRED;
+
+        RegCloseKey(hServiceKey);
+
+        lpService = ScmGetServiceEntryByName(ppszNames[i]);
+        if (lpService == NULL)
+        {
+            dwResult = ERROR_SUCCESS_REBOOT_REQUIRED;
+            continue;
+        }
+
+        pEntries[i].bLoaded = (lpService->Status.dwServiceType & SERVICE_WIN32) != 0;
+        if (pEntries[i].bLoaded && lpService->pszOriginalName != NULL)
+        {
+            pEntries[i].pszOriginalName = HeapAlloc(GetProcessHeap(),
+                                                    0,
+                                                    (wcslen(lpService->pszOriginalName) + 1) * sizeof(WCHAR));
+            if (pEntries[i].pszOriginalName != NULL)
+                wcscpy(pEntries[i].pszOriginalName, lpService->pszOriginalName);
+        }
+    }
+
+    if (hServicesKey != NULL)
+        RegCloseKey(hServicesKey);
+
+    ScmUnlockDatabase();
+
+    for (i = 0; i < dwCount; i++)
+    {
+        pszSidName = (pEntries[i].pszOriginalName != NULL) ? pEntries[i].pszOriginalName : ppszNames[i];
+
+        if (pEntries[i].bRemoved)
+            ScmUpdateServiceSidName(pszSidName, FALSE);
+
+        if (pEntries[i].bLoaded)
+            ScmUpdateServiceSidName(pszSidName, TRUE);
+
+        if (pEntries[i].pszOriginalName != NULL)
+            HeapFree(GetProcessHeap(), 0, pEntries[i].pszOriginalName);
+    }
+
+    HeapFree(GetProcessHeap(), 0, pEntries);
+    return dwResult;
 }
 
 
@@ -1829,6 +2007,48 @@ ScmWaitForServiceConnect(PSERVICE Service)
 
 /**
  * @brief
+ * Finishes a suspended service process. A process on the SCM token drops the
+ * privileges its services do not need, a write restricted one lets its logon
+ * SID open its token.
+ */
+static
+DWORD
+ScmSetupServiceProcess(
+    _In_ PSERVICE Service,
+    _In_ HANDLE hProcess)
+{
+    PSERVICE_IMAGE Image = Service->lpImage;
+    DWORD dwError = ERROR_SUCCESS;
+
+    if (Image->hToken == NULL)
+    {
+        dwError = ScmRemoveServicePrivileges(Service, Image->pszImagePath, Image->pszAccountName, hProcess, NULL);
+        if (dwError != ERROR_SUCCESS)
+        {
+            DPRINT1("ScmRemoveServicePrivileges() failed (Error %lu)\n", dwError);
+            return dwError;
+        }
+    }
+
+    if (Image->bRestrictedToken && Image->pLogonSid != NULL)
+    {
+        dwError = ScmAdjustTokenObjectSecurity(hProcess, Image->pLogonSid);
+        if (dwError != ERROR_SUCCESS)
+            DPRINT1("ScmAdjustTokenObjectSecurity() failed (Error %lu)\n", dwError);
+    }
+
+    if (Image->pLogonSid != NULL)
+    {
+        LocalFree(Image->pLogonSid);
+        Image->pLogonSid = NULL;
+    }
+
+    return dwError;
+}
+
+
+/**
+ * @brief
  * Launches the image of a user mode service, if it is not running yet, and
  * waits for its dispatcher to connect. The start control is sent separately.
  */
@@ -1853,6 +2073,15 @@ ScmStartUserModeService(
     ZeroMemory(&StartupInfo, sizeof(StartupInfo));
     StartupInfo.cb = sizeof(StartupInfo);
     ZeroMemory(&ProcessInformation, sizeof(ProcessInformation));
+
+    /* Use the interactive desktop if the service is interactive */
+    if ((NoInteractiveServices == 0) &&
+        (Service->Status.dwServiceType & SERVICE_INTERACTIVE_PROCESS) &&
+        ScmIsLocalSystemAccount(Service->lpImage->pszAccountName))
+    {
+        StartupInfo.dwFlags |= STARTF_INHERITDESKTOP;
+        StartupInfo.lpDesktop = L"WinSta0\\Default";
+    }
 
     if (Service->lpImage->hToken)
     {
@@ -1906,14 +2135,6 @@ ScmStartUserModeService(
             lpEnvironment = NULL;
         }
 
-        /* Use the interactive desktop if the service is interactive */
-        if ((NoInteractiveServices == 0) &&
-            (Service->Status.dwServiceType & SERVICE_INTERACTIVE_PROCESS))
-        {
-            StartupInfo.dwFlags |= STARTF_INHERITDESKTOP;
-            StartupInfo.lpDesktop = L"WinSta0\\Default";
-        }
-
         if (!ScmIsSecurityService(Service->lpImage))
         {
             Result = CreateProcessW(NULL,
@@ -1952,6 +2173,18 @@ ScmStartUserModeService(
     DPRINT("Thread Id: %lu  Handle %p\n",
            ProcessInformation.dwThreadId,
            ProcessInformation.hThread);
+
+    if (ProcessInformation.hProcess != NULL)
+    {
+        dwError = ScmSetupServiceProcess(Service, ProcessInformation.hProcess);
+        if (dwError != ERROR_SUCCESS)
+        {
+            TerminateProcess(ProcessInformation.hProcess, dwError);
+            CloseHandle(ProcessInformation.hThread);
+            CloseHandle(ProcessInformation.hProcess);
+            return dwError;
+        }
+    }
 
     /* Get the process handle and ID */
     Service->lpImage->hProcess = ProcessInformation.hProcess;
@@ -2011,6 +2244,8 @@ ScmSendStartControl(
     /* The running reference, dropped by the stop sequence */
     ScmReferenceService(Service);
 
+    ScmNotifyServiceStatus(Service);
+
     /* A process that dies during the start takes its image with it, so send on a copy */
     if (!DuplicateHandle(Self, Service->lpImage->hControlPipe,
                          Self, &ControlPipe,
@@ -2060,6 +2295,7 @@ ScmSendStartControl(
                 ScmRemoveServiceImage(Image);
         }
 
+        ScmNotifyServiceStatus(Service);
         ScmDereferenceService(Service);
     }
 

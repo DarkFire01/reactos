@@ -303,6 +303,9 @@ wWinMain(HINSTANCE hInstance,
     ScmInitNamedPipeCriticalSection();
     bCanDeleteNamedPipeCriticalSection = TRUE;
 
+    /* Database changes post notifications from here on */
+    ScmInitNotifications();
+
 //    ScmInitThreadManager();
 
     ScmInitializeSecurity();
@@ -362,6 +365,9 @@ wWinMain(HINSTANCE hInstance,
      * services (that inherit the default shutdown level of 640).
      */
     SetProcessShutdownParameters(480, SHUTDOWN_NORETRY);
+
+    /* Let LSA resolve the NT SERVICE names */
+    ScmRegisterServiceSidNames();
 
     /* Start the UMDF driver manager; kb keeps going without it */
     dwError = InitWudfDriverManager();

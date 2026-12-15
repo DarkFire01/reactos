@@ -29,10 +29,10 @@ DllMain(
             DisableThreadLibraryCalls(hinstDll);
             RegInitialize();
             WmipInitializeNotifications();
+            ScNotifyProcessAttach();
             break;
 
         case DLL_PROCESS_DETACH:
-            CloseLogonLsaHandle();
             RegCleanup();
             UnloadNtMarta();
             CloseKsecDdHandle();

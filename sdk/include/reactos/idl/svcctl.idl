@@ -165,9 +165,12 @@ typedef struct _SERVICE_FAILURE_ACTIONS_FLAG {
     BOOL fFailureActionsOnNonCrashFailures;
 } SERVICE_FAILURE_ACTIONS_FLAG, *LPSERVICE_FAILURE_ACTIONS_FLAG;
 
+cpp_quote("#ifndef _SERVICE_SID_INFO_DEFINED_")
+cpp_quote("#define _SERVICE_SID_INFO_DEFINED_")
 typedef struct _SERVICE_SID_INFO {
-    DWORD dwServicesSidType;
+    DWORD dwServiceSidType;
 } SERVICE_SID_INFO, *LPSERVICE_SID_INFO;
+cpp_quote("#endif")
 
 typedef struct _SERVICE_RPC_REQUIRED_PRIVILEGES_INFO {
     [range(0, 1024 * 4)] DWORD cbRequiredPrivileges;
@@ -241,6 +244,12 @@ typedef struct _SC_RPC_NOTIFY_PARAMS_LIST {
     BOUNDED_DWORD_4K cElements;
     [size_is(cElements)] SC_RPC_NOTIFY_PARAMS NotifyParamsArray[];
 } SC_RPC_NOTIFY_PARAMS_LIST, *PSC_RPC_NOTIFY_PARAMS_LIST;
+
+/* Levels 2 to 4 return a WNF state name of the manager or of a service */
+typedef [switch_type(DWORD)] union _SC_RPC_CONFIG_STATE_INFO {
+    [case(2, 3, 4)] [unique] unsigned __int64 *pStateName;
+    [default] ;
+} SC_RPC_CONFIG_STATE_INFO, *PSC_RPC_CONFIG_STATE_INFO;
 
 cpp_quote("#if 0")
 
@@ -900,6 +909,83 @@ interface svcctl
     /* Function 55 */
     DWORD
     __stdcall
-    RFunction55(
-        [in] handle_t BindingHandle); /* FIXME */
+    RI_ScQueryServiceConfig(
+        [in] SC_RPC_HANDLE hService,
+        [in] DWORD dwInfoLevel,
+        [out, switch_is(dwInfoLevel)] PSC_RPC_CONFIG_STATE_INFO pInfo);
+
+    /* Function 56 */
+    DWORD
+    __stdcall
+    RFunction56(
+        [in] handle_t BindingHandle); /* FIXME: RQueryServiceConfigEx */
+
+    /* Function 57 */
+    DWORD
+    __stdcall
+    RFunction57(
+        [in] handle_t BindingHandle); /* FIXME: RI_ScRegisterPreshutdownRestart */
+
+    /* Function 58 */
+    DWORD
+    __stdcall
+    RI_ScReparseServiceDatabase(
+        [in] SC_RPC_HANDLE hSCManager,
+        [in] DWORD dwIndex);
+
+    /* Function 59 */
+    DWORD
+    __stdcall
+    RFunction59(
+        [in] handle_t BindingHandle); /* FIXME: RQueryUserServiceName */
+
+    /* Function 60 */
+    DWORD
+    __stdcall
+    RFunction60(
+        [in] handle_t BindingHandle); /* FIXME: RCreateWowService */
+
+    /* Function 61 */
+    DWORD
+    __stdcall
+    RFunction61(
+        [in] handle_t BindingHandle); /* FIXME: RGetServiceRegistryStateKey */
+
+    /* Function 62 */
+    DWORD
+    __stdcall
+    RFunction62(
+        [in] handle_t BindingHandle); /* FIXME: RGetServiceDirectory */
+
+    /* Function 63 */
+    DWORD
+    __stdcall
+    RFunction63(
+        [in] handle_t BindingHandle); /* FIXME: RGetServiceProcessToken */
+
+    /* Function 64 */
+    DWORD
+    __stdcall
+    RFunction64(
+        [in] handle_t BindingHandle); /* FIXME: ROpenSCManager2 */
+
+    /* Function 65 */
+    DWORD
+    __stdcall
+    RFunction65(
+        [in] handle_t BindingHandle); /* FIXME: RGetSharedServiceRegistryStateKey */
+
+    /* Function 66 */
+    DWORD
+    __stdcall
+    RFunction66(
+        [in] handle_t BindingHandle); /* FIXME: RGetSharedServiceDirectory */
+
+    /* Function 67 */
+    DWORD
+    __stdcall
+    RReparseServiceConfig(
+        [in] SC_RPC_HANDLE hSCManager,
+        [in, string, unique] LPWSTR pszConfigRoot,
+        [in, string, unique] LPWSTR pszServiceName);
 }

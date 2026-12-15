@@ -14,9 +14,11 @@ list(APPEND SOURCE
     failure.c
     groupdb.c
     lock.c
+    notify.c
     rpcserver.c
     security.c
     services.c
+    servicesid.c
     services.h
     ${CMAKE_CURRENT_BINARY_DIR}/svcctl_s.c)
 
