@@ -4,6 +4,7 @@ include_directories(${REACTOS_SOURCE_DIR}/sdk/include/reactos/subsys)
 list(APPEND SOURCE
     crashdmp.c
     pagefile.c
+    smchild.c
     sminit.c
     smloop.c
     smsbapi.c

@@ -18,8 +18,8 @@
 UNICODE_STRING SmpSystemRoot;
 ULONG AttachedSessionId = -1;
 BOOLEAN SmpDebug;
+BOOLEAN SmpPrimarySmss = TRUE;
 HANDLE SmApiPort;
-HANDLE SmpInitialCommandProcessId;
 
 #define DEFAULT_SUBSYSTEM_DESC          L"Windows SubSystem"
 #define DEFAULT_INITIAL_COMMAND_DESC    L"Windows Logon Process"
@@ -89,6 +89,10 @@ SmpExecuteImage(IN PUNICODE_STRING FileName,
     /* And always force NX for anything that SMSS launches */
     ProcessParameters->Flags |= RTL_USER_PROCESS_PARAMETERS_NX;
 
+    /* A child smss gets a session of its own and the handles of its window */
+    if (Flags & SMP_NEW_SESSION_FLAG)
+        ProcessParameters->Flags |= RTL_USER_PROCESS_PARAMETERS_SESSION_OWNER;
+
     /* Now create the process in suspended state */
     Status = RtlCreateUserProcess(FileName,
                                   OBJ_CASE_INSENSITIVE,
@@ -96,7 +100,7 @@ SmpExecuteImage(IN PUNICODE_STRING FileName,
                                   NULL,
                                   NULL,
                                   NULL,
-                                  FALSE,
+                                  (Flags & SMP_NEW_SESSION_FLAG) != 0,
                                   NULL,
                                   NULL,
                                   ProcessInfo);
@@ -109,8 +113,8 @@ SmpExecuteImage(IN PUNICODE_STRING FileName,
         return Status;
     }
 
-    /* Associate a session with this process */
-    Status = SmpSetProcessMuSessionId(ProcessInfo->ProcessHandle, MuSessionId);
+    /* The process inherits the session of its creator, MuSessionId is informative */
+    UNREFERENCED_PARAMETER(MuSessionId);
 
     /* If the application is deferred (suspended), there's nothing to do */
     if (Flags & SMP_DEFERRED_FLAG) return Status;
@@ -238,12 +242,24 @@ SmpExecuteCommand(IN PUNICODE_STRING CommandLine,
     }
     else if (Flags & SMP_SUBSYSTEM_FLAG)
     {
-        Status = SmpLoadSubSystem(&FileName,
-                                  &Directory,
-                                  CommandLine,
-                                  MuSessionId,
-                                  ProcessId,
-                                  Flags);
+        /* A child smss starts the subsystems of its own session */
+        if (SmpPrimarySmss)
+        {
+            Status = SmpLoadSubSystem(&FileName,
+                                      &Directory,
+                                      CommandLine,
+                                      MuSessionId,
+                                      ProcessId,
+                                      Flags);
+        }
+        else
+        {
+            Status = SmscpLoadSubSystem(&FileName,
+                                        &Directory,
+                                        CommandLine,
+                                        MuSessionId,
+                                        Flags);
+        }
     }
     else if (Flags & SMP_INVALID_PATH)
     {
@@ -278,10 +294,10 @@ SmpExecuteCommand(IN PUNICODE_STRING CommandLine,
 
 NTSTATUS
 NTAPI
-SmpExecuteInitialCommand(IN ULONG MuSessionId,
-                         IN PUNICODE_STRING InitialCommand,
-                         IN HANDLE InitialCommandProcess,
-                         OUT PHANDLE ReturnPid)
+SmpExecuteInitialCommand(
+    _In_ ULONG MuSessionId,
+    _In_ PUNICODE_STRING InitialCommand,
+    _Out_opt_ PHANDLE ReturnPid)
 {
     NTSTATUS Status;
     RTL_USER_PROCESS_INFORMATION ProcessInfo;
@@ -338,32 +354,22 @@ SmpExecuteInitialCommand(IN ULONG MuSessionId,
     /* Bail out if we couldn't execute the initial command */
     if (!NT_SUCCESS(Status)) return Status;
 
-    /* Now duplicate the handle to this process */
-    Status = NtDuplicateObject(NtCurrentProcess(),
-                               ProcessInfo.ProcessHandle,
-                               NtCurrentProcess(),
-                               InitialCommandProcess,
-                               PROCESS_ALL_ACCESS,
-                               0,
-                               0);
+    if (ReturnPid) *ReturnPid = ProcessInfo.ClientId.UniqueProcess;
+
+    /* Tell the master this program completes the session it is waiting on */
+    if (SmscpSharedWindow)
+        SmscpSharedWindow->State = SmpWindowInitialCommand;
+
+    /* The master hands it to csrss, which resumes it */
+    Status = SmExecPgm(SmApiPort, &ProcessInfo, FALSE);
     if (!NT_SUCCESS(Status))
     {
-        /* Kill it utterly if duplication failed */
-        DPRINT1("SMSS: DupObject Failed. Status == %lx\n", Status);
+        DPRINT1("SMSS: SmExecPgm Failed. Status == %lx\n", Status);
         NtTerminateProcess(ProcessInfo.ProcessHandle, Status);
-        NtResumeThread(ProcessInfo.ThreadHandle, NULL);
-        NtClose(ProcessInfo.ThreadHandle);
-        NtClose(ProcessInfo.ProcessHandle);
-        return Status;
     }
 
-    /* Return PID to the caller, and set this as the initial command PID */
-    if (ReturnPid) *ReturnPid = ProcessInfo.ClientId.UniqueProcess;
-    if (!MuSessionId) SmpInitialCommandProcessId = ProcessInfo.ClientId.UniqueProcess;
-
-    /* Now call our server execution function to wrap up its initialization */
-    Status = SmExecPgm(SmApiPort, &ProcessInfo, FALSE);
-    if (!NT_SUCCESS(Status)) DPRINT1("SMSS: SmExecPgm Failed. Status == %lx\n", Status);
+    NtClose(ProcessInfo.ThreadHandle);
+    NtClose(ProcessInfo.ProcessHandle);
     return Status;
 }
 
@@ -462,10 +468,14 @@ _main(IN INT argc,
     KPRIORITY SetBasePriority;
     ULONG_PTR Parameters[4];
     HANDLE Handles[2];
-    PVOID State;
+    ULONG HandleCount;
     ULONG Flags;
     PROCESS_BASIC_INFORMATION ProcessInfo;
-    UNICODE_STRING DbgString, InitialCommand;
+    UNICODE_STRING DbgString;
+
+    /* Started with a window and a configuration, this is the smss of a new session */
+    if (argc > 1)
+        return SmscMain(argc, argv);
 
     /* Make us critical */
     RtlSetProcessIsCritical(TRUE, NULL, FALSE);
@@ -490,7 +500,7 @@ _main(IN INT argc,
     _SEH2_TRY
     {
         /* Initialize SMSS */
-        Status = SmpInit(&InitialCommand, &Handles[0]);
+        Status = SmpInit();
         if (!NT_SUCCESS(Status))
         {
             DPRINT1("SMSS: SmpInit return failure - Status == %x\n", Status);
@@ -513,33 +523,24 @@ _main(IN INT argc,
             DPRINT1("Global Flags Set to SMSS Debugging: Not yet supported\n");
         }
 
-        /* Execute the initial command (Winlogon.exe) */
-        Status = SmpExecuteInitialCommand(0, &InitialCommand, &Handles[1], NULL);
+        /* Each boot session gets a child smss that starts csrss and its initial command */
+        Status = SmpCreateInitialSessions();
         if (!NT_SUCCESS(Status))
         {
             /* Fail and raise a hard error */
-            DPRINT1("SMSS: Execute Initial Command failed\n");
+            DPRINT1("SMSS: Initial sessions failed - Status == %lx\n", Status);
             RtlInitUnicodeString(&DbgString,
-                                 L"Session Manager ExecuteInitialCommand");
+                                 L"Session Manager Core Session failure");
             Parameters[1] = Status;
             _SEH2_LEAVE;
         }
 
-        /*  Check if we're already attached to a session */
-        Status = SmpAcquirePrivilege(SE_LOAD_DRIVER_PRIVILEGE, &State);
-        if (AttachedSessionId != -1)
-        {
-            /* Detach from it, we should be in no session right now */
-            Status = NtSetSystemInformation(SystemSessionDetach,
-                                            &AttachedSessionId,
-                                            sizeof(AttachedSessionId));
-            ASSERT(NT_SUCCESS(Status));
-            AttachedSessionId = -1;
-        }
-        SmpReleasePrivilege(State);
+        /* The console session csrss must live, and its logon process too without a service session */
+        Handles[0] = SmpCoreSessions[0].SubsystemProcess;
+        Handles[1] = SmpCoreSessions[0].InitialCommandProcess;
+        HandleCount = SmpServiceSessionMode ? 1 : 2;
 
-        /* Wait on either CSRSS or the initial command to die */
-        Status = NtWaitForMultipleObjects(RTL_NUMBER_OF(Handles),
+        Status = NtWaitForMultipleObjects(HandleCount,
                                           Handles,
                                           WaitAny,
                                           FALSE,
@@ -575,8 +576,8 @@ _main(IN INT argc,
                 ProcessInfo.ExitStatus = Status;
                 Status = STATUS_SUCCESS;
             }
-            DPRINT1("SMSS: Initial command '%wZ' terminated when it wasn't supposed to.\n",
-                    &InitialCommand);
+            DPRINT1("SMSS: Initial command of session %lu terminated when it wasn't supposed to.\n",
+                    SmpCoreSessions[0].MuSessionId);
         }
 
         /* Check if NtQueryInformationProcess was successful */

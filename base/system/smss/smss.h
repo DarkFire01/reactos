@@ -14,6 +14,7 @@
 /* DEPENDENCIES ***************************************************************/
 
 #include <stdio.h>
+#include <stdlib.h>
 
 /* Native Headers */
 #define WIN32_NO_STATUS
@@ -31,6 +32,7 @@
 #include <ndk/obfuncs.h>
 #include <ndk/psfuncs.h>
 #include <ndk/rtlfuncs.h>
+#include <ndk/sefuncs.h>
 #include <ndk/setypes.h>
 #include <ndk/umfuncs.h>
 
@@ -52,6 +54,7 @@
 #define SMP_DEFERRED_FLAG   0x20
 #define SMP_POSIX_FLAG      0x100
 #define SMP_OS2_FLAG        0x200
+#define SMP_NEW_SESSION_FLAG 0x400
 
 /* STRUCTURES *****************************************************************/
 
@@ -76,6 +79,87 @@ typedef struct _SMP_SUBSYSTEM
     BOOLEAN Terminating;
     ULONG ReferenceCount;
 } SMP_SUBSYSTEM, *PSMP_SUBSYSTEM;
+
+/* Progress of a child smss, written by the child into its window */
+typedef enum _SMP_WINDOW_STATE
+{
+    SmpWindowStarting,
+    SmpWindowFailed,
+    SmpWindowInitialCommand
+} SMP_WINDOW_STATE;
+
+/* Small section the master shares with the child smss of one session */
+typedef struct _SMP_SESSION_WINDOW
+{
+    SMP_WINDOW_STATE State;
+    NTSTATUS FailureStatus;
+    HANDLE StartedEvent;
+    HANDLE RegisteredEvent;
+    HANDLE SubsystemProcessId;
+} SMP_SESSION_WINDOW, *PSMP_SESSION_WINDOW;
+
+typedef struct _SMP_SHARED_STRING
+{
+    ULONG Offset;
+    ULONG Length;
+} SMP_SHARED_STRING, *PSMP_SHARED_STRING;
+
+/* Read only snapshot of the registry configuration every child smss uses */
+typedef struct _SMP_SHARED_CONFIG
+{
+    ULONG Size;
+    BOOLEAN Debug;
+    SMP_SHARED_STRING LibPath;
+    SMP_SHARED_STRING ServiceSessionCommand;
+    ULONG KmodeCount;
+    ULONG KmodeOffset;
+    ULONG SubSystemCount;
+    ULONG SubSystemOffset;
+    ULONG ExecuteCount;
+    ULONG ExecuteOffset;
+} SMP_SHARED_CONFIG, *PSMP_SHARED_CONFIG;
+
+/* A session being created or run by a child smss, owned by the master */
+typedef struct _SMP_SESSION_CONTROL
+{
+    LIST_ENTRY Entry;
+    LONG ReferenceCount;
+    BOOLEAN Destroyed;
+    BOOLEAN Completed;
+    LONG Replied;
+    LONG CoreIndex;
+    ULONG MuSessionId;
+    HANDLE SectionHandle;
+    PSMP_SESSION_WINDOW Window;
+    HANDLE StartedEvent;
+    HANDLE RegisteredEvent;
+    HANDLE ProcessHandle;
+    HANDLE ProcessId;
+    HANDLE ReplyPort;
+    SM_API_MSG Request;
+    HANDLE SubsystemProcessId;
+    HANDLE InitialCommandProcessId;
+} SMP_SESSION_CONTROL, *PSMP_SESSION_CONTROL;
+
+/* Csrss and initial command of a session created at boot */
+typedef struct _SMP_CORE_SESSION
+{
+    BOOLEAN Ready;
+    ULONG MuSessionId;
+    HANDLE SubsystemProcessId;
+    HANDLE InitialCommandProcessId;
+    HANDLE SubsystemProcess;
+    HANDLE InitialCommandProcess;
+} SMP_CORE_SESSION, *PSMP_CORE_SESSION;
+
+typedef struct _SMP_CLIENT_CONTEXT
+{
+    PSMP_SUBSYSTEM Subsystem;
+    HANDLE ProcessHandle;
+    HANDLE PortHandle;
+    PSMP_SESSION_CONTROL Control;
+    BOOLEAN Trusted;
+} SMP_CLIENT_CONTEXT, *PSMP_CLIENT_CONTEXT;
 
 /* EXTERNALS ******************************************************************/
 
@@ -103,6 +187,15 @@ extern LIST_ENTRY SmpSubSystemsToDefer;
 extern LIST_ENTRY SmpExecuteList;
 extern ULONG AttachedSessionId;
 extern BOOLEAN SmpDebug;
+extern BOOLEAN SmpPrimarySmss;
+extern HANDLE SmApiPort;
+extern ULONG SmpNumberInitialSessions;
+extern BOOLEAN SmpServiceSessionMode;
+extern PSMP_CORE_SESSION SmpCoreSessions;
+extern PSMP_SESSION_WINDOW SmscpSharedWindow;
+extern RTL_CRITICAL_SECTION SmpSessionControlLock;
+extern LIST_ENTRY SmpSessionControlHead;
+extern HANDLE SmUniqueProcessId;
 
 /* FUNCTIONS ******************************************************************/
 
@@ -150,10 +243,7 @@ SmpCreateSecurityDescriptors(
 
 NTSTATUS
 NTAPI
-SmpInit(
-    IN PUNICODE_STRING InitialCommand,
-    OUT PHANDLE ProcessHandle
-);
+SmpInit(VOID);
 
 /* smloop.c */
 
@@ -233,10 +323,10 @@ SmpExecuteCommand(
 
 NTSTATUS
 NTAPI
-SmpExecuteInitialCommand(IN ULONG MuSessionId,
-                         IN PUNICODE_STRING InitialCommand,
-                         IN HANDLE InitialCommandProcess,
-                         OUT PHANDLE ReturnPid);
+SmpExecuteInitialCommand(
+    _In_ ULONG MuSessionId,
+    _In_ PUNICODE_STRING InitialCommand,
+    _Out_opt_ PHANDLE ReturnPid);
 
 NTSTATUS
 NTAPI
@@ -284,11 +374,87 @@ SmpLoadSubSystem(
 
 NTSTATUS
 NTAPI
-SmpLoadSubSystemsForMuSession(
-    IN PULONG MuSessionId,
-    OUT PHANDLE ProcessId,
-    IN PUNICODE_STRING InitialCommand
-);
+SmpTerminateCsr(
+    _In_ ULONG MuSessionId);
+
+PSMP_SUBSYSTEM
+NTAPI
+SmpCreateSessionSubsystem(
+    _In_ PCLIENT_ID ClientId,
+    _In_ ULONG MuSessionId);
+
+/* smsessn.c, session control */
+
+VOID
+NTAPI
+SmpReadInitialSessionConfig(VOID);
+
+NTSTATUS
+NTAPI
+SmpCreateSharedConfig(VOID);
+
+NTSTATUS
+NTAPI
+SmpStartSession(
+    _In_opt_ PUNICODE_STRING InitialCommand,
+    _In_ PSM_API_MSG Request,
+    _In_opt_ HANDLE ReplyPort,
+    _In_ LONG CoreIndex,
+    _Out_opt_ PSMP_SESSION_CONTROL *ReturnControl);
+
+PSMP_SESSION_CONTROL
+NTAPI
+SmpLookupSessionControl(
+    _In_ ULONG MuSessionId);
+
+PSMP_SESSION_CONTROL
+NTAPI
+SmpLookupSessionControlByProcess(
+    _In_ HANDLE ProcessId);
+
+VOID
+NTAPI
+SmpReleaseSessionControl(
+    _In_ PSMP_SESSION_CONTROL Control);
+
+NTSTATUS
+NTAPI
+SmpDestroySessionControl(
+    _In_ PSMP_SESSION_CONTROL Control,
+    _In_ NTSTATUS Reason);
+
+VOID
+NTAPI
+SmpCompleteSessionControl(
+    _In_ PSMP_SESSION_CONTROL Control,
+    _In_ HANDLE InitialCommandProcess,
+    _In_ HANDLE InitialCommandProcessId);
+
+NTSTATUS
+NTAPI
+SmpCreateInitialSessions(VOID);
+
+PSMP_CORE_SESSION
+NTAPI
+SmpFindCoreSession(
+    _In_ ULONG MuSessionId);
+
+/* smchild.c */
+
+NTSTATUS
+NTAPI
+SmscMain(
+    _In_ INT argc,
+    _In_ PCHAR argv[]);
+
+NTSTATUS
+NTAPI
+SmscpLoadSubSystem(
+    _In_ PUNICODE_STRING FileName,
+    _In_ PUNICODE_STRING Directory,
+    _In_ PUNICODE_STRING CommandLine,
+    _In_ ULONG MuSessionId,
+    _In_ ULONG Flags);
 
 /* smutil.c */
 

@@ -353,9 +353,9 @@ SmLoadDeferedSubsystem(
  * @param[in]   SmApiPort
  * Port handle returned by SmConnectToSm().
  *
- * @param[out]  pMuSessionId
- * Pointer to a variable that receives the session ID of the new
- * Terminal Services session that has been created.
+ * @param[in,out] pMuSessionId
+ * On input, an initial session to adopt, or any other value for a new
+ * session. Receives the session ID of the session that runs the processes.
  *
  * @param[in]   CommandLine
  * Full path to the image to be used as the initial command.
@@ -375,7 +375,7 @@ NTSTATUS
 NTAPI
 SmStartCsr(
     _In_ HANDLE SmApiPort,
-    _Out_ PULONG pMuSessionId,
+    _Inout_ PULONG pMuSessionId,
     _In_opt_ PUNICODE_STRING CommandLine,
     _Out_ PHANDLE pWindowsSubSysProcessId,
     _Out_ PHANDLE pInitialCommandProcessId)
@@ -395,6 +395,9 @@ SmStartCsr(
                                 pInitialCommandProcessId);
     }
 #endif
+
+    /* An initial session id adopts that session, any other id asks for a new one */
+    StartCsr->MuSessionId = *pMuSessionId;
 
     /* Set the message data */
     if (CommandLine)
@@ -417,6 +420,8 @@ SmStartCsr(
     /* Send the message and wait for a reply */
     SmApiMsg.ApiNumber = SmpStartCsrApi;
     Status = SmSendMsgToSm(SmApiPort, &SmApiMsg);
+    if (!NT_SUCCESS(Status))
+        return Status;
 
     /* Give back information to caller */
     *pMuSessionId = StartCsr->MuSessionId;

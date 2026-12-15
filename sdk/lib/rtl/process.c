@@ -207,6 +207,7 @@ RtlCreateUserProcess(IN PUNICODE_STRING ImageFileName,
     PROCESS_BASIC_INFORMATION ProcessBasicInfo;
     OBJECT_ATTRIBUTES ObjectAttributes;
     UNICODE_STRING DebugString = RTL_CONSTANT_STRING(L"\\WindowsSS");
+    ULONG CreateFlags = 0;
     DPRINT("RtlCreateUserProcess: %wZ\n", ImageFileName);
 
     /* Map and Load the File */
@@ -242,15 +243,23 @@ RtlCreateUserProcess(IN PUNICODE_STRING ImageFileName,
         ObjectAttributes.ObjectName = &DebugString;
     }
 
+    if (InheritHandles)
+        CreateFlags |= PROCESS_CREATE_FLAGS_INHERIT_HANDLES;
+
+    /* The process starts a session of its own */
+    if (ProcessParameters->Flags & RTL_USER_PROCESS_PARAMETERS_SESSION_OWNER)
+        CreateFlags |= PROCESS_CREATE_FLAGS_CREATE_SESSION;
+
     /* Create Kernel Process Object */
-    Status = ZwCreateProcess(&ProcessInfo->ProcessHandle,
-                             PROCESS_ALL_ACCESS,
-                             &ObjectAttributes,
-                             ParentProcess,
-                             InheritHandles,
-                             hSection,
-                             DebugPort,
-                             ExceptionPort);
+    Status = ZwCreateProcessEx(&ProcessInfo->ProcessHandle,
+                               PROCESS_ALL_ACCESS,
+                               &ObjectAttributes,
+                               ParentProcess,
+                               CreateFlags,
+                               hSection,
+                               DebugPort,
+                               ExceptionPort,
+                               FALSE);
     if (!NT_SUCCESS(Status))
     {
         DPRINT1("Could not create Kernel Process Object\n");

@@ -15,14 +15,6 @@
 
 /* GLOBALS ********************************************************************/
 
-typedef struct _SMP_CLIENT_CONTEXT
-{
-    PSMP_SUBSYSTEM Subsystem;
-    HANDLE ProcessHandle;
-    HANDLE PortHandle;
-    PVOID Reserved;
-} SMP_CLIENT_CONTEXT, *PSMP_CLIENT_CONTEXT;
-
 typedef
 NTSTATUS
 (NTAPI *PSM_API_HANDLER)(
@@ -76,6 +68,8 @@ SmpExecPgm(IN PSM_API_MSG SmApiMsg,
     PSM_EXEC_PGM_MSG SmExecPgm;
     RTL_USER_PROCESS_INFORMATION ProcessInformation;
     OBJECT_ATTRIBUTES ObjectAttributes;
+    PSMP_SESSION_CONTROL Control = ClientContext->Control;
+    HANDLE InitialCommandProcess = NULL;
 
     /* Open the client process */
     InitializeObjectAttributes(&ObjectAttributes, NULL, 0, NULL, NULL);
@@ -127,13 +121,45 @@ SmpExecPgm(IN PSM_API_MSG SmApiMsg,
         return Status;
     }
 
-    /* Close the process handle and call the internal client API */
+    /* Close the process handle */
     NtClose(ProcessHandle);
-    return SmpSbCreateSession(NULL,
-                              NULL,
-                              &ProcessInformation,
-                              0,
-                              SmExecPgm->DebugFlag ? &SmApiMsg->h.ClientId : NULL);
+
+    /* The initial command of a session smss completes that session */
+    if (Control &&
+        !Control->Completed &&
+        (Control->Window->State == SmpWindowInitialCommand))
+    {
+        Status = NtDuplicateObject(NtCurrentProcess(),
+                                   ProcessInformation.ProcessHandle,
+                                   NtCurrentProcess(),
+                                   &InitialCommandProcess,
+                                   SYNCHRONIZE | PROCESS_QUERY_INFORMATION,
+                                   0,
+                                   0);
+        if (!NT_SUCCESS(Status))
+            InitialCommandProcess = NULL;
+    }
+
+    /* Call the internal client API */
+    Status = SmpSbCreateSession(NULL,
+                                NULL,
+                                &ProcessInformation,
+                                0,
+                                SmExecPgm->DebugFlag ? &SmApiMsg->h.ClientId : NULL);
+    if (InitialCommandProcess)
+    {
+        if (NT_SUCCESS(Status))
+        {
+            SmpCompleteSessionControl(Control,
+                                      InitialCommandProcess,
+                                      ProcessInformation.ClientId.UniqueProcess);
+        }
+        else
+        {
+            NtClose(InitialCommandProcess);
+        }
+    }
+    return Status;
 }
 
 NTSTATUS
@@ -199,60 +225,91 @@ SmpLoadDeferedSubsystem(
     return Status;
 }
 
+/**
+ * @brief
+ * Hands out a boot session or has a child smss create a new one.
+ *
+ * @return
+ * STATUS_PENDING for a new session, the answer comes once its csrss and
+ * initial command run.
+ */
 NTSTATUS
 NTAPI
-SmpStartCsr(IN PSM_API_MSG SmApiMsg,
-            IN PSMP_CLIENT_CONTEXT ClientContext,
-            IN HANDLE SmApiPort)
+SmpStartCsr(
+    _In_ PSM_API_MSG SmApiMsg,
+    _In_ PSMP_CLIENT_CONTEXT ClientContext,
+    _In_ HANDLE SmApiPort)
 {
     PSM_START_CSR_MSG SmStartCsr = &SmApiMsg->u.StartCsr;
+    PSMP_CORE_SESSION Core;
     UNICODE_STRING InitialCommand;
-    HANDLE InitialCommandProcess, InitialCommandProcessId, WindowsSubSysProcessId;
-    NTSTATUS Status;
 
-    Status = SmpLoadSubSystemsForMuSession(&SmStartCsr->MuSessionId,
-                                           &WindowsSubSysProcessId,
-                                           &InitialCommand);
-    if (!NT_SUCCESS(Status))
+    if (!ClientContext->Trusted)
+        return STATUS_ACCESS_DENIED;
+
+    /* Boot sessions already run, the caller adopts them */
+    if (SmStartCsr->MuSessionId < SmpNumberInitialSessions)
     {
-        DPRINT1("SMSS: SmpLoadSubSystemsForMuSession failed with status 0x%08x\n", Status);
-        return Status;
+        Core = SmpFindCoreSession(SmStartCsr->MuSessionId);
+        if (!Core)
+            return STATUS_UNSUCCESSFUL;
+
+        SmStartCsr->WindowsSubSysProcessId = Core->SubsystemProcessId;
+        SmStartCsr->SmpInitialCommandProcessId = Core->InitialCommandProcessId;
+        return STATUS_SUCCESS;
     }
 
-    if (SmStartCsr->Length)
-    {
-        InitialCommand.Length = InitialCommand.MaximumLength = SmStartCsr->Length;
-        InitialCommand.Buffer = SmStartCsr->Buffer;
-    }
+    if (SmStartCsr->Length > sizeof(SmStartCsr->Buffer))
+        return STATUS_INVALID_PARAMETER;
 
-    Status = SmpExecuteInitialCommand(SmStartCsr->MuSessionId,
-                                      &InitialCommand,
-                                      &InitialCommandProcess,
-                                      &InitialCommandProcessId);
-    if (!NT_SUCCESS(Status))
-    {
-        DPRINT1("SMSS: SmpExecuteInitialCommand failed with status 0x%08x\n", Status);
-        /* FIXME: undo effects of SmpLoadSubSystemsForMuSession */
-        ASSERT(FALSE);
-        return Status;
-    }
+    InitialCommand.Length = (USHORT)SmStartCsr->Length;
+    InitialCommand.MaximumLength = InitialCommand.Length;
+    InitialCommand.Buffer = SmStartCsr->Buffer;
 
-    NtClose(InitialCommandProcess);
-
-    SmStartCsr->WindowsSubSysProcessId = WindowsSubSysProcessId;
-    SmStartCsr->SmpInitialCommandProcessId = InitialCommandProcessId;
-
-    return STATUS_SUCCESS;
+    return SmpStartSession(InitialCommand.Length ? &InitialCommand : NULL,
+                           SmApiMsg,
+                           ClientContext->PortHandle,
+                           -1,
+                           NULL);
 }
 
+/**
+ * @brief
+ * Ends a session: its smss if still at work and every subsystem process.
+ */
 NTSTATUS
 NTAPI
-SmpStopCsr(IN PSM_API_MSG SmApiMsg,
-           IN PSMP_CLIENT_CONTEXT ClientContext,
-           IN HANDLE SmApiPort)
+SmpStopCsr(
+    _In_ PSM_API_MSG SmApiMsg,
+    _In_ PSMP_CLIENT_CONTEXT ClientContext,
+    _In_ HANDLE SmApiPort)
 {
-    DPRINT1("%s is not yet implemented\n", __FUNCTION__);
-    return STATUS_NOT_IMPLEMENTED;
+    ULONG MuSessionId = SmApiMsg->u.StopCsr.MuSessionId;
+    PSMP_SESSION_CONTROL Control;
+    NTSTATUS Reason = STATUS_UNSUCCESSFUL;
+    NTSTATUS Status;
+
+    if (!ClientContext->Trusted)
+        return STATUS_ACCESS_DENIED;
+
+    /* A boot session that came up stays as long as the system */
+    if (SmpFindCoreSession(MuSessionId))
+    {
+        DPRINT1("SMSS: Boot session %lu cannot be stopped\n", MuSessionId);
+        return STATUS_NOT_SUPPORTED;
+    }
+
+    Control = SmpLookupSessionControl(MuSessionId);
+    if (!Control)
+        return SmpTerminateCsr(MuSessionId);
+
+    /* The smss of the session reports its own failure this way */
+    if (Control->Window->State == SmpWindowFailed)
+        Reason = Control->Window->FailureStatus;
+
+    Status = SmpDestroySessionControl(Control, Reason);
+    SmpReleaseSessionControl(Control);
+    return Status;
 }
 
 const PSM_API_HANDLER SmpApiDispatch[SmpMaxApiNumber - SmpCreateForeignSessionApi] =
@@ -282,12 +339,45 @@ const PCSTR SmpApiName[SmpMaxApiNumber - SmpCreateForeignSessionApi + 1] =
 
 /* FUNCTIONS ******************************************************************/
 
+/**
+ * @brief
+ * Tells whether a client runs as LocalSystem, as session management requires.
+ */
+static
+BOOLEAN
+SmpIsClientLocalSystem(
+    _In_ HANDLE ProcessHandle)
+{
+    static SID_IDENTIFIER_AUTHORITY NtAuthority = {SECURITY_NT_AUTHORITY};
+    UCHAR Buffer[sizeof(TOKEN_USER) + SECURITY_MAX_SID_SIZE];
+    PTOKEN_USER User = (PTOKEN_USER)Buffer;
+    UCHAR SidBuffer[SECURITY_MAX_SID_SIZE];
+    PSID SystemSid = (PSID)SidBuffer;
+    HANDLE TokenHandle;
+    ULONG Length;
+    NTSTATUS Status;
+
+    Status = NtOpenProcessToken(ProcessHandle, TOKEN_QUERY, &TokenHandle);
+    if (!NT_SUCCESS(Status))
+        return FALSE;
+
+    Status = NtQueryInformationToken(TokenHandle, TokenUser, Buffer, sizeof(Buffer), &Length);
+    NtClose(TokenHandle);
+    if (!NT_SUCCESS(Status))
+        return FALSE;
+
+    RtlInitializeSid(SystemSid, &NtAuthority, 1);
+    *RtlSubAuthoritySid(SystemSid, 0) = SECURITY_LOCAL_SYSTEM_RID;
+    return RtlEqualSid(User->User.Sid, SystemSid);
+}
+
 NTSTATUS
 NTAPI
 SmpHandleConnectionRequest(IN HANDLE SmApiPort,
                            IN PSB_API_MSG SbApiMsg)
 {
     BOOLEAN Accept = TRUE;
+    BOOLEAN Trusted = FALSE;
     HANDLE PortHandle, ProcessHandle;
     ULONG SessionId;
     UNICODE_STRING SubsystemPort;
@@ -297,6 +387,8 @@ SmpHandleConnectionRequest(IN HANDLE SmApiPort,
     REMOTE_PORT_VIEW PortView;
     SECURITY_QUALITY_OF_SERVICE SecurityQos;
     PSMP_SUBSYSTEM CidSubsystem, TypeSubsystem;
+    PSMP_SUBSYSTEM SessionSubsystem = NULL;
+    PSMP_SESSION_CONTROL Control = NULL, RegisteringControl = NULL;
 
     /* Initialize QoS data */
     SecurityQos.ImpersonationLevel = SecurityIdentification;
@@ -309,6 +401,7 @@ SmpHandleConnectionRequest(IN HANDLE SmApiPort,
         /* No need to get any handle -- assume session 0 */
         ProcessHandle = NULL;
         SessionId = 0;
+        Trusted = TRUE;
     }
     else
     {
@@ -318,10 +411,49 @@ SmpHandleConnectionRequest(IN HANDLE SmApiPort,
                                PROCESS_QUERY_INFORMATION,
                                &ObjectAttributes,
                                &SbApiMsg->h.ClientId);
-        if (!NT_SUCCESS(Status)) Accept = FALSE;
+        if (!NT_SUCCESS(Status))
+        {
+            Accept = FALSE;
+            ProcessHandle = NULL;
+            SessionId = 0;
+        }
+        else
+        {
+            /* Get its session ID */
+            SmpGetProcessMuSessionId(ProcessHandle, &SessionId);
+            Trusted = SmpIsClientLocalSystem(ProcessHandle);
+        }
+    }
 
-        /* Get its session ID */
-        SmpGetProcessMuSessionId(ProcessHandle, &SessionId);
+    if (Accept && ProcessHandle)
+    {
+        /* The smss of a session talks to us about that session */
+        Control = SmpLookupSessionControlByProcess(SbApiMsg->h.ClientId.UniqueProcess);
+        if (!Control)
+        {
+            /* The csrss a session smss started is not known yet, register it now */
+            RegisteringControl = SmpLookupSessionControl(SessionId);
+            if (RegisteringControl &&
+                (RegisteringControl->Window->SubsystemProcessId == SbApiMsg->h.ClientId.UniqueProcess))
+            {
+                CidSubsystem = SmpLocateKnownSubSysByCid(&SbApiMsg->h.ClientId);
+                if (CidSubsystem)
+                    SmpDereferenceSubsystem(CidSubsystem);
+                else
+                    SessionSubsystem = SmpCreateSessionSubsystem(&SbApiMsg->h.ClientId, SessionId);
+
+                if (!SessionSubsystem)
+                {
+                    SmpReleaseSessionControl(RegisteringControl);
+                    RegisteringControl = NULL;
+                }
+            }
+            else if (RegisteringControl)
+            {
+                SmpReleaseSessionControl(RegisteringControl);
+                RegisteringControl = NULL;
+            }
+        }
     }
 
     /* See if we already know about the caller's subsystem */
@@ -357,8 +489,10 @@ SmpHandleConnectionRequest(IN HANDLE SmApiPort,
         {
             ClientContext->ProcessHandle = ProcessHandle;
             ClientContext->Subsystem = CidSubsystem;
-            ClientContext->Reserved = NULL;
+            ClientContext->Control = Control;
+            ClientContext->Trusted = Trusted;
             ClientContext->PortHandle = NULL;
+            Control = NULL;
         }
         else
         {
@@ -385,9 +519,16 @@ SmpHandleConnectionRequest(IN HANDLE SmApiPort,
     {
         /* Close the process handle, reference the subsystem, and exit */
         DPRINT1("Accept failed or rejected: %lx\n", Status);
-        if (ClientContext != (PVOID)SbApiMsg) RtlFreeHeap(SmpHeap, 0, ClientContext);
+        if (ClientContext && (ClientContext != (PVOID)SbApiMsg))
+        {
+            if (ClientContext->Control) SmpReleaseSessionControl(ClientContext->Control);
+            RtlFreeHeap(SmpHeap, 0, ClientContext);
+        }
         if (ProcessHandle) NtClose(ProcessHandle);
         if (CidSubsystem) SmpDereferenceSubsystem(CidSubsystem);
+        if (SessionSubsystem) SmpDereferenceSubsystem(SessionSubsystem);
+        if (Control) SmpReleaseSessionControl(Control);
+        if (RegisteringControl) SmpReleaseSessionControl(RegisteringControl);
         return Status;
     }
 
@@ -419,6 +560,14 @@ SmpHandleConnectionRequest(IN HANDLE SmApiPort,
 
         /* Now that we're connected, signal the event handle */
         NtSetEvent(CidSubsystem->Event, NULL);
+
+        /* And let the session smss go on with the session */
+        if (RegisteringControl && (CidSubsystem == SessionSubsystem))
+        {
+            DPRINT1("SMSS: csrss %p of session %lu registered\n",
+                    SbApiMsg->h.ClientId.UniqueProcess, SessionId);
+            NtSetEvent(RegisteringControl->RegisteredEvent, NULL);
+        }
     }
     else if (CidSubsystem)
     {
@@ -429,6 +578,9 @@ SmpHandleConnectionRequest(IN HANDLE SmApiPort,
 
     /* Dereference the subsystem and return the result */
     if (CidSubsystem) SmpDereferenceSubsystem(CidSubsystem);
+    if (SessionSubsystem) SmpDereferenceSubsystem(SessionSubsystem);
+    if (Control) SmpReleaseSessionControl(Control);
+    if (RegisteringControl) SmpReleaseSessionControl(RegisteringControl);
     return Status;
 }
 
@@ -491,6 +643,11 @@ SmpApiLoop(
                 /* Destroy any state we had for this client */
                 DPRINT1("Port closed\n");
                 //if (ClientContext) SmpPushDeferredClientContext(ClientContext);
+                if (ClientContext && ClientContext->Control)
+                {
+                    SmpReleaseSessionControl(ClientContext->Control);
+                    ClientContext->Control = NULL;
+                }
                 ReplyMsg = NULL;
                 break;
 
@@ -541,6 +698,13 @@ SmpApiLoop(
                         _SEH2_YIELD(break);
                     }
                     _SEH2_END;
+                }
+
+                /* A new session answers later, from the thread that completes it */
+                if (Status == STATUS_PENDING)
+                {
+                    ReplyMsg = NULL;
+                    break;
                 }
 
                 /* Write the result value and return the message back */

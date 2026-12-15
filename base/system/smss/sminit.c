@@ -2305,13 +2305,12 @@ Quickie:
 
 NTSTATUS
 NTAPI
-SmpLoadDataFromRegistry(OUT PUNICODE_STRING InitialCommand)
+SmpLoadDataFromRegistry(VOID)
 {
     NTSTATUS Status;
     PLIST_ENTRY Head, NextEntry;
     PSMP_REGISTRY_VALUE RegEntry;
     PVOID OriginalEnvironment;
-    ULONG MuSessionId = 0;
     OBJECT_ATTRIBUTES ObjectAttributes;
     HANDLE KeyHandle;
     UNICODE_STRING DestinationString;
@@ -2500,19 +2499,28 @@ SmpLoadDataFromRegistry(OUT PUNICODE_STRING InitialCommand)
         return Status;
     }
 
-    /* And finally load all the subsystems for our first session! */
-    Status = SmpLoadSubSystemsForMuSession(&MuSessionId,
-                                           &SmpWindowsSubSysProcessId,
-                                           InitialCommand);
-    ASSERT(MuSessionId == 0);
-    if (!NT_SUCCESS(Status)) SMSS_CHECKPOINT(SmpLoadSubSystemsForMuSession, Status);
+    /* Write a few last registry keys with the boot partition information */
+    SmpTranslateSystemPartitionInformation();
+
+    /* Process "SetupExecute" values before any session exists */
+    NextEntry = SmpSetupExecuteList.Flink;
+    while (NextEntry != &SmpSetupExecuteList)
+    {
+        RegEntry = CONTAINING_RECORD(NextEntry, SMP_REGISTRY_VALUE, Entry);
+        SmpExecuteCommand(&RegEntry->Name, 0, NULL, 0);
+        NextEntry = NextEntry->Flink;
+    }
+
+    /* Sessions are made by child smss processes, hand them a snapshot of the settings */
+    SmpReadInitialSessionConfig();
+    Status = SmpCreateSharedConfig();
+    if (!NT_SUCCESS(Status)) SMSS_CHECKPOINT(SmpCreateSharedConfig, Status);
     return Status;
 }
 
 NTSTATUS
 NTAPI
-SmpInit(IN PUNICODE_STRING InitialCommand,
-        OUT PHANDLE ProcessHandle)
+SmpInit(VOID)
 {
     NTSTATUS Status, Status2;
     OBJECT_ATTRIBUTES ObjectAttributes;
@@ -2538,6 +2546,8 @@ SmpInit(IN PUNICODE_STRING InitialCommand,
     RtlInitializeCriticalSection(&SmpKnownSubSysLock);
     InitializeListHead(&SmpKnownSubSysHead);
     RtlInitializeCriticalSection(&SmpSessionListLock);
+    RtlInitializeCriticalSection(&SmpSessionControlLock);
+    InitializeListHead(&SmpSessionControlHead);
     InitializeListHead(&SmpSessionListHead);
 
     /* Initialize the process list */
@@ -2618,11 +2628,10 @@ SmpInit(IN PUNICODE_STRING InitialCommand,
     }
 
     /* Now initialize everything else based on the registry parameters */
-    Status = SmpLoadDataFromRegistry(InitialCommand);
+    Status = SmpLoadDataFromRegistry();
     if (NT_SUCCESS(Status))
     {
-        /* Autochk should've run now. Set the event and save the CSRSS handle */
-        *ProcessHandle = SmpWindowsSubSysProcess;
+        /* Autochk should've run now, set the event */
         NtSetEvent(EventHandle, NULL);
         NtClose(EventHandle);
     }

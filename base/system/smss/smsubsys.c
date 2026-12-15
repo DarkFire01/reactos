@@ -20,10 +20,6 @@ LIST_ENTRY SmpKnownSubSysHead;
 HANDLE SmpWindowsSubSysProcess;
 HANDLE SmpWindowsSubSysProcessId;
 BOOLEAN RegPosixSingleInstance;
-WCHAR InitialCommandBuffer[256];
-
-#define DEFAULT_INITIAL_COMMAND     L"winlogon.exe"
-#define DEFAULT_KMODE_SUBSYSTEM     L"\\SystemRoot\\System32\\win32k.sys"
 
 /* FUNCTIONS ******************************************************************/
 
@@ -508,170 +504,128 @@ Quickie2:
     return Status;
 }
 
+/**
+ * @brief
+ * Records a csrss started by a child smss once it connects to the API port.
+ *
+ * @param[in] ClientId
+ * The connecting csrss.
+ *
+ * @param[in] MuSessionId
+ * The session it runs in.
+ *
+ * @return
+ * The new subsystem, referenced for the caller and kept by the database.
+ */
+PSMP_SUBSYSTEM
+NTAPI
+SmpCreateSessionSubsystem(
+    _In_ PCLIENT_ID ClientId,
+    _In_ ULONG MuSessionId)
+{
+    PSMP_SUBSYSTEM Subsystem;
+    OBJECT_ATTRIBUTES ObjectAttributes;
+    NTSTATUS Status;
+
+    Subsystem = RtlAllocateHeap(SmpHeap, SmBaseTag, sizeof(*Subsystem));
+    if (!Subsystem)
+        return NULL;
+
+    RtlZeroMemory(Subsystem, sizeof(*Subsystem));
+    Subsystem->ReferenceCount = 2;
+    Subsystem->MuSessionId = MuSessionId;
+    Subsystem->ImageType = -1;
+    Subsystem->ClientId = *ClientId;
+
+    InitializeObjectAttributes(&ObjectAttributes, NULL, 0, NULL, NULL);
+    Status = NtOpenProcess(&Subsystem->ProcessHandle,
+                           PROCESS_ALL_ACCESS,
+                           &ObjectAttributes,
+                           ClientId);
+    if (NT_SUCCESS(Status))
+    {
+        Status = NtCreateEvent(&Subsystem->Event,
+                               EVENT_ALL_ACCESS,
+                               NULL,
+                               NotificationEvent,
+                               FALSE);
+    }
+    if (!NT_SUCCESS(Status))
+    {
+        DPRINT1("SMSS: Subsystem %p of session %lu cannot be tracked - Status == %lx\n",
+                ClientId->UniqueProcess, MuSessionId, Status);
+        if (Subsystem->ProcessHandle) NtClose(Subsystem->ProcessHandle);
+        RtlFreeHeap(SmpHeap, 0, Subsystem);
+        return NULL;
+    }
+
+    RtlEnterCriticalSection(&SmpKnownSubSysLock);
+    InsertTailList(&SmpKnownSubSysHead, &Subsystem->Entry);
+    RtlLeaveCriticalSection(&SmpKnownSubSysLock);
+    return Subsystem;
+}
+
+/**
+ * @brief
+ * Terminates every subsystem process of a session and waits for them.
+ *
+ * @param[in] MuSessionId
+ * The session to stop.
+ *
+ * @return
+ * STATUS_SUCCESS, failures to terminate are only logged.
+ */
 NTSTATUS
 NTAPI
-SmpLoadSubSystemsForMuSession(IN PULONG MuSessionId,
-                              OUT PHANDLE ProcessId,
-                              IN PUNICODE_STRING InitialCommand)
+SmpTerminateCsr(
+    _In_ ULONG MuSessionId)
 {
-    NTSTATUS Status = STATUS_SUCCESS, Status2;
-    PSMP_REGISTRY_VALUE RegEntry;
-    UNICODE_STRING DestinationString, NtPath;
+    LIST_ENTRY StopList;
     PLIST_ENTRY NextEntry;
-    LARGE_INTEGER Timeout;
-    PVOID State;
+    PSMP_SUBSYSTEM Subsystem;
+    NTSTATUS Status;
 
-    /* Write a few last registry keys with the boot partition information */
-    SmpTranslateSystemPartitionInformation();
+    InitializeListHead(&StopList);
 
-    /* Process "SetupExecute" values */
-    NextEntry = SmpSetupExecuteList.Flink;
-    while (NextEntry != &SmpSetupExecuteList)
+    /* Take them out of the database so nothing else finds them */
+    RtlEnterCriticalSection(&SmpKnownSubSysLock);
+    NextEntry = SmpKnownSubSysHead.Flink;
+    while (NextEntry != &SmpKnownSubSysHead)
     {
-        /* Execute each one and move on */
-        RegEntry = CONTAINING_RECORD(NextEntry, SMP_REGISTRY_VALUE, Entry);
-        SmpExecuteCommand(&RegEntry->Name, 0, NULL, 0);
+        Subsystem = CONTAINING_RECORD(NextEntry, SMP_SUBSYSTEM, Entry);
         NextEntry = NextEntry->Flink;
-    }
 
-    /* Now process the subsystems */
-    NextEntry = SmpSubSystemList.Flink;
-    while (NextEntry != &SmpSubSystemList)
+        if ((Subsystem->MuSessionId != MuSessionId) || Subsystem->Terminating)
+            continue;
+
+        Subsystem->Terminating = TRUE;
+        RemoveEntryList(&Subsystem->Entry);
+        InsertTailList(&StopList, &Subsystem->Entry);
+    }
+    RtlLeaveCriticalSection(&SmpKnownSubSysLock);
+
+    while (!IsListEmpty(&StopList))
     {
-        /* Get the entry and check if this is the special Win32k entry */
-        RegEntry = CONTAINING_RECORD(NextEntry, SMP_REGISTRY_VALUE, Entry);
-        if (_wcsicmp(RegEntry->Name.Buffer, L"Kmode") == 0)
+        NextEntry = RemoveHeadList(&StopList);
+        Subsystem = CONTAINING_RECORD(NextEntry, SMP_SUBSYSTEM, Entry);
+
+        DPRINT1("SMSS: Stopping subsystem %p of session %lu\n",
+                Subsystem->ClientId.UniqueProcess, MuSessionId);
+
+        if (Subsystem->ProcessHandle)
         {
-            /* Translate it */
-            if (!RtlDosPathNameToNtPathName_U(RegEntry->Value.Buffer,
-                                              &NtPath,
-                                              NULL,
-                                              NULL))
+            Status = NtTerminateProcess(Subsystem->ProcessHandle, STATUS_SUCCESS);
+            if (!NT_SUCCESS(Status) && (Status != STATUS_PROCESS_IS_TERMINATING))
             {
-                Status = STATUS_OBJECT_PATH_SYNTAX_BAD;
-                DPRINT1("Failed: %lx\n", Status);
+                DPRINT1("SMSS: Terminating subsystem %p failed - Status == %lx\n",
+                        Subsystem->ClientId.UniqueProcess, Status);
             }
-            else
-            {
-                /* Get the driver privilege */
-                Status = SmpAcquirePrivilege(SE_LOAD_DRIVER_PRIVILEGE, &State);
-                if (NT_SUCCESS(Status))
-                {
-                    /* Create the new session */
-                    ASSERT(AttachedSessionId == -1);
-                    Status = NtSetSystemInformation(SystemSessionCreate,
-                                                    MuSessionId,
-                                                    sizeof(*MuSessionId));
-                    if (!NT_SUCCESS(Status))
-                    {
-                        DPRINT1("SMSS: Session space creation failed\n");
-                        SmpReleasePrivilege(State);
-                        RtlFreeHeap(RtlGetProcessHeap(), 0, NtPath.Buffer);
-                        return Status;
-                    }
-                    AttachedSessionId = *MuSessionId;
-
-                    /*
-                     * Start Win32k.sys on this session. Use a hardcoded value
-                     * instead of the Kmode one...
-                     */
-                    RtlInitUnicodeString(&DestinationString,
-                                         DEFAULT_KMODE_SUBSYSTEM);
-                    Status = NtSetSystemInformation(SystemExtendServiceTableInformation,
-                                                    &DestinationString,
-                                                    sizeof(DestinationString));
-                    RtlFreeHeap(RtlGetProcessHeap(), 0, NtPath.Buffer);
-                    SmpReleasePrivilege(State);
-                    if (!NT_SUCCESS(Status))
-                    {
-                        DPRINT1("SMSS: Load of WIN32K failed.\n");
-                        return Status;
-                    }
-                }
-            }
+            NtWaitForSingleObject(Subsystem->ProcessHandle, FALSE, NULL);
         }
 
-        /* Next entry */
-        NextEntry = NextEntry->Flink;
+        /* Drop the reference the database held */
+        SmpDereferenceSubsystem(Subsystem);
     }
 
-    /* Now parse the required subsystem list */
-    NextEntry = SmpSubSystemsToLoad.Flink;
-    while (NextEntry != &SmpSubSystemsToLoad)
-    {
-        /* Get each entry and check if it's the internal debug or not */
-        RegEntry = CONTAINING_RECORD(NextEntry, SMP_REGISTRY_VALUE, Entry);
-        if (_wcsicmp(RegEntry->Name.Buffer, L"Debug") == 0)
-        {
-            /* Load the internal debug system */
-            Status = SmpExecuteCommand(&RegEntry->Value,
-                                       *MuSessionId,
-                                       ProcessId,
-                                       SMP_DEBUG_FLAG | SMP_SUBSYSTEM_FLAG);
-        }
-        else
-        {
-            /* Load the required subsystem */
-            Status = SmpExecuteCommand(&RegEntry->Value,
-                                       *MuSessionId,
-                                       ProcessId,
-                                       SMP_SUBSYSTEM_FLAG);
-        }
-        if (!NT_SUCCESS(Status))
-        {
-            DPRINT1("SMSS: Subsystem execute failed (%wZ)\n", &RegEntry->Value);
-            return Status;
-        }
-
-        /* Move to the next entry */
-        NextEntry = NextEntry->Flink;
-    }
-
-    /* Process the "Execute" list now */
-    NextEntry = SmpExecuteList.Blink;
-    if (NextEntry != &SmpExecuteList)
-    {
-        /* Get the custom initial command */
-        RegEntry = CONTAINING_RECORD(NextEntry, SMP_REGISTRY_VALUE, Entry);
-
-        /* Write the initial command and wait for 5 seconds (why??!) */
-        *InitialCommand = RegEntry->Name;
-        Timeout.QuadPart = -50000000;
-        NtDelayExecution(FALSE, &Timeout);
-    }
-    else
-    {
-        /* Use the default initial command (Winlogon) */
-        RtlInitUnicodeString(InitialCommand, DEFAULT_INITIAL_COMMAND);
-        InitialCommandBuffer[0] = UNICODE_NULL;
-
-        /* Check if there is a debugger for it */
-        Status2 = LdrQueryImageFileExecutionOptions(InitialCommand,
-                                                    L"Debugger",
-                                                    REG_SZ,
-                                                    InitialCommandBuffer,
-                                                    sizeof(InitialCommandBuffer) -
-                                                    InitialCommand->Length,
-                                                    NULL);
-        if ((NT_SUCCESS(Status2)) && (InitialCommandBuffer[0]))
-        {
-            /* Set up the debugger string */
-            RtlStringCbCatW(InitialCommandBuffer, sizeof(InitialCommandBuffer), L" ");
-            RtlStringCbCatW(InitialCommandBuffer, sizeof(InitialCommandBuffer), InitialCommand->Buffer);
-            RtlInitUnicodeString(InitialCommand, InitialCommandBuffer);
-        }
-    }
-
-    /* Finally check if there was a custom initial command */
-    NextEntry = SmpExecuteList.Flink;
-    while (NextEntry != &SmpExecuteList)
-    {
-        /* Execute each one */
-        RegEntry = CONTAINING_RECORD(NextEntry, SMP_REGISTRY_VALUE, Entry);
-        SmpExecuteCommand(&RegEntry->Name, *MuSessionId, NULL, 0);
-        NextEntry = NextEntry->Flink;
-    }
-
-    /* Return status */
-    return Status;
+    return STATUS_SUCCESS;
 }
