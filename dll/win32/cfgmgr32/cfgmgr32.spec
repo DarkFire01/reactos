@@ -218,6 +218,16 @@
 @ stdcall CM_Unregister_Device_Interface_ExA(str long long) setupapi.CM_Unregister_Device_Interface_ExA
 @ stdcall CM_Unregister_Device_Interface_ExW(wstr long long) setupapi.CM_Unregister_Device_Interface_ExW
 
+@ stdcall -version=0x602+ SwDeviceClose(ptr)
+@ stdcall -version=0x602+ SwDeviceCreate(wstr wstr ptr long ptr ptr ptr ptr)
+@ stdcall -version=0x602+ SwDeviceGetLifetime(ptr ptr)
+@ stdcall -version=0x602+ SwDeviceInterfacePropertySet(ptr wstr long ptr)
+@ stdcall -version=0x602+ SwDeviceInterfaceRegister(ptr ptr wstr long ptr long ptr)
+@ stdcall -version=0x602+ SwDeviceInterfaceSetState(ptr wstr long)
+@ stdcall -version=0x602+ SwDevicePropertySet(ptr long ptr)
+@ stdcall -version=0x602+ SwDeviceSetLifetime(ptr long)
+@ stdcall -version=0x602+ SwMemFree(ptr)
+
 # Deprecated functions, they are not present in Win2003 SP1
 @ stub CM_Remove_Unmarked_Children # setupapi.CM_Remove_Unmarked_Children
 @ stub CM_Remove_Unmarked_Children_Ex # setupapi.CM_Remove_Unmarked_Children_Ex

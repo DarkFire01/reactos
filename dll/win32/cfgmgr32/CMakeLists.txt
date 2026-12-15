@@ -1,7 +1,11 @@
 
+remove_definitions(-D_WIN32_WINNT=0x502)
+add_definitions(-D_WIN32_WINNT=0x601)
+
 spec2def(cfgmgr32.dll cfgmgr32.spec ADD_IMPORTLIB)
 
 list(APPEND SOURCE
+    swdevice.c
     cfgmgr32.rc
     ${CMAKE_CURRENT_BINARY_DIR}/cfgmgr32_stubs.c
     ${CMAKE_CURRENT_BINARY_DIR}/cfgmgr32.def)
