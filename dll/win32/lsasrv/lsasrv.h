@@ -116,8 +116,102 @@ extern PSID LsapAdministratorsSid;
 
 
 /* authpackage.c */
+#ifdef LSASRV_SECURITY_PACKAGES
+#include <sspi.h>
+#include <ntsecpkg.h>
+#else
+typedef enum _LSA_TOKEN_INFORMATION_TYPE
+{
+    LsaTokenInformationNull,
+    LsaTokenInformationV1
+} LSA_TOKEN_INFORMATION_TYPE, *PLSA_TOKEN_INFORMATION_TYPE;
+
+typedef struct _LSA_TOKEN_INFORMATION_NULL
+{
+    LARGE_INTEGER ExpirationTime;
+    PTOKEN_GROUPS Groups;
+} LSA_TOKEN_INFORMATION_NULL, *PLSA_TOKEN_INFORMATION_NULL;
+
+typedef struct _LSA_TOKEN_INFORMATION_V1
+{
+    LARGE_INTEGER ExpirationTime;
+    TOKEN_USER User;
+    PTOKEN_GROUPS Groups;
+    TOKEN_PRIMARY_GROUP PrimaryGroup;
+    PTOKEN_PRIVILEGES Privileges;
+    TOKEN_OWNER Owner;
+    TOKEN_DEFAULT_DACL DefaultDacl;
+} LSA_TOKEN_INFORMATION_V1, *PLSA_TOKEN_INFORMATION_V1;
+#endif
+
+/* Same layout as SECPKG_PRIMARY_CRED */
+typedef struct _LSAP_PRIMARY_CRED
+{
+    LUID LogonId;
+    UNICODE_STRING DownlevelName;
+    UNICODE_STRING DomainName;
+    UNICODE_STRING Password;
+    UNICODE_STRING OldPassword;
+    PSID UserSid;
+    ULONG Flags;
+    UNICODE_STRING DnsDomainName;
+    UNICODE_STRING Upn;
+    UNICODE_STRING LogonServer;
+    UNICODE_STRING Spare1;
+    UNICODE_STRING Spare2;
+    UNICODE_STRING Spare3;
+    UNICODE_STRING Spare4;
+} LSAP_PRIMARY_CRED, *PLSAP_PRIMARY_CRED;
+
+/* Same layout as SECPKG_CLIENT_INFO */
+typedef struct _LSAP_CLIENT_INFO
+{
+    LUID LogonId;
+    ULONG ProcessID;
+    ULONG ThreadID;
+    BOOLEAN HasTcbPrivilege;
+    BOOLEAN Impersonating;
+    BOOLEAN Restricted;
+} LSAP_CLIENT_INFO, *PLSAP_CLIENT_INFO;
+
+/* Same layout as SECPKG_CALL_INFO */
+typedef struct _LSAP_CALL_INFO
+{
+    ULONG ProcessId;
+    ULONG ThreadId;
+    ULONG Attributes;
+    ULONG CallCount;
+} LSAP_CALL_INFO, *PLSAP_CALL_INFO;
+
+#define LSAP_CALL_IS_TCB            0x00000200
+#define LSAP_PRIMARY_CRED_NO_TCB    0x00000010
+
 NTSTATUS
 LsapInitAuthPackages(VOID);
+
+PVOID
+NTAPI
+LsapAllocateHeapZero(
+    _In_ ULONG Length);
+
+VOID
+NTAPI
+LsapFreeHeap(
+    _In_ PVOID Base);
+
+NTSTATUS
+NTAPI
+LsapGetClientInfo(
+    _Out_ PLSAP_CLIENT_INFO ClientInfo);
+
+NTSTATUS
+LsapOpenClientToken(
+    _Out_ PHANDLE TokenHandle);
+
+NTSTATUS
+LsapQueryResourceGroups(
+    _In_ PSID Sid,
+    _Outptr_result_maybenull_ PTOKEN_GROUPS *Groups);
 
 NTSTATUS
 LsapLookupAuthenticationPackage(PLSA_API_MSG RequestMsg,
@@ -133,6 +227,69 @@ LsapLogonUser(PLSA_API_MSG RequestMsg,
 
 VOID
 LsapTerminateLogon(
+    _In_ PLUID LogonId);
+
+typedef struct _LSAP_SAVED_CALL
+{
+    PLSAP_LOGON_CONTEXT Context;
+    CLIENT_ID Client;
+    HANDLE Thread;
+} LSAP_SAVED_CALL, *PLSAP_SAVED_CALL;
+
+VOID
+LsapPushCallContext(
+    _In_ PLSAP_LOGON_CONTEXT LogonContext,
+    _In_ PCLIENT_ID ClientId,
+    _Out_ PLSAP_SAVED_CALL SavedCall);
+
+VOID
+LsapPopCallContext(
+    _In_ PLSAP_SAVED_CALL SavedCall);
+
+PLSAP_LOGON_CONTEXT
+LsapGetCurrentCallContext(VOID);
+
+PVOID
+LsapGetPackageDispatchTable(VOID);
+
+NTSTATUS
+NTAPI
+LsapCreateTokenEx(
+    _In_ PLUID LogonId,
+    _In_ PTOKEN_SOURCE TokenSource,
+    _In_ SECURITY_LOGON_TYPE LogonType,
+    _In_ SECURITY_IMPERSONATION_LEVEL ImpersonationLevel,
+    _In_ LSA_TOKEN_INFORMATION_TYPE TokenInformationType,
+    _In_ PVOID TokenInformation,
+    _In_opt_ PTOKEN_GROUPS TokenGroups,
+    _In_opt_ PUNICODE_STRING Workstation,
+    _In_opt_ PUNICODE_STRING ProfilePath,
+    _In_opt_ PVOID SessionInformation,
+    _In_ ULONG SessionInformationType,
+    _Out_ PHANDLE Token,
+    _Out_ PNTSTATUS SubStatus);
+
+/* sspi.c */
+NTSTATUS
+LsapInitSecurityPackages(VOID);
+
+NTSTATUS
+LsapSspiCall(
+    _Inout_ PLSA_API_MSG RequestMsg,
+    _In_ PLSAP_LOGON_CONTEXT LogonContext);
+
+VOID
+LsapSspiCleanupClient(
+    _In_ PLSAP_LOGON_CONTEXT LogonContext);
+
+VOID
+LsapSspAcceptCredentials(
+    _In_ SECURITY_LOGON_TYPE LogonType,
+    _In_ PUNICODE_STRING AccountName,
+    _In_ PLSAP_PRIMARY_CRED PrimaryCredentials);
+
+VOID
+LsapSspLogonTerminated(
     _In_ PLUID LogonId);
 
 
@@ -198,6 +355,12 @@ DsSetupInit(VOID);
 NTSTATUS
 LsapInitSids(VOID);
 
+BOOLEAN
+LsapGetWellKnownNames(
+    _In_ PSID Sid,
+    _Out_ PUNICODE_STRING AccountName,
+    _Out_ PUNICODE_STRING DomainName);
+
 ULONG
 LsapGetRelativeIdFromSid(PSID Sid);
 
@@ -219,6 +382,45 @@ LsapLookupSids(PLSAPR_SID_ENUM_BUFFER SidEnumBuffer,
                DWORD *MappedCount,
                DWORD LookupOptions,
                DWORD ClientRevision);
+
+NTSTATUS
+LsapAddDomainToDomainsList(PLSAPR_REFERENCED_DOMAIN_LIST ReferencedDomains,
+                           PUNICODE_STRING Name,
+                           PSID Sid,
+                           PULONG Index);
+
+/* negotiate.c */
+NTSTATUS
+LsapNegVirtualLogon(
+    _In_ SECURITY_LOGON_TYPE LogonType,
+    _Inout_updates_bytes_(SubmitBufferSize) PVOID ProtocolSubmitBuffer,
+    _In_ PVOID ClientBufferBase,
+    _In_ ULONG SubmitBufferSize,
+    _Out_ PLUID LogonId,
+    _Out_ PLSA_TOKEN_INFORMATION_TYPE TokenInformationType,
+    _Outptr_ PVOID *TokenInformation,
+    _Outptr_ PUNICODE_STRING *AccountName,
+    _Outptr_ PUNICODE_STRING *AuthenticatingAuthority,
+    _Outptr_ PUNICODE_STRING *MachineName,
+    _Inout_ PLSAP_PRIMARY_CRED PrimaryCredentials);
+
+VOID
+LsapNegAcceptCredentials(
+    _In_ PLSAP_PRIMARY_CRED PrimaryCredentials);
+
+NTSTATUS
+LsapNegServiceLogon(
+    _In_ PVOID ProtocolSubmitBuffer,
+    _In_ PVOID ClientBufferBase,
+    _In_ ULONG SubmitBufferSize,
+    _Out_ PBOOLEAN Handled,
+    _Out_ PLUID LogonId,
+    _Out_ PLSA_TOKEN_INFORMATION_TYPE TokenInformationType,
+    _Outptr_ PVOID *TokenInformation,
+    _Outptr_ PUNICODE_STRING *AccountName,
+    _Outptr_ PUNICODE_STRING *AuthenticatingAuthority,
+    _Outptr_ PUNICODE_STRING *MachineName,
+    _Inout_ PLSAP_PRIMARY_CRED PrimaryCredentials);
 
 /* lsarpc.c */
 NTSTATUS
@@ -460,6 +662,11 @@ NTAPI
 LsapDeleteLogonSession(IN PLUID LogonId);
 
 NTSTATUS
+LsapSetFullToken(
+    _In_ PLUID FilteredLogonId,
+    _In_ HANDLE FullToken);
+
+NTSTATUS
 NTAPI
 LsapAddCredential(
     _In_ PLUID LogonId,
@@ -493,11 +700,39 @@ LsapSetLogonSessionData(
     _In_ PUNICODE_STRING LogonDomain,
     _In_ PSID Sid);
 
+BOOLEAN
+LsapIsBuiltinLogonId(
+    _In_ PLUID LogonId);
+
+NTSTATUS
+LsapReferenceBuiltinLogonSession(
+    _In_ PLUID LogonId);
+
 NTSTATUS
 LsapEnumLogonSessions(IN OUT PLSA_API_MSG RequestMsg);
 
 NTSTATUS
 LsapGetLogonSessionData(IN OUT PLSA_API_MSG RequestMsg);
+
+/* sidmap.c */
+VOID
+LsapInitSidNameMapping(VOID);
+
+NTSTATUS
+LsapLookupMappedNames(
+    _In_ DWORD Count,
+    _In_ PRPC_UNICODE_STRING DomainNames,
+    _In_ PRPC_UNICODE_STRING AccountNames,
+    _Inout_ PLSAPR_REFERENCED_DOMAIN_LIST DomainsBuffer,
+    _Inout_ PLSAPR_TRANSLATED_SID_EX2 SidsBuffer,
+    _Inout_ PULONG Mapped);
+
+NTSTATUS
+LsapLookupMappedSids(
+    _In_ PLSAPR_SID_ENUM_BUFFER SidEnumBuffer,
+    _Inout_ PLSAPR_TRANSLATED_NAME_EX NamesBuffer,
+    _Inout_ PLSAPR_REFERENCED_DOMAIN_LIST DomainsBuffer,
+    _Inout_ PULONG Mapped);
 
 /* srm.c */
 NTSTATUS
@@ -510,6 +745,48 @@ LsapRmCreateLogonSession(
 NTSTATUS
 LsapRmDeleteLogonSession(
     PLUID LogonId);
+
+/* uac.c */
+#define LSAP_NO_INTEGRITY_LABEL 0xFFFFFFFF
+
+#ifndef LUA_TOKEN
+#define LUA_TOKEN 0x4
+#endif
+
+NTSTATUS
+LsapShouldSplitToken(
+    _In_ PSID UserSid,
+    _In_ HANDLE TokenHandle,
+    _Out_ PBOOLEAN Split);
+
+BOOLEAN
+LsapChooseIntegrityRid(
+    _In_ PLSA_TOKEN_INFORMATION_V1 TokenInfo,
+    _In_ BOOLEAN Lua,
+    _Out_ PULONG Rid);
+
+BOOLEAN
+LsapIsElevatedPrivilege(
+    _In_ PLUID Luid);
+
+NTSTATUS
+LsapSetMediumPlusIntegrity(
+    _In_ HANDLE TokenHandle);
+
+NTSTATUS
+LsapBuildLimitedDefaultDacl(
+    _In_ PSID UserSid,
+    _In_opt_ PTOKEN_GROUPS Groups,
+    _Out_ PACL *Dacl);
+
+NTSTATUS
+LsapFilterElevatedToken(
+    _In_ HANDLE TokenHandle,
+    _Out_ PHANDLE FilteredHandle);
+
+NTSTATUS
+LsapFilterNetworkToken(
+    _Inout_ PHANDLE TokenHandle);
 
 /* utils.c */
 INT

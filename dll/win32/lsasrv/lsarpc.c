@@ -4386,4 +4386,121 @@ LsarAdtReportSecurityEvent(
     return STATUS_NOT_IMPLEMENTED;
 }
 
+/* Function 82 */
+NTSTATUS
+WINAPI
+Opnum82NotUsedOnWire(
+    handle_t hBinding)
+{
+    return STATUS_NOT_IMPLEMENTED;
+}
+
+/* Function 83 */
+NTSTATUS
+WINAPI
+Opnum83NotUsedOnWire(
+    handle_t hBinding)
+{
+    return STATUS_NOT_IMPLEMENTED;
+}
+
+/* Function 84 */
+NTSTATUS
+WINAPI
+Opnum84NotUsedOnWire(
+    handle_t hBinding)
+{
+    return STATUS_NOT_IMPLEMENTED;
+}
+
+/* Function 85 */
+NTSTATUS
+WINAPI
+Opnum85NotUsedOnWire(
+    handle_t hBinding)
+{
+    return STATUS_NOT_IMPLEMENTED;
+}
+
+/* Function 86 */
+NTSTATUS
+WINAPI
+Opnum86NotUsedOnWire(
+    handle_t hBinding)
+{
+    return STATUS_NOT_IMPLEMENTED;
+}
+
+/* Function 87 */
+NTSTATUS
+WINAPI
+Opnum87NotUsedOnWire(
+    handle_t hBinding)
+{
+    return STATUS_NOT_IMPLEMENTED;
+}
+
+/* Function 88 */
+NTSTATUS
+WINAPI
+Opnum88NotUsedOnWire(
+    handle_t hBinding)
+{
+    return STATUS_NOT_IMPLEMENTED;
+}
+
+/* Function 89 */
+NTSTATUS
+WINAPI
+Opnum89NotUsedOnWire(
+    handle_t hBinding)
+{
+    return STATUS_NOT_IMPLEMENTED;
+}
+
+/* Function 90 */
+NTSTATUS
+WINAPI
+Opnum90NotUsedOnWire(
+    handle_t hBinding)
+{
+    return STATUS_NOT_IMPLEMENTED;
+}
+
+/* Function 91 */
+NTSTATUS
+WINAPI
+Opnum91NotUsedOnWire(
+    handle_t hBinding)
+{
+    return STATUS_NOT_IMPLEMENTED;
+}
+
+/* Function 92 */
+NTSTATUS
+WINAPI
+Opnum92NotUsedOnWire(
+    handle_t hBinding)
+{
+    return STATUS_NOT_IMPLEMENTED;
+}
+
+/* Function 93 */
+NTSTATUS
+WINAPI
+Opnum93NotUsedOnWire(
+    handle_t hBinding)
+{
+    return STATUS_NOT_IMPLEMENTED;
+}
+
+/* Function 94 */
+NTSTATUS
+WINAPI
+Opnum94NotUsedOnWire(
+    handle_t hBinding)
+{
+    return STATUS_NOT_IMPLEMENTED;
+}
+
 /* EOF */

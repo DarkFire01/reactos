@@ -718,6 +718,29 @@ LsapLookupWellKnownSid(PSID Sid)
 }
 
 
+/**
+ * @brief Returns the localized account and domain names of a well known SID.
+ *
+ * The strings point into the well known SID list and must not be freed.
+ */
+BOOLEAN
+LsapGetWellKnownNames(
+    _In_ PSID Sid,
+    _Out_ PUNICODE_STRING AccountName,
+    _Out_ PUNICODE_STRING DomainName)
+{
+    PWELL_KNOWN_SID Entry;
+
+    Entry = LsapLookupWellKnownSid(Sid);
+    if (Entry == NULL)
+        return FALSE;
+
+    *AccountName = Entry->AccountName;
+    *DomainName = Entry->DomainName;
+    return TRUE;
+}
+
+
 PWELL_KNOWN_SID
 LsapLookupIsolatedWellKnownName(PUNICODE_STRING AccountName)
 {
@@ -901,7 +924,7 @@ done:
 }
 
 
-static NTSTATUS
+NTSTATUS
 LsapAddDomainToDomainsList(PLSAPR_REFERENCED_DOMAIN_LIST ReferencedDomains,
                            PUNICODE_STRING Name,
                            PSID Sid,
@@ -1950,6 +1973,21 @@ LsapLookupNames(DWORD Count,
     if (Mapped == Count)
         goto done;
 
+    Status = LsapLookupMappedNames(Count,
+                                   DomainNames,
+                                   AccountNames,
+                                   DomainsBuffer,
+                                   SidsBuffer,
+                                   &Mapped);
+    if (!NT_SUCCESS(Status))
+    {
+        TRACE("LsapLookupMappedNames failed! (Status %lx)\n", Status);
+        goto done;
+    }
+
+    if (Mapped == Count)
+        goto done;
+
     Status = LsapLookupBuiltinNames(Count,
                                     DomainNames,
                                     AccountNames,
@@ -2495,6 +2533,17 @@ LsapLookupSids(PLSAPR_SID_ENUM_BUFFER SidEnumBuffer,
     if (!NT_SUCCESS(Status) &&
         Status != STATUS_NONE_MAPPED &&
         Status != STATUS_SOME_NOT_MAPPED)
+        goto done;
+
+    if (Mapped == SidEnumBuffer->Entries)
+        goto done;
+
+    /* Look-up SIDs registered through LsaManageSidNameMapping */
+    Status = LsapLookupMappedSids(SidEnumBuffer,
+                                  NamesBuffer,
+                                  DomainsBuffer,
+                                  &Mapped);
+    if (!NT_SUCCESS(Status))
         goto done;
 
     if (Mapped == SidEnumBuffer->Entries)

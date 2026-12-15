@@ -24,6 +24,8 @@ LsapDeregisterLogonProcess(PLSA_API_MSG RequestMsg,
 {
     TRACE("LsapDeregisterLogonProcess(%p %p)\n", RequestMsg, LogonContext);
 
+    LsapSspiCleanupClient(LogonContext);
+
     RemoveEntryList(&LogonContext->Entry);
 
     NtClose(LogonContext->ClientProcessHandle);
@@ -32,6 +34,39 @@ LsapDeregisterLogonProcess(PLSA_API_MSG RequestMsg,
     RtlFreeHeap(RtlGetProcessHeap(), 0, LogonContext);
 
     return STATUS_SUCCESS;
+}
+
+
+/**
+ * @brief Frees a logon context once its connection is gone.
+ *
+ * The context may already be freed by LsaDeregisterLogonProcess, so it is
+ * only touched when it is still on the list.
+ */
+static
+VOID
+LsapReleaseLogonContext(
+    _In_opt_ PLSAP_LOGON_CONTEXT LogonContext)
+{
+    PLIST_ENTRY Entry;
+
+    if (LogonContext == NULL)
+        return;
+
+    for (Entry = LsapLogonContextList.Flink;
+         Entry != &LsapLogonContextList;
+         Entry = Entry->Flink)
+    {
+        if (Entry != &LogonContext->Entry)
+            continue;
+
+        LsapSspiCleanupClient(LogonContext);
+        RemoveEntryList(&LogonContext->Entry);
+        NtClose(LogonContext->ClientProcessHandle);
+        NtClose(LogonContext->ConnectionHandle);
+        RtlFreeHeap(RtlGetProcessHeap(), 0, LogonContext);
+        return;
+    }
 }
 
 
@@ -263,12 +298,9 @@ AuthPortThreadRoutine(PVOID Param)
                 break;
 
             case LPC_PORT_CLOSED:
-                TRACE("Port closed\n");
-                ReplyMsg = NULL;
-                break;
-
             case LPC_CLIENT_DIED:
-                TRACE("Client died\n");
+                TRACE("Port closed or client died\n");
+                LsapReleaseLogonContext(LogonContext);
                 ReplyMsg = NULL;
                 break;
 
@@ -320,6 +352,11 @@ AuthPortThreadRoutine(PVOID Param)
 
                     case LSASS_REQUEST_POLICY_CHANGE_NOTIFY:
                         RequestMsg.Status = LsapRegisterNotification(&RequestMsg);
+                        ReplyMsg = &RequestMsg;
+                        break;
+
+                    case LSASS_REQUEST_SSPI_CALL:
+                        RequestMsg.Status = LsapSspiCall(&RequestMsg, LogonContext);
                         ReplyMsg = &RequestMsg;
                         break;
 

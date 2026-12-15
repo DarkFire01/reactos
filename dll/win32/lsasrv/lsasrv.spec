@@ -72,9 +72,10 @@
 @ stub LsaINotifyChangeNotification
 @ stub LsaINotifyNetlogonParametersChangeW
 @ stub LsaINotifyPasswordChanged
+@ stdcall LsaIOpenFullTokenByFilteredTokenLogonId(ptr long ptr)
 @ stdcall LsaIOpenPolicyTrusted(ptr)
 @ stub LsaIQueryForestTrustInfo
-@ stub LsaIQueryInformationPolicyTrusted
+@ stdcall LsaIQueryInformationPolicyTrusted(long ptr)
 @ stub LsaIQuerySiteInfo
 @ stub LsaIQuerySubnetInfo
 @ stub LsaIQueryUpnSuffixes
@@ -87,7 +88,9 @@
 @ stub LsaISetLogonGuidInLogonSession
 @ stub LsaISetPrivateData
 @ stub LsaISetSerialNumberPolicy
+@ stdcall LsaISetSupplementalTokenInfo(ptr ptr ptr)
 @ stub LsaISetTimesSecret
+@ stdcall LsaISspiDirectCall(long ptr long ptr ptr)
 @ stub LsaISetupWasRun
 @ stub LsaITestCall
 @ stub LsaIUnregisterAllPolicyChangeNotificationCallback

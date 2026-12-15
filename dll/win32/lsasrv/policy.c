@@ -34,6 +34,32 @@ LsaIOpenPolicyTrusted(OUT LSAPR_HANDLE *PolicyHandle)
 }
 
 
+/**
+ * @brief Queries the local policy for trusted in-process callers.
+ *
+ * Free the result with LsaIFree_LSAPR_POLICY_INFORMATION.
+ */
+NTSTATUS
+NTAPI
+LsaIQueryInformationPolicyTrusted(
+    _In_ POLICY_INFORMATION_CLASS InformationClass,
+    _Out_ PLSAPR_POLICY_INFORMATION *PolicyInformation)
+{
+    LSAPR_HANDLE PolicyHandle;
+    NTSTATUS Status;
+
+    *PolicyInformation = NULL;
+
+    Status = LsaIOpenPolicyTrusted(&PolicyHandle);
+    if (!NT_SUCCESS(Status))
+        return Status;
+
+    Status = LsarQueryInformationPolicy(PolicyHandle, InformationClass, PolicyInformation);
+    LsarClose(&PolicyHandle);
+    return Status;
+}
+
+
 NTSTATUS
 LsarQueryAuditLog(PLSA_DB_OBJECT PolicyObject,
                   PLSAPR_POLICY_INFORMATION *PolicyInformation)

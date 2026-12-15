@@ -22,6 +22,7 @@ typedef struct _LSAP_LOGON_SESSION
     UNICODE_STRING LogonServer;
     UNICODE_STRING DnsDomainName;
     UNICODE_STRING Upn;
+    HANDLE FullToken;
 } LSAP_LOGON_SESSION, *PLSAP_LOGON_SESSION;
 
 
@@ -80,6 +81,10 @@ LsapSetLogonSessionData(
     Session = LsapGetLogonSession(LogonId);
     if (Session == NULL)
         return STATUS_NO_SUCH_LOGON_SESSION;
+
+    /* Built in sessions are shared by many logons and keep their first data */
+    if (Session->UserName.Buffer != NULL)
+        return STATUS_SUCCESS;
 
     TRACE("LogonType %lu\n", LogonType);
     Session->LogonType = LogonType;
@@ -196,6 +201,55 @@ LsapCreateLogonSession(IN PLUID LogonId)
 }
 
 
+/**
+ * @brief Tells whether a logon ID is one of the fixed system logon sessions.
+ */
+BOOLEAN
+LsapIsBuiltinLogonId(
+    _In_ PLUID LogonId)
+{
+    return LogonId->HighPart == 0 &&
+           LogonId->LowPart >= 0x3E3 &&
+           LogonId->LowPart <= 0x3E7;
+}
+
+
+/**
+ * @brief Looks up a fixed system logon session and creates it on first use.
+ *
+ * The kernel creates the SYSTEM and anonymous sessions itself, so a session
+ * that already exists there only gets its LSA entry.
+ */
+NTSTATUS
+LsapReferenceBuiltinLogonSession(
+    _In_ PLUID LogonId)
+{
+    PLSAP_LOGON_SESSION Session;
+    NTSTATUS Status;
+
+    if (LsapGetLogonSession(LogonId) != NULL)
+        return STATUS_SUCCESS;
+
+    Session = RtlAllocateHeap(RtlGetProcessHeap(), HEAP_ZERO_MEMORY, sizeof(*Session));
+    if (Session == NULL)
+        return STATUS_INSUFFICIENT_RESOURCES;
+
+    RtlCopyLuid(&Session->LogonId, LogonId);
+
+    Status = LsapRmCreateLogonSession(LogonId);
+    if (!NT_SUCCESS(Status) && Status != STATUS_LOGON_SESSION_EXISTS)
+    {
+        RtlFreeHeap(RtlGetProcessHeap(), 0, Session);
+        return Status;
+    }
+
+    InsertHeadList(&SessionListHead, &Session->Entry);
+    SessionCount++;
+
+    return STATUS_SUCCESS;
+}
+
+
 NTSTATUS
 NTAPI
 LsapDeleteLogonSession(IN PLUID LogonId)
@@ -247,9 +301,135 @@ LsapDeleteLogonSession(IN PLUID LogonId)
     if (Session->Upn.Buffer != NULL)
         RtlFreeHeap(RtlGetProcessHeap(), 0, Session->Upn.Buffer);
 
+    if (Session->FullToken != NULL)
+        NtClose(Session->FullToken);
+
     /* Free the session entry */
     RtlFreeHeap(RtlGetProcessHeap(), 0, Session);
 
+    return STATUS_SUCCESS;
+}
+
+
+/**
+ * @brief Keeps the full token of a split logon in its filtered logon session.
+ */
+NTSTATUS
+LsapSetFullToken(
+    _In_ PLUID FilteredLogonId,
+    _In_ HANDLE FullToken)
+{
+    PLSAP_LOGON_SESSION Session;
+    HANDLE Copy;
+    NTSTATUS Status;
+
+    Session = LsapGetLogonSession(FilteredLogonId);
+    if (Session == NULL)
+        return STATUS_NO_SUCH_LOGON_SESSION;
+
+    Status = NtDuplicateObject(NtCurrentProcess(),
+                               FullToken,
+                               NtCurrentProcess(),
+                               &Copy,
+                               0,
+                               0,
+                               DUPLICATE_SAME_ACCESS);
+    if (!NT_SUCCESS(Status))
+        return Status;
+
+    if (Session->FullToken != NULL)
+        NtClose(Session->FullToken);
+    Session->FullToken = Copy;
+    return STATUS_SUCCESS;
+}
+
+
+/* Labels the token object with its own integrity level, no write up */
+static
+NTSTATUS
+LsapLabelTokenObject(
+    _In_ HANDLE Token)
+{
+    UCHAR LabelBuffer[sizeof(TOKEN_MANDATORY_LABEL) + SECURITY_MAX_SID_SIZE];
+    PTOKEN_MANDATORY_LABEL Label = (PTOKEN_MANDATORY_LABEL)LabelBuffer;
+    UCHAR AclBuffer[sizeof(ACL) + sizeof(SYSTEM_MANDATORY_LABEL_ACE) + SECURITY_MAX_SID_SIZE];
+    PACL Sacl = (PACL)AclBuffer;
+    SECURITY_DESCRIPTOR Sd;
+    ULONG Returned;
+    NTSTATUS Status;
+
+    Status = NtQueryInformationToken(Token, TokenIntegrityLevel, Label, sizeof(LabelBuffer), &Returned);
+    if (NT_SUCCESS(Status))
+        Status = RtlCreateSecurityDescriptor(&Sd, SECURITY_DESCRIPTOR_REVISION);
+    if (NT_SUCCESS(Status))
+        Status = RtlCreateAcl(Sacl, sizeof(AclBuffer), ACL_REVISION);
+    if (NT_SUCCESS(Status))
+    {
+        Status = RtlAddMandatoryAce(Sacl,
+                                    ACL_REVISION,
+                                    0,
+                                    Label->Label.Sid,
+                                    SYSTEM_MANDATORY_LABEL_ACE_TYPE,
+                                    SYSTEM_MANDATORY_LABEL_NO_WRITE_UP);
+    }
+    if (NT_SUCCESS(Status))
+        Status = RtlSetSaclSecurityDescriptor(&Sd, TRUE, Sacl, FALSE);
+    if (NT_SUCCESS(Status))
+        Status = NtSetSecurityObject(Token, LABEL_SECURITY_INFORMATION, &Sd);
+
+    return Status;
+}
+
+
+/**
+ * @brief Opens the full token that belongs to a filtered logon session.
+ *
+ * @return STATUS_NO_SUCH_LOGON_SESSION for an unknown logon id and
+ * STATUS_NO_TOKEN when the session is not the filtered half of a split logon.
+ */
+NTSTATUS
+NTAPI
+LsaIOpenFullTokenByFilteredTokenLogonId(
+    _In_ PLUID FilteredLogonId,
+    _In_ SECURITY_IMPERSONATION_LEVEL ImpersonationLevel,
+    _Out_ PHANDLE FullToken)
+{
+    PLSAP_LOGON_SESSION Session;
+    OBJECT_ATTRIBUTES ObjectAttributes;
+    SECURITY_QUALITY_OF_SERVICE Qos;
+    HANDLE Token = NULL;
+    NTSTATUS Status;
+
+    Session = LsapGetLogonSession(FilteredLogonId);
+    if (Session == NULL)
+        return STATUS_NO_SUCH_LOGON_SESSION;
+    if (Session->FullToken == NULL)
+        return STATUS_NO_TOKEN;
+
+    Qos.Length = sizeof(Qos);
+    Qos.ImpersonationLevel = ImpersonationLevel;
+    Qos.ContextTrackingMode = SECURITY_STATIC_TRACKING;
+    Qos.EffectiveOnly = FALSE;
+    InitializeObjectAttributes(&ObjectAttributes, NULL, 0, NULL, NULL);
+    ObjectAttributes.SecurityQualityOfService = &Qos;
+
+    Status = NtDuplicateToken(Session->FullToken,
+                              TOKEN_ALL_ACCESS,
+                              &ObjectAttributes,
+                              FALSE,
+                              TokenImpersonation,
+                              &Token);
+    if (NT_SUCCESS(Status))
+        Status = LsapLabelTokenObject(Token);
+
+    if (!NT_SUCCESS(Status))
+    {
+        if (Token != NULL)
+            NtClose(Token);
+        return Status;
+    }
+
+    *FullToken = Token;
     return STATUS_SUCCESS;
 }
 

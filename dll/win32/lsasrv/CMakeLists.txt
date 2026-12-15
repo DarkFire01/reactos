@@ -17,6 +17,7 @@ list(APPEND SOURCE
     lookup.c
     lsarpc.c
     lsasrv.c
+    negotiate.c
     notify.c
     policy.c
     privileges.c
@@ -24,7 +25,9 @@ list(APPEND SOURCE
     security.c
     service.c
     session.c
+    sidmap.c
     srm.c
+    uac.c
     utils.c
     lsasrv.h
     ${CMAKE_CURRENT_BINARY_DIR}/dssetup_s.c
@@ -33,6 +36,8 @@ list(APPEND SOURCE
 
 add_library(lsasrv MODULE
     ${SOURCE}
+    spnego.c
+    sspi.c
     lsasrv.rc
     ${CMAKE_CURRENT_BINARY_DIR}/lsasrv.def)
 
@@ -40,4 +45,5 @@ set_module_type(lsasrv win32dll UNICODE)
 target_link_libraries(lsasrv wine ${PSEH_LIB})
 add_importlibs(lsasrv samsrv rpcrt4 msvcrt kernel32 advapi32 ntdll)
 add_pch(lsasrv lsasrv.h SOURCE)
+set_source_files_properties(spnego.c sspi.c PROPERTIES SKIP_PRECOMPILE_HEADERS ON)
 add_cd_file(TARGET lsasrv DESTINATION reactos/system32 FOR all)

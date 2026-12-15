@@ -285,6 +285,9 @@ LsapInitLsa(VOID)
     /* Initialize the well known SIDs */
     LsapInitSids();
 
+    /* Initialize the SID name mapping cache */
+    LsapInitSidNameMapping();
+
     /* Initialize the SRM server */
     Status = LsapRmInitializeServer();
     if (!NT_SUCCESS(Status))
@@ -309,6 +312,11 @@ LsapInitLsa(VOID)
         ERR("LsapInitAuthPackages() failed (Status 0x%08lx)\n", Status);
         return Status;
     }
+
+    /* Security packages reuse the authentication package modules */
+    Status = LsapInitSecurityPackages();
+    if (!NT_SUCCESS(Status))
+        ERR("LsapInitSecurityPackages() failed (Status 0x%08lx)\n", Status);
 
     /* Enable the token creation privilege for the rest of our lifetime */
     Status = RtlAdjustPrivilege(SE_CREATE_TOKEN_PRIVILEGE, TRUE, FALSE, &PrivilegeEnabled);

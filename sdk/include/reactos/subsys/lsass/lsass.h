@@ -24,6 +24,7 @@ typedef enum _LSA_API_NUMBER
     LSASS_REQUEST_ENUM_LOGON_SESSIONS,
     LSASS_REQUEST_GET_LOGON_SESSION_DATA,
     LSASS_REQUEST_POLICY_CHANGE_NOTIFY,
+    LSASS_REQUEST_SSPI_CALL,
     LSASS_REQUEST_MAXIMUM
 } LSA_API_NUMBER, *PLSA_API_NUMBER;
 
@@ -178,6 +179,26 @@ typedef struct _LSA_POLICY_CHANGE_NOTIFY_MSG
 } LSA_POLICY_CHANGE_NOTIFY_MSG, *PLSA_POLICY_CHANGE_NOTIFY_MSG;
 
 
+/* Request and reply blobs live in the caller's address space, see lsasspi.h */
+typedef struct _LSA_SSPI_CALL_MSG
+{
+    union
+    {
+        struct
+        {
+            ULONG Function;
+            ULONG RequestLength;
+            PVOID RequestBuffer;
+        } Request;
+        struct
+        {
+            ULONG ReplyLength;
+            PVOID ReplyBuffer;
+        } Reply;
+    };
+} LSA_SSPI_CALL_MSG, *PLSA_SSPI_CALL_MSG;
+
+
 typedef struct _LSA_API_MSG
 {
     PORT_MESSAGE h;
@@ -197,6 +218,7 @@ typedef struct _LSA_API_MSG
                 LSA_ENUM_LOGON_SESSIONS_MSG EnumLogonSessions;
                 LSA_GET_LOGON_SESSION_DATA_MSG GetLogonSessionData;
                 LSA_POLICY_CHANGE_NOTIFY_MSG PolicyChangeNotify;
+                LSA_SSPI_CALL_MSG SspiCall;
             };
         };
     };

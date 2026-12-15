@@ -582,6 +582,41 @@ typedef struct _LSA_FOREST_TRUST_COLLISION_INFORMATION {
 cpp_quote("#endif")
 
 
+/* SID name mapping */
+
+typedef struct _LSAPR_SID_NAME_MAPPING_ADD_INPUT
+{
+    RPC_UNICODE_STRING DomainName;
+    RPC_UNICODE_STRING AccountName;
+    PRPC_SID Sid;
+    ULONG Flags;
+} LSAPR_SID_NAME_MAPPING_ADD_INPUT, *PLSAPR_SID_NAME_MAPPING_ADD_INPUT;
+
+typedef struct _LSAPR_SID_NAME_MAPPING_REMOVE_INPUT
+{
+    RPC_UNICODE_STRING DomainName;
+    RPC_UNICODE_STRING AccountName;
+} LSAPR_SID_NAME_MAPPING_REMOVE_INPUT, *PLSAPR_SID_NAME_MAPPING_REMOVE_INPUT;
+
+typedef struct _LSAPR_SID_NAME_MAPPING_ADD_MULTIPLE_INPUT
+{
+    [range(0, 4096)] ULONG Count;
+    [size_is(Count)] PLSAPR_SID_NAME_MAPPING_ADD_INPUT Mappings;
+} LSAPR_SID_NAME_MAPPING_ADD_MULTIPLE_INPUT, *PLSAPR_SID_NAME_MAPPING_ADD_MULTIPLE_INPUT;
+
+typedef [switch_type(ULONG)] union _LSAPR_SID_NAME_MAPPING_INPUT
+{
+    [case(0)] LSAPR_SID_NAME_MAPPING_ADD_INPUT AddInput;
+    [case(1)] LSAPR_SID_NAME_MAPPING_REMOVE_INPUT RemoveInput;
+    [case(2)] LSAPR_SID_NAME_MAPPING_ADD_MULTIPLE_INPUT AddMultipleInput;
+} LSAPR_SID_NAME_MAPPING_INPUT, *PLSAPR_SID_NAME_MAPPING_INPUT;
+
+typedef struct _LSAPR_SID_NAME_MAPPING_OUTPUT
+{
+    ULONG ErrorCode;
+} LSAPR_SID_NAME_MAPPING_OUTPUT, *PLSAPR_SID_NAME_MAPPING_OUTPUT;
+
+
 /* Credentials */
 
 typedef struct _CREDPR_TARGET_INFORMATION
@@ -1299,6 +1334,93 @@ cpp_quote("#if _WIN32_WINNT >= 0x0501")
     __stdcall
     LsarAdtReportSecurityEvent(
         [in] handle_t hBinding); /* FIXME */
+
+    /* Function 82 */
+    NTSTATUS
+    __stdcall
+    Opnum82NotUsedOnWire(
+        [in] handle_t hBinding);
+
+    /* Function 83 */
+    NTSTATUS
+    __stdcall
+    Opnum83NotUsedOnWire(
+        [in] handle_t hBinding);
+
+    /* Function 84 */
+    NTSTATUS
+    __stdcall
+    Opnum84NotUsedOnWire(
+        [in] handle_t hBinding);
+
+    /* Function 85 */
+    NTSTATUS
+    __stdcall
+    Opnum85NotUsedOnWire(
+        [in] handle_t hBinding);
+
+    /* Function 86 */
+    NTSTATUS
+    __stdcall
+    Opnum86NotUsedOnWire(
+        [in] handle_t hBinding);
+
+    /* Function 87 */
+    NTSTATUS
+    __stdcall
+    Opnum87NotUsedOnWire(
+        [in] handle_t hBinding);
+
+    /* Function 88 */
+    NTSTATUS
+    __stdcall
+    Opnum88NotUsedOnWire(
+        [in] handle_t hBinding);
+
+    /* Function 89 */
+    NTSTATUS
+    __stdcall
+    Opnum89NotUsedOnWire(
+        [in] handle_t hBinding);
+
+    /* Function 90 */
+    NTSTATUS
+    __stdcall
+    Opnum90NotUsedOnWire(
+        [in] handle_t hBinding);
+
+    /* Function 91 */
+    NTSTATUS
+    __stdcall
+    Opnum91NotUsedOnWire(
+        [in] handle_t hBinding);
+
+    /* Function 92 */
+    NTSTATUS
+    __stdcall
+    Opnum92NotUsedOnWire(
+        [in] handle_t hBinding);
+
+    /* Function 93 */
+    NTSTATUS
+    __stdcall
+    Opnum93NotUsedOnWire(
+        [in] handle_t hBinding);
+
+    /* Function 94 */
+    NTSTATUS
+    __stdcall
+    Opnum94NotUsedOnWire(
+        [in] handle_t hBinding);
+
+    /* Function 95 */
+    NTSTATUS
+    __stdcall
+    LsarManageSidNameMapping(
+        [in, unique] PLSAPR_SERVER_NAME SystemName,
+        [in] ULONG OpType,
+        [in, switch_is(OpType)] PLSAPR_SID_NAME_MAPPING_INPUT OpInput,
+        [out] PLSAPR_SID_NAME_MAPPING_OUTPUT *OpOutput);
 
 cpp_quote("#endif /* _WIN32_WINNT >= 0x0501 */")
 cpp_quote("#endif /* _WIN32_WINNT >= 0x0500 */")
