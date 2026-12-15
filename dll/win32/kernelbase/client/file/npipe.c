@@ -1250,4 +1250,56 @@ TransactNamedPipe(IN HANDLE hNamedPipe,
     return TRUE;
 }
 
+#ifndef FSCTL_PIPE_GET_CONNECTION_ATTRIBUTE
+#define FSCTL_PIPE_GET_CONNECTION_ATTRIBUTE CTL_CODE(FILE_DEVICE_NAMED_PIPE, 12, METHOD_BUFFERED, FILE_ANY_ACCESS)
+#endif
+
+/**
+ * @brief Returns the computer name of the client end of a named pipe.
+ *
+ * Fails with ERROR_PIPE_LOCAL when the client is on this machine.
+ */
+BOOL
+WINAPI
+GetNamedPipeClientComputerNameW(
+    _In_ HANDLE Pipe,
+    _Out_writes_bytes_(ClientComputerNameLength) LPWSTR ClientComputerName,
+    _In_ ULONG ClientComputerNameLength)
+{
+    static CHAR Attribute[] = "ClientComputerName";
+    IO_STATUS_BLOCK IoStatus;
+    HANDLE Event;
+    NTSTATUS Status;
+
+    Status = NtCreateEvent(&Event, EVENT_ALL_ACCESS, NULL, NotificationEvent, FALSE);
+    if (NT_SUCCESS(Status))
+    {
+        Status = NtFsControlFile(Pipe,
+                                 Event,
+                                 NULL,
+                                 NULL,
+                                 &IoStatus,
+                                 FSCTL_PIPE_GET_CONNECTION_ATTRIBUTE,
+                                 Attribute,
+                                 sizeof(Attribute),
+                                 ClientComputerName,
+                                 ClientComputerNameLength);
+        if (Status == STATUS_PENDING)
+        {
+            Status = NtWaitForSingleObject(Event, FALSE, NULL);
+            if (NT_SUCCESS(Status))
+                Status = IoStatus.Status;
+        }
+        NtClose(Event);
+
+        if (NT_SUCCESS(Status))
+            return TRUE;
+    }
+
+    BaseSetLastNTError(Status);
+    if (GetLastError() == ERROR_NOT_FOUND)
+        SetLastError(ERROR_PIPE_LOCAL);
+    return FALSE;
+}
+
 /* EOF */

@@ -608,6 +608,59 @@ BOOL WINAPI GetNamedPipeClientSessionId( HANDLE pipe, ULONG *id )
                                           sizeof("ClientSessionId"), id, sizeof(*id) ));
 }
 
+/**
+ * @brief ANSI form of GetNamedPipeClientComputerNameW.
+ */
+BOOL
+WINAPI
+GetNamedPipeClientComputerNameA(
+    _In_ HANDLE Pipe,
+    _Out_writes_bytes_(ClientComputerNameLength) LPSTR ClientComputerName,
+    _In_ ULONG ClientComputerNameLength)
+{
+    WCHAR Name[MAX_PATH + 1];
+    UNICODE_STRING UnicodeName;
+    ANSI_STRING AnsiName;
+    NTSTATUS Status;
+    BOOL Result = TRUE;
+
+    if (ClientComputerNameLength == 0)
+    {
+        SetLastError(ERROR_INSUFFICIENT_BUFFER);
+        return FALSE;
+    }
+
+    RtlZeroMemory(Name, sizeof(Name));
+    if (!GetNamedPipeClientComputerNameW(Pipe, Name, MAX_PATH * sizeof(WCHAR)))
+        return FALSE;
+
+    RtlInitUnicodeString(&UnicodeName, Name);
+    Status = RtlUnicodeStringToAnsiString(&AnsiName, &UnicodeName, TRUE);
+    if (!NT_SUCCESS(Status))
+    {
+        BaseSetLastNTError(Status);
+        return FALSE;
+    }
+
+    if (AnsiName.Length == 0)
+    {
+        ClientComputerName[0] = ANSI_NULL;
+    }
+    else if (ClientComputerNameLength >= (ULONG)AnsiName.Length + 1)
+    {
+        RtlCopyMemory(ClientComputerName, AnsiName.Buffer, AnsiName.Length);
+        ClientComputerName[AnsiName.Length] = ANSI_NULL;
+    }
+    else
+    {
+        SetLastError(ERROR_INSUFFICIENT_BUFFER);
+        Result = FALSE;
+    }
+
+    RtlFreeAnsiString(&AnsiName);
+    return Result;
+}
+
 /***********************************************************************
  *           GetNamedPipeServerProcessId  (KERNEL32.@)
  */

@@ -294,6 +294,8 @@ typedef struct _NP_CCB
     PVOID ClientSession;
     HANDLE ServerProcessId;
     ULONG ServerSessionId;
+    HANDLE ClientProcessId;
+    ULONG ClientSessionId;
     PNP_NONPAGED_CCB NonPagedCcb;
     NP_DATA_QUEUE DataQueue[2];
     PSECURITY_CLIENT_CONTEXT ClientContext;

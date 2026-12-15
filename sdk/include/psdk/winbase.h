@@ -373,6 +373,7 @@ extern "C" {
 #define LOGON32_PROVIDER_WINNT35	1
 #define LOGON32_PROVIDER_WINNT40	2
 #define LOGON32_PROVIDER_WINNT50	3
+#define LOGON32_PROVIDER_VIRTUAL	4
 #define LOGON32_LOGON_INTERACTIVE	2
 #define LOGON32_LOGON_NETWORK	3
 #define LOGON32_LOGON_BATCH	4
@@ -2069,6 +2070,22 @@ GetNamedPipeClientProcessId(
     _In_ HANDLE Pipe,
     _Out_ PULONG ClientProcessId);
 
+WINBASEAPI
+BOOL
+WINAPI
+GetNamedPipeClientComputerNameA(
+    _In_ HANDLE Pipe,
+    _Out_writes_bytes_(ClientComputerNameLength) LPSTR ClientComputerName,
+    _In_ ULONG ClientComputerNameLength);
+
+WINBASEAPI
+BOOL
+WINAPI
+GetNamedPipeClientComputerNameW(
+    _In_ HANDLE Pipe,
+    _Out_writes_bytes_(ClientComputerNameLength) LPWSTR ClientComputerName,
+    _In_ ULONG ClientComputerNameLength);
+
 BOOL
 WINAPI
 GetNamedPipeHandleStateA(
@@ -2658,6 +2675,50 @@ LookupAccountSidW(
   _In_ PSID Sid,
   _Out_writes_to_opt_(*cchName, *cchName + 1) LPWSTR Name,
   _Inout_  LPDWORD cchName,
+  _Out_writes_to_opt_(*cchReferencedDomainName, *cchReferencedDomainName + 1) LPWSTR ReferencedDomainName,
+  _Inout_ LPDWORD cchReferencedDomainName,
+  _Out_ PSID_NAME_USE peUse);
+
+_Success_(return != FALSE)
+BOOL
+WINAPI
+LookupAccountNameLocalA(
+  _In_ LPCSTR lpAccountName,
+  _Out_writes_bytes_to_opt_(*cbSid, *cbSid) PSID Sid,
+  _Inout_ LPDWORD cbSid,
+  _Out_writes_to_opt_(*cchReferencedDomainName, *cchReferencedDomainName + 1) LPSTR ReferencedDomainName,
+  _Inout_ LPDWORD cchReferencedDomainName,
+  _Out_ PSID_NAME_USE peUse);
+
+_Success_(return != FALSE)
+BOOL
+WINAPI
+LookupAccountNameLocalW(
+  _In_ LPCWSTR lpAccountName,
+  _Out_writes_bytes_to_opt_(*cbSid, *cbSid) PSID Sid,
+  _Inout_ LPDWORD cbSid,
+  _Out_writes_to_opt_(*cchReferencedDomainName, *cchReferencedDomainName + 1) LPWSTR ReferencedDomainName,
+  _Inout_ LPDWORD cchReferencedDomainName,
+  _Out_ PSID_NAME_USE peUse);
+
+_Success_(return != FALSE)
+BOOL
+WINAPI
+LookupAccountSidLocalA(
+  _In_ PSID Sid,
+  _Out_writes_to_opt_(*cchName, *cchName + 1) LPSTR Name,
+  _Inout_ LPDWORD cchName,
+  _Out_writes_to_opt_(*cchReferencedDomainName, *cchReferencedDomainName + 1) LPSTR ReferencedDomainName,
+  _Inout_ LPDWORD cchReferencedDomainName,
+  _Out_ PSID_NAME_USE peUse);
+
+_Success_(return != FALSE)
+BOOL
+WINAPI
+LookupAccountSidLocalW(
+  _In_ PSID Sid,
+  _Out_writes_to_opt_(*cchName, *cchName + 1) LPWSTR Name,
+  _Inout_ LPDWORD cchName,
   _Out_writes_to_opt_(*cchReferencedDomainName, *cchReferencedDomainName + 1) LPWSTR ReferencedDomainName,
   _Inout_ LPDWORD cchReferencedDomainName,
   _Out_ PSID_NAME_USE peUse);
@@ -3568,6 +3629,8 @@ typedef PCACTCTXW PCACTCTX;
 #define LogonUserEx LogonUserExW
 #define LookupAccountName LookupAccountNameW
 #define LookupAccountSid LookupAccountSidW
+#define LookupAccountNameLocal LookupAccountNameLocalW
+#define LookupAccountSidLocal LookupAccountSidLocalW
 #define LookupPrivilegeDisplayName LookupPrivilegeDisplayNameW
 #define LookupPrivilegeName LookupPrivilegeNameW
 #define LookupPrivilegeValue LookupPrivilegeValueW
@@ -3775,6 +3838,8 @@ typedef ENUMRESTYPEPROCA ENUMRESTYPEPROC;
 #define LogonUserEx LogonUserExA
 #define LookupAccountName LookupAccountNameA
 #define LookupAccountSid LookupAccountSidA
+#define LookupAccountNameLocal LookupAccountNameLocalA
+#define LookupAccountSidLocal LookupAccountSidLocalA
 #define LookupPrivilegeDisplayName LookupPrivilegeDisplayNameA
 #define LookupPrivilegeName LookupPrivilegeNameA
 #define LookupPrivilegeValue LookupPrivilegeValueA

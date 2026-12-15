@@ -206,6 +206,8 @@ NpCreateClientEnd(IN PNP_FCB Fcb,
 
     Ccb->ClientSession = NULL;
     Ccb->Process = IoThreadToProcess(Thread);
+    Ccb->ClientProcessId = PsGetProcessId(Ccb->Process);
+    Ccb->ClientSessionId = PsGetProcessSessionId(Ccb->Process);
 
     IoStatus.Information = FILE_OPENED;
     IoStatus.Status = STATUS_SUCCESS;
@@ -449,7 +451,8 @@ NpFsdCreate(IN PDEVICE_OBJECT DeviceObject,
     {
         if (Type == NPFS_NTC_ROOT_DCB)
         {
-            Dcb = (PNP_DCB)Ccb;
+            /* The primary context of a root open is the DCB, the CCB is its directory cursor */
+            Dcb = (PNP_DCB)Fcb;
             IoStatus.Status = NpFindRelativePrefix(Dcb,
                                                    &FileName,
                                                    1,

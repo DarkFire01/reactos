@@ -74,7 +74,7 @@ NpQueryClientProcess(IN PDEVICE_OBJECT DeviceObject,
 
     /* Get the length of the query buffer */
     Length = IoStackLocation->Parameters.QueryFile.Length;
-    if (Length < 8)
+    if (Length < FIELD_OFFSET(NP_CLIENT_PROCESS, DataLength))
     {
         return STATUS_INVALID_PARAMETER;
     }
@@ -94,9 +94,9 @@ NpQueryClientProcess(IN PDEVICE_OBJECT DeviceObject,
     }
     else
     {
-        /* Copy the process from the CCB */
+        /* A local client reports no session and its process id */
         QueryBuffer->Unknown = NULL;
-        QueryBuffer->Process = Ccb->Process;
+        QueryBuffer->Process = Ccb->ClientProcessId;
     }
 
     /* Does the caller provide a large enough buffer for the full data? */
@@ -192,8 +192,8 @@ NpSetClientProcess(IN PDEVICE_OBJECT DeviceObject,
     OldClientSession = Ccb->ClientSession;
     Ccb->ClientSession = ClientSession;
 
-    /* Copy the process to the CCB */
-    Ccb->Process = ClientSession->Process;
+    /* The process field of the buffer is a process id */
+    Ccb->ClientProcessId = ClientSession->Process;
 
     /* Unlock the Ccb */
     ExReleaseResourceLite(&Ccb->NonPagedCcb->Lock);
@@ -824,13 +824,35 @@ NpGetConnectionAttribute(
 
     if (strncmp(SystemBuffer, "ClientProcessId", InputBufferLength) == 0)
     {
-        *(PULONG)SystemBuffer = (ULONG)(ULONG_PTR)PsGetProcessId(Ccb->Process);
+        *(PULONG)SystemBuffer = HandleToUlong(Ccb->ClientProcessId);
         Irp->IoStatus.Information = sizeof(ULONG);
     }
     else if (strncmp(SystemBuffer, "ClientSessionId", InputBufferLength) == 0)
     {
-        *(PULONG)SystemBuffer = (ULONG)(ULONG_PTR)PsGetProcessSessionId(Ccb->Process);
+        *(PULONG)SystemBuffer = Ccb->ClientSessionId;
         Irp->IoStatus.Information = sizeof(ULONG);
+    }
+    else if (strncmp(SystemBuffer, "ClientComputerName", InputBufferLength) == 0)
+    {
+        PNP_CLIENT_PROCESS ClientSession = Ccb->ClientSession;
+
+        /* Only clients that came in over the network have a computer name */
+        if (ClientSession == NULL || ClientSession->DataLength == 0)
+        {
+            Status = STATUS_NOT_FOUND;
+        }
+        else if (OutputBufferLength < ClientSession->DataLength + sizeof(WCHAR))
+        {
+            Status = STATUS_BUFFER_TOO_SMALL;
+        }
+        else
+        {
+            RtlCopyMemory(Irp->AssociatedIrp.SystemBuffer,
+                          ClientSession->Buffer,
+                          ClientSession->DataLength);
+            ((PWCHAR)Irp->AssociatedIrp.SystemBuffer)[ClientSession->DataLength / sizeof(WCHAR)] = UNICODE_NULL;
+            Irp->IoStatus.Information = ClientSession->DataLength + sizeof(WCHAR);
+        }
     }
     else
     {
