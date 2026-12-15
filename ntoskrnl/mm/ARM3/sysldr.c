@@ -2015,6 +2015,128 @@ MiFreeInitializationCode(IN PVOID InitStart,
                                           NULL);
 }
 
+/**
+ * @brief
+ * Tells whether the first four bytes of a section name are all zero.
+ */
+FORCEINLINE
+BOOLEAN
+MiIsSectionNameBlank(
+    _In_ PIMAGE_SECTION_HEADER Section)
+{
+    return (Section->Name[0] | Section->Name[1] | Section->Name[2] | Section->Name[3]) == 0;
+}
+
+/**
+ * @brief
+ * Finds the next run of discardable pages in a loaded image.
+ *
+ * @param[in] LdrEntry
+ * The image to scan.
+ *
+ * @param[in,out] NextSection
+ * Section index to start at. Receives the index the next call resumes from.
+ *
+ * @param[out] FirstPte
+ * Receives the first PTE of the run.
+ *
+ * @param[out] LastPte
+ * Receives the last PTE of the run, inclusive.
+ *
+ * @return
+ * TRUE if a run was found. A blank section name ends the scan and drops any
+ * run still open at that point.
+ */
+static
+BOOLEAN
+MiFindDiscardableRun(
+    _In_ PLDR_DATA_TABLE_ENTRY LdrEntry,
+    _Inout_ PULONG NextSection,
+    _Out_ PMMPTE *FirstPte,
+    _Out_ PMMPTE *LastPte)
+{
+    PIMAGE_NT_HEADERS NtHeader;
+    PIMAGE_SECTION_HEADER Section;
+    ULONG_PTR Base, RunEnd;
+    ULONG Count, Index, Alignment, Size;
+    PMMPTE RunFirst, RunLast;
+    BOOLEAN Discard;
+
+    *FirstPte = NULL;
+    *LastPte = NULL;
+
+    Base = (ULONG_PTR)LdrEntry->DllBase;
+    NtHeader = RtlImageNtHeader(LdrEntry->DllBase);
+    if (!NtHeader)
+        return FALSE;
+
+    Count = NtHeader->FileHeader.NumberOfSections;
+    Alignment = min(NtHeader->OptionalHeader.SectionAlignment, PAGE_SIZE);
+    RunFirst = NULL;
+    RunLast = NULL;
+    RunEnd = 0;
+
+    for (Index = *NextSection; Index < Count; Index++)
+    {
+        Section = IMAGE_FIRST_SECTION(NtHeader) + Index;
+        if (MiIsSectionNameBlank(Section))
+        {
+            *NextSection = Count;
+            return FALSE;
+        }
+
+        Discard = (Section->Characteristics & IMAGE_SCN_MEM_DISCARDABLE) != 0;
+
+        /* Driver dependent DLLs hold on to INIT */
+        if ((LdrEntry->Flags & LDRP_DRIVER_DEPENDENT_DLL) &&
+            RtlEqualMemory(Section->Name, "INIT", 4))
+        {
+            Discard = FALSE;
+        }
+
+        if (Discard)
+        {
+            Size = max(Section->SizeOfRawData, Section->Misc.VirtualSize);
+            if (RunFirst == NULL)
+                RunFirst = MiAddressToPte((PVOID)ROUND_TO_PAGES(Base + Section->VirtualAddress));
+
+            /* A partly covered last page stays */
+            RunEnd = ALIGN_UP_BY(Base + Section->VirtualAddress + Size, Alignment);
+            RunLast = MiAddressToPte((PVOID)RunEnd) - 1;
+
+            /* Runs only span sections when sections are page aligned or tighter */
+            if (NtHeader->OptionalHeader.SectionAlignment <= PAGE_SIZE)
+                continue;
+        }
+
+        if (RunFirst != NULL)
+        {
+            if (RunFirst <= RunLast)
+            {
+                *NextSection = Index + 1;
+                *FirstPte = RunFirst;
+                *LastPte = RunLast;
+                return TRUE;
+            }
+
+            RunFirst = NULL;
+        }
+    }
+
+    *NextSection = Count;
+    if (RunFirst == NULL)
+        return FALSE;
+
+    /* A run that reaches the last section takes its partial page too */
+    RunLast = MiAddressToPte((PVOID)ROUND_TO_PAGES(RunEnd)) - 1;
+    if (RunFirst > RunLast)
+        return FALSE;
+
+    *FirstPte = RunFirst;
+    *LastPte = RunLast;
+    return TRUE;
+}
+
 CODE_SEG("INIT")
 VOID
 NTAPI
@@ -2077,6 +2199,10 @@ MiFindInitializationCode(OUT PVOID *StartVa,
         InitStart = 0;
         while (SectionCount > 0)
         {
+            /* A blank section name ends the scan of this image */
+            if (MiIsSectionNameBlank(Section))
+                break;
+
             /* Assume failure */
             InitFound = FALSE;
 
@@ -2120,6 +2246,13 @@ MiFindInitializationCode(OUT PVOID *StartVa,
                         /* Keep going until we find a non-discardable section range */
                         SectionCount--;
                         Section++;
+                        if (MiIsSectionNameBlank(Section))
+                        {
+                            /* The open range is dropped along with the rest */
+                            InitFound = FALSE;
+                            break;
+                        }
+
                         if (Section->Characteristics & IMAGE_SCN_MEM_DISCARDABLE)
                         {
                             /* Discardable, so record it, then keep going */
@@ -2132,6 +2265,9 @@ MiFindInitializationCode(OUT PVOID *StartVa,
                         }
                     }
                     while (SectionCount > 1);
+
+                    if (!InitFound)
+                        break;
                 }
 
                 /* Have we found a discardable or init section? */
@@ -2197,65 +2333,32 @@ MiFindInitializationCode(OUT PVOID *StartVa,
     KeLeaveCriticalRegion();
 }
 
-/*
- * Note: This function assumes that all discardable sections are at the end of
- * the PE file. It searches backwards until it finds the non-discardable section
+/**
+ * @brief
+ * Releases the discardable sections of an image after its entry point ran.
+ *
+ * @param[in] LdrEntry
+ * The loaded image.
+ *
+ * @remarks
+ * Sections are walked front to back and a blank section name stops the walk.
+ * igdkmdn64 hashes its INIT code from StartDevice and needs it kept.
  */
 VOID
 NTAPI
-MmFreeDriverInitialization(IN PLDR_DATA_TABLE_ENTRY LdrEntry)
+MmFreeDriverInitialization(
+    _In_ PLDR_DATA_TABLE_ENTRY LdrEntry)
 {
-    PMMPTE StartPte, EndPte;
-    PFN_NUMBER PageCount;
-    PVOID DllBase;
-    ULONG i;
-    PIMAGE_NT_HEADERS NtHeader;
-    PIMAGE_SECTION_HEADER Section, DiscardSection;
+    ULONG NextSection;
+    PMMPTE FirstPte, LastPte;
 
-    /* Get the base address and the page count */
-    DllBase = LdrEntry->DllBase;
-    PageCount = LdrEntry->SizeOfImage >> PAGE_SHIFT;
+    /* Images mapped with large pages are left whole */
+    if (MI_IS_PHYSICAL_ADDRESS(LdrEntry->DllBase))
+        return;
 
-    /* Get the last PTE in this image */
-    EndPte = MiAddressToPte(DllBase) + PageCount;
-
-    /* Get the NT header */
-    NtHeader = RtlImageNtHeader(DllBase);
-    if (!NtHeader) return;
-
-    /* Get the last section and loop each section backwards */
-    Section = IMAGE_FIRST_SECTION(NtHeader) + NtHeader->FileHeader.NumberOfSections;
-    DiscardSection = NULL;
-    for (i = 0; i < NtHeader->FileHeader.NumberOfSections; i++)
-    {
-        /* Go back a section and check if it's discardable */
-        Section--;
-        if (Section->Characteristics & IMAGE_SCN_MEM_DISCARDABLE)
-        {
-            /* It is, select it for freeing */
-            DiscardSection = Section;
-        }
-        else
-        {
-            /* No more discardable sections exist, bail out */
-            break;
-        }
-    }
-
-    /* Bail out if there's nothing to free */
-    if (!DiscardSection) return;
-
-    /* Push the DLL base to the first disacrable section, and get its PTE */
-    DllBase = (PVOID)ROUND_TO_PAGES((ULONG_PTR)DllBase + DiscardSection->VirtualAddress);
-    ASSERT(MI_IS_PHYSICAL_ADDRESS(DllBase) == FALSE);
-    StartPte = MiAddressToPte(DllBase);
-
-    /* Check how many pages to free total */
-    PageCount = (PFN_NUMBER)(EndPte - StartPte);
-    if (!PageCount) return;
-
-    /* Delete this many PTEs */
-    MiDeleteSystemPageableVm(StartPte, PageCount, 0, NULL);
+    NextSection = 0;
+    while (MiFindDiscardableRun(LdrEntry, &NextSection, &FirstPte, &LastPte))
+        MiFreeInitializationCode(MiPteToAddress(FirstPte), MiPteToAddress(LastPte + 1));
 }
 
 CODE_SEG("INIT")
