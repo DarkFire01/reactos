@@ -28,6 +28,11 @@ WINE_DEFAULT_DEBUG_CHANNEL(exec);
 
 EXTERN_C BOOL PathIsExeW(LPCWSTR lpszPath);
 
+/* aiclaunch.c */
+EXTERN_C BOOL WINAPI SHELL_IsElevationEnabled(VOID);
+EXTERN_C DWORD WINAPI SHELL_RunElevated(HWND Window, PWSTR CommandLine, DWORD CreationFlags, PCWSTR Directory,
+                                        LPSTARTUPINFOW StartupInfo, LPPROCESS_INFORMATION ProcessInfo, BOOL Force);
+
 #define SEE_MASK_CLASSALL (SEE_MASK_CLASSNAME | SEE_MASK_CLASSKEY)
 
 typedef UINT_PTR (*SHELL_ExecuteW32)(const WCHAR *lpCmd, WCHAR *env, BOOL shWait,
@@ -786,7 +791,16 @@ static UINT_PTR SHELL_ExecuteW(const WCHAR *lpCmd, WCHAR *env, BOOL shWait,
     }
 
     BOOL createdProcess;
-    if (psei->lpVerb && !StrCmpIW(L"runas", psei->lpVerb))
+    if (psei->lpVerb && !StrCmpIW(L"runas", psei->lpVerb) && SHELL_IsElevationEnabled())
+    {
+        /* With UAC on, runas means elevate through AppInfo */
+        DWORD error = SHELL_RunElevated(psei->hwnd, (LPWSTR)lpCmd, dwCreationFlags,
+                                        lpDirectory, &startup, &info, TRUE);
+        createdProcess = (error == ERROR_SUCCESS);
+        if (!createdProcess)
+            SetLastError(error);
+    }
+    else if (psei->lpVerb && !StrCmpIW(L"runas", psei->lpVerb))
     {
         HRESULT hr = PromptAndRunProcessAs(psei->hwnd, (LPWSTR)lpCmd, dwCreationFlags,
                                                  env, lpDirectory, &startup, &info);
@@ -801,6 +815,16 @@ static UINT_PTR SHELL_ExecuteW(const WCHAR *lpCmd, WCHAR *env, BOOL shWait,
     {
         createdProcess = CreateProcessW(NULL, (LPWSTR)lpCmd, NULL, NULL, FALSE,
                                         dwCreationFlags, env, lpDirectory, &startup, &info);
+
+        /* The manifest asks for more than the caller holds, so let AppInfo prompt */
+        if (!createdProcess && GetLastError() == ERROR_ELEVATION_REQUIRED)
+        {
+            DWORD error = SHELL_RunElevated(psei->hwnd, (LPWSTR)lpCmd, dwCreationFlags,
+                                            lpDirectory, &startup, &info, FALSE);
+            createdProcess = (error == ERROR_SUCCESS);
+            if (!createdProcess)
+                SetLastError(error);
+        }
     }
 
     if (createdProcess)
@@ -2222,6 +2246,10 @@ static void do_error_dialog(UINT_PTR retval, HWND hwnd, PCWSTR filename)
     WCHAR msg[2048];
     DWORD_PTR msgArguments[3]  = { (DWORD_PTR)filename, 0, 0 };
     const DWORD error_code = GetLastError();
+
+    /* The user turned down the elevation prompt */
+    if (error_code == ERROR_CANCELLED)
+        return;
 
     if (retval == SE_ERR_NOASSOC)
         LoadStringW(shell32_hInstance, IDS_SHLEXEC_NOASSOC, msg, ARRAY_SIZE(msg));

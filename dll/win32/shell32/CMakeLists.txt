@@ -8,6 +8,9 @@ add_subdirectory(shellui)
 
 spec2def(shell32.dll shell32.spec ADD_IMPORTLIB)
 
+include_directories(${REACTOS_SOURCE_DIR}/sdk/include/reactos/idl)
+add_rpc_files(client ${REACTOS_SOURCE_DIR}/sdk/include/reactos/idl/appinfo.idl)
+
 remove_definitions(-D_WIN32_WINNT=0x502)
 add_definitions(-D_WIN32_WINNT=0x600)
 
@@ -165,6 +168,8 @@ set_source_files_properties(${WINE_SOURCE} PROPERTIES COMPILE_DEFINITIONS CONST_
 
 list(APPEND PCH_SKIP_SOURCE
     ${WINE_SOURCE}
+    aiclaunch.c
+    ${CMAKE_CURRENT_BINARY_DIR}/appinfo_c.c
     vista.c
     ${CMAKE_CURRENT_BINARY_DIR}/shell32_stubs.c)
 
@@ -195,7 +200,7 @@ target_link_libraries(shell32 shellmenu shelldesktop shellui wine uuid recyclebi
 if(DLL_EXPORT_VERSION GREATER_EQUAL 0x600)
     target_link_libraries(shell32 evalcmd)
 endif()
-add_delay_importlibs(shell32 powrprof shdocvw devmgr winspool.drv winmm mpr uxtheme ole32 oleaut32 userenv version fmifs netapi32 secur32 propsys)
+add_delay_importlibs(shell32 powrprof shdocvw devmgr winspool.drv winmm mpr uxtheme ole32 oleaut32 userenv version fmifs netapi32 secur32 propsys rpcrt4)
 add_importlibs(shell32 advapi32 gdi32 user32 comctl32 comdlg32 shlwapi shcore msvcrt kernel32 ntdll)
 add_dependencies(shell32 stdole2) # shell32_shldisp.tlb needs stdole2.tlb
 add_pch(shell32 precomp.h "${PCH_SKIP_SOURCE}")
