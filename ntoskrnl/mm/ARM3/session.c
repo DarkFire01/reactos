@@ -25,6 +25,7 @@ KGUARDED_MUTEX MiSessionIdMutex;
 LONG MmSessionDataPages;
 PRTL_BITMAP MiSessionIdBitmap;
 volatile LONG MiSessionLeaderExists;
+PEPROCESS MiSessionLeaderProcess;
 
 LIST_ENTRY MiSessionWsList;
 LIST_ENTRY MmWorkingSetExpansionHead;
@@ -522,6 +523,9 @@ MiDereferenceSessionFinal(VOID)
 
     /* Get the pointer to the global session address */
     SessionGlobal = MmSessionSpace->GlobalVirtualAddress;
+
+    /* Drop the notification state of the session */
+    ExWnfSessionDelete(SessionGlobal->SessionId);
 
     /* Acquire the expansion lock */
     OldIrql = MiAcquireExpansionLock();
@@ -1225,6 +1229,109 @@ MmSessionCreate(OUT PULONG SessionId)
     PspSetProcessFlag(Process, PSF_PROCESS_IN_SESSION_BIT);
     ASSERT(MiSessionLeaderExists == 1);
     return Status;
+}
+
+/**
+ * @brief
+ * Tells whether a process is the one allowed to create sessions for its children.
+ */
+BOOLEAN
+NTAPI
+MmIsSessionLeaderProcess(
+    _In_ PEPROCESS Process)
+{
+    return (MiSessionLeaderProcess == Process);
+}
+
+/**
+ * @brief
+ * Gives the process being created a session of its own.
+ *
+ * @param[out] SessionId
+ * Receives the id of the new session.
+ *
+ * @return
+ * STATUS_CANNOT_DELETE if the process already joined its creator's session,
+ * STATUS_INVALID_SYSTEM_SERVICE if another process leads the sessions.
+ *
+ * @remarks
+ * Runs attached to the new process. The creator, which owns the current
+ * thread, becomes the session leader on the first call.
+ */
+NTSTATUS
+NTAPI
+MmSessionCreateForNewProcess(
+    _Out_ PULONG SessionId)
+{
+    PEPROCESS Process = PsGetCurrentProcess();
+    PEPROCESS Creator = PsGetCurrentThread()->ThreadsProcess;
+    PEPROCESS Leader;
+    PMM_SESSION_SPACE SessionGlobal;
+    KIRQL OldIrql;
+    NTSTATUS Status;
+
+    ASSERT(Process != Creator);
+
+    if (Process->Flags & PSF_PROCESS_IN_SESSION_BIT)
+        return STATUS_CANNOT_DELETE;
+
+    Leader = InterlockedCompareExchangePointer((PVOID*)&MiSessionLeaderProcess, Creator, NULL);
+    if (!Leader)
+    {
+        /* The leader lives as long as the system, keep it referenced */
+        ObReferenceObject(Creator);
+    }
+    else if (Leader != Creator)
+    {
+        DPRINT1("Process %p may not create sessions, %p leads them\n", Creator, Leader);
+        return STATUS_INVALID_SYSTEM_SERVICE;
+    }
+
+    KeEnterCriticalRegion();
+    Status = MiSessionCreateInternal(SessionId);
+    if (!NT_SUCCESS(Status))
+    {
+        KeLeaveCriticalRegion();
+        return Status;
+    }
+
+    Status = MiSessionInitializeWorkingSetList();
+    if (!NT_SUCCESS(Status))
+    {
+        ASSERT(FALSE);
+        KeLeaveCriticalRegion();
+        return Status;
+    }
+    KeLeaveCriticalRegion();
+
+    MmSessionSpace->u.Flags.Initialized = 1;
+
+    /* The process is an ordinary member, the references taken at creation are its own */
+    SessionGlobal = MmSessionSpace->GlobalVirtualAddress;
+    ASSERT(Process->Session == NULL);
+    Process->Session = SessionGlobal;
+
+    OldIrql = MiAcquireExpansionLock();
+    InsertTailList(&SessionGlobal->ProcessList, &Process->SessionProcessLinks);
+    MiReleaseExpansionLock(OldIrql);
+
+    PspSetProcessFlag(Process, PSF_PROCESS_IN_SESSION_BIT);
+
+    DPRINT1("Session %lu created for process %p by %p\n", *SessionId, Process, Creator);
+    return STATUS_SUCCESS;
+}
+
+/**
+ * @brief
+ * Remembers the win32k unload routine of the current session.
+ */
+VOID
+NTAPI
+MmSessionSetUnloadAddress(
+    _In_ PDRIVER_OBJECT Win32kDriver)
+{
+    if (PsGetCurrentProcess()->Flags & PSF_PROCESS_IN_SESSION_BIT)
+        MmSessionSpace->Win32KDriverUnload = Win32kDriver->DriverUnload;
 }
 
 NTSTATUS

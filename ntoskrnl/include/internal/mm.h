@@ -369,6 +369,21 @@ MmGetSessionIdEx(
     IN PEPROCESS Process
 );
 
+BOOLEAN
+NTAPI
+MmIsSessionLeaderProcess(
+    _In_ PEPROCESS Process);
+
+NTSTATUS
+NTAPI
+MmSessionCreateForNewProcess(
+    _Out_ PULONG SessionId);
+
+VOID
+NTAPI
+MmSessionSetUnloadAddress(
+    _In_ PDRIVER_OBJECT Win32kDriver);
+
 /* npool.c *******************************************************************/
 
 CODE_SEG("INIT")
@@ -912,7 +927,7 @@ MmCallDllInitialize(
 VOID
 NTAPI
 MmFreeDriverInitialization(
-    IN PLDR_DATA_TABLE_ENTRY LdrEntry);
+    _In_ PLDR_DATA_TABLE_ENTRY LdrEntry);
 
 /* ReactOS-only, used by psmgr.c PspLookupSystemDllEntryPoint() as well */
 NTSTATUS

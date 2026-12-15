@@ -1011,6 +1011,7 @@ MmInitializeProcessAddressSpace(IN PEPROCESS Process,
     PWCHAR Source;
     PCHAR Destination;
     USHORT Length = 0;
+    ULONG SessionId;
 
 #if (_MI_PAGING_LEVELS >= 3)
     PMMPPE PointerPpe;
@@ -1115,6 +1116,18 @@ MmInitializeProcessAddressSpace(IN PEPROCESS Process,
         return Status;
     }
 #endif
+
+    /* A process created with its own session gets it now, while we are attached */
+    if (*Flags & PROCESS_CREATE_FLAGS_CREATE_SESSION)
+    {
+        Status = MmSessionCreateForNewProcess(&SessionId);
+        if (!NT_SUCCESS(Status))
+        {
+            DPRINT1("Creating a session for process %p failed: 0x%lx\n", Process, Status);
+            KeDetachProcess();
+            return Status;
+        }
+    }
 
     /* Check if there's a Section Object */
     if (Section)

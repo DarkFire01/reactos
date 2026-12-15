@@ -2250,7 +2250,14 @@ SSI_DEF(SystemExtendServiceTableInformation)
     ASSERT(KeGetCurrentIrql() == PASSIVE_LEVEL);
 
     /* Unload if we failed */
-    if (!NT_SUCCESS(Status)) MmUnloadSystemImage(ModuleObject);
+    if (!NT_SUCCESS(Status))
+    {
+        MmUnloadSystemImage(ModuleObject);
+        return Status;
+    }
+
+    /* The session calls it back when its last process leaves */
+    MmSessionSetUnloadAddress(&Win32k);
     return Status;
 }
 
