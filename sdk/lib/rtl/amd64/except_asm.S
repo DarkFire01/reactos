@@ -258,6 +258,82 @@ ReturnFar:
 
 .ENDP
 
+/* Context copy plus room the callback may use above it */
+#define CONSOLIDATE_FRAME_LENGTH (CONTEXT_FRAME_LENGTH + HEX(20))
+
+/*
+ * DECLSPEC_NORETURN
+ * VOID
+ * RtlpRestoreContextConsolidate(
+ *     _In_ PCONTEXT ContextRecord@<rcx>,
+ *     _In_ PEXCEPTION_RECORD ExceptionRecord@<rdx>);
+ *
+ * Runs the consolidation callback from a frame that unwinds straight to the target context,
+ * so exceptions raised by the callback skip the frames the unwind already left.
+ */
+PUBLIC RtlpRestoreContextConsolidate
+.PROC RtlpRestoreContextConsolidate
+    .ENDPROLOG
+
+    /* Build the machine frame on a 16 byte boundary */
+    and rsp, -16
+    sub rsp, MachineFrameLength + 8
+    mov r8, rsp
+
+    /* Copy the target context below it */
+    sub rsp, CONSOLIDATE_FRAME_LENGTH
+    mov r9, rdx
+    mov rsi, rcx
+    mov rdi, rsp
+    mov ecx, CONTEXT_FRAME_LENGTH / 8
+    rep movsq
+
+    /* The machine frame is where the unwind continues */
+    mov rax, [rsp + CxRip]
+    mov [r8 + MfRip], rax
+    mov rax, [rsp + CxRsp]
+    mov [r8 + MfRsp], rax
+
+    mov rcx, r9
+    jmp RtlpConsolidateFrames
+.ENDP
+
+/*
+ * Frame with no real prologue; its unwind data restores the context copy at rsp
+ * and then pops the machine frame above it.
+ */
+.PROC RtlpConsolidateFrames
+    .PUSHFRAME
+    .ALLOCSTACK CONSOLIDATE_FRAME_LENGTH
+    .SAVEREG rbx, CxRbx
+    .SAVEREG rbp, CxRbp
+    .SAVEREG rsi, CxRsi
+    .SAVEREG rdi, CxRdi
+    .SAVEREG r12, CxR12
+    .SAVEREG r13, CxR13
+    .SAVEREG r14, CxR14
+    .SAVEREG r15, CxR15
+    .SAVEXMM128 xmm6, CxXmm6
+    .SAVEXMM128 xmm7, CxXmm7
+    .SAVEXMM128 xmm8, CxXmm8
+    .SAVEXMM128 xmm9, CxXmm9
+    .SAVEXMM128 xmm10, CxXmm10
+    .SAVEXMM128 xmm11, CxXmm11
+    .SAVEXMM128 xmm12, CxXmm12
+    .SAVEXMM128 xmm13, CxXmm13
+    .SAVEXMM128 xmm14, CxXmm14
+    .SAVEXMM128 xmm15, CxXmm15
+    .ENDPROLOG
+
+    /* The callback returns the address to resume at */
+    call qword ptr [rcx + ErExceptionInformation]
+    mov [rsp + CxRip], rax
+
+    mov rcx, rsp
+    call RtlpRestoreContextInternal
+    int 3
+.ENDP
+
 EXTERN RtlpCheckForActiveDebugger:PROC
 EXTERN RtlDispatchException:PROC
 EXTERN ZwContinue:PROC

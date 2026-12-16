@@ -1297,6 +1297,12 @@ VOID
 RtlpRestoreContextInternal(
     _In_ PCONTEXT ContextRecord);
 
+DECLSPEC_NORETURN
+VOID
+RtlpRestoreContextConsolidate(
+    _In_ PCONTEXT ContextRecord,
+    _In_ PEXCEPTION_RECORD ExceptionRecord);
+
 VOID
 RtlRestoreContext(
     _In_ PCONTEXT ContextRecord,
@@ -1307,9 +1313,8 @@ RtlRestoreContext(
         if ((ExceptionRecord->ExceptionCode == STATUS_UNWIND_CONSOLIDATE) &&
             (ExceptionRecord->NumberParameters >= 1))
         {
-            PVOID (*Consolidate)(EXCEPTION_RECORD*) = (PVOID)ExceptionRecord->ExceptionInformation[0];
-            // FIXME: This should be called through an asm wrapper to allow handling recursive unwinding
-            ContextRecord->Rip = (ULONG64)Consolidate(ExceptionRecord);
+            /* The callback runs in a frame that unwinds to ContextRecord */
+            RtlpRestoreContextConsolidate(ContextRecord, ExceptionRecord);
         }
         else if ((ExceptionRecord->ExceptionCode == STATUS_LONGJUMP) &&
                  (ExceptionRecord->NumberParameters >= 1))
