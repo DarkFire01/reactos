@@ -202,7 +202,7 @@ ProcessDeviceInstallEvent(
 //    DWORD dwRecipient;
 
     DPRINT("ProcessDeviceInstallEvent(%p)\n", PnpEvent);
-    DPRINT("Device enumerated: %S\n", PnpEvent->InstallDevice.DeviceId);
+    DPRINT1("Device enumerated: %S\n", PnpEvent->InstallDevice.DeviceId);
 
     DeviceIdLength = lstrlenW(PnpEvent->InstallDevice.DeviceId);
     if (DeviceIdLength)
@@ -214,12 +214,16 @@ ProcessDeviceInstallEvent(
         {
             wcscpy(Params->DeviceIds, PnpEvent->InstallDevice.DeviceId);
 
-            /* Queue the event (will be dequeued by DeviceInstallThread) */
-            WaitForSingleObject(hDeviceInstallListMutex, INFINITE);
-            InsertTailList(&DeviceInstallListHead, &Params->ListEntry);
-            ReleaseMutex(hDeviceInstallListMutex);
+            /* A silent install needs no user, everything else waits for DeviceInstallThread */
+            if (!IsSilentInstallDevice(Params->DeviceIds) || !QueueSilentInstall(Params))
+            {
+                DPRINT1("Install of %S waits for a user logon\n", Params->DeviceIds);
+                WaitForSingleObject(hDeviceInstallListMutex, INFINITE);
+                InsertTailList(&DeviceInstallListHead, &Params->ListEntry);
+                ReleaseMutex(hDeviceInstallListMutex);
 
-            SetEvent(hDeviceInstallListNotEmpty);
+                SetEvent(hDeviceInstallListNotEmpty);
+            }
 
 //            dwRecipient = BSM_ALLDESKTOPS | BSM_APPLICATIONS;
 //            BroadcastSystemMessageW(BSF_POSTMESSAGE,

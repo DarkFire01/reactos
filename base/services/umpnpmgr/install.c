@@ -51,10 +51,34 @@ CreatePnpInstallEventSecurity(
 
 /* FUNCTIONS *****************************************************************/
 
+/**
+ * @brief Tells whether the bus reported the device as a silent install. Such a device is
+ *        installed in the services session without UI and without waiting for a user logon.
+ */
+BOOL
+IsSilentInstallDevice(
+    _In_ PCWSTR DeviceInstance)
+{
+    DWORD Capabilities = 0;
+    DWORD Size = sizeof(Capabilities);
+    DWORD Type = REG_NONE;
+    HKEY DeviceKey;
+    LONG Error;
+
+    if (RegOpenKeyExW(hEnumKey, DeviceInstance, 0, KEY_QUERY_VALUE, &DeviceKey) != ERROR_SUCCESS)
+        return FALSE;
+
+    Error = RegQueryValueExW(DeviceKey, L"Capabilities", NULL, &Type, (PBYTE)&Capabilities, &Size);
+    RegCloseKey(DeviceKey);
+
+    return (Error == ERROR_SUCCESS) && (Type == REG_DWORD) && (Capabilities & CM_DEVCAP_SILENTINSTALL);
+}
+
 static BOOL
 InstallDevice(PCWSTR DeviceInstance, BOOL ShowWizard)
 {
     BOOL DeviceInstalled = FALSE;
+    BOOL Silent;
     DWORD BytesWritten;
     DWORD Value;
     DWORD ErrCode;
@@ -95,7 +119,7 @@ InstallDevice(PCWSTR DeviceInstance, BOOL ShowWizard)
                              NULL,
                              NULL) == ERROR_SUCCESS)
         {
-            DPRINT("No need to install: %S\n", DeviceInstance);
+            DPRINT1("No need to install: %S has a class\n", DeviceInstance);
             RegCloseKey(DeviceKey);
             return TRUE;
         }
@@ -110,7 +134,7 @@ InstallDevice(PCWSTR DeviceInstance, BOOL ShowWizard)
         {
             if (Value & CONFIGFLAG_FAILEDINSTALL)
             {
-                DPRINT("No need to install: %S\n", DeviceInstance);
+                DPRINT1("No need to install: %S failed to install before\n", DeviceInstance);
                 RegCloseKey(DeviceKey);
                 return TRUE;
             }
@@ -119,7 +143,11 @@ InstallDevice(PCWSTR DeviceInstance, BOOL ShowWizard)
         RegCloseKey(DeviceKey);
     }
 
-    DPRINT1("Installing: %S\n", DeviceInstance);
+    Silent = IsSilentInstallDevice(DeviceInstance);
+    if (Silent)
+        ShowWizard = FALSE;
+
+    DPRINT1("Installing: %S%s\n", DeviceInstance, Silent ? " (silent)" : "");
 
     /* Create a random UUID for the named pipe & event*/
     UuidCreate(&RandomUuid);
@@ -169,7 +197,7 @@ InstallDevice(PCWSTR DeviceInstance, BOOL ShowWizard)
     ZeroMemory(&StartupInfo, sizeof(StartupInfo));
     StartupInfo.cb = sizeof(StartupInfo);
 
-    if (hUserToken)
+    if (hUserToken && !Silent)
     {
         /* newdev has to run under the environment of the current user */
         if (!CreateEnvironmentBlock(&Environment, hUserToken, FALSE))
@@ -614,4 +642,88 @@ Step2:
     }
 
     return 0;
+}
+
+
+/* Silent installs run one at a time on their own thread, apart from the queue that may wait on a user */
+static RTL_SRWLOCK SilentInstallLock = RTL_SRWLOCK_INIT;
+static LIST_ENTRY SilentInstallListHead = { &SilentInstallListHead, &SilentInstallListHead };
+static HANDLE hSilentInstallListNotEmpty;
+static LONG SilentInstallThreadStarted;
+
+static
+DWORD
+WINAPI
+SilentInstallThread(
+    _In_ LPVOID lpParameter)
+{
+    DeviceInstallParams *Params;
+    PLIST_ENTRY ListEntry;
+
+    UNREFERENCED_PARAMETER(lpParameter);
+
+    while (TRUE)
+    {
+        RtlAcquireSRWLockExclusive(&SilentInstallLock);
+        ListEntry = IsListEmpty(&SilentInstallListHead) ? NULL : RemoveHeadList(&SilentInstallListHead);
+        RtlReleaseSRWLockExclusive(&SilentInstallLock);
+
+        if (ListEntry == NULL)
+        {
+            WaitForSingleObject(hSilentInstallListNotEmpty, INFINITE);
+            continue;
+        }
+
+        Params = CONTAINING_RECORD(ListEntry, DeviceInstallParams, ListEntry);
+        DPRINT1("Silent install of %S starts\n", Params->DeviceIds);
+        DPRINT1("Silent install of %S returned %d\n", Params->DeviceIds, InstallDevice(Params->DeviceIds, FALSE));
+        HeapFree(GetProcessHeap(), 0, Params);
+    }
+
+    return 0;
+}
+
+/**
+ * @brief Installs a silent install device in the services session right away, without
+ *        waiting for a user logon or for a wizard another device has open.
+ *
+ * @return FALSE when the silent install thread cannot run, the caller keeps Params then.
+ */
+BOOL
+QueueSilentInstall(
+    _In_ DeviceInstallParams *Params)
+{
+    HANDLE hThread;
+
+    /* The first silent device starts the thread, a failed start lets the next one try again */
+    if (InterlockedCompareExchange(&SilentInstallThreadStarted, 1, 0) == 0)
+    {
+        hSilentInstallListNotEmpty = CreateEventW(NULL, FALSE, FALSE, NULL);
+        hThread = (hSilentInstallListNotEmpty != NULL) ?
+                  CreateThread(NULL, 0, SilentInstallThread, NULL, 0, NULL) : NULL;
+        if (hThread == NULL)
+        {
+            DPRINT1("No silent install thread, error %lu\n", GetLastError());
+            if (hSilentInstallListNotEmpty != NULL)
+            {
+                CloseHandle(hSilentInstallListNotEmpty);
+                hSilentInstallListNotEmpty = NULL;
+            }
+            InterlockedExchange(&SilentInstallThreadStarted, 0);
+            return FALSE;
+        }
+        CloseHandle(hThread);
+    }
+    else if (hSilentInstallListNotEmpty == NULL)
+    {
+        return FALSE;
+    }
+
+    RtlAcquireSRWLockExclusive(&SilentInstallLock);
+    InsertTailList(&SilentInstallListHead, &Params->ListEntry);
+    RtlReleaseSRWLockExclusive(&SilentInstallLock);
+
+    DPRINT1("Silent install of %S queued\n", Params->DeviceIds);
+    SetEvent(hSilentInstallListNotEmpty);
+    return TRUE;
 }

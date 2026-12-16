@@ -96,6 +96,14 @@ WINAPI
 DeviceInstallThread(
     LPVOID lpParameter);
 
+BOOL
+IsSilentInstallDevice(
+    _In_ PCWSTR DeviceInstance);
+
+BOOL
+QueueSilentInstall(
+    _In_ DeviceInstallParams *Params);
+
 
 /* rpcserver.c */
 
