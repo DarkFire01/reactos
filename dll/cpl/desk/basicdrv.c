@@ -259,6 +259,16 @@ GetServiceDisplayModel(
 }
 
 /**
+ * @brief Returns TRUE when the service image is a videoprt (XDDM) miniport.
+ */
+BOOL
+IsXddmDisplayService(
+    _In_ PCWSTR ServiceName)
+{
+    return (GetServiceDisplayModel(ServiceName) == DisplayModelXddm);
+}
+
+/**
  * @brief Turns the WDDM basic drivers on for a WDDM display driver and off for an XDDM one,
  *        so the desktop stays on the XDDM driver. Takes effect on the next boot.
  */

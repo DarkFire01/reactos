@@ -169,6 +169,18 @@ DisplayClassInstaller(
         goto cleanup;
     }
 
+    /* Only XDDM drivers wait for a reboot, everything else starts now */
+    if (!IsXddmDisplayService(ServiceName))
+    {
+        UpdateBasicDisplayDrivers(ServiceName);
+
+        if (!SetupDiRestartDevices(DeviceInfoSet, DeviceInfoData))
+            DPRINT1("SetupDiRestartDevices() failed with error %lu\n", GetLastError());
+
+        rc = ERROR_SUCCESS;
+        goto cleanup;
+    }
+
     rc = RegOpenKeyEx(
         HKEY_LOCAL_MACHINE, _T("SYSTEM\\CurrentControlSet\\Services"),
         0, KEY_ENUMERATE_SUB_KEYS, &hServicesKey);

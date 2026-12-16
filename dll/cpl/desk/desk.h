@@ -201,4 +201,8 @@ VOID
 UpdateBasicDisplayDrivers(
     _In_ PCWSTR ServiceName);
 
+BOOL
+IsXddmDisplayService(
+    _In_ PCWSTR ServiceName);
+
 #endif /* _DESK_H */
