@@ -20,11 +20,14 @@
 
 #include <corecrt.h>
 
-#if defined(__x86_64__) && _MSVCR_VER>=140
+#if defined(__x86_64__) && (_MSVCR_VER>=140 || defined(__UCRTSUPPORT__))
 
 #include <stdarg.h>
 #include <stdlib.h>
 
+#include "windef.h"
+#include "winbase.h"
+#include "winternl.h"
 #include "wine/exception.h"
 #include "wine/debug.h"
 #include "cppexcept.h"
@@ -33,6 +36,17 @@
 WINE_DEFAULT_DEBUG_CHANNEL(seh);
 
 static DWORD fls_index;
+
+/* The slot holds the state plus 2, so a thread that never set it reads -2 */
+static inline int get_saved_state(void)
+{
+    return (int)(INT_PTR)FlsGetValue(fls_index) - 2;
+}
+
+static inline void set_saved_state(int state)
+{
+    FlsSetValue(fls_index, (void*)(INT_PTR)(state + 2));
+}
 
 typedef struct
 {
@@ -382,7 +396,7 @@ static LONG CALLBACK cxx_rethrow_filter(PEXCEPTION_POINTERS eptrs, void *c)
     if (rec->ExceptionCode == CXX_EXCEPTION && !rec->ExceptionInformation[1] && !rec->ExceptionInformation[2])
         return EXCEPTION_EXECUTE_HANDLER;
 
-    FlsSetValue(fls_index, (void*)(DWORD_PTR)ctx->search_state);
+    set_saved_state(ctx->search_state);
     if (rec->ExceptionCode != CXX_EXCEPTION)
         return EXCEPTION_CONTINUE_SEARCH;
     if (rec->ExceptionInformation[1] == ctx->prev_rec->ExceptionInformation[1])
@@ -395,7 +409,7 @@ static void CALLBACK cxx_catch_cleanup(BOOL normal, void *c)
     cxx_catch_ctx *ctx = c;
     __CxxUnregisterExceptionObject(&ctx->frame_info, ctx->rethrow);
 
-    FlsSetValue(fls_index, (void*)(DWORD_PTR)ctx->unwind_state);
+    set_saved_state(ctx->unwind_state);
 }
 
 static void* WINAPI call_catch_block4(EXCEPTION_RECORD *rec)
@@ -423,7 +437,7 @@ static void* WINAPI call_catch_block4(EXCEPTION_RECORD *rec)
         {
             TRACE("detect rethrow: exception code: %lx\n", prev_rec->ExceptionCode);
             ctx.rethrow = TRUE;
-            FlsSetValue(fls_index, (void*)(DWORD_PTR)ctx.search_state);
+            set_saved_state(ctx.search_state);
 
             if (untrans_rec)
             {
@@ -441,7 +455,7 @@ static void* WINAPI call_catch_block4(EXCEPTION_RECORD *rec)
     }
     __FINALLY_CTX(cxx_catch_cleanup, &ctx)
 
-    FlsSetValue(fls_index, (void*)-2);
+    set_saved_state(-2);
     TRACE("handler returned %p, ret_addr[0] %#Ix, ret_addr[1] %#Ix.\n",
           ret_addr, rec->ExceptionInformation[8], rec->ExceptionInformation[9]);
 
@@ -686,8 +700,8 @@ EXCEPTION_DISPOSITION __cdecl __CxxFrameHandler4(EXCEPTION_RECORD *rec,
 
     TRACE("%p %Ix %p %p\n", rec, frame, context, dispatch);
 
-    trylevel = (DWORD_PTR)FlsGetValue(fls_index);
-    FlsSetValue(fls_index, (void*)-2);
+    trylevel = get_saved_state();
+    set_saved_state(-2);
 
     memset(&descr, 0, sizeof(descr));
     p = rtti_rva(*(UINT*)dispatch->HandlerData, dispatch->ImageBase);
@@ -764,7 +778,7 @@ BOOL msvcrt_init_handler4(void)
 
 void msvcrt_attach_handler4(void)
 {
-    FlsSetValue(fls_index, (void*)-2);
+    set_saved_state(-2);
 }
 
 void msvcrt_free_handler4(void)

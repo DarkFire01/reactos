@@ -15,6 +15,7 @@ add_compile_definitions(
 
 add_library(ucrtbase SHARED
     fenv.c
+    dllmain.c
     printf.c
     rounding.c
     stubs.c
@@ -31,7 +32,7 @@ if(CMAKE_C_COMPILER_ID STREQUAL "Clang")
     target_compile_options(ucrtbase PRIVATE -Wno-incompatible-library-redeclaration)
 endif()
 
-set_entrypoint(ucrtbase __acrt_DllMain 12)
+set_entrypoint(ucrtbase UcrtbaseDllMain 12)
 
 target_link_libraries(ucrtbase
     ucrt
