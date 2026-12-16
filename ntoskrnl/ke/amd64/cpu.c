@@ -595,11 +595,28 @@ KxRestoreFloatingPointState(IN PKFLOATING_SAVE FloatingState)
     return STATUS_SUCCESS;
 }
 
+static
+ULONG_PTR
+NTAPI
+KiInvalidateCachesTarget(
+    _In_ ULONG_PTR Argument)
+{
+    UNREFERENCED_PARAMETER(Argument);
+    __wbinvd();
+    return 0;
+}
+
 BOOLEAN
 NTAPI
 KeInvalidateAllCaches(VOID)
 {
-    /* Invalidate all caches */
+    /* WBINVD only reaches the private caches of the processor that runs it, so run it on all of them */
+    if ((KeNumberProcessors > 1) && (KeGetCurrentIrql() <= SYNCH_LEVEL))
+    {
+        KeIpiGenericCall(KiInvalidateCachesTarget, 0);
+        return TRUE;
+    }
+
     __wbinvd();
     return TRUE;
 }
