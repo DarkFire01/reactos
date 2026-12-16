@@ -1024,6 +1024,10 @@ IopQueryDeviceCapabilities(PDEVICE_NODE DeviceNode,
     else
         DeviceNode->UserFlags &= ~DNUF_DONT_SHOW_IN_UI;
 
+    /* A new devnode has no instance path yet, PiInitializeDevNode saves the flags then */
+    if (DeviceNode->InstancePath.Length == 0)
+        return STATUS_SUCCESS;
+
     Status = IopCreateDeviceKeyPath(&DeviceNode->InstancePath, REG_OPTION_NON_VOLATILE, &InstanceKey);
     if (NT_SUCCESS(Status))
     {
@@ -1398,6 +1402,7 @@ PiInitializeDevNode(
     HANDLE InstanceKey = NULL;
     BOOLEAN IsBootConfigQueried;
     UNICODE_STRING InstancePathU;
+    UNICODE_STRING ValueName;
     PDEVICE_OBJECT OldDeviceObject;
     PDEVICE_NODE OldDeviceNode;
     BOOLEAN ForceParentPrefix;
@@ -1466,6 +1471,15 @@ PiInitializeDevNode(
         /* We have to return success otherwise we abort the traverse operation */
         return STATUS_SUCCESS;
     }
+
+    /* The capabilities came before the instance path; umpnpmgr reads them to install silently */
+    RtlInitUnicodeString(&ValueName, L"Capabilities");
+    ZwSetValueKey(InstanceKey,
+                  &ValueName,
+                  0,
+                  REG_DWORD,
+                  &DeviceNode->CapabilityFlags,
+                  sizeof(DeviceNode->CapabilityFlags));
 
     IopQueryHardwareIds(DeviceNode, InstanceKey);
 
