@@ -59,6 +59,8 @@ _1 = %cdname%,%cdtagfile%,,""
 23 = "\Program Files\WindowsTerminal\ProfileIcons"
 24 = "\Program Files\WindowsTerminal\ProfileGeneratorIcons"
 25 = "\Program Files\WindowsTerminal\Microsoft.UI.Xaml\Assets"
+; Service and driver state, see IoGetDriverDirectory
+26 = ServiceState
 
 [DiskSpaceRequirements]
 ; Required free system partition disk space in MB
