@@ -289,6 +289,7 @@ extern PSID SeNetworkServiceSid;
 extern PSID SeMediumMandatorySid;
 extern PSID SeSystemMandatorySid;
 extern PSID SeUntrustedMandatorySid;
+extern PSID SeUserModeDriversSid;
 
 //
 // Privileges

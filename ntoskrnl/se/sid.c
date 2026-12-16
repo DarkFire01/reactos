@@ -55,6 +55,7 @@ PSID SeNetworkServiceSid = NULL;
 PSID SeMediumMandatorySid = NULL;
 PSID SeSystemMandatorySid = NULL;
 PSID SeUntrustedMandatorySid = NULL;
+PSID SeUserModeDriversSid = NULL;
 
 typedef struct _SID_VALIDATE
 {
@@ -106,6 +107,7 @@ FreeInitializedSids(VOID)
     if (SeMediumMandatorySid) ExFreePoolWithTag(SeMediumMandatorySid, TAG_SID);
     if (SeSystemMandatorySid) ExFreePoolWithTag(SeSystemMandatorySid, TAG_SID);
     if (SeUntrustedMandatorySid) ExFreePoolWithTag(SeUntrustedMandatorySid, TAG_SID);
+    if (SeUserModeDriversSid) ExFreePoolWithTag(SeUserModeDriversSid, TAG_SID);
 }
 
 /**
@@ -125,6 +127,7 @@ SepInitSecurityIDs(VOID)
     ULONG SidLength1;
     ULONG SidLength2;
     PULONG SubAuthority;
+    ULONG Index;
 
     SidLength0 = RtlLengthRequiredSid(0);
     SidLength1 = RtlLengthRequiredSid(1);
@@ -164,6 +167,9 @@ SepInitSecurityIDs(VOID)
     SeMediumMandatorySid = ExAllocatePoolWithTag(PagedPool, SidLength1, TAG_SID);
     SeSystemMandatorySid = ExAllocatePoolWithTag(PagedPool, SidLength1, TAG_SID);
     SeUntrustedMandatorySid = ExAllocatePoolWithTag(PagedPool, SidLength1, TAG_SID);
+    SeUserModeDriversSid = ExAllocatePoolWithTag(PagedPool,
+                                                 RtlLengthRequiredSid(SECURITY_USERMODEDRIVERHOST_ID_RID_COUNT),
+                                                 TAG_SID);
 
     if (SeNullSid == NULL || SeWorldSid == NULL ||
         SeLocalSid == NULL || SeCreatorOwnerSid == NULL ||
@@ -180,7 +186,8 @@ SepInitSecurityIDs(VOID)
         SeAuthenticatedUsersSid == NULL || SeRestrictedSid == NULL ||
         SeAnonymousLogonSid == NULL || SeLocalServiceSid == NULL ||
         SeNetworkServiceSid == NULL || SeMediumMandatorySid == NULL ||
-        SeSystemMandatorySid == NULL || SeUntrustedMandatorySid == NULL)
+        SeSystemMandatorySid == NULL || SeUntrustedMandatorySid == NULL ||
+        SeUserModeDriversSid == NULL)
     {
         FreeInitializedSids();
         return FALSE;
@@ -219,6 +226,7 @@ SepInitSecurityIDs(VOID)
     RtlInitializeSid(SeMediumMandatorySid, &SeMandatorySidAuthority, 1);
     RtlInitializeSid(SeSystemMandatorySid, &SeMandatorySidAuthority, 1);
     RtlInitializeSid(SeUntrustedMandatorySid, &SeMandatorySidAuthority, 1);
+    RtlInitializeSid(SeUserModeDriversSid, &SeNtSidAuthority, SECURITY_USERMODEDRIVERHOST_ID_RID_COUNT);
 
     SubAuthority = RtlSubAuthoritySid(SeNullSid, 0);
     *SubAuthority = SECURITY_NULL_RID;
@@ -300,6 +308,11 @@ SepInitSecurityIDs(VOID)
     *SubAuthority = SECURITY_MANDATORY_SYSTEM_RID;
     SubAuthority = RtlSubAuthoritySid(SeUntrustedMandatorySid, 0);
     *SubAuthority = SECURITY_MANDATORY_UNTRUSTED_RID;
+
+    /* S-1-5-84-0-0-0-0-0, the user mode drivers group */
+    *RtlSubAuthoritySid(SeUserModeDriversSid, 0) = SECURITY_USERMODEDRIVERHOST_ID_BASE_RID;
+    for (Index = 1; Index < SECURITY_USERMODEDRIVERHOST_ID_RID_COUNT; Index++)
+        *RtlSubAuthoritySid(SeUserModeDriversSid, Index) = 0;
 
     return TRUE;
 }

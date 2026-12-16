@@ -88,6 +88,7 @@ SepInitExports(VOID)
     SepExports.SeAnonymousLogonSid = SeAnonymousLogonSid;
     SepExports.SeLocalServiceSid = SeLocalServiceSid;
     SepExports.SeNetworkServiceSid = SeNetworkServiceSid;
+    SepExports.SeUserModeDriversSid = SeUserModeDriversSid;
 
     SepExports.SeUndockPrivilege = SeUndockPrivilege;
     SepExports.SeSyncAgentPrivilege = SeSyncAgentPrivilege;
