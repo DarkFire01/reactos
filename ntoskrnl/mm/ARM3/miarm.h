@@ -72,6 +72,9 @@ C_ASSERT(SYSTEM_PD_SIZE == PAGE_SIZE);
 //
 #define MI_MAXIMUM_PAGE_PRIORITY  5
 
+/* Past this many pages a whole cache flush is cheaper than flushing page by page */
+#define MI_CACHE_FLUSH_ALL_PAGES  256
+
 //
 // Specific PTE Definitions that map to the Memory Manager's Protection Mask Bits
 // The Memory Manager's definition define the attributes that must be preserved
@@ -2311,6 +2314,14 @@ VOID
 NTAPI
 MiZeroPhysicalPage(
     IN PFN_NUMBER PageFrameIndex
+);
+
+VOID
+NTAPI
+MiFlushPagesForCacheAttribute(
+    _In_reads_(PageCount) PPFN_NUMBER Pages,
+    _In_ PFN_NUMBER PageCount,
+    _In_ MI_PFN_CACHE_ATTRIBUTE CacheAttribute
 );
 
 VOID

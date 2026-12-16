@@ -247,6 +247,45 @@ MiZeroPhysicalPage(IN PFN_NUMBER PageFrameIndex)
     MiUnmapPageInHyperSpace(Process, VirtualAddress, OldIrql);
 }
 
+/**
+ * @brief Writes back and drops the cached lines of pages about to be used uncached or write combined.
+ *
+ * A dirty line left from zeroing through a cached view would otherwise land on top of data
+ * written through the uncached view or by a device.
+ */
+VOID
+NTAPI
+MiFlushPagesForCacheAttribute(
+    _In_reads_(PageCount) PPFN_NUMBER Pages,
+    _In_ PFN_NUMBER PageCount,
+    _In_ MI_PFN_CACHE_ATTRIBUTE CacheAttribute)
+{
+    PEPROCESS Process = PsGetCurrentProcess();
+    PVOID VirtualAddress;
+    PFN_NUMBER Index;
+    KIRQL OldIrql;
+
+    if ((CacheAttribute != MiNonCached) && (CacheAttribute != MiWriteCombined))
+        return;
+
+    if (PageCount >= MI_CACHE_FLUSH_ALL_PAGES)
+    {
+        KeInvalidateAllCaches();
+        return;
+    }
+
+    for (Index = 0; (Index < PageCount) && (Pages[Index] != LIST_HEAD); Index++)
+    {
+        /* Only RAM, device memory must never get a cached view */
+        if (!MiGetPfnEntry(Pages[Index]))
+            continue;
+
+        VirtualAddress = MiMapPageInHyperSpace(Process, Pages[Index], &OldIrql);
+        KeInvalidateRangeAllCaches(VirtualAddress, PAGE_SIZE);
+        MiUnmapPageInHyperSpace(Process, VirtualAddress, OldIrql);
+    }
+}
+
 VOID
 NTAPI
 MiUnlinkFreeOrZeroedPage(IN PMMPFN Entry)

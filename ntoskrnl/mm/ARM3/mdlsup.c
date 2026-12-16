@@ -596,6 +596,8 @@ MiAllocateChunksForMdl(
             MiZeroPhysicalPage(*MdlPage);
     }
 
+    MiFlushPagesForCacheAttribute((PPFN_NUMBER)(Mdl + 1), PagesFound, MiPlatformCacheAttributes[FALSE][CacheType]);
+
     Mdl->Process = NULL;
     Mdl->MdlFlags |= MDL_PAGES_LOCKED;
     return Mdl;
@@ -943,6 +945,10 @@ MmMapLockedPagesSpecifyCache(IN PMDL Mdl,
                 //
                 break;
         }
+
+        /* RAM mapped uncached or write combined must not keep lines from an earlier cached view */
+        if (!IsIoMapping)
+            MiFlushPagesForCacheAttribute(MdlPages, PageCount, CacheAttribute);
 
         //
         // Loop all PTEs

@@ -350,6 +350,8 @@ MiAllocatePagesForMdl(IN PHYSICAL_ADDRESS LowAddress,
         Pfn1->u3.e1.PageLocation = ActiveAndValid;
     }
 
+    MiFlushPagesForCacheAttribute((PPFN_NUMBER)(Mdl + 1), PagesFound, CacheAttribute);
+
     //
     // We're done, mark the pages as locked
     //
