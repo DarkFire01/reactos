@@ -179,18 +179,12 @@ PeLdrpBindImportName(
     }
     else
     {
-        /* It's reference by name, we have to look it up in the export directory */
-        if (!ProcessForwards)
-        {
-            /* AddressOfData in thunk entry will become a virtual address (from relative) */
-            //TRACE("PeLdrpBindImportName(): ThunkName->u1.AOD was %p\n", ThunkName->u1.AddressOfData);
-            ThunkName->u1.AddressOfData =
-                (ULONG_PTR)RVA(ImageBase, ThunkName->u1.AddressOfData);
-            //TRACE("PeLdrpBindImportName(): ThunkName->u1.AOD became %p\n", ThunkName->u1.AddressOfData);
-        }
-
-        /* Get the import name, convert it to a physical pointer */
-        ImportData = VaToPa((PVOID)ThunkName->u1.AddressOfData);
+        /* It's reference by name, we have to look it up in the export directory.
+         * The name table stays as linked, a forwarder thunk already holds a VA. */
+        if (ProcessForwards)
+            ImportData = VaToPa((PVOID)ThunkName->u1.AddressOfData);
+        else
+            ImportData = VaToPa(RVA(ImageBase, ThunkName->u1.AddressOfData));
 
         /* Get pointers to Name and Ordinal tables (RVA -> VA) */
         NameTable = VaToPa(RVA(DllBase, ExportDirectory->AddressOfNames));

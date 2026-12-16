@@ -1197,9 +1197,11 @@ MiSnapThunk(IN PVOID DllBase,
     }
     else
     {
-        /* Get the VA if we don't have to snap */
-        if (!SnapForwarder) Name->u1.AddressOfData += (ULONG_PTR)ImageBase;
-        NameImport = (PIMAGE_IMPORT_BY_NAME)Name->u1.AddressOfData;
+        /* The name table stays as linked, a forwarder thunk already holds a VA */
+        if (SnapForwarder)
+            NameImport = (PIMAGE_IMPORT_BY_NAME)Name->u1.AddressOfData;
+        else
+            NameImport = (PIMAGE_IMPORT_BY_NAME)((ULONG_PTR)ImageBase + Name->u1.AddressOfData);
 
         /* Copy the procedure name */
         RtlStringCbCopyA(*MissingApi,
