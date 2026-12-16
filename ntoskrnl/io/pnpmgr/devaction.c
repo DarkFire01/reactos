@@ -3331,6 +3331,16 @@ PipDeviceActionWorker(
                 {
                     PiDevNodeStateMachine(deviceNode);
                 }
+                else if (deviceNode->State == DeviceNodeStartPending ||
+                         deviceNode->State == DeviceNodeStarted ||
+                         deviceNode->State == DeviceNodeQueryStopped ||
+                         deviceNode->State == DeviceNodeStopped ||
+                         deviceNode->State == DeviceNodeRestartCompletion ||
+                         deviceNode->State == DeviceNodeEnumeratePending)
+                {
+                    /* Already running or on its way there */
+                    status = STATUS_SUCCESS;
+                }
                 else
                 {
                     DPRINT1("NOTE: attempt to start an already started/uninitialized device %wZ\n",
