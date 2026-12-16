@@ -341,9 +341,13 @@ AlpcpDestroyResource(
 
     AlpcpAcquireLock();
 
+    /* Sections and reserves left the port list when they were marked deleted */
     AlpcpRemoveHandle(Resource);
-    RemoveEntryList(&Resource->ResourceListEntry);
-    InitializeListHead(&Resource->ResourceListEntry);
+    if (!IsListEmpty(&Resource->ResourceListEntry))
+    {
+        RemoveEntryList(&Resource->ResourceListEntry);
+        InitializeListHead(&Resource->ResourceListEntry);
+    }
 
     if (Resource->Type == ALPCP_RESOURCE_VIEW)
     {
@@ -411,9 +415,13 @@ AlpcpDestroyResource(
                 AlpcpUnmapView(View);
 
             /* An exiting owner waits until the view is unmapped */
+            /* System space views never join the process list */
             AlpcpLockViews();
-            RemoveEntryList(&View->ProcessListEntry);
-            InitializeListHead(&View->ProcessListEntry);
+            if (!IsListEmpty(&View->ProcessListEntry))
+            {
+                RemoveEntryList(&View->ProcessListEntry);
+                InitializeListHead(&View->ProcessListEntry);
+            }
             AlpcpUnlockViews();
 
             if (View->OwnerProcess)
