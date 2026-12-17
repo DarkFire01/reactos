@@ -29,7 +29,6 @@ typedef struct DECLSPEC_ALIGN(16) _CV_WAIT_NODE
     SIZE_T  shared;                 /* snapshot of shared count for SRW handoff */
     SIZE_T  flags;                  /* bit 0: exclusive-hint, bit 1: spin, bit 2: shared-hint */
     PRTL_SRWLOCK  Srw;              /* optional SRW lock to requeue onto */
-    SIZE_T wakerTid;                /* used by 2-phase keyed-event wake */
 } CV_WAIT_NODE;
 
 #define CV_MASK  (0x0000000F)
@@ -66,36 +65,7 @@ VOID NTAPI RtlpCloseKeyedEvent(VOID)
     }
 }
 
-static NTSTATUS NTAPI CvWaitKeyedEventSecondPhase(
-    IN HANDLE KeyedEventHandle,
-    IN CV_WAIT_NODE* Key,
-    IN BOOLEAN Alertable,
-    IN PLARGE_INTEGER Timeout OPTIONAL)
-{
-    if (Timeout == NULL)
-    {
-        LARGE_INTEGER _t; _t.QuadPart = 0;
-        while (Key->wakerTid == 0)
-        {
-            NTSTATUS s = NtWaitForKeyedEvent(KeyedEventHandle, Key, Alertable, &_t);
-            if (s != STATUS_TIMEOUT) return STATUS_TIMEOUT;
-        }
-        _t.QuadPart = -50000; /* ~5ms */
-        NtWaitForKeyedEvent(KeyedEventHandle, Key, Alertable, &_t);
-        return STATUS_SUCCESS;
-    }
-    return NtWaitForKeyedEvent(KeyedEventHandle, Key, Alertable, Timeout);
-}
-
-static NTSTATUS NTAPI CvSignalKeyedEventWithMark(
-    IN HANDLE KeyedEventHandle,
-    IN CV_WAIT_NODE* Key,
-    IN BOOLEAN Alertable,
-    IN PLARGE_INTEGER Timeout OPTIONAL)
-{
-    InterlockedExchangePointer((PVOID*)&Key->wakerTid, NtCurrentTeb()->ClientId.UniqueThread);
-    return NtReleaseKeyedEvent(KeyedEventHandle, Key, Alertable, Timeout);
-}
+static VOID __fastcall CvDispatchWake(PRTL_CONDITION_VARIABLE *ConditionVariable, SIZE_T ConditionVariableStatus, SIZE_T WakeCount);
 
 static VOID __fastcall CvNormalizeWaitChain(PRTL_CONDITION_VARIABLE ConditionVariable, SIZE_T ConditionVariableStatus)
 {
@@ -122,9 +92,9 @@ static VOID __fastcall CvNormalizeWaitChain(PRTL_CONDITION_VARIABLE ConditionVar
         if (LastStatus == ConditionVariableStatus) return;
         if (LastStatus & 7)
         {
-            /* Someone is waking; delegate. */
-            /* fall back to wake path below */
-            break;
+            /* Wakes queued while we held the list are ours to carry out */
+            CvDispatchWake(&ConditionVariable, LastStatus, 0);
+            return;
         }
         ConditionVariableStatus = LastStatus;
     }
@@ -256,7 +226,7 @@ static VOID __fastcall CvDispatchWake(PRTL_CONDITION_VARIABLE *ConditionVariable
         {
             if (toWake->Srw == NULL || CvTryAttachToSrw(toWake, toWake->Srw, (ULONG)((toWake->flags >> 2) & 0x1)) == FALSE)
             {
-                CvSignalKeyedEventWithMark(GlobalKeyedEventHandle, toWake, FALSE, NULL);
+                NtReleaseKeyedEvent(GlobalKeyedEventHandle, toWake, FALSE, NULL);
             }
         }
         toWake = prev;
@@ -403,7 +373,7 @@ VOID NTAPI RtlWakeAllConditionVariable(IN OUT PRTL_CONDITION_VARIABLE ConditionV
                     Tmp = node->prev;
                     if (!InterlockedBitTestAndReset((PLONG)&node->flags, 1))
                     {
-                        CvSignalKeyedEventWithMark(GlobalKeyedEventHandle, node, FALSE, NULL);
+                        NtReleaseKeyedEvent(GlobalKeyedEventHandle, node, FALSE, NULL);
                     }
                     node = Tmp;
                 }
@@ -427,7 +397,6 @@ NTSTATUS NTAPI RtlSleepConditionVariableCS(IN OUT PRTL_CONDITION_VARIABLE Condit
     StackNode.next = NULL;
     StackNode.flags = CVF_SPIN;
     StackNode.Srw = NULL;
-    StackNode.wakerTid = 0;
     OldConditionVariable = (SIZE_T)ConditionVariable->Ptr;
 
     for (;;)
@@ -465,7 +434,8 @@ NTSTATUS NTAPI RtlSleepConditionVariableCS(IN OUT PRTL_CONDITION_VARIABLE Condit
         Status = NtWaitForKeyedEvent(GlobalKeyedEventHandle, &StackNode, FALSE, TimeOut);
         if (Status == STATUS_TIMEOUT && CvTryStealSelf(ConditionVariable, &StackNode) == FALSE)
         {
-            CvWaitKeyedEventSecondPhase(GlobalKeyedEventHandle, &StackNode, FALSE, NULL);
+            /* A waker already owns our node and will release its key */
+            NtWaitForKeyedEvent(GlobalKeyedEventHandle, &StackNode, FALSE, NULL);
             Status = STATUS_SUCCESS;
         }
     }
@@ -491,7 +461,6 @@ NTSTATUS NTAPI RtlSleepConditionVariableSRW(IN OUT PRTL_CONDITION_VARIABLE Condi
     StackNode.next = NULL;
     StackNode.flags = CVF_SPIN;
     StackNode.Srw = NULL;
-    StackNode.wakerTid = 0;
     if (Flags & RTL_CONDITION_VARIABLE_LOCKMODE_SHARED) StackNode.flags |= CVF_SHARED_HINT;
 
     Current = (SIZE_T)ConditionVariable->Ptr;
@@ -530,7 +499,8 @@ NTSTATUS NTAPI RtlSleepConditionVariableSRW(IN OUT PRTL_CONDITION_VARIABLE Condi
         Status = NtWaitForKeyedEvent(GlobalKeyedEventHandle, &StackNode, FALSE, TimeOut);
         if (Status == STATUS_TIMEOUT && CvTryStealSelf(ConditionVariable, &StackNode) == FALSE)
         {
-            CvWaitKeyedEventSecondPhase(GlobalKeyedEventHandle, &StackNode, FALSE, NULL);
+            /* A waker already owns our node and will release its key */
+            NtWaitForKeyedEvent(GlobalKeyedEventHandle, &StackNode, FALSE, NULL);
             Status = STATUS_SUCCESS;
         }
     }
