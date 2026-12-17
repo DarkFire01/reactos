@@ -1191,13 +1191,11 @@ LdrDisableThreadCalloutsForDll(
     Status = STATUS_DLL_NOT_FOUND;
     if (LdrpCheckForLoadedDllHandle(BaseAddress, &LdrEntry))
     {
-        /* Get if it has a TLS slot */
+        /* A DLL with static TLS keeps its thread callouts, but the call still succeeds */
         if (!LdrEntry->TlsIndex)
-        {
-            /* It doesn't, so you're allowed to call this */
             LdrEntry->Flags |= LDRP_DONT_CALL_FOR_THREADS;
-            Status = STATUS_SUCCESS;
-        }
+
+        Status = STATUS_SUCCESS;
     }
 
     /* Check if the lock was held */
