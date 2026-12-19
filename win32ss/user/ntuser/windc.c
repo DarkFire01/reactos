@@ -45,8 +45,12 @@ DceCreateDisplayDC(VOID)
 {
   UNICODE_STRING DriverName = RTL_CONSTANT_STRING(L"DISPLAY");
 
+  /* The desktop thread cannot run the first GUI application's USER callbacks. */
+  if (!ScreenDeviceContext && gptiDesktopThread && PsGetCurrentThreadWin32Thread() == gptiDesktopThread)
+      return NULL;
+
   if (!co_IntGraphicsCheck(TRUE))
-    KeBugCheckEx(VIDEO_DRIVER_INIT_FAILURE, 0, 0, 0, USER_VERSION);
+      KeBugCheckEx(VIDEO_DRIVER_INIT_FAILURE, 0, 0, 0, USER_VERSION);
 
   return IntGdiCreateDC(&DriverName, NULL, NULL, NULL, FALSE);
 }
@@ -607,7 +611,8 @@ UserGetDCEx(PWND Wnd OPTIONAL, HANDLE ClipRegion, ULONG Flags)
    {
       ERR("FIXME: Got DCE with invalid hDC! %p\n", Dce->hDC);
       Dce->hDC = DceCreateDisplayDC();
-      /* FIXME: Handle error */
+      if (!Dce->hDC)
+          return NULL;
    }
 
    Dce->DCXFlags = Flags | DCX_DCEBUSY;
