@@ -316,6 +316,48 @@ Test_Class(
 
 static
 VOID
+Test_InterfaceList(VOID)
+{
+    GUID ClassGuid = DiskInterfaceClass;
+    ULONG Length;
+    CONFIGRET Result;
+    PWSTR List, Path, End;
+
+    Result = CM_Get_Device_Interface_List_SizeW(&Length, &ClassGuid, NULL, CM_GET_DEVICE_INTERFACE_LIST_PRESENT);
+    ok_hex(Result, CR_SUCCESS);
+    if (Result != CR_SUCCESS || Length < 2)
+        return;
+
+    List = HeapAlloc(GetProcessHeap(), HEAP_ZERO_MEMORY, Length * sizeof(*List));
+    if (!List)
+        return;
+
+    Result = CM_Get_Device_Interface_ListW(&ClassGuid, NULL, List, Length, CM_GET_DEVICE_INTERFACE_LIST_PRESENT);
+    ok_hex(Result, CR_SUCCESS);
+    if (Result == CR_SUCCESS)
+    {
+        ok(List[0] != UNICODE_NULL, "Missing device interface\n");
+        for (Path = List; Path < List + Length && *Path; Path = End + 1)
+        {
+            End = Path;
+            while (End < List + Length && *End)
+                End++;
+            ok(End < List + Length, "Unterminated device interface path\n");
+            if (End == List + Length)
+                break;
+            ok(!wcsncmp(Path, L"\\\\?\\", 4), "Unexpected device interface path %S\n", Path);
+        }
+        ok(Path < List + Length, "Missing list terminator\n");
+
+        Result = CM_Get_Device_Interface_ListW(&ClassGuid, NULL, List, 1, CM_GET_DEVICE_INTERFACE_LIST_PRESENT);
+        ok_hex(Result, CR_BUFFER_SMALL);
+    }
+
+    HeapFree(GetProcessHeap(), 0, List);
+}
+
+static
+VOID
 Test_Interface(VOID)
 {
     static const WCHAR String[] = L"interface property";
@@ -441,5 +483,6 @@ START_TEST(PropertyStore)
 
     SetupDiDestroyDeviceInfoList(DeviceInfoSet);
 
+    Test_InterfaceList();
     Test_Interface();
 }
