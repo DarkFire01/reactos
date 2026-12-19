@@ -949,6 +949,53 @@ GinaInit(
         &Session->Gina.Context);
 }
 
+/**
+ * @brief
+ * Gives a window station or desktop a low no-write-up label, so low
+ * integrity programs can still use it.
+ *
+ * @param[in] Object
+ * The window station or desktop.
+ *
+ * @return
+ * TRUE on success.
+ */
+static
+BOOL
+WlSetLowIntegrityLabel(
+    _In_ HANDLE Object)
+{
+    SID_IDENTIFIER_AUTHORITY LabelAuthority = {SECURITY_MANDATORY_LABEL_AUTHORITY};
+    SECURITY_INFORMATION Information = LABEL_SECURITY_INFORMATION;
+    UCHAR SaclBuffer[sizeof(ACL) + sizeof(SYSTEM_MANDATORY_LABEL_ACE) + SECURITY_MAX_SID_SIZE];
+    PACL Sacl = (PACL)SaclBuffer;
+    SECURITY_DESCRIPTOR Descriptor;
+    PSID LowSid;
+    BOOL Result = FALSE;
+
+    if (!AllocateAndInitializeSid(&LabelAuthority, 1, SECURITY_MANDATORY_LOW_RID,
+                                  0, 0, 0, 0, 0, 0, 0, &LowSid))
+    {
+        return FALSE;
+    }
+
+    if (InitializeSecurityDescriptor(&Descriptor, SECURITY_DESCRIPTOR_REVISION) &&
+        InitializeAcl(Sacl, sizeof(SaclBuffer), ACL_REVISION) &&
+        NT_SUCCESS(RtlAddMandatoryAce(Sacl,
+                                      ACL_REVISION,
+                                      0,
+                                      LowSid,
+                                      SYSTEM_MANDATORY_LABEL_ACE_TYPE,
+                                      SYSTEM_MANDATORY_LABEL_NO_WRITE_UP)) &&
+        SetSecurityDescriptorSacl(&Descriptor, TRUE, Sacl, FALSE))
+    {
+        Result = SetUserObjectSecurity(Object, &Information, &Descriptor);
+    }
+
+    FreeSid(LowSid);
+    return Result;
+}
+
 BOOL
 CreateWindowStationAndDesktops(
     _Inout_ PWLSESSION Session)
@@ -1024,6 +1071,9 @@ CreateWindowStationAndDesktops(
         goto cleanup;
     }
 
+    if (!WlSetLowIntegrityLabel(Session->InteractiveWindowStation))
+        ERR("WL: Failed to label the window station (%lu)\n", GetLastError());
+
     /*
      * Create the application desktop
      */
@@ -1039,6 +1089,9 @@ CreateWindowStationAndDesktops(
         ERR("WL: Failed to create Default desktop (%lu)\n", GetLastError());
         goto cleanup;
     }
+
+    if (!WlSetLowIntegrityLabel(Session->ApplicationDesktop))
+        ERR("WL: Failed to label the Default desktop (%lu)\n", GetLastError());
 
     /*
      * Create the winlogon desktop
