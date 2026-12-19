@@ -3055,6 +3055,207 @@ HKLM,"SYSTEM\CurrentControlSet\Services\DcomLaunch","Start",0x00010001,0x0000000
 HKLM,"SYSTEM\CurrentControlSet\Services\DcomLaunch","Type",0x00010001,0x00000020
 HKLM,"SYSTEM\CurrentControlSet\Services\DcomLaunch\Parameters","ServiceDll",0x00020000,"%SystemRoot%\system32\dcomlaunch.dll"
 
+; Local Session Manager
+HKLM,"SYSTEM\CurrentControlSet\Services\LSM","DisplayName",0x00000000,"Local Session Manager"
+HKLM,"SYSTEM\CurrentControlSet\Services\LSM","Description",0x00000000,"Creates, tracks and ends the local user sessions."
+HKLM,"SYSTEM\CurrentControlSet\Services\LSM","DependOnService",0x00010000,"DcomLaunch","RpcSs"
+HKLM,"SYSTEM\CurrentControlSet\Services\LSM","ErrorControl",0x00010001,0x00000001
+HKLM,"SYSTEM\CurrentControlSet\Services\LSM","Group",0x00000000,"COM Infrastructure"
+HKLM,"SYSTEM\CurrentControlSet\Services\LSM","ImagePath",0x00020000,"%SystemRoot%\system32\svchost.exe -k DcomLaunch"
+HKLM,"SYSTEM\CurrentControlSet\Services\LSM","ObjectName",0x00000000,"LocalSystem"
+HKLM,"SYSTEM\CurrentControlSet\Services\LSM","ServiceSidType",0x00010001,0x00000001
+HKLM,"SYSTEM\CurrentControlSet\Services\LSM","Start",0x00010001,0x00000002
+HKLM,"SYSTEM\CurrentControlSet\Services\LSM","Type",0x00010001,0x00000020
+HKLM,"SYSTEM\CurrentControlSet\Services\LSM\Parameters","ServiceDll",0x00020000,"%SystemRoot%\system32\lsm.dll"
+
+; Remote Desktop Services
+HKLM,"SYSTEM\CurrentControlSet\Services\TermService","DisplayName",0x00000000,"Remote Desktop Services"
+HKLM,"SYSTEM\CurrentControlSet\Services\TermService","Description",0x00000000,"Allows users to connect interactively to this computer from a remote computer."
+HKLM,"SYSTEM\CurrentControlSet\Services\TermService","DependOnService",0x00010000,"RpcSs"
+HKLM,"SYSTEM\CurrentControlSet\Services\TermService","ErrorControl",0x00010001,0x00000001
+HKLM,"SYSTEM\CurrentControlSet\Services\TermService","FailureActions",0x00000001,80,51,01,00,00,00,00,00,00,00,00,00,03,00,00,00,14,00,00,00,01,00,00,00,60,ea,00,00,01,00,00,00,60,ea,00,00,00,00,00,00,60,ea,00,00
+HKLM,"SYSTEM\CurrentControlSet\Services\TermService","ImagePath",0x00020000,"%SystemRoot%\system32\svchost.exe -k NetworkService"
+HKLM,"SYSTEM\CurrentControlSet\Services\TermService","ObjectName",0x00000000,"NT AUTHORITY\NetworkService"
+HKLM,"SYSTEM\CurrentControlSet\Services\TermService","RequiredPrivileges",0x00010000,"SeAssignPrimaryTokenPrivilege","SeAuditPrivilege","SeChangeNotifyPrivilege","SeCreateGlobalPrivilege","SeImpersonatePrivilege","SeIncreaseQuotaPrivilege"
+HKLM,"SYSTEM\CurrentControlSet\Services\TermService","ServiceSidType",0x00010001,0x00000001
+HKLM,"SYSTEM\CurrentControlSet\Services\TermService","Start",0x00010001,0x00000003
+HKLM,"SYSTEM\CurrentControlSet\Services\TermService","Type",0x00010001,0x00000020
+HKLM,"SYSTEM\CurrentControlSet\Services\TermService\Parameters","ServiceDll",0x00020000,"%SystemRoot%\system32\termsrv.dll"
+HKLM,"SYSTEM\CurrentControlSet\Services\TermService\Parameters","ServiceDllUnloadOnStop",0x00010001,0x00000001
+
+; Remote Desktop Configuration, keeps the self signed listener certificate current
+HKLM,"SYSTEM\CurrentControlSet\Services\SessionEnv","DisplayName",0x00000000,"Remote Desktop Configuration"
+HKLM,"SYSTEM\CurrentControlSet\Services\SessionEnv","Description",0x00000000,"Maintains the configuration and certificate used by Remote Desktop connections."
+HKLM,"SYSTEM\CurrentControlSet\Services\SessionEnv","DependOnService",0x00010000,"RpcSs"
+HKLM,"SYSTEM\CurrentControlSet\Services\SessionEnv","ErrorControl",0x00010001,0x00000001
+HKLM,"SYSTEM\CurrentControlSet\Services\SessionEnv","ImagePath",0x00020000,"%SystemRoot%\system32\svchost.exe -k netsvcs"
+HKLM,"SYSTEM\CurrentControlSet\Services\SessionEnv","ObjectName",0x00000000,"LocalSystem"
+HKLM,"SYSTEM\CurrentControlSet\Services\SessionEnv","ServiceSidType",0x00010001,0x00000001
+HKLM,"SYSTEM\CurrentControlSet\Services\SessionEnv","Start",0x00010001,0x00000003
+HKLM,"SYSTEM\CurrentControlSet\Services\SessionEnv","Type",0x00010001,0x00000020
+HKLM,"SYSTEM\CurrentControlSet\Services\SessionEnv\Parameters","ServiceDll",0x00020000,"%SystemRoot%\system32\sessenv.dll"
+HKLM,"SYSTEM\CurrentControlSet\Services\SessionEnv\Security","Security",0x00000001,01,00,04,80,14,00,00,00,20,00,00,00,00,00,00,00,2c,00,00,00,01,01,00,00,00,00,00,05,12,00,00,00,01,01,00,00,00,00,00,05,12,00,00,00,02,00,5c,00,04,00,00,00,00,00,14,00,ff,01,0f,00,01,01,00,00,00,00,00,05,12,00,00,00,00,00,18,00,ff,01,0f,00,01,02,00,00,00,00,00,05,20,00,00,00,20,02,00,00,00,00,14,00,8d,01,02,00,01,01,00,00,00,00,00,05,0b,00,00,00,00,00,14,00,9d,01,02,00,01,01,00,00,00,00,00,05,14,00,00,00
+
+; Remote Desktop configuration, remote connections stay off until fDenyTSConnections is 0
+HKLM,"SYSTEM\CurrentControlSet\Control\Terminal Server","AllowRemoteRPC",0x00010001,0x00000000
+HKLM,"SYSTEM\CurrentControlSet\Control\Terminal Server","DelayConMgrTimeout",0x00010001,0x00000000
+HKLM,"SYSTEM\CurrentControlSet\Control\Terminal Server","DeleteTempDirsOnExit",0x00010001,0x00000001
+HKLM,"SYSTEM\CurrentControlSet\Control\Terminal Server","fDenyTSConnections",0x00010001,0x00000001
+HKLM,"SYSTEM\CurrentControlSet\Control\Terminal Server","fSingleSessionPerUser",0x00010001,0x00000001
+HKLM,"SYSTEM\CurrentControlSet\Control\Terminal Server","NotificationTimeOut",0x00010001,0x00000000
+HKLM,"SYSTEM\CurrentControlSet\Control\Terminal Server","PerSessionTempDir",0x00010001,0x00000000
+HKLM,"SYSTEM\CurrentControlSet\Control\Terminal Server","ProductVersion",0x00000000,"5.1"
+HKLM,"SYSTEM\CurrentControlSet\Control\Terminal Server","RCDependentServices",0x00010000,"CertPropSvc","SessionEnv"
+HKLM,"SYSTEM\CurrentControlSet\Control\Terminal Server","SnapshotMonitors",0x00000000,"1"
+HKLM,"SYSTEM\CurrentControlSet\Control\Terminal Server","StartRCM",0x00010001,0x00000000
+HKLM,"SYSTEM\CurrentControlSet\Control\Terminal Server","TSUserEnabled",0x00010001,0x00000000
+HKLM,"SYSTEM\CurrentControlSet\Control\Terminal Server\RCM\Licensing Core","LicensingMode",0x00010001,0x00000004
+HKLM,"SYSTEM\CurrentControlSet\Control\Terminal Server\TerminalTypes\{0f0a4bf8-8362-435d-938c-222a518a8b78}","Name",0x00000000,"RDP Regular Desktop Terminal"
+HKLM,"SYSTEM\CurrentControlSet\Control\Terminal Server\TerminalTypes\{0f0a4bf8-8362-435d-938c-222a518a8b78}","SessionSource",0x00010001,0x00000001
+HKLM,"SYSTEM\CurrentControlSet\Control\Terminal Server\TerminalTypes\{49e52265-9c80-4b84-a9d5-7ecf311036ac}","Name",0x00000000,"RDP Hybrid Terminal"
+HKLM,"SYSTEM\CurrentControlSet\Control\Terminal Server\TerminalTypes\{49e52265-9c80-4b84-a9d5-7ecf311036ac}","SessionSource",0x00010001,0x00000001
+HKLM,"SYSTEM\CurrentControlSet\Control\Terminal Server\TerminalTypes\{88f5767d-d13f-404d-a348-8b8e030294a9}","LicenseType",0x00000000,"{45344fe7-00e6-4ac6-9f01-d01fd4ffadfb}"
+HKLM,"SYSTEM\CurrentControlSet\Control\Terminal Server\TerminalTypes\{88f5767d-d13f-404d-a348-8b8e030294a9}","Name",0x00000000,"Service Terminal"
+HKLM,"SYSTEM\CurrentControlSet\Control\Terminal Server\TerminalTypes\{88f5767d-d13f-404d-a348-8b8e030294a9}","SessionSource",0x00010001,0x00000003
+HKLM,"SYSTEM\CurrentControlSet\Control\Terminal Server\TerminalTypes\{eddcc3ce-6e7e-4f4b-8439-3d9ad4c9440f}","Name",0x00000000,"Remote Applications Terminal"
+HKLM,"SYSTEM\CurrentControlSet\Control\Terminal Server\TerminalTypes\{eddcc3ce-6e7e-4f4b-8439-3d9ad4c9440f}","SessionSource",0x00010001,0x00000001
+HKLM,"SYSTEM\CurrentControlSet\Control\Terminal Server\ConnectionHandler\{0f0a4bf8-8362-435d-938c-222a518a8b78}","CLSID",0x00000000,"{2be8bdbb-be09-499d-9a4b-4637e09ae00b}"
+HKLM,"SYSTEM\CurrentControlSet\Control\Terminal Server\ConnectionHandler\{0f0a4bf8-8362-435d-938c-222a518a8b78}","Description",0x00000000,"Default Connection Handler"
+HKLM,"SYSTEM\CurrentControlSet\Control\Terminal Server\ConnectionHandler\{0f0a4bf8-8362-435d-938c-222a518a8b78}","fAcceptConnection",0x00010001,0x00000001
+HKLM,"SYSTEM\CurrentControlSet\Control\Terminal Server\ConnectionHandler\{0f0a4bf8-8362-435d-938c-222a518a8b78}","Name",0x00000000,"Default Connection Handler"
+HKLM,"SYSTEM\CurrentControlSet\Control\Terminal Server\ConnectionHandler\{49e52265-9c80-4b84-a9d5-7ecf311036ac}","CLSID",0x00000000,"{13ea11a6-8e1a-40ce-9ea9-03e82b3ed5d9}"
+HKLM,"SYSTEM\CurrentControlSet\Control\Terminal Server\ConnectionHandler\{49e52265-9c80-4b84-a9d5-7ecf311036ac}","Description",0x00000000,"Hybrid Connection Handler"
+HKLM,"SYSTEM\CurrentControlSet\Control\Terminal Server\ConnectionHandler\{49e52265-9c80-4b84-a9d5-7ecf311036ac}","fAcceptConnection",0x00010001,0x00000001
+HKLM,"SYSTEM\CurrentControlSet\Control\Terminal Server\ConnectionHandler\{49e52265-9c80-4b84-a9d5-7ecf311036ac}","Name",0x00000000,"Hybrid Connection Handler"
+HKLM,"SYSTEM\CurrentControlSet\Control\Terminal Server\ConnectionHandler\{88f5767d-d13f-404d-a348-8b8e030294a9}","CLSID",0x00000000,"{2be8bdbb-be09-499d-9a4b-4637e09ae00b}"
+HKLM,"SYSTEM\CurrentControlSet\Control\Terminal Server\ConnectionHandler\{88f5767d-d13f-404d-a348-8b8e030294a9}","Description",0x00000000,"Default Connection Handler"
+HKLM,"SYSTEM\CurrentControlSet\Control\Terminal Server\ConnectionHandler\{88f5767d-d13f-404d-a348-8b8e030294a9}","fAcceptConnection",0x00010001,0x00000001
+HKLM,"SYSTEM\CurrentControlSet\Control\Terminal Server\ConnectionHandler\{88f5767d-d13f-404d-a348-8b8e030294a9}","Name",0x00000000,"Default Connection Handler"
+HKLM,"SYSTEM\CurrentControlSet\Control\Terminal Server\ConnectionHandler\{eddcc3ce-6e7e-4f4b-8439-3d9ad4c9440f}","CLSID",0x00000000,"{2be8bdbb-be09-499d-9a4b-4637e09ae00b}"
+HKLM,"SYSTEM\CurrentControlSet\Control\Terminal Server\ConnectionHandler\{eddcc3ce-6e7e-4f4b-8439-3d9ad4c9440f}","Description",0x00000000,"Default Connection Handler"
+HKLM,"SYSTEM\CurrentControlSet\Control\Terminal Server\ConnectionHandler\{eddcc3ce-6e7e-4f4b-8439-3d9ad4c9440f}","fAcceptConnection",0x00010001,0x00000001
+HKLM,"SYSTEM\CurrentControlSet\Control\Terminal Server\ConnectionHandler\{eddcc3ce-6e7e-4f4b-8439-3d9ad4c9440f}","Name",0x00000000,"Default Connection Handler"
+HKLM,"SYSTEM\CurrentControlSet\Control\Terminal Server\WinStations","SelfSignedCertStore",0x00000000,"Remote Desktop"
+HKLM,"SYSTEM\CurrentControlSet\Control\Terminal Server\Wds\rdpwd","AudioEnumeratorDll",0x00000000,"rdpendp.dll"
+HKLM,"SYSTEM\CurrentControlSet\Control\Terminal Server\Wds\rdpwd","CfgDll",0x00000000,"RDPCFGEX.DLL"
+HKLM,"SYSTEM\CurrentControlSet\Control\Terminal Server\Wds\rdpwd","ColorDepth",0x00010001,0x00000003
+HKLM,"SYSTEM\CurrentControlSet\Control\Terminal Server\Wds\rdpwd","fAutoClientDrives",0x00010001,0x00000001
+HKLM,"SYSTEM\CurrentControlSet\Control\Terminal Server\Wds\rdpwd","fAutoClientLpts",0x00010001,0x00000001
+HKLM,"SYSTEM\CurrentControlSet\Control\Terminal Server\Wds\rdpwd","fDisableEncryption",0x00010001,0x00000001
+HKLM,"SYSTEM\CurrentControlSet\Control\Terminal Server\Wds\rdpwd","fForceClientLptDef",0x00010001,0x00000001
+HKLM,"SYSTEM\CurrentControlSet\Control\Terminal Server\Wds\rdpwd","fInheritAutoClient",0x00010001,0x00000001
+HKLM,"SYSTEM\CurrentControlSet\Control\Terminal Server\Wds\rdpwd","InputBufferLength",0x00010001,0x00000800
+HKLM,"SYSTEM\CurrentControlSet\Control\Terminal Server\Wds\rdpwd","LoadableProtocol_Object",0x00000000,"{5828227c-20cf-4408-b73f-73ab70b8849f}"
+HKLM,"SYSTEM\CurrentControlSet\Control\Terminal Server\Wds\rdpwd","MinEncryptionLevel",0x00010001,0x00000002
+HKLM,"SYSTEM\CurrentControlSet\Control\Terminal Server\Wds\rdpwd","SelectNetworkDetect",0x00010001,0x00000001
+HKLM,"SYSTEM\CurrentControlSet\Control\Terminal Server\Wds\rdpwd","SelectTransport",0x00010001,0x00000002
+HKLM,"SYSTEM\CurrentControlSet\Control\Terminal Server\Wds\rdpwd","StartupPrograms",0x00000000,"rdpclip"
+HKLM,"SYSTEM\CurrentControlSet\Control\Terminal Server\Wds\rdpwd","WdFlag",0x00010001,0x00000036
+HKLM,"SYSTEM\CurrentControlSet\Control\Terminal Server\Wds\rdpwd","WdName",0x00000000,"Microsoft RDP 8.0"
+HKLM,"SYSTEM\CurrentControlSet\Control\Terminal Server\Wds\rdpwd","WdPrefix",0x00000000,"RDP"
+HKLM,"SYSTEM\CurrentControlSet\Control\Terminal Server\Wds\rdpwd\Pds\tssecsrv","PdClass",0x00010001,0x0000000b
+HKLM,"SYSTEM\CurrentControlSet\Control\Terminal Server\Wds\rdpwd\Pds\tssecsrv","PdDLL",0x00000000,"tssecsrv"
+HKLM,"SYSTEM\CurrentControlSet\Control\Terminal Server\Wds\rdpwd\Pds\tssecsrv","PdFlag",0x00010001,0x00000000
+HKLM,"SYSTEM\CurrentControlSet\Control\Terminal Server\Wds\rdpwd\Pds\tssecsrv","PdName",0x00000000,"tssecsrv"
+HKLM,"SYSTEM\CurrentControlSet\Control\Terminal Server\Wds\rdpwd\Tds\tcp","InteractiveDelay",0x00010001,0x0000000a
+HKLM,"SYSTEM\CurrentControlSet\Control\Terminal Server\Wds\rdpwd\Tds\tcp","OutBufCount",0x00010001,0x00000006
+HKLM,"SYSTEM\CurrentControlSet\Control\Terminal Server\Wds\rdpwd\Tds\tcp","OutBufDelay",0x00010001,0x00000064
+HKLM,"SYSTEM\CurrentControlSet\Control\Terminal Server\Wds\rdpwd\Tds\tcp","OutBufLength",0x00010001,0x00000212
+HKLM,"SYSTEM\CurrentControlSet\Control\Terminal Server\Wds\rdpwd\Tds\tcp","PdClass",0x00010001,0x00000002
+HKLM,"SYSTEM\CurrentControlSet\Control\Terminal Server\Wds\rdpwd\Tds\tcp","PdDLL",0x00000000,"tdtcp"
+HKLM,"SYSTEM\CurrentControlSet\Control\Terminal Server\Wds\rdpwd\Tds\tcp","PdFlag",0x00010001,0x0000004e
+HKLM,"SYSTEM\CurrentControlSet\Control\Terminal Server\Wds\rdpwd\Tds\tcp","PdName",0x00000000,"tcp"
+HKLM,"SYSTEM\CurrentControlSet\Control\Terminal Server\Wds\rdpwd\Tds\tcp","PortNumber",0x00010001,0x00000d3d
+HKLM,"SYSTEM\CurrentControlSet\Control\Terminal Server\Wds\rdpwd\Tds\tcp","RequiredPds",0x00010000,"tssecsrv"
+HKLM,"SYSTEM\CurrentControlSet\Control\Terminal Server\Wds\rdpwd\Tds\tcp","ServiceName",0x00000000,"tcpip"
+
+; RDP-Tcp listener
+HKLM,"SYSTEM\CurrentControlSet\Control\Terminal Server\WinStations\RDP-Tcp","AudioEnumeratorDll",0x00000000,"rdpendp.dll"
+HKLM,"SYSTEM\CurrentControlSet\Control\Terminal Server\WinStations\RDP-Tcp","Callback",0x00010001,0x00000000
+HKLM,"SYSTEM\CurrentControlSet\Control\Terminal Server\WinStations\RDP-Tcp","CallbackNumber",0x00000000,""
+HKLM,"SYSTEM\CurrentControlSet\Control\Terminal Server\WinStations\RDP-Tcp","CdClass",0x00010001,0x00000000
+HKLM,"SYSTEM\CurrentControlSet\Control\Terminal Server\WinStations\RDP-Tcp","CdDLL",0x00000000,""
+HKLM,"SYSTEM\CurrentControlSet\Control\Terminal Server\WinStations\RDP-Tcp","CdFlag",0x00010001,0x00000000
+HKLM,"SYSTEM\CurrentControlSet\Control\Terminal Server\WinStations\RDP-Tcp","CdName",0x00000000,""
+HKLM,"SYSTEM\CurrentControlSet\Control\Terminal Server\WinStations\RDP-Tcp","CfgDll",0x00000000,"RDPCFGEX.DLL"
+HKLM,"SYSTEM\CurrentControlSet\Control\Terminal Server\WinStations\RDP-Tcp","ColorDepth",0x00010001,0x00000005
+HKLM,"SYSTEM\CurrentControlSet\Control\Terminal Server\WinStations\RDP-Tcp","Comment",0x00000000,""
+HKLM,"SYSTEM\CurrentControlSet\Control\Terminal Server\WinStations\RDP-Tcp","Domain",0x00000000,""
+HKLM,"SYSTEM\CurrentControlSet\Control\Terminal Server\WinStations\RDP-Tcp","DrawGdiplusSupportLevel",0x00010001,0x00000001
+HKLM,"SYSTEM\CurrentControlSet\Control\Terminal Server\WinStations\RDP-Tcp","EncoderDllName",0x00000000,"RdpAvenc.dll"
+HKLM,"SYSTEM\CurrentControlSet\Control\Terminal Server\WinStations\RDP-Tcp","fAllowSecProtocolNegotiation",0x00010001,0x00000001
+HKLM,"SYSTEM\CurrentControlSet\Control\Terminal Server\WinStations\RDP-Tcp","fAutoClientDrives",0x00010001,0x00000001
+HKLM,"SYSTEM\CurrentControlSet\Control\Terminal Server\WinStations\RDP-Tcp","fAutoClientLpts",0x00010001,0x00000001
+HKLM,"SYSTEM\CurrentControlSet\Control\Terminal Server\WinStations\RDP-Tcp","fDisableAudioCapture",0x00010001,0x00000000
+HKLM,"SYSTEM\CurrentControlSet\Control\Terminal Server\WinStations\RDP-Tcp","fDisableCam",0x00010001,0x00000000
+HKLM,"SYSTEM\CurrentControlSet\Control\Terminal Server\WinStations\RDP-Tcp","fDisableCcm",0x00010001,0x00000000
+HKLM,"SYSTEM\CurrentControlSet\Control\Terminal Server\WinStations\RDP-Tcp","fDisableCdm",0x00010001,0x00000000
+HKLM,"SYSTEM\CurrentControlSet\Control\Terminal Server\WinStations\RDP-Tcp","fDisableClip",0x00010001,0x00000000
+HKLM,"SYSTEM\CurrentControlSet\Control\Terminal Server\WinStations\RDP-Tcp","fDisableCpm",0x00010001,0x00000000
+HKLM,"SYSTEM\CurrentControlSet\Control\Terminal Server\WinStations\RDP-Tcp","fDisableEncryption",0x00010001,0x00000001
+HKLM,"SYSTEM\CurrentControlSet\Control\Terminal Server\WinStations\RDP-Tcp","fDisableExe",0x00010001,0x00000000
+HKLM,"SYSTEM\CurrentControlSet\Control\Terminal Server\WinStations\RDP-Tcp","fDisableLPT",0x00010001,0x00000000
+HKLM,"SYSTEM\CurrentControlSet\Control\Terminal Server\WinStations\RDP-Tcp","fEnableWinStation",0x00010001,0x00000001
+HKLM,"SYSTEM\CurrentControlSet\Control\Terminal Server\WinStations\RDP-Tcp","fForceClientLptDef",0x00010001,0x00000001
+HKLM,"SYSTEM\CurrentControlSet\Control\Terminal Server\WinStations\RDP-Tcp","fHomeDirectoryMapRoot",0x00010001,0x00000000
+HKLM,"SYSTEM\CurrentControlSet\Control\Terminal Server\WinStations\RDP-Tcp","fInheritAutoClient",0x00010001,0x00000001
+HKLM,"SYSTEM\CurrentControlSet\Control\Terminal Server\WinStations\RDP-Tcp","fInheritAutoLogon",0x00010001,0x00000001
+HKLM,"SYSTEM\CurrentControlSet\Control\Terminal Server\WinStations\RDP-Tcp","fInheritCallback",0x00010001,0x00000000
+HKLM,"SYSTEM\CurrentControlSet\Control\Terminal Server\WinStations\RDP-Tcp","fInheritCallbackNumber",0x00010001,0x00000001
+HKLM,"SYSTEM\CurrentControlSet\Control\Terminal Server\WinStations\RDP-Tcp","fInheritColorDepth",0x00010001,0x00000000
+HKLM,"SYSTEM\CurrentControlSet\Control\Terminal Server\WinStations\RDP-Tcp","fInheritInitialProgram",0x00010001,0x00000001
+HKLM,"SYSTEM\CurrentControlSet\Control\Terminal Server\WinStations\RDP-Tcp","fInheritMaxDisconnectionTime",0x00010001,0x00000001
+HKLM,"SYSTEM\CurrentControlSet\Control\Terminal Server\WinStations\RDP-Tcp","fInheritMaxIdleTime",0x00010001,0x00000001
+HKLM,"SYSTEM\CurrentControlSet\Control\Terminal Server\WinStations\RDP-Tcp","fInheritMaxSessionTime",0x00010001,0x00000001
+HKLM,"SYSTEM\CurrentControlSet\Control\Terminal Server\WinStations\RDP-Tcp","fInheritReconnectSame",0x00010001,0x00000001
+HKLM,"SYSTEM\CurrentControlSet\Control\Terminal Server\WinStations\RDP-Tcp","fInheritResetBroken",0x00010001,0x00000001
+HKLM,"SYSTEM\CurrentControlSet\Control\Terminal Server\WinStations\RDP-Tcp","fInheritSecurity",0x00010001,0x00000000
+HKLM,"SYSTEM\CurrentControlSet\Control\Terminal Server\WinStations\RDP-Tcp","fInheritShadow",0x00010001,0x00000001
+HKLM,"SYSTEM\CurrentControlSet\Control\Terminal Server\WinStations\RDP-Tcp","fLogonDisabled",0x00010001,0x00000000
+HKLM,"SYSTEM\CurrentControlSet\Control\Terminal Server\WinStations\RDP-Tcp","fPromptForPassword",0x00010001,0x00000000
+HKLM,"SYSTEM\CurrentControlSet\Control\Terminal Server\WinStations\RDP-Tcp","fReconnectSame",0x00010001,0x00000000
+HKLM,"SYSTEM\CurrentControlSet\Control\Terminal Server\WinStations\RDP-Tcp","fResetBroken",0x00010001,0x00000000
+HKLM,"SYSTEM\CurrentControlSet\Control\Terminal Server\WinStations\RDP-Tcp","fUseDefaultGina",0x00010001,0x00000000
+HKLM,"SYSTEM\CurrentControlSet\Control\Terminal Server\WinStations\RDP-Tcp","InitialProgram",0x00000000,""
+HKLM,"SYSTEM\CurrentControlSet\Control\Terminal Server\WinStations\RDP-Tcp","InputBufferLength",0x00010001,0x00000800
+HKLM,"SYSTEM\CurrentControlSet\Control\Terminal Server\WinStations\RDP-Tcp","InteractiveDelay",0x00010001,0x00000032
+HKLM,"SYSTEM\CurrentControlSet\Control\Terminal Server\WinStations\RDP-Tcp","KeepAliveTimeout",0x00010001,0x00000000
+HKLM,"SYSTEM\CurrentControlSet\Control\Terminal Server\WinStations\RDP-Tcp","KeyboardLayout",0x00010001,0x00000000
+HKLM,"SYSTEM\CurrentControlSet\Control\Terminal Server\WinStations\RDP-Tcp","LanAdapter",0x00010001,0x00000000
+HKLM,"SYSTEM\CurrentControlSet\Control\Terminal Server\WinStations\RDP-Tcp","LoadableProtocol_Object",0x00000000,"{5828227c-20cf-4408-b73f-73ab70b8849f}"
+HKLM,"SYSTEM\CurrentControlSet\Control\Terminal Server\WinStations\RDP-Tcp","MaxConnectionTime",0x00010001,0x00000000
+HKLM,"SYSTEM\CurrentControlSet\Control\Terminal Server\WinStations\RDP-Tcp","MaxDisconnectionTime",0x00010001,0x00000000
+HKLM,"SYSTEM\CurrentControlSet\Control\Terminal Server\WinStations\RDP-Tcp","MaxIdleTime",0x00010001,0x00000000
+HKLM,"SYSTEM\CurrentControlSet\Control\Terminal Server\WinStations\RDP-Tcp","MaxInstanceCount",0x00010001,0xffffffff
+HKLM,"SYSTEM\CurrentControlSet\Control\Terminal Server\WinStations\RDP-Tcp","MinEncryptionLevel",0x00010001,0x00000002
+HKLM,"SYSTEM\CurrentControlSet\Control\Terminal Server\WinStations\RDP-Tcp","NWLogonServer",0x00000000,""
+HKLM,"SYSTEM\CurrentControlSet\Control\Terminal Server\WinStations\RDP-Tcp","OutBufCount",0x00010001,0x00000006
+HKLM,"SYSTEM\CurrentControlSet\Control\Terminal Server\WinStations\RDP-Tcp","OutBufDelay",0x00010001,0x00000064
+HKLM,"SYSTEM\CurrentControlSet\Control\Terminal Server\WinStations\RDP-Tcp","OutBufLength",0x00010001,0x00000212
+HKLM,"SYSTEM\CurrentControlSet\Control\Terminal Server\WinStations\RDP-Tcp","Password",0x00000000,""
+HKLM,"SYSTEM\CurrentControlSet\Control\Terminal Server\WinStations\RDP-Tcp","PdClass",0x00010001,0x00000002
+HKLM,"SYSTEM\CurrentControlSet\Control\Terminal Server\WinStations\RDP-Tcp","PdClass1",0x00010001,0x0000000b
+HKLM,"SYSTEM\CurrentControlSet\Control\Terminal Server\WinStations\RDP-Tcp","PdDLL",0x00000000,"tdtcp"
+HKLM,"SYSTEM\CurrentControlSet\Control\Terminal Server\WinStations\RDP-Tcp","PdDLL1",0x00000000,"tssecsrv"
+HKLM,"SYSTEM\CurrentControlSet\Control\Terminal Server\WinStations\RDP-Tcp","PdFlag",0x00010001,0x0000004e
+HKLM,"SYSTEM\CurrentControlSet\Control\Terminal Server\WinStations\RDP-Tcp","PdFlag1",0x00010001,0x00000000
+HKLM,"SYSTEM\CurrentControlSet\Control\Terminal Server\WinStations\RDP-Tcp","PdName",0x00000000,"tcp"
+HKLM,"SYSTEM\CurrentControlSet\Control\Terminal Server\WinStations\RDP-Tcp","PdName1",0x00000000,"tssecsrv"
+HKLM,"SYSTEM\CurrentControlSet\Control\Terminal Server\WinStations\RDP-Tcp","PortNumber",0x00010001,0x00000d3d
+HKLM,"SYSTEM\CurrentControlSet\Control\Terminal Server\WinStations\RDP-Tcp","SecurityLayer",0x00010001,0x00000002
+HKLM,"SYSTEM\CurrentControlSet\Control\Terminal Server\WinStations\RDP-Tcp","SelectNetworkDetect",0x00010001,0x00000001
+HKLM,"SYSTEM\CurrentControlSet\Control\Terminal Server\WinStations\RDP-Tcp","SelectTransport",0x00010001,0x00000002
+HKLM,"SYSTEM\CurrentControlSet\Control\Terminal Server\WinStations\RDP-Tcp","Shadow",0x00010001,0x00000001
+HKLM,"SYSTEM\CurrentControlSet\Control\Terminal Server\WinStations\RDP-Tcp","UserAuthentication",0x00010001,0x00000001
+HKLM,"SYSTEM\CurrentControlSet\Control\Terminal Server\WinStations\RDP-Tcp","Username",0x00000000,""
+HKLM,"SYSTEM\CurrentControlSet\Control\Terminal Server\WinStations\RDP-Tcp","WdFlag",0x00010001,0x00000036
+HKLM,"SYSTEM\CurrentControlSet\Control\Terminal Server\WinStations\RDP-Tcp","WdName",0x00000000,"Microsoft RDP 8.0"
+HKLM,"SYSTEM\CurrentControlSet\Control\Terminal Server\WinStations\RDP-Tcp","WdPrefix",0x00000000,"RDP"
+HKLM,"SYSTEM\CurrentControlSet\Control\Terminal Server\WinStations\RDP-Tcp","WebSocketListenerPort",0x00010001,0x00000d3b
+HKLM,"SYSTEM\CurrentControlSet\Control\Terminal Server\WinStations\RDP-Tcp","WebSocketTlsListenerPort",0x00010001,0x00000d40
+HKLM,"SYSTEM\CurrentControlSet\Control\Terminal Server\WinStations\RDP-Tcp","WFProfilePath",0x00000000,""
+HKLM,"SYSTEM\CurrentControlSet\Control\Terminal Server\WinStations\RDP-Tcp","WorkDirectory",0x00000000,""
+
 ; Sound Blaster (NT4)
 ;HKLM,"SYSTEM\CurrentControlSet\Services\sndblst","Description",0x00000000,"Sound Blaster (NT4)"
 ;HKLM,"SYSTEM\CurrentControlSet\Services\sndblst","ErrorControl",0x00010001,0x00000001
