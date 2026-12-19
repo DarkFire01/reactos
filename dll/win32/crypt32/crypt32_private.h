@@ -390,6 +390,71 @@ struct store_CERT_KEY_CONTEXT
 };
 void CRYPT_ConvertKeyContext(const struct store_CERT_KEY_CONTEXT *src, CERT_KEY_CONTEXT *dst);
 
+#ifdef __REACTOS__
+/* CNG private key support, see cngkey.c */
+VOID
+CngKeyInitialize(VOID);
+
+VOID
+CngKeyUninitialize(VOID);
+
+BOOL
+CngIsKeyHandle(
+    _In_ HCRYPTPROV_OR_NCRYPT_KEY_HANDLE Handle);
+
+BOOL
+CertIsKeyHandlePropId(
+    _In_ DWORD PropId);
+
+BOOL
+CertGetKeyHandleProperty(
+    _In_ PCCERT_CONTEXT Cert,
+    _In_ DWORD PropId,
+    _Out_writes_bytes_to_opt_(*Size, *Size) void *Data,
+    _Inout_ DWORD *Size);
+
+BOOL
+CertSetKeyHandleProperty(
+    _In_ PCCERT_CONTEXT Cert,
+    _In_ DWORD PropId,
+    _In_ DWORD Flags,
+    _In_opt_ const void *Data);
+
+VOID
+CertReleaseKeyContext(
+    _In_ CONTEXT_PROPERTY_LIST *Properties);
+
+BOOL
+CngSignCertificate(
+    _In_ HCRYPTPROV_OR_NCRYPT_KEY_HANDLE Key,
+    _In_ DWORD KeySpec,
+    _In_reads_bytes_(ToBeSignedSize) const BYTE *ToBeSigned,
+    _In_ DWORD ToBeSignedSize,
+    _In_ PCRYPT_ALGORITHM_IDENTIFIER SignatureAlgorithm,
+    _Out_writes_bytes_to_opt_(*SignatureSize, *SignatureSize) PBYTE Signature,
+    _Inout_ DWORD *SignatureSize,
+    _Out_ BOOL *Handled);
+
+BOOL
+CngExportPublicKeyInfo(
+    _In_ HCRYPTPROV_OR_NCRYPT_KEY_HANDLE Key,
+    _In_ DWORD dwCertEncodingType,
+    _In_opt_ LPSTR pszPublicKeyObjId,
+    _In_ DWORD dwFlags,
+    _Out_writes_bytes_to_opt_(*pcbInfo, *pcbInfo) PCERT_PUBLIC_KEY_INFO pInfo,
+    _Inout_ DWORD *pcbInfo);
+
+BOOL
+CngFindCertificateKeyProvInfo(
+    _In_ PCCERT_CONTEXT Cert,
+    _In_ DWORD Flags);
+
+BOOL
+CngKeyProvInfoMatchesCert(
+    _In_ PCCERT_CONTEXT Cert,
+    _In_ const CRYPT_KEY_PROV_INFO *Info);
+#endif
+
 /**
  *  String functions
  */

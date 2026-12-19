@@ -173,6 +173,11 @@ static BOOL CRYPT_SerializeStoreElement(const void *context,
             prop = 0;
             do {
                 prop = contextInterface->enumProps(context, prop);
+#ifdef __REACTOS__
+                /* A live key handle means nothing outside this process */
+                if (prop == CERT_KEY_CONTEXT_PROP_ID)
+                    continue;
+#endif
                 if (prop && (!omitHashes || !IS_CERT_HASH_PROP_ID(prop)))
                 {
                     DWORD propSize = 0;
@@ -464,7 +469,12 @@ static BOOL CRYPT_ReadContextProp(
         {
             CERT_KEY_CONTEXT ctx;
             CRYPT_ConvertKeyContext((struct store_CERT_KEY_CONTEXT *)pbElement, &ctx);
+#ifdef __REACTOS__
+            ret = contextInterface->setProp(context, hdr->propID,
+                                            CERT_STORE_NO_CRYPT_RELEASE_FLAG, &ctx);
+#else
             ret = contextInterface->setProp(context, hdr->propID, 0, &ctx);
+#endif
             break;
         }
         default:

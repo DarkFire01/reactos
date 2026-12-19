@@ -15,6 +15,7 @@ list(APPEND SOURCE
     base64.c
     cert.c
     chain.c
+    cngkey.c
     collectionstore.c
     context.c
     crl.c

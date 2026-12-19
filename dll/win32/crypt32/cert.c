@@ -632,6 +632,16 @@ BOOL WINAPI CertGetCertificateContextProperty(PCCERT_CONTEXT pCertContext,
     case CERT_ACCESS_STATE_PROP_ID:
         ret = CertGetStoreProperty(cert->ctx.hCertStore, dwPropId, pvData, pcbData);
         break;
+#ifdef __REACTOS__
+    case CERT_KEY_PROV_HANDLE_PROP_ID:
+    case CERT_KEY_SPEC_PROP_ID:
+    case CERT_NCRYPT_KEY_HANDLE_PROP_ID:
+    case CERT_HCRYPTPROV_OR_NCRYPT_KEY_HANDLE_PROP_ID:
+    case CERT_NCRYPT_KEY_HANDLE_TRANSFER_PROP_ID:
+    case CERT_HCRYPTPROV_TRANSFER_PROP_ID:
+        ret = CertGetKeyHandleProperty(pCertContext, dwPropId, pvData, pcbData);
+        break;
+#else
     case CERT_KEY_PROV_HANDLE_PROP_ID:
     {
         CERT_KEY_CONTEXT keyContext;
@@ -644,6 +654,7 @@ BOOL WINAPI CertGetCertificateContextProperty(PCCERT_CONTEXT pCertContext,
              sizeof(keyContext.hCryptProv));
         break;
     }
+#endif
     case CERT_KEY_PROV_INFO_PROP_ID:
         ret = CertContext_GetProperty(cert, dwPropId, pvData, pcbData);
         if (ret && pvData)
@@ -713,6 +724,10 @@ static BOOL CertContext_SetProperty(cert_t *cert, DWORD dwPropId,
 
     if (!cert->base.properties)
         ret = FALSE;
+#ifdef __REACTOS__
+    else if (CertIsKeyHandlePropId(dwPropId))
+        ret = CertSetKeyHandleProperty(&cert->ctx, dwPropId, dwFlags, pvData);
+#endif
     else if (dwPropId >= CERT_FIRST_USER_PROP_ID && dwPropId <= CERT_LAST_USER_PROP_ID)
     {
         if (pvData)
@@ -861,6 +876,7 @@ BOOL WINAPI CertSetCertificateContextProperty(PCCERT_CONTEXT pCertContext,
     return ret;
 }
 
+#ifndef __REACTOS__
 /* Acquires the private key using the key provider info, retrieving info from
  * the certificate if info is NULL.  The acquired provider is returned in
  * *phCryptProv, and the key spec for the provider is returned in *pdwKeySpec.
@@ -1021,6 +1037,7 @@ BOOL WINAPI CryptAcquireCertificatePrivateKey(PCCERT_CONTEXT pCert,
     if (ret) SetLastError(0);
     return ret;
 }
+#endif
 
 static BOOL key_prov_info_matches_cert(PCCERT_CONTEXT pCert,
  const CRYPT_KEY_PROV_INFO *keyProvInfo)
@@ -1213,13 +1230,75 @@ static BOOL cert_prov_info_matches_cert(PCCERT_CONTEXT pCert)
         {
             if (CertGetCertificateContextProperty(pCert,
              CERT_KEY_PROV_INFO_PROP_ID, keyProvInfo, &size))
+#ifdef __REACTOS__
+            {
+                if (keyProvInfo->dwProvType == 0)
+                    matches = CngKeyProvInfoMatchesCert(pCert, keyProvInfo);
+                else
+                    matches = key_prov_info_matches_cert(pCert, keyProvInfo);
+            }
+#else
                 matches = key_prov_info_matches_cert(pCert, keyProvInfo);
+#endif
             CryptMemFree(keyProvInfo);
         }
     }
     return matches;
 }
 
+#ifdef __REACTOS__
+/* Public key algorithms at or above this algid have no CAPI provider */
+#define CNG_ONLY_PUBKEY_ALGID 0xFFFFFFFD
+
+BOOL
+WINAPI
+CryptFindCertificateKeyProvInfo(
+    _In_ PCCERT_CONTEXT pCert,
+    _In_ DWORD dwFlags,
+    _Reserved_ void *pvReserved)
+{
+    PCCRYPT_OID_INFO OidInfo;
+    DWORD FirstError;
+    BOOL Found;
+
+    TRACE("(%p, %08lx, %p)\n", pCert, dwFlags, pvReserved);
+
+    if (!(dwFlags & (CRYPT_FIND_USER_KEYSET_FLAG | CRYPT_FIND_MACHINE_KEYSET_FLAG)))
+        dwFlags |= CRYPT_FIND_USER_KEYSET_FLAG | CRYPT_FIND_MACHINE_KEYSET_FLAG;
+
+    if (cert_prov_info_matches_cert(pCert))
+        return TRUE;
+
+    OidInfo = CryptFindOIDInfo(CRYPT_OID_INFO_OID_KEY,
+                               pCert->pCertInfo->SubjectPublicKeyInfo.Algorithm.pszObjId,
+                               CRYPT_PUBKEY_ALG_OID_GROUP_ID);
+    if (OidInfo && OidInfo->Algid >= CNG_ONLY_PUBKEY_ALGID)
+        dwFlags |= CRYPT_ACQUIRE_ONLY_NCRYPT_KEY_FLAG;
+
+    if (dwFlags & (CRYPT_ACQUIRE_PREFER_NCRYPT_KEY_FLAG | CRYPT_ACQUIRE_ONLY_NCRYPT_KEY_FLAG))
+    {
+        Found = CngFindCertificateKeyProvInfo(pCert, dwFlags);
+        if (Found || (dwFlags & CRYPT_ACQUIRE_ONLY_NCRYPT_KEY_FLAG))
+            return Found;
+
+        FirstError = GetLastError();
+        Found = find_matching_provider(pCert, dwFlags);
+    }
+    else
+    {
+        Found = find_matching_provider(pCert, dwFlags);
+        if (Found)
+            return TRUE;
+
+        FirstError = GetLastError();
+        Found = CngFindCertificateKeyProvInfo(pCert, dwFlags);
+    }
+
+    if (!Found && FirstError != (DWORD)NTE_NO_KEY)
+        SetLastError(FirstError);
+    return Found;
+}
+#else
 BOOL WINAPI CryptFindCertificateKeyProvInfo(PCCERT_CONTEXT pCert,
  DWORD dwFlags, void *pvReserved)
 {
@@ -1232,6 +1311,7 @@ BOOL WINAPI CryptFindCertificateKeyProvInfo(PCCERT_CONTEXT pCert,
         matches = find_matching_provider(pCert, dwFlags);
     return matches;
 }
+#endif
 
 BOOL WINAPI CertCompareCertificate(DWORD dwCertEncodingType,
  PCERT_INFO pCertId1, PCERT_INFO pCertId2)
@@ -2439,6 +2519,18 @@ BOOL WINAPI CryptSignCertificate(HCRYPTPROV_OR_NCRYPT_KEY_HANDLE hCryptProv,
      dwKeySpec, dwCertEncodingType, pbEncodedToBeSigned, cbEncodedToBeSigned,
      pSignatureAlgorithm, pvHashAuxInfo, pbSignature, pcbSignature);
 
+#ifdef __REACTOS__
+    {
+        BOOL Handled;
+
+        ret = CngSignCertificate(hCryptProv, dwKeySpec, pbEncodedToBeSigned,
+                                 cbEncodedToBeSigned, pSignatureAlgorithm,
+                                 pbSignature, pcbSignature, &Handled);
+        if (Handled)
+            return ret;
+    }
+#endif
+
     info = CryptFindOIDInfo(CRYPT_OID_INFO_OID_KEY,
      pSignatureAlgorithm->pszObjId, 0);
     if (!info)
@@ -3495,6 +3587,7 @@ BOOL WINAPI CertGetValidUsages(DWORD cCerts, PCCERT_CONTEXT *rghCerts,
     return ret;
 }
 
+#ifndef __REACTOS__
 /* Sets the CERT_KEY_PROV_INFO_PROP_ID property of context from pInfo, or, if
  * pInfo is NULL, from the attributes of hProv.
  */
@@ -3860,6 +3953,7 @@ end:
         CryptReleaseContext(hProv, 0);
     return context;
 }
+#endif
 
 BOOL WINAPI CertVerifyCTLUsage(DWORD dwEncodingType, DWORD dwSubjectType,
                                void *pvSubject, PCTL_USAGE pSubjectUsage, DWORD dwFlags,

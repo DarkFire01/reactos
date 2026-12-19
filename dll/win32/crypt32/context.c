@@ -94,6 +94,9 @@ void Context_Free(context_t *context)
     assert(!context->ref);
 
     if (!context->linked) {
+#ifdef __REACTOS__
+        CertReleaseKeyContext(context->properties);
+#endif
         ContextPropertyList_Free(context->properties);
         context->vtbl->free(context);
     }else {

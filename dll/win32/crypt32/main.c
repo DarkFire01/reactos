@@ -55,6 +55,9 @@ BOOL WINAPI DllMain(HINSTANCE hInst, DWORD reason, PVOID pvReserved)
             DisableThreadLibraryCalls(hInst);
             init_empty_store();
             crypt_oid_init();
+#ifdef __REACTOS__
+            CngKeyInitialize();
+#endif
             if (__wine_init_unix_call())
                 return FALSE;
             CRYPT32_CALL( process_attach, NULL );
@@ -66,6 +69,9 @@ BOOL WINAPI DllMain(HINSTANCE hInst, DWORD reason, PVOID pvReserved)
             default_chain_engine_free();
             if (hDefProv) CryptReleaseContext(hDefProv, 0);
             CRYPT32_CALL( process_detach, NULL );
+#ifdef __REACTOS__
+            CngKeyUninitialize();
+#endif
             break;
     }
     return TRUE;

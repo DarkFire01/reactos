@@ -211,6 +211,10 @@ void ContextPropertyList_Copy(CONTEXT_PROPERTY_LIST *to, CONTEXT_PROPERTY_LIST *
     EnterCriticalSection(&from->cs);
     LIST_FOR_EACH_ENTRY(prop, &from->properties, CONTEXT_PROPERTY, entry)
     {
+#ifdef __REACTOS__
+        if (prop->propID == CERT_KEY_CONTEXT_PROP_ID)
+            continue;
+#endif
         ContextPropertyList_SetProperty(to, prop->propID, prop->pbData,
          prop->cbData);
     }

@@ -1,6 +1,7 @@
 
 list(APPEND SOURCE
     CertEnumSystemStoreLocation.c
+    CngPrivateKey.c
     testlist.c)
 
 add_executable(crypt32_apitest ${SOURCE})

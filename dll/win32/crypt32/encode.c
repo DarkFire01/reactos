@@ -5184,6 +5184,12 @@ BOOL WINAPI CryptExportPublicKeyInfoEx(HCRYPTPROV_OR_NCRYPT_KEY_HANDLE hCryptPro
      dwKeySpec, dwCertEncodingType, debugstr_a(pszPublicKeyObjId), dwFlags,
      pvAuxInfo, pInfo, pInfo ? *pcbInfo : 0);
 
+#ifdef __REACTOS__
+    if (CngIsKeyHandle(hCryptProv))
+        return CngExportPublicKeyInfo(hCryptProv, dwCertEncodingType,
+                                      pszPublicKeyObjId, dwFlags, pInfo, pcbInfo);
+#endif
+
     if (!hCryptProv)
     {
         SetLastError(ERROR_INVALID_PARAMETER);
