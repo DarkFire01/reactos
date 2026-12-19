@@ -1495,43 +1495,38 @@ BOOLEAN BindAdapter(
     TI_DbgPrint(DEBUG_DATALINK,("Adapter Description: %wZ\n",
                 &IF->Description));
 
-    /* Register interface with IP layer */
-    IPRegisterInterface(IF);
+    /* Finish the fallible requests before a status indication can queue work. */
+    NdisStatus = NDISCall(Adapter,
+                          NdisRequestSetInformation,
+                          OID_GEN_CURRENT_PACKET_FILTER,
+                          &Adapter->PacketFilter,
+                          sizeof(Adapter->PacketFilter));
+    if (NdisStatus != NDIS_STATUS_SUCCESS)
+    {
+        TI_DbgPrint(MIN_TRACE, ("Could not set packet filter (0x%X).\n", NdisStatus));
+        IPDestroyInterface(IF);
+        return FALSE;
+    }
 
-    /* Store adapter context */
-    Adapter->Context = IF;
-
-    /* Get the media state */
     NdisStatus = NDISCall(Adapter,
                           NdisRequestQueryInformation,
                           OID_GEN_MEDIA_CONNECT_STATUS,
                           &MediaState,
                           sizeof(MediaState));
-    if (NdisStatus != NDIS_STATUS_SUCCESS) {
-        TI_DbgPrint(DEBUG_DATALINK, ("Could not query media status (0x%X).\n", NdisStatus));
-        IPUnregisterInterface(IF);
+    if (NdisStatus != NDIS_STATUS_SUCCESS)
+    {
+        TI_DbgPrint(MIN_TRACE, ("Could not query media status (0x%X).\n", NdisStatus));
         IPDestroyInterface(IF);
         return FALSE;
     }
+
+    IPRegisterInterface(IF);
+    Adapter->Context = IF;
 
     /* Indicate the current media state */
     Adapter->LinkConnected = (MediaState == NdisMediaStateConnected);
     LanIndicateStatus(Adapter,
                       Adapter->LinkConnected ? NDIS_STATUS_MEDIA_CONNECT : NDIS_STATUS_MEDIA_DISCONNECT);
-
-    /* Set packet filter so we can send and receive packets */
-    NdisStatus = NDISCall(Adapter,
-                          NdisRequestSetInformation,
-                          OID_GEN_CURRENT_PACKET_FILTER,
-                          &Adapter->PacketFilter,
-                          sizeof(UINT));
-
-    if (NdisStatus != NDIS_STATUS_SUCCESS) {
-        TI_DbgPrint(DEBUG_DATALINK, ("Could not set packet filter (0x%X).\n", NdisStatus));
-        IPUnregisterInterface(IF);
-        IPDestroyInterface(IF);
-        return FALSE;
-    }
 
     return TRUE;
 }
