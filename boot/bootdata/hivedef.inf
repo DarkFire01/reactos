@@ -5,6 +5,23 @@ Signature = "$Windows NT$"
 
 HKCU,"Control Panel",,0x00000012
 
+; Console defaults, matching the Windows default user hive
+HKCU,"Console",,0x00000012
+HKCU,"Console","QuickEdit",0x00010001,1
+HKCU,"Console","InsertMode",0x00010001,1
+HKCU,"Console","LineSelection",0x00010001,1
+HKCU,"Console","LineWrap",0x00010001,1
+HKCU,"Console","FilterOnPaste",0x00010001,1
+HKCU,"Console","CtrlKeyShortcutsDisabled",0x00010001,0
+HKCU,"Console","ForceV2",0x00010001,1
+HKCU,"Console","HistoryBufferSize",0x00010001,50
+HKCU,"Console","NumberOfHistoryBuffers",0x00010001,4
+HKCU,"Console","HistoryNoDup",0x00010001,0
+HKCU,"Console","ScreenColors",0x00010001,0x00000007
+HKCU,"Console","PopupColors",0x00010001,0x000000f5
+HKCU,"Console","CursorSize",0x00010001,25
+HKCU,"Console","WindowAlpha",0x00010001,255
+
 ; Accessibility
 HKCU,"Control Panel\Accessibility",,0x00000012
 HKCU,"Control Panel\Accessibility","MessageDuration",0x00010001,5

@@ -462,7 +462,7 @@ ConCfgInitDefaultSettings(
     ConsoleInfo->NumberOfHistoryBuffers = 4;
     ConsoleInfo->HistoryNoDup = FALSE;
 
-    ConsoleInfo->QuickEdit  = FALSE;
+    ConsoleInfo->QuickEdit  = TRUE;
     ConsoleInfo->InsertMode = TRUE;
     // ConsoleInfo->InputBufferSize = 0;
 
