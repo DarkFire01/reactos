@@ -274,6 +274,12 @@ IntDwmGetSurfaceSize(
     _In_ PWND Window,
     _Out_ PSIZEL Size);
 
+BOOLEAN
+FASTCALL
+IntDwmGetFrameBounds(
+    _In_ PWND Window,
+    _Out_ PRECT Bounds);
+
 VOID
 FASTCALL
 IntDwmWindowRectChanged(

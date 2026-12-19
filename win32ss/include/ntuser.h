@@ -3328,7 +3328,9 @@ typedef struct _WINDOWCOMPOSITIONATTRIBDATA
 #define WCA_EXCLUDED_FROM_DDA               24
 #define WCA_PASSIVEUPDATEMODE               25
 #define WCA_USEDARKMODECOLORS               26
-#define WCA_LAST                            WCA_USEDARKMODECOLORS
+#define WCA_CORNER_STYLE                    27
+#define WCA_PART_COLOR                      28
+#define WCA_LAST                            WCA_PART_COLOR
 
 struct tagINPUT_MESSAGE_SOURCE;
 

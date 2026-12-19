@@ -161,6 +161,43 @@ IntDwmScreenLength(
     return Window->DpiVirtualized ? UserDpiFromVirtual(Length) : Length;
 }
 
+/*
+ * Where the frame the DWM draws ends: past the visible border the resize border is invisible, and
+ * a maximized window shows none of its frame but the caption. False for a window not composed.
+ */
+BOOLEAN
+FASTCALL
+IntDwmGetFrameBounds(
+    _In_ PWND Window,
+    _Out_ PRECT Bounds)
+{
+    PDWM_SPRITE Sprite = IntDwmFindSprite(Window);
+    const RECT *Margins;
+    LONG Border;
+
+    *Bounds = Window->rcWindow;
+    IntDwmScreenRect(Window, Bounds);
+    if (!Sprite)
+        return FALSE;
+
+    Margins = &Sprite->FrameMargins;
+    Border = (gpsi->dmLogPixels + USER_DEFAULT_SCREEN_DPI / 2) / USER_DEFAULT_SCREEN_DPI;
+    if (Window->style & WS_MAXIMIZE)
+    {
+        Bounds->left += Margins->left;
+        Bounds->top += Margins->bottom;
+        Bounds->right -= Margins->right;
+        Bounds->bottom -= Margins->bottom;
+    }
+    else if (!(gspv.highcontrast.dwFlags & HCF_HIGHCONTRASTON))
+    {
+        Bounds->left += max(Margins->left - Border, 0);
+        Bounds->right -= max(Margins->right - Border, 0);
+        Bounds->bottom -= max(Margins->bottom - Border, 0);
+    }
+    return TRUE;
+}
+
 static
 VOID
 IntDwmDescribeWindow(

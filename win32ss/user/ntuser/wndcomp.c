@@ -80,10 +80,81 @@ static const UCHAR gAttribSize[WCA_LAST + 1] =
     4,  /* WCA_EXCLUDED_FROM_DDA */
     4,  /* WCA_PASSIVEUPDATEMODE */
     4,  /* WCA_USEDARKMODECOLORS */
+    4,  /* WCA_CORNER_STYLE */
+    8,  /* WCA_PART_COLOR */
 };
 
 /* Largest attribute data, so values can be captured on the stack */
 #define MAX_ATTRIB_SIZE 24
+
+/* The frame a window asked of the DWM: its corner style, then its border, caption and text colors */
+#define FRAME_CORNER_STYLE      0
+#define FRAME_PART_COUNT        3
+#define FRAME_LAST_CORNER_STYLE 4
+
+static ATOM gFrameAtoms[1 + FRAME_PART_COUNT];
+static const PCWSTR gFrameAtomNames[1 + FRAME_PART_COUNT] =
+{
+    L"SysCornerStyle", L"SysBorderColor", L"SysCaptionColor", L"SysTextColor"
+};
+
+static
+ATOM
+IntFrameAtom(
+    _In_ ULONG Index)
+{
+    if (!gFrameAtoms[Index])
+        gFrameAtoms[Index] = IntAddGlobalAtom((LPWSTR)gFrameAtomNames[Index], TRUE);
+    return gFrameAtoms[Index];
+}
+
+/* Kept in a system property, 0 being the default */
+static
+ULONG
+IntGetFrameValue(
+    _In_ PWND Window,
+    _In_ ULONG Index)
+{
+    ATOM Atom = IntFrameAtom(Index);
+
+    return Atom ? HandleToUlong(UserGetProp(Window, Atom, TRUE)) : 0;
+}
+
+static
+NTSTATUS
+IntSetFrameValue(
+    _In_ PWND Window,
+    _In_ ULONG Index,
+    _In_ ULONG Value)
+{
+    ATOM Atom = IntFrameAtom(Index);
+
+    if (!Atom)
+        return STATUS_NO_MEMORY;
+    if (!Value)
+    {
+        UserRemoveProp(Window, Atom, TRUE);
+        return STATUS_SUCCESS;
+    }
+    return UserSetProp(Window, Atom, UlongToHandle(Value), TRUE) ? STATUS_SUCCESS : STATUS_NO_MEMORY;
+}
+
+/* Whether setting the frame attribute changes what the DWM was told */
+static
+BOOLEAN
+IntFrameValueChanges(
+    _In_ PWND Window,
+    _In_ ULONG Attrib,
+    _In_reads_bytes_(MAX_ATTRIB_SIZE) const UCHAR *Value)
+{
+    const ULONG *Values = (const ULONG *)Value;
+
+    if (Attrib == WCA_CORNER_STYLE)
+        return IntGetFrameValue(Window, FRAME_CORNER_STYLE) != Values[0];
+    if (Attrib == WCA_PART_COLOR && Values[0] < FRAME_PART_COUNT)
+        return IntGetFrameValue(Window, 1 + Values[0]) != Values[1];
+    return FALSE;
+}
 
 /* The top level window above a window, or the window itself */
 static
@@ -265,6 +336,7 @@ NtUserGetWindowCompositionAttribute(
     UCHAR Value[MAX_ATTRIB_SIZE];
     PWND Window;
     ULONG Size;
+    ULONG Part = 0;
     NTSTATUS Status;
 
     if (!IntCaptureAttribData(pData, &Data, TRUE))
@@ -275,6 +347,21 @@ NtUserGetWindowCompositionAttribute(
     {
         SetLastNtError(Status);
         return FALSE;
+    }
+
+    /* The DWM names the part whose color it reads */
+    if (Data.Attrib == WCA_PART_COLOR)
+    {
+        _SEH2_TRY
+        {
+            Part = *(PULONG)Data.pvData;
+        }
+        _SEH2_EXCEPT(EXCEPTION_EXECUTE_HANDLER)
+        {
+            SetLastNtError(_SEH2_GetExceptionCode());
+            _SEH2_YIELD(return FALSE);
+        }
+        _SEH2_END;
     }
 
     RtlZeroMemory(Value, sizeof(Value));
@@ -311,6 +398,15 @@ NtUserGetWindowCompositionAttribute(
     {
         *(PULONG)Value = (Window->Composition.Flags & WNDCF_USEDARKMODECOLORS) ? 1 : 0;
     }
+    else if (Data.Attrib == WCA_CORNER_STYLE)
+    {
+        *(PULONG)Value = IntGetFrameValue(Window, FRAME_CORNER_STYLE);
+    }
+    else if (Data.Attrib == WCA_PART_COLOR && IntDwmIsCurrentProcess() && Part < FRAME_PART_COUNT)
+    {
+        ((PULONG)Value)[0] = Part;
+        ((PULONG)Value)[1] = IntGetFrameValue(Window, 1 + Part);
+    }
     else if (!IntDwmIsActive())
     {
         /* The rest only means something while the desktop is composed */
@@ -321,8 +417,8 @@ NtUserGetWindowCompositionAttribute(
         switch (Data.Attrib)
         {
             case WCA_EXTENDED_FRAME_BOUNDS:
-                /* The compositor draws no invisible borders around the frame */
-                *(PRECT)Value = Window->rcWindow;
+                if (!IntDwmGetFrameBounds(Window, (PRECT)Value))
+                    Status = STATUS_INVALID_HANDLE;
                 break;
 
             case WCA_CAPTION_BUTTON_BOUNDS:
@@ -545,6 +641,24 @@ IntSetCompositionAttribute(
             IntSetCompositionFlag(Window, WNDCF_USEDARKMODECOLORS, Flag);
             break;
 
+        case WCA_CORNER_STYLE:
+            if (*(const ULONG *)Value > FRAME_LAST_CORNER_STYLE)
+                return STATUS_INVALID_PARAMETER;
+            return IntSetFrameValue(Window, FRAME_CORNER_STYLE, *(const ULONG *)Value);
+
+        case WCA_PART_COLOR:
+        {
+            const ULONG *Color = (const ULONG *)Value;
+
+            /* 0 is the default and 1 none, which the text cannot be; any other color is opaque */
+            if (Color[0] >= FRAME_PART_COUNT || (Color[1] == 1 && Color[0] == FRAME_PART_COUNT - 1) ||
+                (Color[1] > 1 && (Color[1] & 0xFF000000) != 0xFF000000))
+            {
+                return STATUS_INVALID_PARAMETER;
+            }
+            return IntSetFrameValue(Window, 1 + Color[0], Color[1]);
+        }
+
         default:
             return STATUS_INVALID_PARAMETER;
     }
@@ -642,6 +756,7 @@ NtUserSetWindowCompositionAttribute(
              (Data.Attrib == WCA_FREEZE_REPRESENTATION && IntIsTopLevelOrLayeredChild(Window)))
     {
         ULONG FlagsBefore = Window->Composition.Flags;
+        BOOLEAN FrameChanged = IntFrameValueChanges(Window, Data.Attrib, Value);
 
         Status = IntSetCompositionAttribute(Window, Data.Attrib, Value);
         if (NT_SUCCESS(Status) &&
@@ -650,9 +765,9 @@ NtUserSetWindowCompositionAttribute(
             IntDarkModeColorsChanged(Window);
         }
 
-        /* The DWM draws the accent and decides on transitions itself */
+        /* The DWM draws the accent and the frame and decides on transitions itself */
         if (NT_SUCCESS(Status) &&
-            (Data.Attrib == WCA_ACCENT_POLICY || Data.Attrib == WCA_TRANSITIONS_FORCEDISABLED))
+            (Data.Attrib == WCA_ACCENT_POLICY || Data.Attrib == WCA_TRANSITIONS_FORCEDISABLED || FrameChanged))
         {
             IntDwmNotifyCompositionAttribute(Window, Data.Attrib, Value, Size);
         }
