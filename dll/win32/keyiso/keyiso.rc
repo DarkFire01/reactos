@@ -1,0 +1,23 @@
+/*
+ * PROJECT:     ReactOS CNG Key Isolation Service
+ * LICENSE:     LGPL-2.1-or-later (https://spdx.org/licenses/LGPL-2.1-or-later)
+ * PURPOSE:     Resources
+ * COPYRIGHT:   Copyright 2026 ReactOS Team
+ */
+
+#include <windef.h>
+#include "resource.h"
+
+#define REACTOS_VERSION_DLL
+#define REACTOS_STR_FILE_DESCRIPTION  "CNG Key Isolation"
+#define REACTOS_STR_INTERNAL_NAME     "keyiso"
+#define REACTOS_STR_ORIGINAL_FILENAME "keyiso.dll"
+#include <reactos/version.rc>
+
+LANGUAGE LANG_ENGLISH, SUBLANG_ENGLISH_US
+
+STRINGTABLE
+BEGIN
+    IDS_KEYISO_DISPLAY_NAME "CNG Key Isolation"
+    IDS_KEYISO_DESCRIPTION  "The CNG key isolation service is hosted in the LSA process. The service provides key process isolation to private keys and associated cryptographic operations as required by the Common Criteria. The service stores and uses long-lived keys in a secure process complying with Common Criteria requirements."
+END

@@ -3398,6 +3398,25 @@ HKLM,"SYSTEM\CurrentControlSet\Control\FontAssoc\Associated Charset","SYMBOL(02)
 HKLM,"SYSTEM\CurrentControlSet\Control\FontAssoc\Associated DefaultFonts","AssocSystemFont",0x00000000,"DroidSansFallback.ttf"
 HKLM,"SYSTEM\CurrentControlSet\Control\FontAssoc\Associated DefaultFonts","FontPackage",0x00000000,"Droid Sans Fallback"
 
+; CNG key storage: Software Key Storage Provider, SSL protocol provider and KeyIso
+HKLM,"SYSTEM\CurrentControlSet\Control\Cryptography\Providers\Microsoft Software Key Storage Provider","Aliases",0x00010000,"Microsoft Software Key Storage Provider"
+HKLM,"SYSTEM\CurrentControlSet\Control\Cryptography\Providers\Microsoft Software Key Storage Provider\UM","Image",0x00000000,"ncryptprov.dll"
+HKLM,"SYSTEM\CurrentControlSet\Control\Cryptography\Providers\Microsoft Software Key Storage Provider\UM\00010001",,0x00010000,"KEY_STORAGE"
+HKLM,"SYSTEM\CurrentControlSet\Control\Cryptography\Providers\Microsoft Software Key Storage Provider\UM\00010001","Flags",0x00010001,0x00010000
+HKLM,"SYSTEM\CurrentControlSet\Control\Cryptography\Providers\Microsoft SSL Protocol Provider\UM","Image",0x00000000,"ncryptsslp.dll"
+HKLM,"SYSTEM\CurrentControlSet\Control\Cryptography\Providers\Microsoft SSL Protocol Provider\UM\00010002",,0x00010000,"SSL"
+HKLM,"SYSTEM\CurrentControlSet\Control\Cryptography\Configuration\Local\Default\00010001\KEY_STORAGE","Providers",0x00010000,"Microsoft Software Key Storage Provider"
+HKLM,"SYSTEM\CurrentControlSet\Control\Cryptography\Configuration\Local\Default\00010002\SSL","Providers",0x00010000,"Microsoft SSL Protocol Provider"
+HKLM,"SYSTEM\CurrentControlSet\Services\KeyIso","DependOnService",0x00010000,"RpcSs"
+HKLM,"SYSTEM\CurrentControlSet\Services\KeyIso","Description",0x00000000,"@%SystemRoot%\system32\keyiso.dll,-101"
+HKLM,"SYSTEM\CurrentControlSet\Services\KeyIso","DisplayName",0x00000000,"@%SystemRoot%\system32\keyiso.dll,-100"
+HKLM,"SYSTEM\CurrentControlSet\Services\KeyIso","ErrorControl",0x00010001,0x00000001
+HKLM,"SYSTEM\CurrentControlSet\Services\KeyIso","ImagePath",0x00020000,"%SystemRoot%\system32\lsass.exe"
+HKLM,"SYSTEM\CurrentControlSet\Services\KeyIso","ObjectName",0x00000000,"LocalSystem"
+HKLM,"SYSTEM\CurrentControlSet\Services\KeyIso","Start",0x00010001,0x00000002
+HKLM,"SYSTEM\CurrentControlSet\Services\KeyIso","Type",0x00010001,0x00000020
+HKLM,"SYSTEM\CurrentControlSet\Services\KeyIso\Parameters","ServiceDll",0x00020000,"%SystemRoot%\system32\keyiso.dll"
+
 [AddReg.NTarm]
 ; RAM Disk class driver
 HKLM,"SYSTEM\CurrentControlSet\Services\Disk","ErrorControl",0x00010001,0x00000000
