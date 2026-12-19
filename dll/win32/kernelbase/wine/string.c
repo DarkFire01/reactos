@@ -1365,7 +1365,7 @@ int WINAPI StrCmpLogicalW(const WCHAR *str, const WCHAR *comp)
             return 1;
         else
         {
-            int diff = ChrCmpIW(*str, *comp);
+            int diff = *str == *comp ? 0 : ChrCmpIW(*str, *comp);
             if (diff > 0)
                 return 1;
             else if (diff < 0)
