@@ -124,54 +124,85 @@ GetRootKeyByName(
 }
 
 
-/***********************************************************************
- *            append_multi_sz_value
- *
- * Append a multisz string to a multisz registry value.
+/**
+ * @brief
+ * Adds each string of a multi-string to an existing REG_MULTI_SZ value,
+ * skipping strings the value already holds.
  */
-// NOTE: Synced with setupapi/install.c ; see also mkhive/reginf.c
-#if 0
-static void
-append_multi_sz_value (HANDLE hkey,
-                       const WCHAR *value,
-                       const WCHAR *strings,
-                       DWORD str_size )
+static VOID
+AppendMultiSzValue(
+    _In_ HANDLE KeyHandle,
+    _In_ PUNICODE_STRING ValueName,
+    _In_ PCWSTR Strings,
+    _In_ ULONG StringsChars)
 {
-    DWORD size, type, total;
-    WCHAR *buffer, *p;
+    PKEY_VALUE_PARTIAL_INFORMATION Info;
+    ULONG InfoSize = 0;
+    PWCHAR Buffer, End, Existing;
+    PCWSTR String;
+    SIZE_T StoredChars, Length;
+    BOOLEAN Changed = FALSE;
+    NTSTATUS Status;
 
-    if (RegQueryValueExW( hkey, value, NULL, &type, NULL, &size )) return;
-    if (type != REG_MULTI_SZ) return;
+    Status = NtQueryValueKey(KeyHandle, ValueName, KeyValuePartialInformation, NULL, 0, &InfoSize);
+    if (Status != STATUS_BUFFER_TOO_SMALL && Status != STATUS_BUFFER_OVERFLOW)
+        return;
 
-    if (!(buffer = HeapAlloc( GetProcessHeap(), 0, size + str_size * sizeof(WCHAR) ))) return;
-    if (RegQueryValueExW( hkey, value, NULL, NULL, (BYTE *)buffer, &size )) goto done;
+    Info = RtlAllocateHeap(ProcessHeap, 0, InfoSize);
+    if (!Info)
+        return;
 
-    /* compare each string against all the existing ones */
-    total = size;
-    while (*strings)
+    Status = NtQueryValueKey(KeyHandle, ValueName, KeyValuePartialInformation, Info, InfoSize, &InfoSize);
+    if (!NT_SUCCESS(Status) || Info->Type != REG_MULTI_SZ)
+        goto Quit;
+
+    /* Zero filled, so the stored strings stay terminated even when the value is not */
+    Buffer = RtlAllocateHeap(ProcessHeap,
+                             HEAP_ZERO_MEMORY,
+                             Info->DataLength + (StringsChars + 1) * sizeof(WCHAR));
+    if (!Buffer)
+        goto Quit;
+    RtlCopyMemory(Buffer, Info->Data, Info->DataLength);
+
+    /* The new strings go after the last stored one, not after any extra terminators */
+    StoredChars = Info->DataLength / sizeof(WCHAR);
+    End = Buffer;
+    while ((SIZE_T)(End - Buffer) < StoredChars && *End)
+        End += wcslen(End) + 1;
+
+    for (String = Strings; *String; String += Length)
     {
-        int len = strlenW(strings) + 1;
+        Length = wcslen(String) + 1;
 
-        for (p = buffer; *p; p += strlenW(p) + 1)
-            if (!strcmpiW( p, strings )) break;
-
-        if (!*p)  /* not found, need to append it */
+        for (Existing = Buffer; Existing < End; Existing += wcslen(Existing) + 1)
         {
-            memcpy( p, strings, len * sizeof(WCHAR) );
-            p[len] = 0;
-            total += len;
+            if (!_wcsicmp(Existing, String))
+                break;
         }
-        strings += len;
+
+        if (Existing >= End)
+        {
+            RtlCopyMemory(End, String, Length * sizeof(WCHAR));
+            End += Length;
+            Changed = TRUE;
+        }
     }
-    if (total != size)
+
+    if (Changed)
     {
-        TRACE( "setting value %s to %s\n", debugstr_w(value), debugstr_w(buffer) );
-        RegSetValueExW( hkey, value, 0, REG_MULTI_SZ, (BYTE *)buffer, total );
+        *End = UNICODE_NULL;
+        NtSetValueKey(KeyHandle,
+                      ValueName,
+                      0,
+                      REG_MULTI_SZ,
+                      Buffer,
+                      (ULONG)((End - Buffer + 1) * sizeof(WCHAR)));
     }
- done:
-    HeapFree( GetProcessHeap(), 0, buffer );
+
+    RtlFreeHeap(ProcessHeap, 0, Buffer);
+Quit:
+    RtlFreeHeap(ProcessHeap, 0, Info);
 }
-#endif
 
 /***********************************************************************
  *            delete_multi_sz_value
@@ -312,8 +343,7 @@ do_reg_operation(HANDLE KeyHandle,
               if (Str == NULL)
                 return TRUE;
 
-              DPRINT1("append_multi_sz_value '%S' commented out, WHY??\n", ValueName);
-//            append_multi_sz_value( hkey, value, str, size );
+              AppendMultiSzValue(KeyHandle, ValueName, Str, Size);
 
               RtlFreeHeap (ProcessHeap, 0, Str);
               return TRUE;
