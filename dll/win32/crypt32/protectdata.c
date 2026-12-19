@@ -500,9 +500,9 @@ BOOL valid_protect_data(const struct protect_data_t *pInfo)
         ERR("count0 != 0x0001 !\n");
         status=FALSE;
     }
-    if (pInfo->null0 != 0x0000)
+    if (pInfo->null0 & ~CRYPTPROTECT_LOCAL_MACHINE)
     {
-        ERR("null0 != 0x0000 !\n");
+        ERR("null0 has unknown flags !\n");
         status=FALSE;
     }
     if (pInfo->null1 != 0x0000)
@@ -703,7 +703,7 @@ BOOL hash_matches_blob(HCRYPTHASH hHash, const DATA_BLOB *two)
 /* create an encryption key from a given salt and optional entropy */
 static
 BOOL load_encryption_key(HCRYPTPROV hProv, DWORD key_len, const DATA_BLOB *salt,
-                         const DATA_BLOB *pOptionalEntropy, HCRYPTKEY *phKey)
+                         const DATA_BLOB *pOptionalEntropy, BOOL machine, HCRYPTKEY *phKey)
 {
     BOOL rc = TRUE;
     HCRYPTHASH hSaltHash;
@@ -722,7 +722,8 @@ BOOL load_encryption_key(HCRYPTPROV hProv, DWORD key_len, const DATA_BLOB *salt,
     /* This should be the "logon credentials" instead of username */
     dwError=GetLastError();
     dwUsernameLen = 0;
-    if (!GetUserNameA(NULL, &dwUsernameLen) &&
+    /* Machine blobs are not tied to the user that made them */
+    if (!machine && !GetUserNameA(NULL, &dwUsernameLen) &&
         GetLastError() == ERROR_INSUFFICIENT_BUFFER && dwUsernameLen &&
         (szUsername = CryptMemAlloc(dwUsernameLen)))
     {
@@ -868,7 +869,10 @@ BOOL WINAPI CryptProtectData(DATA_BLOB* pDataIn,
     }
 
     /* load key */
-    if (!load_encryption_key(hProv,protect_data.cipher_key_len,&protect_data.salt,pOptionalEntropy,&hKey))
+    protect_data.null0 = dwFlags & CRYPTPROTECT_LOCAL_MACHINE;
+
+    if (!load_encryption_key(hProv,protect_data.cipher_key_len,&protect_data.salt,pOptionalEntropy,
+                             (dwFlags & CRYPTPROTECT_LOCAL_MACHINE) != 0,&hKey))
     {
         goto free_protect_data;
     }
@@ -1047,7 +1051,8 @@ BOOL WINAPI CryptUnprotectData(DATA_BLOB* pDataIn,
     }
 
     /* load key */
-    if (!load_encryption_key(hProv,protect_data.cipher_key_len,&protect_data.salt,pOptionalEntropy,&hKey))
+    if (!load_encryption_key(hProv,protect_data.cipher_key_len,&protect_data.salt,pOptionalEntropy,
+                             (protect_data.null0 & CRYPTPROTECT_LOCAL_MACHINE) != 0,&hKey))
     {
         goto free_context;
     }
