@@ -127,7 +127,7 @@ CcPostDeferredWrites(VOID)
 
 VOID
 CcPerformReadAhead(
-    IN PFILE_OBJECT FileObject)
+    _In_ PFILE_OBJECT FileObject)
 {
     NTSTATUS Status;
     LONGLONG CurrentOffset;
@@ -140,8 +140,6 @@ CcPerformReadAhead(
     BOOLEAN Locked;
     BOOLEAN Success;
 
-    SharedCacheMap = FileObject->SectionObjectPointer->SharedCacheMap;
-
     /* Critical:
      * PrivateCacheMap might disappear in-between if the handle
      * to the file is closed (private is attached to the handle not to
@@ -150,8 +148,9 @@ CcPerformReadAhead(
      */
     OldIrql = KeAcquireQueuedSpinLock(LockQueueMasterLock);
     PrivateCacheMap = FileObject->PrivateCacheMap;
+    SharedCacheMap = FileObject->SectionObjectPointer->SharedCacheMap;
     /* If the handle was closed since the read ahead was scheduled, just quit */
-    if (PrivateCacheMap == NULL)
+    if (PrivateCacheMap == NULL || SharedCacheMap == NULL)
     {
         KeReleaseQueuedSpinLock(LockQueueMasterLock, OldIrql);
         ObDereferenceObject(FileObject);
@@ -169,6 +168,8 @@ CcPerformReadAhead(
         PrivateCacheMap->ReadAheadLength[1] = 0;
         KeReleaseSpinLockFromDpcLevel(&PrivateCacheMap->ReadAheadSpinLock);
     }
+    /* Cleanup can detach the last private map while the file system is reading. */
+    SharedCacheMap->OpenCount++;
     KeReleaseQueuedSpinLock(LockQueueMasterLock, OldIrql);
 
     /* Time to go! */
@@ -271,6 +272,9 @@ CcPerformReadAhead(
     }
 
 Clear:
+    if (Locked)
+        SharedCacheMap->Callbacks->ReleaseFromReadAhead(SharedCacheMap->LazyWriteContext);
+
     /* See previous comment about private cache map */
     OldIrql = KeAcquireQueuedSpinLock(LockQueueMasterLock);
     PrivateCacheMap = FileObject->PrivateCacheMap;
@@ -281,13 +285,8 @@ Clear:
         InterlockedAnd((volatile long *)&PrivateCacheMap->UlongFlags, ~PRIVATE_CACHE_MAP_READ_AHEAD_ACTIVE);
         KeReleaseSpinLockFromDpcLevel(&PrivateCacheMap->ReadAheadSpinLock);
     }
+    CcRosDereferenceCacheMap(SharedCacheMap, &OldIrql);
     KeReleaseQueuedSpinLock(LockQueueMasterLock, OldIrql);
-
-    /* If file was locked, release it */
-    if (Locked)
-    {
-        SharedCacheMap->Callbacks->ReleaseFromReadAhead(SharedCacheMap->LazyWriteContext);
-    }
 
     /* And drop our extra reference (See: CcScheduleReadAhead) */
     ObDereferenceObject(FileObject);
@@ -830,15 +829,17 @@ CcFastCopyWrite (
  *
  * @return FALSE if the page would have to be read and Wait is FALSE.
  *
- * @remarks A page in memory is left alone, it may hold data written through a mapping.
+ * @param[in] Truncate
+ * Clear resident bytes past EOF even if the page has mapped writes.
  */
-static
 BOOLEAN
-CcpZeroPartialPage(
+NTAPI
+CcRosZeroPartialPage(
     _In_ PROS_SHARED_CACHE_MAP SharedCacheMap,
     _In_ LONGLONG Offset,
     _In_ ULONG Length,
-    _In_ BOOLEAN Wait)
+    _In_ BOOLEAN Wait,
+    _In_ BOOLEAN Truncate)
 {
     PFILE_OBJECT FileObject = SharedCacheMap->FileObject;
     ULONG VacbOffset = (ULONG)(Offset % VACB_MAPPING_GRANULARITY);
@@ -846,7 +847,7 @@ CcpZeroPartialPage(
     NTSTATUS Status;
     PROS_VACB Vacb;
 
-    if (MmIsDataSectionResident(FileObject->SectionObjectPointer, Offset, Length))
+    if (!Truncate && MmIsDataSectionResident(FileObject->SectionObjectPointer, Offset, Length))
         return TRUE;
 
     Status = CcRosGetVacb(SharedCacheMap, Offset, &Vacb);
@@ -969,13 +970,13 @@ CcZeroData (
     TailStart = max(EndOffset->QuadPart & ~(LONGLONG)(PAGE_SIZE - 1), HeadEnd);
 
     if ((HeadEnd > StartOffset->QuadPart) &&
-        !CcpZeroPartialPage(SharedCacheMap, StartOffset->QuadPart, (ULONG)(HeadEnd - StartOffset->QuadPart), Wait))
+        !CcRosZeroPartialPage(SharedCacheMap, StartOffset->QuadPart, (ULONG)(HeadEnd - StartOffset->QuadPart), Wait, FALSE))
     {
         return FALSE;
     }
 
     if ((TailStart < EndOffset->QuadPart) &&
-        !CcpZeroPartialPage(SharedCacheMap, TailStart, (ULONG)(EndOffset->QuadPart - TailStart), Wait))
+        !CcRosZeroPartialPage(SharedCacheMap, TailStart, (ULONG)(EndOffset->QuadPart - TailStart), Wait, FALSE))
     {
         return FALSE;
     }

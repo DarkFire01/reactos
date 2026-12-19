@@ -16,6 +16,9 @@ typedef struct _TEST_FCB
     SECTION_OBJECT_POINTERS SectionObjectPointers;
     FAST_MUTEX HeaderMutex;
     ULONG WriteLength;
+    LONG HoldWrite;
+    LONG FailNextWrite;
+    LONG RetryExpected;
 } TEST_FCB, *PTEST_FCB;
 
 static PFILE_OBJECT TestFileObject;
@@ -107,7 +110,9 @@ AcquireForLazyWrite(
     _In_ PVOID Context,
     _In_ BOOLEAN Wait)
 {
-    return TRUE;
+    PTEST_FCB Fcb = Context;
+
+    return Wait || !InterlockedCompareExchange(&Fcb->HoldWrite, 0, 0);
 }
 
 VOID
@@ -340,7 +345,7 @@ TestIrpHandler(
 
         CcInitializeCacheMap(IoStack->FileObject,
                              (PCC_FILE_SIZES)&Fcb->Header.AllocationSize,
-                             FALSE, &Callbacks, NULL);
+                             FALSE, &Callbacks, Fcb);
 
         Irp->IoStatus.Information = FILE_OPENED;
         Status = STATUS_SUCCESS;
@@ -462,6 +467,16 @@ TestIrpHandler(
             ok((Mdl->MdlFlags & MDL_SOURCE_IS_NONPAGED_POOL) == 0, "MDL from non paged\n");
             ok((Mdl->MdlFlags & MDL_IO_PAGE_READ) == 0, "MDL for read paging IO\n");
             ok((Irp->Flags & IRP_PAGING_IO) != 0, "Non paging IO\n");
+            if (InterlockedExchange(&Fcb->FailNextWrite, 0))
+            {
+                InterlockedExchange(&Fcb->RetryExpected, 1);
+                Status = STATUS_IO_DEVICE_ERROR;
+            }
+            else if (InterlockedExchange(&Fcb->RetryExpected, 0))
+            {
+                ok(Offset.QuadPart == 0 && Buffer && *(PUCHAR)Buffer == 1,
+                   "Retry lost the dirty byte\n");
+            }
         }
 
         InBehaviourTest = FALSE;
@@ -479,9 +494,35 @@ TestIrpHandler(
     {
         ok_irql(PASSIVE_LEVEL);
         KeInitializeEvent(&CacheUninitEvent.Event, NotificationEvent, FALSE);
-        CcUninitializeCacheMap(IoStack->FileObject, &Zero, &CacheUninitEvent);
-        KeWaitForSingleObject(&CacheUninitEvent.Event, Executive, KernelMode, FALSE, NULL);
         Fcb = IoStack->FileObject->FsContext;
+        if (Fcb->WriteLength == 1004)
+        {
+            UCHAR Byte = 1;
+            BOOLEAN Deleted;
+            IO_STATUS_BLOCK Result;
+
+            InterlockedExchange(&Fcb->HoldWrite, 1);
+            ok(CcCopyWrite(IoStack->FileObject, &Zero, 1, TRUE, &Byte), "Dirty write failed\n");
+            Deleted = CcUninitializeCacheMap(IoStack->FileObject, NULL, &CacheUninitEvent);
+            ok(!Deleted, "Dirty map deleted inline\n");
+            ok(Fcb->SectionObjectPointers.SharedCacheMap != NULL, "Dirty map detached\n");
+            ok(!KeReadStateEvent(&CacheUninitEvent.Event), "Premature uninitialize event\n");
+            InterlockedExchange(&Fcb->FailNextWrite, 1);
+            CcFlushCache(&Fcb->SectionObjectPointers, NULL, 0, &Result);
+            ok_eq_hex(Result.Status, STATUS_IO_DEVICE_ERROR);
+            ok(Fcb->RetryExpected, "Paging write did not reach the driver\n");
+            ok(!KeReadStateEvent(&CacheUninitEvent.Event), "Failed flush signaled teardown\n");
+            InterlockedExchange(&Fcb->HoldWrite, 0);
+        }
+        else
+            CcUninitializeCacheMap(IoStack->FileObject, &Zero, &CacheUninitEvent);
+        KeWaitForSingleObject(&CacheUninitEvent.Event, Executive, KernelMode, FALSE, NULL);
+        if (Fcb->WriteLength == 1004)
+            ok(!Fcb->RetryExpected, "Teardown preceded the write retry\n");
+        ok(Fcb->SectionObjectPointers.SharedCacheMap == NULL,
+           "Shared map still attached after uninitialize event\n");
+        ok(MmForceSectionClosed(&Fcb->SectionObjectPointers, FALSE),
+           "Test file section still in use\n");
         ExFreePoolWithTag(Fcb, 'FwrI');
         IoStack->FileObject->FsContext = NULL;
         Status = STATUS_SUCCESS;

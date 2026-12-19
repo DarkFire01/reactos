@@ -200,9 +200,11 @@ CcLazyWriteScan(VOID)
     }
     else
     {
-        /* We're no longer active */
         OldIrql = KeAcquireQueuedSpinLock(LockQueueMasterLock);
-        LazyWriter.ScanActive = FALSE;
+        if (CcTotalDirtyPages || LazyWriter.OtherWork)
+            CcScheduleLazyWriteScan(FALSE);
+        else
+            LazyWriter.ScanActive = FALSE;
         KeReleaseQueuedSpinLock(LockQueueMasterLock, OldIrql);
     }
 }

@@ -2709,12 +2709,16 @@ MmIsDataSectionResident(
     Page = (ULONG64)Offset >> PAGE_SHIFT;
     EndPage = ((ULONG64)Offset + Length + PAGE_SIZE - 1) >> PAGE_SHIFT;
 
-    /* Keeps the prototype PTEs while the PFN lock is released to map them */
-    ControlArea = MiReferenceDataFileMapForIo(SectionObjectPointer);
-    if (!ControlArea)
-        return FALSE;
-
     OldIrql = MiAcquirePfnLock();
+    ControlArea = SectionObjectPointer->DataSectionObject;
+    if (!ControlArea)
+    {
+        MiReleasePfnLock(OldIrql);
+        return FALSE;
+    }
+
+    /* Making a prototype PTE accessible can temporarily release the lock. */
+    MiReferenceDataFileMapForIoUnsafe(ControlArea);
 
     for (; Page < EndPage; Page++)
     {
@@ -2736,9 +2740,9 @@ MmIsDataSectionResident(
         }
     }
 
-    MiReleasePfnLock(OldIrql);
-
-    MiDereferenceDataFileMapForIo(ControlArea);
+    ASSERT(ControlArea->FlushInProgressCount != 0);
+    ControlArea->FlushInProgressCount -= 1;
+    MiCheckControlArea(ControlArea, OldIrql);
     return Result;
 }
 
@@ -3011,6 +3015,8 @@ MmForceSectionClosed(
     _In_ BOOLEAN DelayClose)
 {
     PCONTROL_AREA ControlArea;
+    PFILE_OBJECT FileObject = NULL;
+    BOOLEAN Closed;
     LARGE_INTEGER Delay;
     KIRQL OldIrql;
 
@@ -3023,16 +3029,18 @@ MmForceSectionClosed(
         OldIrql = MiAcquirePfnLock();
 
         ControlArea = SectionObjectPointer->DataSectionObject;
-        if (!ControlArea)
+        if (!ControlArea || MiIsDataFileMapReferenced(ControlArea))
         {
+            Closed = (ControlArea == NULL);
             MiReleasePfnLock(OldIrql);
-            return TRUE;
+            break;
         }
 
-        if (MiIsDataFileMapReferenced(ControlArea))
+        /* Deleting the map can close the file that owns the section pointers. */
+        if (!FileObject)
         {
-            MiReleasePfnLock(OldIrql);
-            return FALSE;
+            FileObject = ControlArea->FilePointer;
+            ObReferenceObject(FileObject);
         }
 
         /* The cleanup thread has it, wait for it to be done with it */
@@ -3058,9 +3066,14 @@ MmForceSectionClosed(
             ControlArea->u.Flags.BeingPurged = 0;
             MiQueueDataFileCleanup(ControlArea);
             MiReleasePfnLock(OldIrql);
-            return FALSE;
+            Closed = FALSE;
+            break;
         }
     }
+
+    if (FileObject)
+        ObDereferenceObject(FileObject);
+    return Closed;
 }
 
 /**

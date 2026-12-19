@@ -198,6 +198,7 @@ typedef struct _ROS_SHARED_CACHE_MAP
     BOOLEAN PinAccess;
     KSPIN_LOCK CacheMapLock;
     KGUARDED_MUTEX FlushCacheLock;
+    PCACHE_UNINITIALIZE_EVENT CloseEvents;
 #if DBG
     BOOLEAN Trace; /* enable extra trace output for this cache map and it's VACBs */
 #endif
@@ -248,7 +249,7 @@ typedef struct _ROS_VACB
     volatile LONG PinnedCount;
     /* Set while the lazy writer flushes this view, new pins wait for it. */
     volatile LONG Flushing;
-    /* Pointer to the next VACB in a chain. */
+    ULONGLONG DirtyPinnedPages;
 } ROS_VACB, *PROS_VACB;
 
 typedef struct _INTERNAL_BCB
@@ -381,8 +382,10 @@ NTAPI
 CcInitCacheZeroPage(VOID);
 
 VOID
+NTAPI
 CcRosMarkDirtyVacb(
-    PROS_VACB Vacb);
+    _Inout_ PROS_VACB Vacb,
+    _In_ ULONGLONG PinnedPages);
 
 BOOLEAN
 CcRosUnmarkDirtyVacb(
@@ -433,10 +436,35 @@ CcRosInitializeFileCache(
     PVOID LazyWriterContext
 );
 
-NTSTATUS
+PROS_SHARED_CACHE_MAP
+NTAPI
+CcRosReferenceFileCache(
+    _In_ PSECTION_OBJECT_POINTERS Pointers);
+
+VOID
+NTAPI
+CcRosDereferenceFileCache(
+    _In_ PROS_SHARED_CACHE_MAP Map);
+
+BOOLEAN
+NTAPI
+CcRosZeroPartialPage(
+    _In_ PROS_SHARED_CACHE_MAP SharedCacheMap,
+    _In_ LONGLONG Offset,
+    _In_ ULONG Length,
+    _In_ BOOLEAN Wait,
+    _In_ BOOLEAN Truncate);
+
+BOOLEAN
+NTAPI
 CcRosReleaseFileCache(
-    PFILE_OBJECT FileObject
-);
+    _In_ PFILE_OBJECT FileObject,
+    _Inout_opt_ PCACHE_UNINITIALIZE_EVENT *Event);
+
+VOID
+CcRosDereferenceCacheMap(
+    _Inout_ PROS_SHARED_CACHE_MAP SharedCacheMap,
+    _Inout_ PKIRQL OldIrql);
 
 VOID
 NTAPI

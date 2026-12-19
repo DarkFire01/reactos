@@ -175,7 +175,7 @@ CcPurgeCacheSection (
         SectionObjectPointer, FileOffset, Length, UninitializeCacheMaps);
 
     /* Obtain the shared cache from the section */
-    SharedCacheMap = SectionObjectPointer->SharedCacheMap;
+    SharedCacheMap = CcRosReferenceFileCache(SectionObjectPointer);
     if (!SharedCacheMap)
     {
         Success = TRUE;
@@ -184,24 +184,22 @@ CcPurgeCacheSection (
 
     if (UninitializeCacheMaps)
     {
-        /*
-         * We have gotten the acknowledgement that
-         * the caller wants to unintialize the private
-         * cache maps so let's do this. Since we already
-         * have the shared cache map from above, iterate
-         * over that cache's private lists.
-         */
+        PFILE_OBJECT File;
+
+        OldIrql = KeAcquireQueuedSpinLock(LockQueueMasterLock);
         while (!IsListEmpty(&SharedCacheMap->PrivateList))
         {
-            /*
-             * This list is not empty, grab the
-             * private cache map.
-             */
-            PrivateCacheMap = CONTAINING_RECORD(SharedCacheMap->PrivateList.Flink, PRIVATE_CACHE_MAP, PrivateLinks);
-
-            /* Unintialize the private cache now */
-            CcUninitializeCacheMap(PrivateCacheMap->FileObject, NULL, NULL);
+            PrivateCacheMap = CONTAINING_RECORD(SharedCacheMap->PrivateList.Flink,
+                                                PRIVATE_CACHE_MAP,
+                                                PrivateLinks);
+            File = PrivateCacheMap->FileObject;
+            ObReferenceObject(File);
+            KeReleaseQueuedSpinLock(LockQueueMasterLock, OldIrql);
+            CcUninitializeCacheMap(File, NULL, NULL);
+            ObDereferenceObject(File);
+            OldIrql = KeAcquireQueuedSpinLock(LockQueueMasterLock);
         }
+        KeReleaseQueuedSpinLock(LockQueueMasterLock, OldIrql);
     }
 
     StartOffset = FileOffset != NULL ? FileOffset->QuadPart : 0;
@@ -284,6 +282,11 @@ purgeMm:
     if (Success)
         Success = MmPurgeSegment(SectionObjectPointer, FileOffset, Length);
 
+    if (SharedCacheMap)
+        CcRosDereferenceFileCache(SharedCacheMap);
+    else if (Success && !FileOffset && !Length)
+        MmForceSectionClosed(SectionObjectPointer, FALSE);
+
     return Success;
 }
 
@@ -291,14 +294,15 @@ purgeMm:
 /*
  * @implemented
  */
-VOID NTAPI
-CcSetFileSizes (
-    IN PFILE_OBJECT FileObject,
-    IN PCC_FILE_SIZES FileSizes)
+VOID
+NTAPI
+CcSetFileSizes(
+    _In_ PFILE_OBJECT FileObject,
+    _In_ PCC_FILE_SIZES FileSizes)
 {
     KIRQL OldIrql;
     PROS_SHARED_CACHE_MAP SharedCacheMap;
-    LARGE_INTEGER OldSectionSize;
+    LARGE_INTEGER OldSectionSize, OldFileSize;
 
     CCTRACE(CC_API_DEBUG, "FileObject=%p FileSizes=%p\n",
         FileObject, FileSizes);
@@ -310,7 +314,7 @@ CcSetFileSizes (
            FileSizes->FileSize.QuadPart,
            FileSizes->ValidDataLength.QuadPart);
 
-    SharedCacheMap = FileObject->SectionObjectPointer->SharedCacheMap;
+    SharedCacheMap = CcRosReferenceFileCache(FileObject->SectionObjectPointer);
 
     /*
      * It is valid to call this function on file objects that weren't
@@ -322,26 +326,59 @@ CcSetFileSizes (
     /* Update the relevant fields */
     KeAcquireSpinLock(&SharedCacheMap->CacheMapLock, &OldIrql);
     OldSectionSize = SharedCacheMap->SectionSize;
+    OldFileSize = SharedCacheMap->FileSize;
     SharedCacheMap->SectionSize = FileSizes->AllocationSize;
     SharedCacheMap->FileSize = FileSizes->FileSize;
     SharedCacheMap->ValidDataLength = FileSizes->ValidDataLength;
     KeReleaseSpinLock(&SharedCacheMap->CacheMapLock, OldIrql);
 
-    if (FileSizes->AllocationSize.QuadPart < OldSectionSize.QuadPart)
+    _SEH2_TRY
     {
-        CcPurgeCacheSection(FileObject->SectionObjectPointer,
-                            &FileSizes->AllocationSize,
-                            0,
-                            FALSE);
+        if (FileSizes->FileSize.QuadPart < OldFileSize.QuadPart)
+        {
+            LARGE_INTEGER Start = FileSizes->FileSize;
+            ULONG Tail = Start.LowPart & (PAGE_SIZE - 1);
+
+            if (Tail)
+            {
+                CcRosZeroPartialPage(SharedCacheMap, Start.QuadPart, PAGE_SIZE - Tail, TRUE, TRUE);
+                Start.QuadPart += PAGE_SIZE - Tail;
+            }
+            if (!CcPurgeCacheSection(FileObject->SectionObjectPointer, &Start, 0, FALSE) &&
+                (Start.LowPart & (VACB_MAPPING_GRANULARITY - 1)))
+            {
+                /* The view containing EOF can still map pages past the new end. */
+                while (Start.QuadPart < OldFileSize.QuadPart &&
+                       (Start.LowPart & (VACB_MAPPING_GRANULARITY - 1)))
+                {
+                    if (MmIsDataSectionResident(FileObject->SectionObjectPointer,
+                                                Start.QuadPart,
+                                                PAGE_SIZE))
+                        CcRosZeroPartialPage(SharedCacheMap, Start.QuadPart, PAGE_SIZE, TRUE, TRUE);
+                    Start.QuadPart += PAGE_SIZE;
+                }
+                if (Start.QuadPart < OldFileSize.QuadPart)
+                    CcPurgeCacheSection(FileObject->SectionObjectPointer, &Start, 0, FALSE);
+            }
+        }
+        else if (FileSizes->AllocationSize.QuadPart < OldSectionSize.QuadPart)
+        {
+            CcPurgeCacheSection(FileObject->SectionObjectPointer, &FileSizes->AllocationSize, 0, FALSE);
+        }
+
+        if (FileSizes->AllocationSize.QuadPart > OldSectionSize.QuadPart)
+        {
+            LARGE_INTEGER NewSectionSize;
+            NewSectionSize.QuadPart = CcRosRoundSectionSize(FileSizes->AllocationSize.QuadPart,
+                                                           CC_SECTION_GROWTH);
+            MmExtendSection(SharedCacheMap->Section, &NewSectionSize);
+        }
     }
-    else
+    _SEH2_FINALLY
     {
-        /* Extend our section object, Mm reports the section size back */
-        LARGE_INTEGER NewSectionSize;
-        NewSectionSize.QuadPart = CcRosRoundSectionSize(FileSizes->AllocationSize.QuadPart,
-                                                        CC_SECTION_GROWTH);
-        MmExtendSection(SharedCacheMap->Section, &NewSectionSize);
+        CcRosDereferenceFileCache(SharedCacheMap);
     }
+    _SEH2_END;
 }
 
 /*
@@ -365,45 +402,41 @@ CcSetLogHandleForFile (
  */
 BOOLEAN
 NTAPI
-CcUninitializeCacheMap (
-    IN PFILE_OBJECT FileObject,
-    IN PLARGE_INTEGER TruncateSize OPTIONAL,
-    IN PCACHE_UNINITIALIZE_EVENT UninitializeCompleteEvent OPTIONAL)
+CcUninitializeCacheMap(
+    _In_ PFILE_OBJECT FileObject,
+    _In_opt_ PLARGE_INTEGER TruncateSize,
+    _In_opt_ PCACHE_UNINITIALIZE_EVENT UninitializeCompleteEvent)
 {
-    NTSTATUS Status;
+    BOOLEAN Deleted;
     PROS_SHARED_CACHE_MAP SharedCacheMap;
     KIRQL OldIrql;
 
     CCTRACE(CC_API_DEBUG, "FileObject=%p TruncateSize=%p UninitializeCompleteEvent=%p\n",
         FileObject, TruncateSize, UninitializeCompleteEvent);
 
-    if (TruncateSize != NULL &&
-        FileObject->SectionObjectPointer->SharedCacheMap != NULL)
+    if (TruncateSize)
     {
-        SharedCacheMap = FileObject->SectionObjectPointer->SharedCacheMap;
-        KeAcquireSpinLock(&SharedCacheMap->CacheMapLock, &OldIrql);
-        if (SharedCacheMap->FileSize.QuadPart > TruncateSize->QuadPart)
+        SharedCacheMap = CcRosReferenceFileCache(FileObject->SectionObjectPointer);
+        if (SharedCacheMap)
         {
-            SharedCacheMap->FileSize = *TruncateSize;
+            KeAcquireSpinLock(&SharedCacheMap->CacheMapLock, &OldIrql);
+            if (SharedCacheMap->FileSize.QuadPart > TruncateSize->QuadPart)
+                SharedCacheMap->FileSize = *TruncateSize;
+            KeReleaseSpinLock(&SharedCacheMap->CacheMapLock, OldIrql);
+            CcPurgeCacheSection(FileObject->SectionObjectPointer, TruncateSize, 0, FALSE);
+            CcRosDereferenceFileCache(SharedCacheMap);
         }
-        KeReleaseSpinLock(&SharedCacheMap->CacheMapLock, OldIrql);
-        CcPurgeCacheSection(FileObject->SectionObjectPointer,
-                            TruncateSize,
-                            0,
-                            FALSE);
     }
 
-    Status = CcRosReleaseFileCache(FileObject);
+    Deleted = CcRosReleaseFileCache(FileObject, &UninitializeCompleteEvent);
 
     /* Nothing of a file cut down to nothing is worth keeping */
     if ((TruncateSize != NULL) && (TruncateSize->QuadPart == 0))
         MmForceSectionClosed(FileObject->SectionObjectPointer, FALSE);
 
     if (UninitializeCompleteEvent)
-    {
         KeSetEvent(&UninitializeCompleteEvent->Event, IO_NO_INCREMENT, FALSE);
-    }
-    return NT_SUCCESS(Status);
+    return Deleted;
 }
 
 BOOLEAN
@@ -414,12 +447,13 @@ CcGetFileSizes (
 {
     PROS_SHARED_CACHE_MAP SharedCacheMap;
 
-    SharedCacheMap = FileObject->SectionObjectPointer->SharedCacheMap;
+    SharedCacheMap = CcRosReferenceFileCache(FileObject->SectionObjectPointer);
 
     if (!SharedCacheMap)
         return FALSE;
 
     FileSizes->AllocationSize = SharedCacheMap->SectionSize;
     FileSizes->FileSize = FileSizes->ValidDataLength = SharedCacheMap->FileSize;
+    CcRosDereferenceFileCache(SharedCacheMap);
     return TRUE;
 }

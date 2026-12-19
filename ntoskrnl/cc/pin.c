@@ -93,6 +93,24 @@ CcpUnpinVacb(
 }
 
 static
+ULONGLONG
+NTAPI
+CcpPinnedPageMask(
+    _In_ ULONG Offset,
+    _In_ ULONG Length)
+{
+    ULONG First = Offset >> PAGE_SHIFT;
+    ULONG Last = (Offset + Length - 1) >> PAGE_SHIFT;
+
+    C_ASSERT(VACB_MAPPING_GRANULARITY / PAGE_SIZE <= 64);
+    ASSERT(Offset + Length <= VACB_MAPPING_GRANULARITY);
+    if (!Length)
+        return 0;
+
+    return (~0ULL << First) & (~0ULL >> (63 - Last));
+}
+
+static
 VOID
 NTAPI
 CcpMarkBcbDataDirty(
@@ -119,10 +137,9 @@ CcpMarkBcbDataDirty(
                 Vacb->Dirty);
     }
 
-    if (!Vacb->Dirty)
-    {
-        CcRosMarkDirtyVacb(Vacb);
-    }
+    CcRosMarkDirtyVacb(Vacb,
+                       CcpPinnedPageMask(Bcb->PFCB.MappedFileOffset.LowPart % VACB_MAPPING_GRANULARITY,
+                                         Bcb->PFCB.MappedLength));
 }
 
 static
@@ -177,10 +194,7 @@ CcpGetAppropriateBcb(
 
     iBcb = ExAllocateFromNPagedLookasideList(&iBcbLookasideList);
     if (iBcb == NULL)
-    {
-        CcRosReleaseVacb(SharedCacheMap, Vacb, FALSE, FALSE);
         return NULL;
-    }
 
     RtlZeroMemory(iBcb, sizeof(*iBcb));
     iBcb->PFCB.NodeTypeCode = 0x2FD; /* As per KMTests */
@@ -333,18 +347,28 @@ CcpPinData(
 
         if (BooleanFlagOn(Flags, PIN_IF_BCB))
         {
-            return FALSE;
-        }
+            ULONGLONG Mask = CcpPinnedPageMask(VacbOffset, Length);
 
-        /* Properly round offset and call internal helper for getting a VACB */
-        ROffset = ROUND_DOWN(FileOffset->QuadPart, VACB_MAPPING_GRANULARITY);
-        Status = CcRosGetVacb(SharedCacheMap, ROffset, &Vacb);
-        if (!NT_SUCCESS(Status))
+            /* A dirty pin can outlive its last BCB reference. */
+            Vacb = CcRosLookupVacb(SharedCacheMap, FileOffset->QuadPart);
+            if (!Vacb)
+                return FALSE;
+
+            KeAcquireSpinLock(&SharedCacheMap->CacheMapLock, &OldIrql);
+            Mask &= Vacb->DirtyPinnedPages;
+            KeReleaseSpinLock(&SharedCacheMap->CacheMapLock, OldIrql);
+            if (!Mask)
+            {
+                CcRosReleaseVacb(SharedCacheMap, Vacb, FALSE, FALSE);
+                return FALSE;
+            }
+        }
+        else
         {
-            CCTRACE(CC_API_DEBUG, "FileObject=%p FileOffset=%p Length=%lu Flags=0x%lx -> FALSE\n",
-                SharedCacheMap->FileObject, FileOffset, Length, Flags);
-            ExRaiseStatus(Status);
-            return FALSE;
+            ROffset = ROUND_DOWN(FileOffset->QuadPart, VACB_MAPPING_GRANULARITY);
+            Status = CcRosGetVacb(SharedCacheMap, ROffset, &Vacb);
+            if (!NT_SUCCESS(Status))
+                ExRaiseStatus(Status);
         }
 
         NewBcb = CcpGetAppropriateBcb(SharedCacheMap, Vacb, FileOffset, Length, Flags, TRUE);

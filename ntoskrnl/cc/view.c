@@ -215,10 +215,17 @@ quit:
          * another thread have concurrently re-marked the VACB dirty.
          */
         if (WasMarked)
-            CcRosMarkDirtyVacb(Vacb);
+            CcRosMarkDirtyVacb(Vacb, 0);
     }
     else
     {
+        KIRQL OldIrql;
+
+        KeAcquireSpinLock(&SharedCacheMap->CacheMapLock, &OldIrql);
+        if (!Vacb->Dirty)
+            Vacb->DirtyPinnedPages = 0;
+        KeReleaseSpinLock(&SharedCacheMap->CacheMapLock, OldIrql);
+
         /* Update VDL */
         if (SharedCacheMap->ValidDataLength.QuadPart < (Vacb->FileOffset.QuadPart + VACB_MAPPING_GRANULARITY))
         {
@@ -230,20 +237,28 @@ quit:
 }
 
 static
-NTSTATUS
-CcRosDeleteFileCache (
-    PFILE_OBJECT FileObject,
-    PROS_SHARED_CACHE_MAP SharedCacheMap,
-    PKIRQL OldIrql)
-/*
- * FUNCTION: Releases the shared cache map associated with a file object
- */
+BOOLEAN
+NTAPI
+CcRosDeleteFileCache(
+    _In_ PFILE_OBJECT FileObject,
+    _In_ PROS_SHARED_CACHE_MAP SharedCacheMap,
+    _Inout_ PKIRQL OldIrql)
 {
     LIST_ENTRY LocalVacbList;
 
     ASSERT(SharedCacheMap);
     ASSERT(SharedCacheMap == FileObject->SectionObjectPointer->SharedCacheMap);
     ASSERT(SharedCacheMap->OpenCount == 0);
+
+    /* The dirty list owns the next write. A reopen can still attach here. */
+    if (SharedCacheMap->DirtyPages &&
+        !(SharedCacheMap->Flags & WRITEBEHIND_DISABLED) &&
+        !(SharedCacheMap->FileObject->Flags & FO_TEMPORARY_FILE))
+    {
+        if (!LazyWriter.ScanActive)
+            CcScheduleLazyWriteScan(FALSE);
+        return FALSE;
+    }
 
     InitializeListHead(&LocalVacbList);
 
@@ -285,6 +300,8 @@ CcRosDeleteFileCache (
     /* Make sure there is no trace anymore of this map */
     FileObject->SectionObjectPointer->SharedCacheMap = NULL;
     RemoveEntryList(&SharedCacheMap->SharedCacheMapLinks);
+    if (SharedCacheMap->CreateEvent)
+        KeSetEvent(SharedCacheMap->CreateEvent, IO_NO_INCREMENT, FALSE);
 
     KeReleaseSpinLockFromDpcLevel(&SharedCacheMap->CacheMapLock);
     KeReleaseQueuedSpinLock(LockQueueMasterLock, *OldIrql);
@@ -340,12 +357,65 @@ CcRosDeleteFileCache (
         ObDereferenceObject(SharedCacheMap->Section);
     ObDereferenceObject(SharedCacheMap->FileObject);
 
+    while (SharedCacheMap->CloseEvents)
+    {
+        PCACHE_UNINITIALIZE_EVENT Event = SharedCacheMap->CloseEvents;
+
+        SharedCacheMap->CloseEvents = Event->Next;
+        KeSetEvent(&Event->Event, IO_NO_INCREMENT, FALSE);
+    }
+
     ExFreeToNPagedLookasideList(&SharedCacheMapLookasideList, SharedCacheMap);
 
     /* Acquire the lock again for our caller */
     *OldIrql = KeAcquireQueuedSpinLock(LockQueueMasterLock);
 
-    return STATUS_SUCCESS;
+    return TRUE;
+}
+
+PROS_SHARED_CACHE_MAP
+NTAPI
+CcRosReferenceFileCache(
+    _In_ PSECTION_OBJECT_POINTERS Pointers)
+{
+    KIRQL OldIrql;
+    PROS_SHARED_CACHE_MAP Map;
+
+    OldIrql = KeAcquireQueuedSpinLock(LockQueueMasterLock);
+    Map = Pointers->SharedCacheMap;
+    if (Map && (Map->Flags & SHARED_CACHE_MAP_IN_CREATION))
+        Map = NULL;
+    if (Map)
+        Map->OpenCount++;
+    KeReleaseQueuedSpinLock(LockQueueMasterLock, OldIrql);
+    return Map;
+}
+
+VOID
+NTAPI
+CcRosDereferenceFileCache(
+    _In_ PROS_SHARED_CACHE_MAP Map)
+{
+    KIRQL OldIrql;
+
+    OldIrql = KeAcquireQueuedSpinLock(LockQueueMasterLock);
+    ASSERT(Map->OpenCount);
+    Map->OpenCount -= 1;
+    if (!Map->OpenCount)
+        CcRosDeleteFileCache(Map->FileObject, Map, &OldIrql);
+    KeReleaseQueuedSpinLock(LockQueueMasterLock, OldIrql);
+}
+
+/* The caller holds the master lock. Deleting the last reference can drop it. */
+VOID
+CcRosDereferenceCacheMap(
+    _Inout_ PROS_SHARED_CACHE_MAP SharedCacheMap,
+    _Inout_ PKIRQL OldIrql)
+{
+    ASSERT(SharedCacheMap->OpenCount > 0);
+    SharedCacheMap->OpenCount--;
+    if (SharedCacheMap->OpenCount == 0)
+        CcRosDeleteFileCache(SharedCacheMap->FileObject, SharedCacheMap, OldIrql);
 }
 
 NTSTATUS
@@ -359,6 +429,7 @@ CcRosFlushDirtyPages (
     NTSTATUS Status;
     KIRQL OldIrql;
     BOOLEAN FlushAll = (Target == MAXULONG);
+    ULONG Attempts;
 
     DPRINT("CcRosFlushDirtyPages(Target %lu)\n", Target);
 
@@ -367,6 +438,7 @@ CcRosFlushDirtyPages (
     KeEnterCriticalRegion();
     OldIrql = KeAcquireQueuedSpinLock(LockQueueMasterLock);
 
+    Attempts = CcTotalDirtyPages / (VACB_MAPPING_GRANULARITY / PAGE_SIZE);
     current_entry = DirtyVacbListHead.Flink;
     if (current_entry == &DirtyVacbListHead)
     {
@@ -381,10 +453,18 @@ CcRosFlushDirtyPages (
 
         if (current_entry == &DirtyVacbListHead)
         {
+            LARGE_INTEGER Delay;
+
             ASSERT(FlushAll);
             if (IsListEmpty(&DirtyVacbListHead))
                 break;
+            /* An active writer needs the master lock to finish. */
+            KeReleaseQueuedSpinLock(LockQueueMasterLock, OldIrql);
+            Delay.QuadPart = -10000;
+            KeDelayExecutionThread(KernelMode, FALSE, &Delay);
+            OldIrql = KeAcquireQueuedSpinLock(LockQueueMasterLock);
             current_entry = DirtyVacbListHead.Flink;
+            continue;
         }
 
         current = CONTAINING_RECORD(current_entry,
@@ -419,6 +499,16 @@ CcRosFlushDirtyPages (
             continue;
         }
 
+        /* Rotate before dropping the lock. The next entry can disappear. */
+        if (!FlushAll && !Attempts)
+        {
+            CcRosVacbDecRefCount(current);
+            break;
+        }
+        if (!FlushAll)
+            Attempts -= 1;
+        RemoveEntryList(&current->DirtyVacbListEntry);
+        InsertTailList(&DirtyVacbListHead, &current->DirtyVacbListEntry);
         SharedCacheMap->Flags |= SHARED_CACHE_MAP_IN_LAZYWRITE;
 
         /* Keep a ref on the shared cache map */
@@ -435,9 +525,9 @@ CcRosFlushDirtyPages (
             OldIrql = KeAcquireQueuedSpinLock(LockQueueMasterLock);
             SharedCacheMap->Flags &= ~SHARED_CACHE_MAP_IN_LAZYWRITE;
 
-            if (--SharedCacheMap->OpenCount == 0)
-                CcRosDeleteFileCache(SharedCacheMap->FileObject, SharedCacheMap, &OldIrql);
+            CcRosDereferenceCacheMap(SharedCacheMap, &OldIrql);
 
+            current_entry = DirtyVacbListHead.Flink;
             continue;
         }
 
@@ -453,13 +543,13 @@ CcRosFlushDirtyPages (
             OldIrql = KeAcquireQueuedSpinLock(LockQueueMasterLock);
             SharedCacheMap->Flags &= ~SHARED_CACHE_MAP_IN_LAZYWRITE;
 
-            if (--SharedCacheMap->OpenCount == 0)
-                CcRosDeleteFileCache(SharedCacheMap->FileObject, SharedCacheMap, &OldIrql);
+            CcRosDereferenceCacheMap(SharedCacheMap, &OldIrql);
 
+            current_entry = DirtyVacbListHead.Flink;
             continue;
         }
 
-        IO_STATUS_BLOCK Iosb;
+        IO_STATUS_BLOCK Iosb = {0};
         LONGLONG FileOffset = current->FileOffset.QuadPart;
         PFILE_OBJECT FileObject = SharedCacheMap->FileObject;
         Status = CcRosFlushVacb(current, &Iosb);
@@ -477,8 +567,7 @@ CcRosFlushDirtyPages (
 
         SharedCacheMap->Flags &= ~SHARED_CACHE_MAP_IN_LAZYWRITE;
 
-        if (--SharedCacheMap->OpenCount == 0)
-            CcRosDeleteFileCache(SharedCacheMap->FileObject, SharedCacheMap, &OldIrql);
+        CcRosDereferenceCacheMap(SharedCacheMap, &OldIrql);
 
         if (!NT_SUCCESS(Status) && (Status != STATUS_END_OF_FILE) &&
             (Status != STATUS_MEDIA_WRITE_PROTECTED))
@@ -688,7 +777,7 @@ CcRosReleaseVacb (
      */
     if (Dirty && !Vacb->Dirty)
     {
-        CcRosMarkDirtyVacb(Vacb);
+        CcRosMarkDirtyVacb(Vacb, 0);
     }
 
     if (Mapped)
@@ -757,8 +846,10 @@ CcRosLookupVacb (
 }
 
 VOID
-CcRosMarkDirtyVacb (
-    PROS_VACB Vacb)
+NTAPI
+CcRosMarkDirtyVacb(
+    _Inout_ PROS_VACB Vacb,
+    _In_ ULONGLONG PinnedPages)
 {
     KIRQL oldIrql;
     PROS_SHARED_CACHE_MAP SharedCacheMap;
@@ -768,6 +859,7 @@ CcRosMarkDirtyVacb (
     oldIrql = KeAcquireQueuedSpinLock(LockQueueMasterLock);
     KeAcquireSpinLockAtDpcLevel(&SharedCacheMap->CacheMapLock);
 
+    Vacb->DirtyPinnedPages |= PinnedPages;
     if (Vacb->Dirty)
     {
         /*
@@ -944,6 +1036,7 @@ CcRosCreateVacb (
     current->MappedCount = 0;
     current->ReferenceCount = 0;
     current->PinnedCount = 0;
+    current->DirtyPinnedPages = 0;
     current->Flushing = 0;
     InitializeListHead(&current->CacheMapVacbListEntry);
     InitializeListHead(&current->DirtyVacbListEntry);
@@ -1246,21 +1339,23 @@ CcFlushCache (
         goto quit;
     }
 
-    if (!SectionObjectPointers->SharedCacheMap)
+    SharedCacheMap = CcRosReferenceFileCache(SectionObjectPointers);
+    if (!SharedCacheMap)
     {
         /* Forward this to Mm */
         MmFlushSegment(SectionObjectPointers, FileOffset, Length, IoStatus);
         return;
     }
 
-    SharedCacheMap = SectionObjectPointers->SharedCacheMap;
-    ASSERT(SharedCacheMap);
     if (FileOffset)
     {
         FlushStart = FileOffset->QuadPart;
         Status = RtlLongLongAdd(FlushStart, Length, &FlushEnd);
         if (!NT_SUCCESS(Status))
+        {
+            CcRosDereferenceFileCache(SharedCacheMap);
             goto quit;
+        }
     }
     else
     {
@@ -1353,6 +1448,7 @@ CcFlushCache (
     }
 
     KeReleaseGuardedMutex(&SharedCacheMap->FlushCacheLock);
+    CcRosDereferenceFileCache(SharedCacheMap);
 
 quit:
     if (IoStatus)
@@ -1361,14 +1457,13 @@ quit:
     }
 }
 
-NTSTATUS
-CcRosReleaseFileCache (
-    PFILE_OBJECT FileObject)
-/*
- * FUNCTION: Called by the file system when a handle to a file object
- * has been closed.
- */
+BOOLEAN
+NTAPI
+CcRosReleaseFileCache(
+    _In_ PFILE_OBJECT FileObject,
+    _Inout_opt_ PCACHE_UNINITIALIZE_EVENT *Event)
 {
+    BOOLEAN Deleted = FALSE;
     KIRQL OldIrql;
     PPRIVATE_CACHE_MAP PrivateMap;
     PROS_SHARED_CACHE_MAP SharedCacheMap;
@@ -1406,15 +1501,21 @@ CcRosReleaseFileCache (
 
             ASSERT(SharedCacheMap->OpenCount > 0);
 
-            SharedCacheMap->OpenCount--;
-            if (SharedCacheMap->OpenCount == 0)
-            {
-                CcRosDeleteFileCache(FileObject, SharedCacheMap, &OldIrql);
-            }
+            SharedCacheMap->OpenCount -= 1;
+        }
+
+        if (!SharedCacheMap->OpenCount)
+            Deleted = CcRosDeleteFileCache(FileObject, SharedCacheMap, &OldIrql);
+
+        if (!Deleted && Event && *Event && IsListEmpty(&SharedCacheMap->PrivateList))
+        {
+            (*Event)->Next = SharedCacheMap->CloseEvents;
+            SharedCacheMap->CloseEvents = *Event;
+            *Event = NULL;
         }
     }
     KeReleaseQueuedSpinLock(LockQueueMasterLock, OldIrql);
-    return STATUS_SUCCESS;
+    return Deleted;
 }
 
 NTSTATUS
@@ -1437,6 +1538,7 @@ CcRosInitializeFileCache (
 
     OldIrql = KeAcquireQueuedSpinLock(LockQueueMasterLock);
 
+Retry:
     Allocated = FALSE;
     SharedCacheMap = FileObject->SectionObjectPointer->SharedCacheMap;
     if (SharedCacheMap == NULL)
@@ -1459,6 +1561,7 @@ CcRosInitializeFileCache (
         SharedCacheMap->PinAccess = PinAccess;
         SharedCacheMap->DirtyPageThreshold = 0;
         SharedCacheMap->DirtyPages = 0;
+        InitializeListHead(&SharedCacheMap->SharedCacheMapLinks);
         InitializeListHead(&SharedCacheMap->PrivateList);
         KeInitializeSpinLock(&SharedCacheMap->CacheMapLock);
         InitializeListHead(&SharedCacheMap->CacheMapVacbListHead);
@@ -1494,6 +1597,7 @@ CcRosInitializeFileCache (
             KeSetEvent(PreviousWaiter, IO_NO_INCREMENT, FALSE);
 
         OldIrql = KeAcquireQueuedSpinLock(LockQueueMasterLock);
+        goto Retry;
     }
 
     if (FileObject->PrivateCacheMap == NULL)
@@ -1583,7 +1687,7 @@ CcRosInitializeFileCache (
                 FileObject->PrivateCacheMap = NewPrivateMap;
                 KeReleaseQueuedSpinLock(LockQueueMasterLock, OldIrql);
             }
-            CcRosReleaseFileCache(FileObject);
+            CcRosReleaseFileCache(FileObject, NULL);
             return Status;
         }
 
