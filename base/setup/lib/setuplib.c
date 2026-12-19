@@ -393,6 +393,12 @@ InstallSetupInfFile(
                             L"\"%s\\\"", pSetupData->SourceRootPath.Buffer);
         IniAddKey(IniSection, L"SourcePath", PathBuffer);
 
+        if (pSetupData->OemHardwareId[0])
+        {
+            IniAddKey(IniSection, L"OemHardwareId", pSetupData->OemHardwareId);
+            IniAddKey(IniSection, L"OemDriverInf", pSetupData->OemDriverInf);
+        }
+
         // "floppyless" ("0")
     }
 
@@ -687,6 +693,106 @@ GetSourcePaths(
     return STATUS_SUCCESS;
 }
 
+static
+BOOLEAN
+SetupHasPciDevice(
+    _In_ PCWSTR HardwareId)
+{
+    UNICODE_STRING Path = RTL_CONSTANT_STRING(L"\\Registry\\Machine\\System\\CurrentControlSet\\Enum\\PCI");
+    OBJECT_ATTRIBUTES Attributes;
+    HANDLE Key;
+    ULONG Index, Size;
+    NTSTATUS Status;
+    BOOLEAN Found = FALSE;
+    ULONG Buffer[128];
+    PKEY_BASIC_INFORMATION Info = (PKEY_BASIC_INFORMATION)Buffer;
+    SIZE_T Length;
+
+    if (_wcsnicmp(HardwareId, L"PCI\\VEN_", 8) || wcslen(HardwareId) != 21 ||
+        _wcsnicmp(HardwareId + 12, L"&DEV_", 5))
+    {
+        return FALSE;
+    }
+
+    Length = wcslen(HardwareId + 4);
+    InitializeObjectAttributes(&Attributes, &Path, OBJ_CASE_INSENSITIVE, NULL, NULL);
+    Status = NtOpenKey(&Key, KEY_ENUMERATE_SUB_KEYS, &Attributes);
+    if (!NT_SUCCESS(Status))
+    {
+        DPRINT1("Cannot enumerate PCI devices (0x%08lx)\n", Status);
+        return FALSE;
+    }
+
+    for (Index = 0; ; ++Index)
+    {
+        Status = NtEnumerateKey(Key, Index, KeyBasicInformation, Info, sizeof(Buffer), &Size);
+        if (Status == STATUS_BUFFER_OVERFLOW || Status == STATUS_BUFFER_TOO_SMALL)
+            continue;
+        if (!NT_SUCCESS(Status))
+            break;
+
+        if (Info->NameLength >= Length * sizeof(WCHAR) &&
+            !_wcsnicmp(Info->Name, HardwareId + 4, Length) &&
+            (Info->NameLength == Length * sizeof(WCHAR) || Info->Name[Length] == L'&'))
+        {
+            Found = TRUE;
+            break;
+        }
+    }
+
+    NtClose(Key);
+    return Found;
+}
+
+static
+BOOLEAN
+SelectOemDriver(
+    _Inout_ PUSETUP_DATA SetupData)
+{
+    INFCONTEXT Context;
+    PCWSTR HardwareId, File;
+    INT Size;
+    BOOLEAN Match;
+
+    SetupData->OemHardwareId[0] = UNICODE_NULL;
+    if (!SpInfFindFirstLine(SetupData->SetupInf, L"OemPciDrivers", NULL, &Context))
+        return TRUE;
+
+    do
+    {
+        if (!INF_GetDataField(&Context, 0, &HardwareId))
+            return FALSE;
+
+        Match = SetupHasPciDevice(HardwareId);
+        if (Match)
+            RtlStringCchCopyW(SetupData->OemHardwareId, ARRAYSIZE(SetupData->OemHardwareId), HardwareId);
+        INF_FreeData(HardwareId);
+        if (!Match)
+            continue;
+
+        if (!SpInfGetIntField(&Context, 2, &Size) || Size <= 0 ||
+            (ULONG)Size > MAXULONG - SetupData->RequiredPartitionDiskSpace ||
+            !INF_GetDataField(&Context, 1, &File))
+        {
+            return FALSE;
+        }
+
+        Match = *File && !wcspbrk(File, L"\\/:") &&
+                NT_SUCCESS(RtlStringCchCopyW(SetupData->OemDriverInf,
+                                             ARRAYSIZE(SetupData->OemDriverInf), File));
+        INF_FreeData(File);
+        if (!Match)
+            return FALSE;
+
+        SetupData->RequiredPartitionDiskSpace += Size;
+        DPRINT1("Staging %S for %S\n", SetupData->OemDriverInf, SetupData->OemHardwareId);
+        return TRUE;
+    } while (SpInfFindNextLine(&Context, &Context));
+
+    DPRINT1("No matching OEM PCI device\n");
+    return TRUE;
+}
+
 ERROR_NUMBER
 LoadSetupInf(
     IN OUT PUSETUP_DATA pSetupData)
@@ -740,6 +846,8 @@ LoadSetupInf(
         return ERROR_CORRUPT_TXTSETUPSIF;
 
     pSetupData->RequiredPartitionDiskSpace = (ULONG)IntValue;
+    if (!SelectOemDriver(pSetupData))
+        return ERROR_CORRUPT_TXTSETUPSIF;
 
     //
     // Support "SetupSourceDevice" and "SetupSourcePath" in txtsetup.sif
@@ -1496,6 +1604,27 @@ DoUpdate:
             goto Cleanup;
         }
     } while (SpInfFindNextLine(&InfContext, &InfContext));
+
+    if (!RepairUpdateFlag && pSetupData->OemHardwareId[0] &&
+        SpInfFindFirstLine(pSetupData->SetupInf, L"OemRegistry", pSetupData->OemDriverInf, &InfContext))
+    {
+        if (SpInfGetFieldCount(&InfContext) != 1 || !INF_GetDataField(&InfContext, 1, &File))
+        {
+            ErrorNumber = ERROR_FIND_REGISTRY;
+            goto Cleanup;
+        }
+
+        Success = *File && wcscmp(File, L".") && wcscmp(File, L"..") &&
+                  !wcspbrk(File, L"\\/:") &&
+                  ImportRegistryFile(pSetupData->SourcePath.Buffer, File,
+                                     L"AddReg", pSetupData->LanguageId, FALSE);
+        INF_FreeData(File);
+        if (!Success)
+        {
+            ErrorNumber = ERROR_IMPORT_HIVE;
+            goto Cleanup;
+        }
+    }
 
     if (!RepairUpdateFlag || ShouldRepairRegistry)
     {

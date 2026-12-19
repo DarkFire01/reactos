@@ -671,6 +671,14 @@ PrepareCopyInfFile(
             return FALSE;
         }
 
+        if (pSetupData->OemHardwareId[0] &&
+            !AddSectionToCopyQueue(pSetupData, InfFile, pSetupData->OemDriverInf,
+                                   &pSetupData->DestinationPath))
+        {
+            pSetupData->LastErrorNumber = ERROR_TXTSETUP_SECTION;
+            return FALSE;
+        }
+
         /* Add specific files depending of computer type */
         {
         PGENERIC_LIST_ENTRY Entry;

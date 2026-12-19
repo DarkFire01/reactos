@@ -24,6 +24,8 @@
 #include <rpcproxy.h>
 #include <ndk/cmfuncs.h>
 #include <reactos/rosbrand.h>
+#include <newdev.h>
+#include <strsafe.h>
 
 #define NDEBUG
 #include <debug.h>
@@ -1617,6 +1619,57 @@ SaveDefaultUserHive(VOID)
 
 
 static
+VOID
+InstallOemPciDriver(VOID)
+{
+    WCHAR SetupPath[MAX_PATH];
+    WCHAR HardwareId[32];
+    WCHAR InfName[MAX_PATH];
+    WCHAR InfPath[MAX_PATH];
+    WCHAR Message[2 * MAX_PATH];
+    UINT Length;
+    BOOL Reboot = FALSE;
+    DWORD Error;
+
+    GetSetupInfPath(SetupPath, ARRAYSIZE(SetupPath));
+    if (!GetPrivateProfileStringW(L"Data", L"OemHardwareId", L"", HardwareId, ARRAYSIZE(HardwareId), SetupPath))
+        return;
+
+    Length = GetPrivateProfileStringW(L"Data", L"OemDriverInf", L"", InfName, ARRAYSIZE(InfName), SetupPath);
+    if (Length < 5 || Length >= ARRAYSIZE(InfName) - 1 || wcspbrk(InfName, L"\\/:") ||
+        _wcsicmp(InfName + Length - 4, L".inf") || _wcsnicmp(HardwareId, L"PCI\\VEN_", 8))
+    {
+        LogItem(NULL, L"Invalid OEM PCI driver entry");
+        return;
+    }
+
+    Length = GetSystemDirectoryW(InfPath, ARRAYSIZE(InfPath));
+    if (!Length || Length >= ARRAYSIZE(InfPath) ||
+        FAILED(StringCchCatW(InfPath, ARRAYSIZE(InfPath), L"\\OemDrivers\\")) ||
+        FAILED(StringCchCatW(InfPath, ARRAYSIZE(InfPath), InfName)))
+    {
+        LogItem(NULL, L"Invalid OEM PCI driver path");
+        return;
+    }
+
+    DPRINT1("Installing %S for %S\n", InfPath, HardwareId);
+    if (UpdateDriverForPlugAndPlayDevicesW(NULL, HardwareId, InfPath, INSTALLFLAG_NONINTERACTIVE, &Reboot))
+    {
+        StringCchPrintfW(Message, ARRAYSIZE(Message), L"Installed %s for %s, reboot required %u",
+                         InfName, HardwareId, Reboot);
+    }
+    else
+    {
+        Error = GetLastError();
+        StringCchPrintfW(Message, ARRAYSIZE(Message), L"Failed to install %s for %s, error %lu",
+                         InfName, HardwareId, Error);
+    }
+
+    LogItem(NULL, Message);
+    DPRINT1("%S\n", Message);
+}
+
+static
 DWORD
 InstallReactOS(VOID)
 {
@@ -1693,6 +1746,8 @@ InstallReactOS(VOID)
     PreprocessUnattend(TRUE);
     if (!CommonInstall())
         goto Quit;
+
+    InstallOemPciDriver();
 
     /* Install the TCP/IP protocol driver */
     ret = InstallNetworkComponent(L"MS_TCPIP");

@@ -156,6 +156,8 @@ typedef struct _USETUP_DATA
 
     ULONG RequiredPartitionDiskSpace;
     WCHAR InstallationDirectory[MAX_PATH];
+    WCHAR OemHardwareId[32];
+    WCHAR OemDriverInf[MAX_PATH];
 } USETUP_DATA, *PUSETUP_DATA;
 
 
