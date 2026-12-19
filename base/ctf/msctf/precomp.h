@@ -57,6 +57,7 @@ HRESULT CompartmentMgr_Constructor(IUnknown *pUnkOuter, REFIID riid, IUnknown **
 HRESULT CompartmentMgr_Destructor(ITfCompartmentMgr *This);
 HRESULT LangBarMgr_Constructor(IUnknown *pUnkOuter, IUnknown **ppOut);
 HRESULT DisplayAttributeMgr_Constructor(IUnknown *pUnkOuter, IUnknown **ppOut);
+HRESULT HostedTextStore_Constructor(_Out_ ITextStoreACP **ppStore);
 
 HRESULT Context_Initialize(ITfContext *cxt, ITfDocumentMgr *manager);
 HRESULT Context_Uninitialize(ITfContext *cxt);

@@ -16,6 +16,7 @@ list(APPEND SOURCE
     mlng.cpp
     msctf.cpp
     range.cpp
+    textstore.cpp
     threadmgr.cpp
     utils.cpp
     ${CMAKE_CURRENT_BINARY_DIR}/msctf_stubs.c)

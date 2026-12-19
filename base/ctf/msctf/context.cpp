@@ -175,6 +175,7 @@ public:
 
 protected:
     HRESULT QueueAppChange();
+    VOID RunQueuedEditSessions();
 
     LONG m_cRefs;
     BOOL m_connected;
@@ -194,6 +195,15 @@ protected:
     /* The application changed its text or selection; the text edit sinks hear of it under a read lock */
     BOOL m_appChangePending;
 
+    /* Cookie handed out for the ITfContextOwner sink and the one the text store gave for it */
+    DWORD m_ownerCookie;
+    DWORD m_storeOwnerCookie;
+
+    /* Edit sessions asked for while another one runs */
+    struct list m_queuedEditSessions;
+    /* A lock request of RequestEditSession has not returned yet */
+    BOOL m_inRequestLock;
+
     // kept as separate lists to reduce unnecessary iterations
     struct list m_pContextKeyEventSink;
     struct list m_pEditTransactionSink;
@@ -209,6 +219,13 @@ typedef struct tagEditCookie
     DWORD lockType;
     CContext *pOwningContext;
 } EditCookie;
+
+typedef struct tagQueuedEditSession
+{
+    struct list entry;
+    ITfEditSession *pEditSession;
+    DWORD dwLockFlags;
+} QueuedEditSession;
 
 ////////////////////////////////////////////////////////////////////////////
 
@@ -340,7 +357,11 @@ CContext::CContext()
     , m_pITfContextOwnerCompositionSink(NULL)
     , m_currentEditSession(NULL)
     , m_appChangePending(FALSE)
+    , m_ownerCookie(0)
+    , m_storeOwnerCookie(0)
+    , m_inRequestLock(FALSE)
 {
+    list_init(&m_queuedEditSessions);
     list_init(&m_pContextKeyEventSink);
     list_init(&m_pEditTransactionSink);
     list_init(&m_pStatusSink);
@@ -351,7 +372,18 @@ CContext::CContext()
 CContext::~CContext()
 {
     EditCookie *cookie;
+    QueuedEditSession *queued, *next;
     TRACE("destroying %p\n", this);
+
+    LIST_FOR_EACH_ENTRY_SAFE(queued, next, &m_queuedEditSessions, QueuedEditSession, entry)
+    {
+        list_remove(&queued->entry);
+        queued->pEditSession->Release();
+        cicMemFree(queued);
+    }
+
+    if (m_ownerCookie)
+        remove_Cookie(m_ownerCookie);
 
     if (m_pITextStoreACP)
         m_pITextStoreACP->Release();
@@ -464,6 +496,38 @@ STDMETHODIMP CContext::RequestEditSession(
         return S_OK;
     }
 
+    /* Inside a running session a request can only wait for it to end */
+    if (m_currentEditSession)
+    {
+        QueuedEditSession *queued;
+
+        if (dwFlags & TF_ES_SYNC)
+        {
+            *phrSession = TF_E_SYNCHRONOUS;
+            return S_OK;
+        }
+
+        queued = (QueuedEditSession *)cicMemAlloc(sizeof(*queued));
+        if (!queued)
+        {
+            *phrSession = E_OUTOFMEMORY;
+            return E_OUTOFMEMORY;
+        }
+
+        hr = pes->QueryInterface(IID_ITfEditSession, (LPVOID *)&queued->pEditSession);
+        if (FAILED(hr))
+        {
+            cicMemFree(queued);
+            *phrSession = E_FAIL;
+            return E_INVALIDARG;
+        }
+
+        queued->dwLockFlags = dwLockFlags & ~TS_LF_SYNC;
+        list_add_tail(&m_queuedEditSessions, &queued->entry);
+        *phrSession = TF_S_ASYNC;
+        return S_OK;
+    }
+
     hr = pes->QueryInterface(IID_ITfEditSession, (LPVOID *)&m_currentEditSession);
     if (FAILED(hr))
     {
@@ -471,7 +535,49 @@ STDMETHODIMP CContext::RequestEditSession(
         return E_INVALIDARG;
     }
 
-    return m_pITextStoreACP->RequestLock(dwLockFlags, phrSession);
+    m_inRequestLock = TRUE;
+    hr = m_pITextStoreACP->RequestLock(dwLockFlags, phrSession);
+    m_inRequestLock = FALSE;
+
+    /* A store that refused the lock never runs the session */
+    if (FAILED(hr) && m_currentEditSession)
+    {
+        m_currentEditSession->Release();
+        m_currentEditSession = NULL;
+    }
+
+    RunQueuedEditSessions();
+    return hr;
+}
+
+/**
+ * @brief Starts the sessions queued while another one ran, once no lock is held.
+ */
+VOID CContext::RunQueuedEditSessions()
+{
+    QueuedEditSession *queued;
+    HRESULT hr, hrSession;
+
+    while (!m_currentEditSession && !m_inRequestLock && m_pITextStoreACP &&
+           !list_empty(&m_queuedEditSessions))
+    {
+        queued = LIST_ENTRY(list_head(&m_queuedEditSessions), QueuedEditSession, entry);
+        list_remove(&queued->entry);
+
+        /* The queue owns the reference the session now takes over */
+        m_currentEditSession = queued->pEditSession;
+
+        m_inRequestLock = TRUE;
+        hr = m_pITextStoreACP->RequestLock(queued->dwLockFlags, &hrSession);
+        m_inRequestLock = FALSE;
+        cicMemFree(queued);
+
+        if (FAILED(hr) && m_currentEditSession)
+        {
+            m_currentEditSession->Release();
+            m_currentEditSession = NULL;
+        }
+    }
 }
 
 STDMETHODIMP CContext::InWriteSession(
@@ -750,6 +856,34 @@ STDMETHODIMP CContext::AdviseSink(
     if (riid == IID_ITfTextLayoutSink)
         return advise_sink(&m_pTextLayoutSink, IID_ITfTextLayoutSink, COOKIE_MAGIC_CONTEXTSINK, punk, pdwCookie);
 
+    /* The owner of a context answers for the text store msctf keeps for it */
+    if (riid == IID_ITfContextOwner)
+    {
+        ITfSource *pStoreSource;
+        DWORD storeCookie;
+        HRESULT hr;
+
+        *pdwCookie = 0;
+
+        if (m_ownerCookie)
+            return CONNECT_E_ADVISELIMIT;
+        if (!m_pITextStoreACP ||
+            FAILED(m_pITextStoreACP->QueryInterface(IID_ITfSource, (void **)&pStoreSource)))
+        {
+            return CONNECT_E_CANNOTCONNECT;
+        }
+
+        hr = pStoreSource->AdviseSink(IID_ITfContextOwner, punk, &storeCookie);
+        pStoreSource->Release();
+        if (FAILED(hr))
+            return hr;
+
+        m_storeOwnerCookie = storeCookie;
+        m_ownerCookie = generate_Cookie(COOKIE_MAGIC_CONTEXTSINK, this);
+        *pdwCookie = m_ownerCookie;
+        return S_OK;
+    }
+
     FIXME("(%p) Unhandled Sink: %s\n", this, debugstr_guid(&riid));
     return E_NOTIMPL;
 }
@@ -760,6 +894,23 @@ STDMETHODIMP CContext::UnadviseSink(_In_ DWORD dwCookie)
 
     if (get_Cookie_magic(dwCookie) != COOKIE_MAGIC_CONTEXTSINK)
         return E_INVALIDARG;
+
+    if (m_ownerCookie && dwCookie == m_ownerCookie)
+    {
+        ITfSource *pStoreSource;
+
+        remove_Cookie(m_ownerCookie);
+        m_ownerCookie = 0;
+
+        if (m_pITextStoreACP &&
+            SUCCEEDED(m_pITextStoreACP->QueryInterface(IID_ITfSource, (void **)&pStoreSource)))
+        {
+            pStoreSource->UnadviseSink(m_storeOwnerCookie);
+            pStoreSource->Release();
+        }
+        m_storeOwnerCookie = 0;
+        return S_OK;
+    }
 
     return unadvise_sink(dwCookie);
 }
@@ -1044,6 +1195,8 @@ STDMETHODIMP CContext::OnLockGranted(_In_ DWORD dwLockFlags)
     cookie = (EditCookie *)remove_Cookie(ec);
     cicMemFree(cookie);
 
+    /* A store granting on its own schedule gets the next request now */
+    RunQueuedEditSessions();
     return hr;
 }
 
@@ -1126,9 +1279,18 @@ HRESULT CContext::CreateInstance(
     {
         punk->QueryInterface(IID_ITextStoreACP, (LPVOID*)&This->m_pITextStoreACP);
         punk->QueryInterface(IID_ITfContextOwnerCompositionSink, (LPVOID*)&This->m_pITfContextOwnerCompositionSink);
+    }
 
-        if (!This->m_pITextStoreACP && !This->m_pITfContextOwnerCompositionSink)
-            FIXME("Unhandled pUnk\n");
+    /* An owner without a store of its own gets one msctf keeps, laid out through ITfContextOwner */
+    if (!This->m_pITextStoreACP)
+    {
+        HRESULT hr = HostedTextStore_Constructor(&This->m_pITextStoreACP);
+        if (FAILED(hr))
+        {
+            cicMemFree(cookie);
+            This->Release();
+            return hr;
+        }
     }
 
     This->m_defaultCookie = generate_Cookie(COOKIE_MAGIC_EDITCOOKIE, cookie);
