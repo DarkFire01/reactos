@@ -58,13 +58,19 @@ static CRITICAL_SECTION_DEBUG ndr_context_debug =
 };
 static CRITICAL_SECTION ndr_context_cs = { &ndr_context_debug, -1, 0, 0, 0, 0 };
 
-static struct context_handle_entry *get_context_entry(NDR_CCONTEXT CContext)
+static struct context_handle_entry *
+get_context_entry(
+    _In_ NDR_CCONTEXT CContext)
 {
-    struct context_handle_entry *che = CContext;
+    struct context_handle_entry *che;
 
-    if (che->magic != NDR_CONTEXT_HANDLE_MAGIC)
-        return NULL;
-    return che;
+    /* The caller holds ndr_context_cs while looking up the opaque handle. */
+    LIST_FOR_EACH_ENTRY(che, &context_handle_list, struct context_handle_entry, entry)
+    {
+        if (che == CContext && che->magic == NDR_CONTEXT_HANDLE_MAGIC)
+            return che;
+    }
+    return NULL;
 }
 
 static struct context_handle_entry *context_entry_from_guid(LPCGUID uuid)
