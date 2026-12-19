@@ -1073,6 +1073,41 @@ Retrn Value:
 
 
 _Requires_lock_held_(_Global_critical_region_)
+static
+VBO
+NTAPI
+FatMapDirectoryWindow(
+    _Inout_ PIRP_CONTEXT IrpContext,
+    _Inout_ PDCB Dcb,
+    _In_ VBO Offset,
+    _Inout_ PBCB *Bcb,
+    _Inout_ PDIRENT *Dirent)
+{
+    LARGE_INTEGER Start;
+    ULONG Length;
+
+    FatUnpinBcb(IrpContext, *Bcb);
+    FatOpenDirectoryFile(IrpContext, Dcb);
+    if (Offset >= Dcb->Header.AllocationSize.LowPart)
+        return Offset;
+
+    Length = min(VACB_MAPPING_GRANULARITY, Dcb->Header.AllocationSize.LowPart - Offset);
+    if (Length % sizeof(DIRENT))
+        return Offset;
+    Start.QuadPart = Offset;
+
+    /* Cold directories still use demand reads of one page at a time. */
+    if (!CcMapData(Dcb->Specific.Dcb.DirectoryFile, &Start, Length, 0, Bcb, (PVOID *)Dirent))
+    {
+        *Bcb = NULL;
+        return Offset;
+    }
+
+    DbgDoit(IrpContext->PinCount += 1)
+    return Offset + Length;
+}
+
+_Requires_lock_held_(_Global_critical_region_)
 VOID
 FatLocateDirent (
     IN PIRP_CONTEXT IrpContext,
@@ -1145,6 +1180,10 @@ Return Value:
     ULONG LfnIndex = 0;
     UCHAR Ordinal = 0;
     VBO LfnByteOffset = 0;
+    VBO WindowEnd = 0;
+    BOOLEAN ExactName = !Ccb->ContainsWildCards &&
+                        !FlagOn(Ccb->Flags, CCB_FLAG_MATCH_ALL | CCB_FLAG_MATCH_VOLUME_ID |
+                                            CCB_FLAG_SKIP_SHORT_NAME_COMPARE);
 
     TimerStart(Dbg);
 
@@ -1261,12 +1300,34 @@ Return Value:
             //  Try to read in the dirent
             //
 
-            FatReadDirent( IrpContext,
-                           ParentDirectory,
-                           *ByteOffset,
-                           Bcb,
-                           Dirent,
-                           &Status );
+            if (ExactName && (*ByteOffset % VACB_MAPPING_GRANULARITY == 0) &&
+                ParentDirectory->Header.AllocationSize.LowPart > *ByteOffset + PAGE_SIZE)
+            {
+                WindowEnd = FatMapDirectoryWindow(IrpContext, ParentDirectory, *ByteOffset, Bcb, Dirent);
+            }
+
+            if (*ByteOffset >= WindowEnd)
+            {
+                FatReadDirent(IrpContext, ParentDirectory, *ByteOffset, Bcb, Dirent, &Status);
+            }
+            else if (!LfnInProgress)
+            {
+                PDIRENT Entry = *Dirent;
+                PDIRENT Limit = Entry + (WindowEnd - *ByteOffset) / sizeof(*Entry);
+
+                /* Stop for end markers, LFN fragments and possible short name matches. */
+                while (Entry < Limit && Entry->FileName[0] != FAT_DIRENT_NEVER_USED &&
+                       !FlagOn(Entry->Attributes, FAT_DIRENT_ATTR_VOLUME_ID) &&
+                       *(UNALIGNED ULONG *)Entry->FileName != *(UNALIGNED ULONG *)Ccb->OemQueryTemplate.Constant)
+                {
+                    Entry++;
+                }
+
+                *ByteOffset += (ULONG)(Entry - *Dirent) * sizeof(*Entry);
+                *Dirent = Entry;
+                if (Entry == Limit)
+                    continue;
+            }
 
             //
             //  If End Directory dirent or EOF, set all out parameters to
