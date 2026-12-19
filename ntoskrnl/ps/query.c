@@ -4258,7 +4258,14 @@ NtQueryInformationThread(
 
         case ThreadIoPriority:
         case ThreadPagePriority:
+        case ThreadEffectiveIoPriority:
+        case ThreadEffectivePagePriority:
         {
+            BOOLEAN Io = ThreadInformationClass == ThreadIoPriority ||
+                         ThreadInformationClass == ThreadEffectiveIoPriority;
+            ULONG Priority;
+            PEJOB Job;
+
             Length = sizeof(ULONG);
 
             if (ThreadInformationLength != Length)
@@ -4276,12 +4283,22 @@ NtQueryInformationThread(
             if (!NT_SUCCESS(Status))
                 break;
 
+            Priority = PspGetThreadPriorityField(Thread, Io ? PSP_THREAD_IO_PRIORITY_SHIFT :
+                                                               PSP_THREAD_PAGE_PRIORITY_SHIFT);
+            if (ThreadInformationClass == ThreadEffectiveIoPriority ||
+                ThreadInformationClass == ThreadEffectivePagePriority)
+            {
+                for (Job = Thread->ThreadsProcess->Job; Job; Job = Job->ParentJob)
+                {
+                    Priority = min(Priority, Io ? Job->IoPriorityLimit : Job->PagePriorityLimit);
+                    if (Job->Background)
+                        Priority = min(Priority, Io ? 0UL : 1UL);
+                }
+            }
+
             _SEH2_TRY
             {
-                *(PULONG)ThreadInformation =
-                    PspGetThreadPriorityField(Thread,
-                                              ThreadInformationClass == ThreadIoPriority ?
-                                                  PSP_THREAD_IO_PRIORITY_SHIFT : PSP_THREAD_PAGE_PRIORITY_SHIFT);
+                *(PULONG)ThreadInformation = Priority;
             }
             _SEH2_EXCEPT(EXCEPTION_EXECUTE_HANDLER)
             {

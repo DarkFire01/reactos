@@ -777,8 +777,8 @@ static const INFORMATION_CLASS_INFO PsThreadInfoClass[] =
     /* ThreadStrongerBadHandleChecks */
     IQS_NONE,
     /* ThreadEffectiveIoPriority */
-    IQS_NONE,
+    IQS_SAME(ULONG, ULONG, ICIF_QUERY),
     /* ThreadEffectivePagePriority */
-    IQS_NONE,
+    IQS_SAME(ULONG, ULONG, ICIF_QUERY),
 #endif
 };
