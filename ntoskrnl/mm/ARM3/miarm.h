@@ -2446,6 +2446,12 @@ MiInsertVad(
     _Inout_ PMMVAD Vad,
     _Inout_ PMM_AVL_TABLE VadRoot);
 
+BOOLEAN
+NTAPI
+MiChargeSectionPages(
+    _In_ PSEGMENT Segment,
+    _In_ SIZE_T Pages);
+
 NTSTATUS
 NTAPI
 MiInsertVadEx(

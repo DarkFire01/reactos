@@ -4189,6 +4189,25 @@ typedef union _FILE_SEGMENT_ELEMENT {
 #define JOB_OBJECT_MSG_ABNORMAL_EXIT_PROCESS  8
 #define JOB_OBJECT_MSG_PROCESS_MEMORY_LIMIT   9
 #define JOB_OBJECT_MSG_JOB_MEMORY_LIMIT       10
+#define JOB_OBJECT_MSG_NOTIFICATION_LIMIT     11
+#define JOB_OBJECT_MSG_JOB_CYCLE_TIME_LIMIT   12
+#define JOB_OBJECT_MSG_SILO_TERMINATED        13
+
+#define JOB_OBJECT_LIMIT_JOB_MEMORY_TOTAL          0x00200000
+#define JOB_OBJECT_LIMIT_JOB_MEMORY_HIGH           JOB_OBJECT_LIMIT_JOB_MEMORY
+#define JOB_OBJECT_LIMIT_CPU_RATE_CONTROL          JOB_OBJECT_LIMIT_RATE_CONTROL
+#define JOB_OBJECT_LIMIT_IO_RATE_CONTROL           0x00080000
+#define JOB_OBJECT_LIMIT_NET_RATE_CONTROL          0x00100000
+#define JOB_OBJECT_LIMIT_JOB_MEMORY_LOW            0x00008000
+#define JOB_OBJECT_LIMIT_JOB_READ_BYTES            0x00010000
+#define JOB_OBJECT_LIMIT_JOB_WRITE_BYTES           0x00020000
+#define JOB_OBJECT_LIMIT_RATE_CONTROL              0x00040000
+
+#define JOB_OBJECT_CPU_RATE_CONTROL_ENABLE         0x01
+#define JOB_OBJECT_CPU_RATE_CONTROL_WEIGHT_BASED   0x02
+#define JOB_OBJECT_CPU_RATE_CONTROL_HARD_CAP       0x04
+#define JOB_OBJECT_CPU_RATE_CONTROL_NOTIFY         0x08
+#define JOB_OBJECT_CPU_RATE_CONTROL_MIN_MAX_RATE   0x10
 
 #define JOB_OBJECT_ASSIGN_PROCESS           1
 #define JOB_OBJECT_SET_ATTRIBUTES           2
@@ -4210,8 +4229,133 @@ typedef enum _JOBOBJECTINFOCLASS {
   JobObjectExtendedLimitInformation,
   JobObjectJobSetInformation,
   JobObjectGroupInformation,
+  JobObjectNotificationLimitInformation,
+  JobObjectLimitViolationInformation,
+  JobObjectGroupInformationEx,
+  JobObjectCpuRateControlInformation,
+  JobObjectCompletionFilter,
+  JobObjectCompletionCounter,
+  JobObjectFreezeInformation,
+  JobObjectExtendedAccountingInformation,
+  JobObjectWakeInformation,
+  JobObjectBackgroundInformation,
+  JobObjectSchedulingRankBiasInformation,
+  JobObjectTimerVirtualizationInformation,
+  JobObjectCycleTimeNotification,
+  JobObjectClearEvent,
+  JobObjectInterferenceInformation,
+  JobObjectClearPeakJobMemoryUsed,
+  JobObjectMemoryUsageInformation,
+  JobObjectSharedCommit,
+  JobObjectContainerId,
+  JobObjectIoRateControlInformation,
+  JobObjectNetRateControlInformation,
+  JobObjectNotificationLimitInformation2,
+  JobObjectLimitViolationInformation2,
+  JobObjectCreateSilo,
+  JobObjectSiloBasicInformation,
+  JobObjectSiloRootDirectory,
+  JobObjectServerSiloBasicInformation,
+  JobObjectServerSiloUserSharedData,
+  JobObjectServerSiloInitialize,
+  JobObjectServerSiloRunningState,
+  JobObjectIoAttribution,
+  JobObjectMemoryPartitionInformation,
+  JobObjectContainerTelemetryId,
+  JobObjectSiloSystemRoot,
+  JobObjectEnergyTrackingState,
+  JobObjectThreadImpersonationInformation,
+  JobObjectIoPriorityLimit,
+  JobObjectPagePriorityLimit,
+  JobObjectServerSiloDiagnosticInformation,
+  JobObjectNetworkAccountingInformation,
   MaxJobObjectInfoClass
 } JOBOBJECTINFOCLASS;
+
+typedef struct _JOBOBJECT_CPU_RATE_CONTROL_INFORMATION {
+  DWORD ControlFlags;
+  union {
+    DWORD CpuRate;
+    DWORD Weight;
+    struct {
+      WORD MinRate;
+      WORD MaxRate;
+    } DUMMYSTRUCTNAME;
+  } DUMMYUNIONNAME;
+} JOBOBJECT_CPU_RATE_CONTROL_INFORMATION, *PJOBOBJECT_CPU_RATE_CONTROL_INFORMATION;
+
+typedef struct _JOBOBJECT_NOTIFICATION_LIMIT_INFORMATION {
+  DWORD64 IoReadBytesLimit;
+  DWORD64 IoWriteBytesLimit;
+  LARGE_INTEGER PerJobUserTimeLimit;
+  DWORD64 JobMemoryLimit;
+  DWORD RateControlTolerance;
+  DWORD RateControlToleranceInterval;
+  DWORD LimitFlags;
+} JOBOBJECT_NOTIFICATION_LIMIT_INFORMATION, *PJOBOBJECT_NOTIFICATION_LIMIT_INFORMATION;
+
+typedef struct _JOBOBJECT_LIMIT_VIOLATION_INFORMATION {
+  DWORD LimitFlags;
+  DWORD ViolationLimitFlags;
+  DWORD64 IoReadBytes;
+  DWORD64 IoReadBytesLimit;
+  DWORD64 IoWriteBytes;
+  DWORD64 IoWriteBytesLimit;
+  LARGE_INTEGER PerJobUserTime;
+  LARGE_INTEGER PerJobUserTimeLimit;
+  DWORD64 JobMemory;
+  DWORD64 JobMemoryLimit;
+  DWORD RateControlTolerance;
+  DWORD RateControlToleranceLimit;
+} JOBOBJECT_LIMIT_VIOLATION_INFORMATION, *PJOBOBJECT_LIMIT_VIOLATION_INFORMATION;
+
+typedef struct _JOBOBJECT_NOTIFICATION_LIMIT_INFORMATION_2
+{
+    ULONGLONG IoReadBytesLimit;
+    ULONGLONG IoWriteBytesLimit;
+    LARGE_INTEGER PerJobUserTimeLimit;
+    ULONGLONG JobHighMemoryLimit;
+    ULONG RateControlTolerance;
+    ULONG RateControlToleranceInterval;
+    ULONG LimitFlags;
+    ULONG IoRateControlTolerance;
+    ULONGLONG JobLowMemoryLimit;
+    ULONG IoRateControlToleranceInterval;
+    ULONG NetRateControlTolerance;
+    ULONG NetRateControlToleranceInterval;
+} JOBOBJECT_NOTIFICATION_LIMIT_INFORMATION_2, *PJOBOBJECT_NOTIFICATION_LIMIT_INFORMATION_2;
+
+typedef struct _JOBOBJECT_LIMIT_VIOLATION_INFORMATION_2
+{
+    ULONG LimitFlags;
+    ULONG ViolationLimitFlags;
+    ULONGLONG IoReadBytes;
+    ULONGLONG IoReadBytesLimit;
+    ULONGLONG IoWriteBytes;
+    ULONGLONG IoWriteBytesLimit;
+    LARGE_INTEGER PerJobUserTime;
+    LARGE_INTEGER PerJobUserTimeLimit;
+    ULONGLONG JobMemory;
+    ULONGLONG JobHighMemoryLimit;
+    ULONG RateControlTolerance;
+    ULONG RateControlToleranceLimit;
+    ULONGLONG JobLowMemoryLimit;
+    ULONG IoRateControlTolerance;
+    ULONG IoRateControlToleranceLimit;
+    ULONG NetRateControlTolerance;
+    ULONG NetRateControlToleranceLimit;
+} JOBOBJECT_LIMIT_VIOLATION_INFORMATION_2, *PJOBOBJECT_LIMIT_VIOLATION_INFORMATION_2;
+
+#define JOB_OBJECT_NET_RATE_CONTROL_ENABLE        0x1
+#define JOB_OBJECT_NET_RATE_CONTROL_MAX_BANDWIDTH 0x2
+#define JOB_OBJECT_NET_RATE_CONTROL_DSCP_TAG      0x4
+#define JOB_OBJECT_NET_RATE_CONTROL_VALID_FLAGS   0x7
+
+typedef struct _JOBOBJECT_NET_RATE_CONTROL_INFORMATION {
+  DWORD64 MaxBandwidth;
+  DWORD ControlFlags;
+  BYTE DscpTag;
+} JOBOBJECT_NET_RATE_CONTROL_INFORMATION, *PJOBOBJECT_NET_RATE_CONTROL_INFORMATION;
 
 typedef struct _JOB_SET_ARRAY {
   HANDLE JobHandle;

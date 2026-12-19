@@ -922,9 +922,15 @@ MiSegmentDelete(IN PSEGMENT Segment)
     MiReleasePfnLock(OldIrql);
 
     /* A section without a file kept its pages in a paging file */
-    if ((ControlArea->FilePointer == NULL) && (Segment->NumberOfCommittedPages != 0))
+    if (ControlArea->FilePointer == NULL)
     {
-        MiReturnCommitment(Segment->NumberOfCommittedPages);
+        if (Segment->NumberOfCommittedPages)
+            MiReturnCommitment(Segment->NumberOfCommittedPages);
+        if ((ControlArea->u.Flags.Commit || ControlArea->u.Flags.Reserve) && Segment->u1.CommitJob)
+        {
+            PspReturnJobSharedCommit(Segment->u1.CommitJob, Segment->NumberOfCommittedPages);
+            ObDereferenceObjectDeferDelete(Segment->u1.CommitJob);
+        }
     }
 
     /* Chunks were allocated on their own, a single subsection lives in the segment */
@@ -1187,7 +1193,7 @@ MiUnmapViewOfSection(
     if (Vad->u.VadFlags.CommitCharge != 0)
     {
         MiReturnCommitment(Vad->u.VadFlags.CommitCharge);
-        Process->CommitCharge -= Vad->u.VadFlags.CommitCharge;
+        PspReturnProcessCommit(Process, Vad->u.VadFlags.CommitCharge);
         Vad->u.VadFlags.CommitCharge = 0;
     }
 
@@ -1595,6 +1601,24 @@ MiExtendSystemViews(
     return Status;
 }
 
+BOOLEAN
+NTAPI
+MiChargeSectionPages(
+    _In_ PSEGMENT Segment,
+    _In_ SIZE_T Pages)
+{
+    if (!Pages)
+        return TRUE;
+    if (!MiChargeCommitment(Pages))
+        return FALSE;
+    if (!PspChargeJobSharedCommit(Segment->u1.CommitJob, Pages))
+    {
+        MiReturnCommitment(Pages);
+        return FALSE;
+    }
+    return TRUE;
+}
+
 static
 NTSTATUS
 MiMapViewOfDataSection(
@@ -1720,13 +1744,7 @@ MiMapViewOfDataSection(
         /* Compute how much commit space the segment will take */
         if ((CommitSize) && (Segment->NumberOfCommittedPages < Segment->TotalNumberOfPtes))
         {
-            /* Charge for the maximum pages */
             QuotaCharge = BYTES_TO_PAGES(CommitSize);
-            if (!MiChargeCommitment(QuotaCharge))
-            {
-                MiDereferenceControlArea(ControlArea, TRUE);
-                return STATUS_COMMITMENT_LIMIT;
-            }
         }
 
         /* The VAD points into the chunk the view starts in, pages committed now need theirs too */
@@ -1735,8 +1753,6 @@ MiMapViewOfDataSection(
         KeReleaseGuardedMutex(&MmSectionCommitMutex);
         if (!NT_SUCCESS(Status))
         {
-            if (QuotaCharge)
-                MiReturnCommitment(QuotaCharge);
             MiDereferenceControlArea(ControlArea, TRUE);
             return Status;
         }
@@ -1797,8 +1813,6 @@ MiMapViewOfDataSection(
         if (ControlArea->FilePointer)
             MiDereferenceDataFileView(ControlArea, PteOffset, ViewSizeInPages);
         MiDereferenceControlArea(ControlArea, TRUE);
-        if (QuotaCharge)
-            MiReturnCommitment(QuotaCharge);
         return STATUS_INVALID_VIEW_SIZE;
     }
 
@@ -1811,31 +1825,28 @@ MiMapViewOfDataSection(
         /* Pick the template PTE */
         TempPte = Segment->SegmentPteTemplate;
 
-        /* Acquire the commit lock and loop all prototype PTEs to be committed */
         KeAcquireGuardedMutex(&MmSectionCommitMutex);
-        for (Page = PteOffset; Page < (PteOffset + QuotaCharge); Page++)
+        for (Page = PteOffset; Page < PteOffset + QuotaCharge; Page++)
         {
-            /* Chunks were built above */
             PointerPte = MiGetPagefileProtoPte(ControlArea, Page);
-            ASSERT(PointerPte != NULL);
-
-            /* Make sure the PTE is already invalid */
-            if (PointerPte->u.Long == 0)
-            {
-                /* And write the invalid PTE */
-                MI_WRITE_INVALID_PTE(PointerPte, TempPte);
-            }
-            else
-            {
-                /* The PTE is valid, so skip it */
+            if (PointerPte->u.Long)
                 QuotaExcess++;
-            }
         }
 
-        /* Now check how many pages exactly we committed, and update accounting */
-        ASSERT(QuotaCharge >= QuotaExcess);
+        if (!MiChargeSectionPages(Segment, QuotaCharge - QuotaExcess))
+        {
+            KeReleaseGuardedMutex(&MmSectionCommitMutex);
+            ExFreePoolWithTag(Vad, 'ldaV');
+            MiDereferenceControlArea(ControlArea, TRUE);
+            return STATUS_COMMITMENT_LIMIT;
+        }
+        for (Page = PteOffset; Page < PteOffset + QuotaCharge; Page++)
+        {
+            PointerPte = MiGetPagefileProtoPte(ControlArea, Page);
+            if (!PointerPte->u.Long)
+                MI_WRITE_INVALID_PTE(PointerPte, TempPte);
+        }
         QuotaCharge -= QuotaExcess;
-        if (QuotaExcess != 0) MiReturnCommitment(QuotaExcess);
         Segment->NumberOfCommittedPages += QuotaCharge;
         ASSERT(Segment->NumberOfCommittedPages <= Segment->TotalNumberOfPtes);
 
@@ -1866,11 +1877,6 @@ MiMapViewOfDataSection(
         if (ControlArea->FilePointer)
             MiDereferenceDataFileView(ControlArea, PteOffset, ViewSizeInPages);
         MiDereferenceControlArea(ControlArea, TRUE);
-
-        KeAcquireGuardedMutex(&MmSectionCommitMutex);
-        Segment->NumberOfCommittedPages -= QuotaCharge;
-        KeReleaseGuardedMutex(&MmSectionCommitMutex);
-        MiReturnCommitment(QuotaCharge);
         return Status;
     }
 
@@ -1887,11 +1893,6 @@ MiMapViewOfDataSection(
         if (ControlArea->FilePointer)
             MiDereferenceDataFileView(ControlArea, PteOffset, ViewSizeInPages);
         MiDereferenceControlArea(ControlArea, TRUE);
-
-        KeAcquireGuardedMutex(&MmSectionCommitMutex);
-        Segment->NumberOfCommittedPages -= QuotaCharge;
-        KeReleaseGuardedMutex(&MmSectionCommitMutex);
-        MiReturnCommitment(QuotaCharge);
 
         PsReturnProcessNonPagedPoolQuota(PsGetCurrentProcess(), sizeof(MMVAD_LONG));
         return Status;
@@ -2479,7 +2480,19 @@ MiCreatePagingFileMap(
     NewSegment->ControlArea = ControlArea;
 
     /* Save some extra accounting data for the segment as well */
-    NewSegment->u1.CreatingProcess = PsGetCurrentProcess();
+    NewSegment->u1.CommitJob = PsGetCurrentProcess()->Job;
+    if (NewSegment->u1.CommitJob)
+    {
+        if (Committed && !PspChargeJobSharedCommit(NewSegment->u1.CommitJob, PteCount))
+        {
+            MiReturnCommitment(PteCount);
+            ExFreePoolWithTag(ControlArea, 'tCmM');
+            ExFreePoolWithTag(NewSegment, 'tSmM');
+            *Segment = NULL;
+            return STATUS_COMMITMENT_LIMIT;
+        }
+        ObReferenceObject(NewSegment->u1.CommitJob);
+    }
     NewSegment->SizeOfSegment = ((ULONGLONG)PteCount) * PAGE_SIZE;
     NewSegment->TotalNumberOfPtes = PteCount;
     NewSegment->NonExtendedPtes = PteCount;
@@ -4016,7 +4029,7 @@ MmCommitSessionMappedView(IN PVOID MappedBase,
     }
 
     /* The pages of this section live in a paging file */
-    if (!MiChargeCommitment(QuotaCharge))
+    if (!MiChargeSectionPages(Segment, QuotaCharge))
     {
         KeReleaseGuardedMutexUnsafe(&MmSectionCommitMutex);
         KeReleaseGuardedMutex(Session->SystemSpaceViewLockPointer);

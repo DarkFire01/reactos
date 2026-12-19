@@ -1475,7 +1475,7 @@ MmCleanProcessAddressSpace(IN PEPROCESS Process)
         if (Vad->u.VadFlags.CommitCharge != 0)
         {
             MiReturnCommitment(Vad->u.VadFlags.CommitCharge);
-            Process->CommitCharge -= Vad->u.VadFlags.CommitCharge;
+            PspReturnProcessCommit(Process, Vad->u.VadFlags.CommitCharge);
         }
 
         /* Free the VAD memory */

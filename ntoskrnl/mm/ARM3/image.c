@@ -410,6 +410,8 @@ MiInitializeImageSubsection(
     Subsection->SubsectionBase = PointerPte;
     Subsection->PtesInSubsection = PteCount;
     Subsection->u.SubsectionFlags.Protection = Protection;
+    if ((Protection & MM_WRITECOPY) == MM_WRITECOPY)
+        ControlArea->Segment->u1.ImageCommitment += PteCount;
     Subsection->u.SubsectionFlags.ReadOnly = !(Protection & MM_READWRITE);
     Subsection->u.SubsectionFlags.ReadWrite = !!(Protection & MM_READWRITE);
     Subsection->u.SubsectionFlags.GlobalMemory = ((Protection & MM_WRITECOPY) == MM_READWRITE);

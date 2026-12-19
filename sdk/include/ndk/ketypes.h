@@ -2273,7 +2273,8 @@ typedef struct _KPROCESS
             LONG DisableBoost:1;
             LONG DisableQuantum:1;
             LONG DeepFreeze:1;
-            LONG ReservedFlags:28;
+            LONG JobFrozen:1;
+            LONG ReservedFlags:27;
         };
         LONG ProcessFlags;
     };

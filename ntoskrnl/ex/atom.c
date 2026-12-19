@@ -43,6 +43,14 @@ ExpGetGlobalAtomTable(VOID)
 {
     NTSTATUS Status;
 
+    PEJOB Job;
+
+    for (Job = PsGetCurrentProcess()->Job; Job; Job = Job->ParentJob)
+    {
+        if (FlagOn(Job->UIRestrictionsClass, JOB_OBJECT_UILIMIT_GLOBALATOMS))
+            return Job->JobAtomTable;
+    }
+
     /* Return it if we have one */
     if (GlobalAtomTable) return GlobalAtomTable;
 

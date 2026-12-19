@@ -473,6 +473,7 @@ typedef struct _SEGMENT
     {
         SIZE_T ImageCommitment;
         PEPROCESS CreatingProcess;
+        struct _EJOB *CommitJob;
     } u1;
     union
     {

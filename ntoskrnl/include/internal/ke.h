@@ -709,6 +709,12 @@ KeFreezeProcess(
 
 VOID
 NTAPI
+KeSetJobFreeze(
+    _Inout_ PKPROCESS Process,
+    _In_ BOOLEAN Freeze);
+
+VOID
+NTAPI
 KeThawProcess(
     _Inout_ PKPROCESS Process);
 

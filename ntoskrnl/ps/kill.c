@@ -296,16 +296,8 @@ PspDeleteProcess(IN PVOID ObjectBody)
         Process->SeAuditProcessCreationInfo.ImageFileName = NULL;
     }
 
-    /* Check if we have a job */
     if (Process->Job)
-    {
-        /* Remove the process from the job */
-        PspRemoveProcessFromJob(Process);
-
-        /* Dereference it */
-        ObDereferenceObject(Process->Job);
-        Process->Job = NULL;
-    }
+        PspExitProcessFromJob(Process);
 
     /* Increase the stack count */
     Process->Pcb.StackCount++;
@@ -367,6 +359,16 @@ PspDeleteProcess(IN PVOID ObjectBody)
 
         /* Completely delete the Address Space */
         MmDeleteProcessAddressSpace(Process);
+    }
+
+    /* Creation can fail with committed pages before the first thread runs. */
+    if (Process->Job)
+    {
+        PEJOB Job = Process->Job;
+
+        PspRemoveProcessFromJob(Process);
+        Process->Job = NULL;
+        ObDereferenceObject(Job);
     }
 
     /* See if we have a PID */
@@ -1174,24 +1176,6 @@ PspExitProcess(IN BOOLEAN LastThread,
         {
             /* Set it to default */
             ZwSetTimerResolution(KeMaximumIncrement, 0, &Actual);
-        }
-
-        if (Process->Job)
-        {
-            ExEnterCriticalRegionAndAcquireResourceExclusive(&Process->Job->JobLock);
-
-            /* Check if we are part of a job that has a completion port
-               and do I/O completion if needed */
-            if (Process->Job->CompletionPort &&
-                !FlagOn(Process->JobStatus, PSP_JOB_NOT_REALLY_ACTIVE))
-            {
-                (VOID)PspSendJobMessageLocked(Process->Job,
-                                              JOB_OBJECT_MSG_EXIT_PROCESS,
-                                              Process->UniqueProcessId,
-                                              FALSE);
-            }
-
-            ExReleaseResourceAndLeaveCriticalRegion(&Process->Job->JobLock);
         }
 
         /* FIXME: Notify the Prefetcher */

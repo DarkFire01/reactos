@@ -462,6 +462,33 @@ KeThawProcess(
 
 VOID
 NTAPI
+KeSetJobFreeze(
+    _Inout_ PKPROCESS Process,
+    _In_ BOOLEAN Freeze)
+{
+    KLOCK_QUEUE_HANDLE LockHandle;
+    PLIST_ENTRY Entry;
+    PKTHREAD Thread;
+
+    KiAcquireProcessLockRaiseToSynch(Process, &LockHandle);
+    if (!!Process->JobFrozen != !!Freeze)
+    {
+        Process->JobFrozen = Freeze;
+        for (Entry = Process->ThreadListHead.Flink; Entry != &Process->ThreadListHead; Entry = Entry->Flink)
+        {
+            Thread = CONTAINING_RECORD(Entry, KTHREAD, ThreadListEntry);
+            if (Freeze)
+                KiFreezeThread(Thread);
+            else
+                KiThawThread(Thread);
+        }
+    }
+    KiReleaseProcessLockFromSynchLevel(&LockHandle);
+    KiExitDispatcher(LockHandle.OldIrql, 0);
+}
+
+VOID
+NTAPI
 KeFreezeAllThreads(VOID)
 {
     KLOCK_QUEUE_HANDLE LockHandle, ApcLock;
@@ -718,6 +745,8 @@ KeStartThread(IN OUT PKTHREAD Thread)
 
     /* A thread born into a frozen process starts frozen, decided under the process lock so a thaw cannot miss it */
     if (Process->DeepFreeze)
+        KiFreezeThread(Thread);
+    if (Process->JobFrozen)
         KiFreezeThread(Thread);
 
     KiReleaseProcessLock(&LockHandle);

@@ -24,6 +24,60 @@ POBJECT_TYPE PsJobType = NULL;
 
 LIST_ENTRY PsJobListHead;
 static FAST_MUTEX PsJobListLock;
+static ERESOURCE PspJobHierarchyLock;
+static EX_PUSH_LOCK PspJobCommitLock;
+static WORK_QUEUE_ITEM PspJobWork;
+static LONG PspJobWorkPending;
+static LONG PspNextJobId;
+static KTIMER PspRateTimer;
+static KDPC PspRateDpc;
+static BOOLEAN PspRateTimerReady;
+
+static
+VOID
+NTAPI
+PspJobLimitWorker(
+    _In_opt_ PVOID Context);
+
+static
+NTSTATUS
+PspQueryJobBasicAccountingInfo(
+    _In_ PEJOB Job,
+    _Out_ PJOBOBJECT_BASIC_AND_IO_ACCOUNTING_INFORMATION BasicAndIo);
+
+#define JOB_OBJECT_LIMIT_JOB_READ_BYTES  0x00010000
+#define JOB_OBJECT_LIMIT_JOB_WRITE_BYTES 0x00020000
+#define JOB_OBJECT_LIMIT_RATE_CONTROL    0x00040000
+#define JOB_OBJECT_LIMIT_IO_RATE_CONTROL  0x00080000
+#define JOB_OBJECT_LIMIT_NET_RATE_CONTROL 0x00100000
+#define JOB_OBJECT_LIMIT_JOB_MEMORY_TOTAL 0x00200000
+#define JOB_OBJECT_LIMIT_JOB_MEMORY_LOW  0x00008000
+#define JOB_OBJECT_CPU_RATE_CONTROL_ENABLE       0x1
+#define JOB_OBJECT_CPU_RATE_CONTROL_WEIGHT_BASED 0x2
+#define JOB_OBJECT_CPU_RATE_CONTROL_HARD_CAP     0x4
+#define JOB_OBJECT_CPU_RATE_CONTROL_MIN_MAX_RATE 0x10
+
+typedef struct _PSP_JOB_MEMBER
+{
+    LIST_ENTRY JobEntry;
+    LIST_ENTRY ProcessEntry;
+    PEPROCESS Process;
+    PEJOB Job;
+} PSP_JOB_MEMBER, *PPSP_JOB_MEMBER;
+
+static
+BOOLEAN
+PspJobContains(
+    _In_ PEJOB Job,
+    _In_opt_ PEJOB Leaf)
+{
+    for (; Leaf; Leaf = Leaf->ParentJob)
+    {
+        if (Leaf == Job)
+            return TRUE;
+    }
+    return FALSE;
+}
 
 BOOLEAN PspUseJobSchedulingClasses;
 
@@ -65,23 +119,118 @@ ULONG PspJobInfoLengths[] =
     sizeof(JOBOBJECT_ASSOCIATE_COMPLETION_PORT),
     sizeof(JOBOBJECT_BASIC_AND_IO_ACCOUNTING_INFORMATION),
     sizeof(JOBOBJECT_EXTENDED_LIMIT_INFORMATION),
-    0x4
+    sizeof(ULONG),
+    sizeof(USHORT),
+    48,
+    80,
+    sizeof(GROUP_AFFINITY),
+    sizeof(JOBOBJECT_CPU_RATE_CONTROL_INFORMATION),
+    sizeof(ULONG),
+    sizeof(ULONGLONG), /* Completion counter */
+    4 * sizeof(ULONG),
+    432, /* Extended accounting */
+    40, /* Wake information */
+    sizeof(BOOLEAN),
+    sizeof(BOOLEAN),
+    sizeof(BOOLEAN),
+    sizeof(ULONGLONG),
+    0, /* Clear event */
+    sizeof(ULONGLONG),
+    0, /* Clear peak commit */
+    2 * sizeof(ULONGLONG),
+    sizeof(ULONGLONG),
+    sizeof(GUID),
+    144, /* I/O rate control */
+    16, /* Network rate control */
+    sizeof(JOBOBJECT_NOTIFICATION_LIMIT_INFORMATION_2),
+    sizeof(JOBOBJECT_LIMIT_VIOLATION_INFORMATION_2),
+    0, /* Create silo */
+    16,
+    sizeof(UNICODE_STRING),
+    40,
+    624,
+    2 * sizeof(HANDLE),
+    sizeof(ULONG),
+    72, /* I/O attribution */
+    sizeof(BOOLEAN),
+    sizeof(GUID),
+    sizeof(UNICODE_STRING),
+    sizeof(ULONGLONG),
+    sizeof(BOOLEAN),
+    2 * sizeof(ULONG),
+    2 * sizeof(ULONG),
+    52, /* Server silo diagnostics */
+    2 * sizeof(ULONGLONG)
 };
 
-ULONG PspJobInfoAlign[] =
+C_ASSERT(RTL_NUMBER_OF(PspJobInfoLengths) == MaxJobObjectInfoClass);
+
+static
+ULONG
+PspJobInformationAlignment(
+    _In_ JOBOBJECTINFOCLASS Class)
 {
-    0x0,
-    sizeof(ULONG),
-    sizeof(ULONG),
-    sizeof(ULONG),
-    sizeof(ULONG),
-    sizeof(ULONG),
-    sizeof(ULONG),
-    sizeof(HANDLE),
-    sizeof(ULONG),
-    sizeof(ULONG),
-    sizeof(ULONG)
-};
+    if (PspJobInfoLengths[Class] == sizeof(BOOLEAN) && Class != JobObjectMemoryPartitionInformation)
+        return sizeof(BOOLEAN);
+    if (Class == JobObjectGroupInformation)
+        return sizeof(USHORT);
+    if (Class == JobObjectAssociateCompletionPortInformation ||
+        Class == JobObjectSiloRootDirectory || Class == JobObjectSiloSystemRoot)
+        return sizeof(HANDLE);
+    return sizeof(ULONG);
+}
+
+static
+BOOLEAN
+PspValidJobInfoSize(
+    _In_ JOBOBJECTINFOCLASS Class,
+    _In_ ULONG Length,
+    _In_ BOOLEAN Set)
+{
+    if (Set)
+    {
+        if (Class == JobObjectMemoryPartitionInformation)
+            return Length == sizeof(HANDLE);
+        if (Class == JobObjectWakeInformation || Class == JobObjectContainerId)
+            return Length == 0;
+        if (Class == JobObjectIoRateControlInformation)
+            return Length == 48 || Length == 96 || Length == 144;
+    }
+
+    if (Length == PspJobInfoLengths[Class])
+        return TRUE;
+    switch (Class)
+    {
+        case JobObjectExtendedLimitInformation:
+            return Length == sizeof(JOBOBJECT_EXTENDED_LIMIT_INFORMATION) + sizeof(SIZE_T);
+        case JobObjectNotificationLimitInformation:
+            return Length == 56;
+        case JobObjectLimitViolationInformation:
+            return !Set && Length == 88;
+        case JobObjectExtendedAccountingInformation:
+            return !Set && (Length == 448 || Length == 464);
+        case JobObjectWakeInformation:
+            return Length == 64;
+        case JobObjectMemoryUsageInformation:
+            return !Set && Length == 40;
+        case JobObjectContainerId:
+            return Length == 2 * sizeof(GUID) + sizeof(ULONG);
+        case JobObjectServerSiloBasicInformation:
+            return !Set && Length == 32;
+        case JobObjectSiloRootDirectory:
+        case JobObjectIoRateControlInformation:
+            return !Set && Length > PspJobInfoLengths[Class];
+        case JobObjectSecurityLimitInformation:
+        case JobObjectBasicProcessIdList:
+            return !Set && Length >= PspJobInfoLengths[Class];
+        case JobObjectGroupInformation:
+            return Length >= sizeof(USHORT);
+        case JobObjectGroupInformationEx:
+            return !Set || !(Length % sizeof(GROUP_AFFINITY));
+        default:
+            return FALSE;
+    }
+}
 
 /* DATA TYPE DEFINITIONS *****************************************************/
 
@@ -122,6 +271,18 @@ typedef struct PSP_QUERY_JOB_PROCESS_ID_CONTEXT
 
 /* FUNCTIONS *****************************************************************/
 
+static
+VOID
+NTAPI
+PspJobRateTick(
+    _In_ PKDPC Dpc,
+    _In_opt_ PVOID Context,
+    _In_opt_ PVOID Argument1,
+    _In_opt_ PVOID Argument2)
+{
+    PspCheckJobLimits();
+}
+
 CODE_SEG("INIT")
 VOID
 NTAPI
@@ -129,6 +290,11 @@ PspInitializeJobStructures(VOID)
 {
     InitializeListHead(&PsJobListHead);
     ExInitializeFastMutex(&PsJobListLock);
+    ExInitializeResourceLite(&PspJobHierarchyLock);
+    ExInitializeWorkItem(&PspJobWork, PspJobLimitWorker, NULL);
+    KeInitializeTimer(&PspRateTimer);
+    KeInitializeDpc(&PspRateDpc, PspJobRateTick, NULL);
+    PspRateTimerReady = TRUE;
 }
 
 /*!
@@ -166,19 +332,24 @@ PspGetNextProcessInJobLocked(
     ASSERT(ExIsResourceAcquiredSharedLite(&Job->JobLock) != 0 ||
            ExIsResourceAcquiredExclusiveLite(&Job->JobLock) != 0);
 
-    /* Check if we're already starting somewhere */
-    if (PreviousProcess != NULL)
+    Entry = Job->ProcessListHead.Flink;
+    if (PreviousProcess)
     {
-        ASSERT(PreviousProcess->Job == Job);
-        ASSERT(!IsListEmpty(&PreviousProcess->JobLinks));
+        PLIST_ENTRY Link;
 
-        /* Start where we left off */
-        Entry = PreviousProcess->JobLinks.Flink;
-    }
-    else
-    {
-        /* Start at the beginning */
-        Entry = Job->ProcessListHead.Flink;
+        /* Memberships are prepended and persist until process deletion. */
+        for (Link = PreviousProcess->JobLinks.Flink;
+             Link != &PreviousProcess->JobLinks;
+             Link = Link->Flink)
+        {
+            PPSP_JOB_MEMBER Member = CONTAINING_RECORD(Link, PSP_JOB_MEMBER, ProcessEntry);
+            if (Member->Job == Job)
+            {
+                Entry = Member->JobEntry.Flink;
+                break;
+            }
+        }
+        ASSERT(Link != &PreviousProcess->JobLinks);
     }
 
     /* Check if enumeration has completed */
@@ -192,8 +363,8 @@ PspGetNextProcessInJobLocked(
     ASSERT(Entry->Flink->Blink == Entry);
     ASSERT(Entry->Blink->Flink == Entry);
 
-    Process = CONTAINING_RECORD(Entry, EPROCESS, JobLinks);
-    ASSERT(Process->Job == Job);
+    Process = CONTAINING_RECORD(Entry, PSP_JOB_MEMBER, JobEntry)->Process;
+    ASSERT(PspJobContains(Job, Process->Job));
     return Process;
 }
 
@@ -406,12 +577,301 @@ PspSendJobMessageLocked(
     ASSERT(ExIsResourceAcquiredSharedLite(&Job->JobLock) != 0 ||
            ExIsResourceAcquiredExclusiveLite(&Job->JobLock) != 0);
 
+    if (!FlagOn(Job->CompletionFilter, 1UL << Message))
+        return STATUS_SUCCESS;
+
     return IoSetIoCompletion(Job->CompletionPort,
                              Job->CompletionKey,
                              CompletionValue,
                              STATUS_SUCCESS,
                              Message,
                              Quota);
+}
+
+static
+VOID
+PspCheckJobCommitThreshold(
+    _Inout_ PEJOB Job,
+    _In_ BOOLEAN Increase)
+{
+    ULONGLONG Bytes = (ULONGLONG)Job->CurrentJobMemoryUsed << PAGE_SHIFT;
+    ULONG Flag;
+
+    if (Job->NotificationLimits.LimitFlags & JOB_OBJECT_LIMIT_JOB_MEMORY_TOTAL)
+        Bytes += (ULONGLONG)Job->SharedPages << PAGE_SHIFT;
+    if (Increase && Job->NotificationLimits.JobHighMemoryLimit &&
+        Bytes > Job->NotificationLimits.JobHighMemoryLimit)
+        Flag = JOB_OBJECT_LIMIT_JOB_MEMORY;
+    else if (!Increase && Job->NotificationLimits.JobLowMemoryLimit &&
+             Bytes < Job->NotificationLimits.JobLowMemoryLimit)
+        Flag = JOB_OBJECT_LIMIT_JOB_MEMORY_LOW;
+    else
+        return;
+
+    if (!InterlockedOr((PLONG)&Job->ViolationFlags, Flag) && Job->CompletionPort &&
+        (Job->CompletionFilter & (1UL << JOB_OBJECT_MSG_NOTIFICATION_LIMIT)))
+        IoSetIoCompletion(Job->CompletionPort, Job->CompletionKey, NULL,
+                          STATUS_SUCCESS, JOB_OBJECT_MSG_NOTIFICATION_LIMIT, FALSE);
+}
+
+static
+VOID
+PspAddJobCommit(
+    _In_ PEJOB Job,
+    _In_ SIZE_T Pages,
+    _In_ SIZE_T ProcessPages)
+{
+    Job->CurrentJobMemoryUsed += Pages;
+    Job->PeakJobMemoryUsed = max(Job->PeakJobMemoryUsed, Job->CurrentJobMemoryUsed);
+    Job->PeakProcessMemoryUsed = max(Job->PeakProcessMemoryUsed, ProcessPages);
+    PspCheckJobCommitThreshold(Job, TRUE);
+}
+
+BOOLEAN
+NTAPI
+PspChargeJobSharedCommit(
+    _In_opt_ PEJOB Job,
+    _In_ SIZE_T Pages)
+{
+    PEJOB Current;
+
+    if (!Job || !Pages)
+        return TRUE;
+
+    KeEnterCriticalRegion();
+    ExAcquirePushLockExclusive(&PspJobCommitLock);
+    for (Current = Job; Current; Current = Current->ParentJob)
+    {
+        if (Current->TotalMemoryLimit &&
+            Current->CurrentJobMemoryUsed + Current->SharedPages + Pages > Current->TotalMemoryLimit)
+            break;
+    }
+    if (!Current)
+    {
+        for (Current = Job; Current; Current = Current->ParentJob)
+        {
+            Current->SharedPages += Pages;
+            PspCheckJobCommitThreshold(Current, TRUE);
+        }
+    }
+    else if (Current->CompletionPort &&
+             (Current->CompletionFilter & (1UL << JOB_OBJECT_MSG_JOB_MEMORY_LIMIT)))
+    {
+        IoSetIoCompletion(Current->CompletionPort, Current->CompletionKey,
+                          PsGetCurrentProcessId(), STATUS_SUCCESS, JOB_OBJECT_MSG_JOB_MEMORY_LIMIT, FALSE);
+    }
+    ExReleasePushLockExclusive(&PspJobCommitLock);
+    KeLeaveCriticalRegion();
+    return Current == NULL;
+}
+
+VOID
+NTAPI
+PspReturnJobSharedCommit(
+    _In_ PEJOB Job,
+    _In_ SIZE_T Pages)
+{
+    PEJOB Current;
+
+    KeEnterCriticalRegion();
+    ExAcquirePushLockExclusive(&PspJobCommitLock);
+    for (Current = Job; Current; Current = Current->ParentJob)
+    {
+        ASSERT(Current->SharedPages >= Pages);
+        Current->SharedPages -= Pages;
+        PspCheckJobCommitThreshold(Current, FALSE);
+    }
+    ExReleasePushLockExclusive(&PspJobCommitLock);
+    KeLeaveCriticalRegion();
+}
+
+/* Mm holds the address creation lock. Do not acquire JobLock on this path. */
+BOOLEAN
+NTAPI
+PspChargeProcessCommit(
+    _In_ PEPROCESS Process,
+    _In_ SIZE_T Pages)
+{
+    PEJOB Job;
+    ULONG Message = 0;
+    SIZE_T Total;
+
+    KeEnterCriticalRegion();
+    ExAcquirePushLockExclusive(&PspJobCommitLock);
+    Total = Process->CommitCharge + Pages;
+    for (Job = Process->Job; Job; Job = Job->ParentJob)
+    {
+        if (FlagOn(Job->LimitFlags, JOB_OBJECT_LIMIT_PROCESS_MEMORY) &&
+            Total > Job->ProcessMemoryLimit)
+        {
+            Message = JOB_OBJECT_MSG_PROCESS_MEMORY_LIMIT;
+            break;
+        }
+        if ((Job->JobMemoryLimit && Job->CurrentJobMemoryUsed + Pages > Job->JobMemoryLimit) ||
+            (Job->TotalMemoryLimit && Job->CurrentJobMemoryUsed + Job->SharedPages + Pages > Job->TotalMemoryLimit))
+        {
+            Message = JOB_OBJECT_MSG_JOB_MEMORY_LIMIT;
+            break;
+        }
+    }
+
+    if (Message)
+    {
+        if (Job->CompletionPort && Process->UniqueProcessId &&
+            FlagOn(Job->CompletionFilter, 1UL << Message) &&
+            !(InterlockedOr((PLONG)&Process->JobStatus, PSP_JOB_MEMORY_REPORTED) & PSP_JOB_MEMORY_REPORTED))
+        {
+            IoSetIoCompletion(Job->CompletionPort, Job->CompletionKey,
+                              Process->UniqueProcessId, STATUS_SUCCESS, Message, FALSE);
+        }
+    }
+    else
+    {
+        Process->CommitCharge = Total;
+        Process->CommitChargePeak = max(Process->CommitChargePeak, Total);
+        for (Job = Process->Job; Job; Job = Job->ParentJob)
+            PspAddJobCommit(Job, Pages, Total);
+    }
+    ExReleasePushLockExclusive(&PspJobCommitLock);
+    KeLeaveCriticalRegion();
+    return Message == 0;
+}
+
+VOID
+NTAPI
+PspReturnProcessCommit(
+    _In_ PEPROCESS Process,
+    _In_ SIZE_T Pages)
+{
+    PEJOB Job;
+
+    KeEnterCriticalRegion();
+    ExAcquirePushLockExclusive(&PspJobCommitLock);
+    Process->CommitCharge -= Pages;
+    for (Job = Process->Job; Job; Job = Job->ParentJob)
+    {
+        Job->CurrentJobMemoryUsed -= Pages;
+        PspCheckJobCommitThreshold(Job, FALSE);
+    }
+    ExReleasePushLockExclusive(&PspJobCommitLock);
+    KeLeaveCriticalRegion();
+}
+
+static
+NTSTATUS
+NTAPI
+PspApplyJobFreeze(
+    _In_ PEPROCESS Process,
+    _In_opt_ PVOID Context)
+{
+    PEJOB Job;
+
+    if (!FlagOn(Process->JobStatus, PSP_JOB_NOT_REALLY_ACTIVE))
+    {
+        for (Job = Process->Job; Job; Job = Job->ParentJob)
+        {
+            if (Job->Frozen || Job->RateLimited)
+                break;
+        }
+        KeSetJobFreeze(&Process->Pcb, Job != NULL);
+    }
+    return STATUS_SUCCESS;
+}
+
+static
+NTSTATUS
+PspChangeJobFreeze(
+    _Inout_ PEJOB Job,
+    _In_reads_(4) PULONG Input)
+{
+    NTSTATUS Status = STATUS_SUCCESS;
+    BOOLEAN Freeze = !!(Input[1] & 0xff);
+    BOOLEAN FreezeTime = !!(Input[0] & 8);
+    BOOLEAN Swap = !!(Input[1] & 0xff00);
+
+    ExAcquireResourceExclusiveLite(&PspJobHierarchyLock, TRUE);
+    ExAcquireResourceExclusiveLite(&Job->JobLock, TRUE);
+    switch (Input[0])
+    {
+        case 1:
+        case 9:
+            if (Freeze == Job->Frozen || (!Freeze && FreezeTime != Job->FreezeTime))
+            {
+                Status = STATUS_INVALID_PARAMETER;
+                break;
+            }
+            Job->Frozen = Freeze;
+            Job->FreezeTime = !Freeze || FreezeTime;
+            PspEnumerateProcessesInJobLocked(Job, PspApplyJobFreeze, NULL);
+            break;
+        case 2:
+            Job->WakeFilter[0] = Input[2];
+            Job->WakeFilter[1] = Input[3];
+            break;
+        case 4:
+            if (Swap == Job->SwapRequested || (Swap && !Job->Frozen))
+                Status = STATUS_INVALID_PARAMETER;
+            else
+                Job->SwapRequested = Swap;
+            break;
+        default:
+            Status = STATUS_INVALID_PARAMETER;
+            break;
+    }
+    ExReleaseResourceLite(&Job->JobLock);
+    ExReleaseResourceLite(&PspJobHierarchyLock);
+    return Status;
+}
+
+static
+NTSTATUS
+NTAPI
+PspApplyProcessJobLimits(
+    _In_ PEPROCESS Process,
+    _In_opt_ PVOID Context)
+{
+    PEJOB Job;
+    KAFFINITY Mask = KeActiveProcessors;
+    SIZE_T Minimum = 0, Maximum = SIZE_T_MAX;
+    KAPC_STATE ApcState;
+    ULONG Flags = 0;
+
+    if (!ExAcquireRundownProtection(&Process->RundownProtect))
+        return STATUS_SUCCESS;
+
+    KeEnterCriticalRegion();
+    ExAcquirePushLockExclusive(&Process->ProcessLock);
+    for (Job = Process->Job; Job; Job = Job->ParentJob)
+    {
+        Flags |= Job->LimitFlags;
+        if (Job->LimitFlags & JOB_OBJECT_LIMIT_WORKINGSET)
+        {
+            Minimum = max(Minimum, Job->MinimumWorkingSetSize);
+            Maximum = min(Maximum, Job->MaximumWorkingSetSize);
+        }
+        if (Job->LimitFlags & JOB_OBJECT_LIMIT_AFFINITY)
+            Mask &= Job->Affinity;
+    }
+    if ((Flags & JOB_OBJECT_LIMIT_AFFINITY) && Mask)
+        KeSetAffinityProcess(&Process->Pcb, Mask);
+    if (Flags & (JOB_OBJECT_LIMIT_PRIORITY_CLASS | JOB_OBJECT_LIMIT_SCHEDULING_CLASS))
+    {
+        Process->PriorityClass = PspJobPriorityClass(Process->Job, Process->PriorityClass);
+        PspSetProcessPriorityAndQuantum(Process, PsProcessPrioritySpinning);
+    }
+    ExReleasePushLockExclusive(&Process->ProcessLock);
+    KeLeaveCriticalRegion();
+
+    if (Minimum && Maximum)
+    {
+        KeStackAttachProcess(&Process->Pcb, &ApcState);
+        KeEnterGuardedRegion();
+        MmAdjustWorkingSetSize(min(Minimum, Maximum), Maximum, 0, TRUE);
+        KeLeaveGuardedRegion();
+        KeUnstackDetachProcess(&ApcState);
+    }
+    ExReleaseRundownProtection(&Process->RundownProtect);
+    return STATUS_SUCCESS;
 }
 
 /*!
@@ -436,109 +896,177 @@ PspAssignProcessToJob(
 {
     NTSTATUS Status = STATUS_SUCCESS;
     NTSTATUS CalloutStatus = STATUS_SUCCESS;
-    PVOID PreviousJob;
+    PEJOB Previous, Current, Provider = NULL;
+    PPSP_JOB_MEMBER Member;
+    LIST_ENTRY Pending;
+    BOOLEAN Attach = FALSE;
+    ULONG Depth = 1;
+    KAFFINITY Affinity = KeActiveProcessors;
 
     if (!ExAcquireRundownProtection(&Process->RundownProtect))
-    {
         return STATUS_PROCESS_IS_TERMINATING;
-    }
 
-    ExEnterCriticalRegionAndAcquireResourceExclusive(&Job->JobLock);
+    InitializeListHead(&Pending);
+    ExEnterCriticalRegionAndAcquireResourceExclusive(&PspJobHierarchyLock);
+    Previous = Process->Job;
+    if (PspJobContains(Job, Previous))
+        goto Exit;
 
-    /* https://learn.microsoft.com/en-us/windows/win32/api/jobapi2/nf-jobapi2-assignprocesstojobobject:
-       "If the job or any of its parent jobs in the job chain is terminating
-       when AssignProcessToJob is called, the function fails" */
-    if (FlagOn(Job->JobFlags, PSP_JOB_TERMINATING))
+    if (FlagOn(Process->JobStatus, PSP_JOB_NOT_REALLY_ACTIVE))
     {
-        Status = STATUS_INVALID_PARAMETER;
+        Status = STATUS_PROCESS_IS_TERMINATING;
         goto Exit;
     }
 
-    /* Prevent processes from being added to the job if it is flagged
-       for closing and has a limit on process termination on closing */
-    if (FlagOn(Job->LimitFlags, JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE) &&
-        FlagOn(Job->JobFlags, PSP_JOB_CLOSE_DONE))
+    if (Previous && !PspJobContains(Previous, Job))
     {
-        Status = STATUS_INVALID_PARAMETER;
-        goto Exit;
-    }
-
-    /* Check if the job has a limit on the number of active processes */
-    if (FlagOn(Job->LimitFlags, JOB_OBJECT_LIMIT_ACTIVE_PROCESS) &&
-        Job->ActiveProcesses >= Job->ActiveProcessLimit)
-    {
-        /* Check if job limit on active processes has been reached */
-        if (Job->CompletionPort)
+        if (Job->ParentJob || Job->TotalProcesses)
         {
-            /* If the job has a completion port, notify the job that the
-               limit on the number of active processes has been exceeded */
-            (VOID)PspSendJobMessageLocked(Job,
-                                          JOB_OBJECT_MSG_ACTIVE_PROCESS_LIMIT,
-                                          NULL,
-                                          TRUE);
+            Status = STATUS_ACCESS_DENIED;
+            goto Exit;
+        }
+        Attach = TRUE;
+    }
+
+    /* Lock new memberships from the leaf up until all checks pass. */
+    for (Current = Job; Current != Previous; Current = Current->ParentJob)
+    {
+        Member = ExAllocatePoolWithTag(PagedPool, sizeof(*Member), TAG_EJOB);
+        if (!Member)
+        {
+            Status = STATUS_INSUFFICIENT_RESOURCES;
+            goto Exit;
         }
 
-        Status = STATUS_QUOTA_EXCEEDED;
+        Member->Process = Process;
+        Member->Job = Current;
+        InsertTailList(&Pending, &Member->ProcessEntry);
+        ExAcquireResourceExclusiveLite(&Current->JobLock, TRUE);
+        if (Current->UIRestrictionsClass)
+            Provider = Current;
+        if (Current->LimitFlags & JOB_OBJECT_LIMIT_AFFINITY)
+            Affinity &= Current->Affinity;
+
+        if (FlagOn(Current->JobFlags, PSP_JOB_TERMINATING) ||
+            (FlagOn(Current->JobFlags, PSP_JOB_CLOSE_DONE) &&
+             FlagOn(Current->LimitFlags, JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE)))
+        {
+            Status = STATUS_INVALID_PARAMETER;
+            goto Exit;
+        }
+
+        if (FlagOn(Current->LimitFlags, JOB_OBJECT_LIMIT_ACTIVE_PROCESS) &&
+            Current->ActiveProcesses >= Current->ActiveProcessLimit)
+        {
+            if (Current->CompletionPort)
+                PspSendJobMessageLocked(Current, JOB_OBJECT_MSG_ACTIVE_PROCESS_LIMIT, NULL, TRUE);
+            Status = STATUS_QUOTA_EXCEEDED;
+            goto Exit;
+        }
+        if (Attach)
+            break;
+    }
+
+    for (Current = Previous; Current; Current = Current->ParentJob)
+    {
+        if (Attach && ++Depth > 100)
+        {
+            Status = STATUS_NOT_SUPPORTED;
+            goto Exit;
+        }
+        if (FlagOn(Current->JobFlags, PSP_JOB_TERMINATING) ||
+            (FlagOn(Current->JobFlags, PSP_JOB_CLOSE_DONE) &&
+             FlagOn(Current->LimitFlags, JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE)))
+        {
+            Status = STATUS_INVALID_PARAMETER;
+            goto Exit;
+        }
+        if (Current->LimitFlags & JOB_OBJECT_LIMIT_AFFINITY)
+            Affinity &= Current->Affinity;
+        if (Provider && Current->UIRestrictionsClass)
+        {
+            Status = STATUS_NOT_SUPPORTED;
+            goto Exit;
+        }
+    }
+
+    if (!Affinity)
+    {
+        Status = STATUS_INVALID_PARAMETER;
         goto Exit;
     }
 
-    /* Acquire the reference owned by Process->Job before publishing the pointer.
-       This ensures that every observable non-NULL Process->Job is already
-       backed by its lifetime reference. If another assignment wins the race,
-       release the unused reference. */
+    /* The old process reference becomes the child job's parent reference. */
+    if (Attach)
+    {
+        Job->ParentJob = Previous;
+        if (Provider)
+        {
+            for (Current = Previous; Current; Current = Current->ParentJob)
+                InterlockedIncrement(&Current->RestrictedDescendants);
+        }
+    }
     ObReferenceObject(Job);
-
-    /* JobLock protects the target job, but another caller may simultaneously
-       hold a different job's lock while trying to assign the same process */
-    PreviousJob = InterlockedCompareExchangePointer((PVOID)&Process->Job,
-                                                    Job,
-                                                    NULL);
-    if (PreviousJob)
+    ExAcquirePushLockExclusive(&PspJobCommitLock);
+    for (Current = Job; Current != Previous; Current = Current->ParentJob)
     {
-        ObDereferenceObject(Job);
-        Status = STATUS_ACCESS_DENIED;
-        goto Exit;
+        PspAddJobCommit(Current, Process->CommitCharge, Process->CommitCharge);
+    }
+    InterlockedExchangePointer((PVOID *)&Process->Job, Job);
+    ExReleasePushLockExclusive(&PspJobCommitLock);
+
+    while (!IsListEmpty(&Pending))
+    {
+        PLIST_ENTRY Entry = RemoveTailList(&Pending);
+        Member = CONTAINING_RECORD(Entry, PSP_JOB_MEMBER, ProcessEntry);
+        Current = Member->Job;
+        InsertHeadList(&Process->JobLinks, &Member->ProcessEntry);
+        InsertTailList(&Current->ProcessListHead, &Member->JobEntry);
+        Current->TotalProcesses++;
+        Current->ActiveProcesses++;
+        Current->RateStart = 0;
+        if (Current->CompletionPort && Process->UniqueProcessId)
+            PspSendJobMessageLocked(Current, JOB_OBJECT_MSG_NEW_PROCESS, Process->UniqueProcessId, FALSE);
+        ExReleaseResourceLite(&Current->JobLock);
     }
 
-    /* Assignment is committed at this point. No subsequent structural
-       operation may fail.
+    PspApplyJobFreeze(Process, NULL);
+    if (Previous && !Attach)
+        ObDereferenceObject(Previous);
 
-       Readers of Job->ProcessListHead are blocked by JobLock until the list
-       and counters are complete. */
-
-    ASSERT(IsListEmpty(&Process->JobLinks));
-
-    InsertTailList(&Job->ProcessListHead, &Process->JobLinks);
-
-    Job->TotalProcesses++;
-    Job->ActiveProcesses++;
-
-    if (Job->CompletionPort && Process->UniqueProcessId)
+    if (Provider && Process->Win32Process)
     {
-        /* If the job has a completion port and the process has a unique ID,
-           notify the job of the new process */
-        (VOID)PspSendJobMessageLocked(Job,
-                                      JOB_OBJECT_MSG_NEW_PROCESS,
-                                      Process->UniqueProcessId,
-                                      FALSE);
-    }
-
-    /* Hand the process to win32k, which enforces the UI restrictions. One
-       that has not connected to win32k yet is picked up when it does. */
-    if (Job->UIRestrictionsClass != 0 && Process->Win32Process != NULL)
-    {
-        CalloutStatus = PspInvokeW32JobCallout(Job,
+        ExAcquireResourceExclusiveLite(&Provider->JobLock, TRUE);
+        CalloutStatus = PspInvokeW32JobCallout(Provider,
                                                PsW32JobCalloutAddProcess,
                                                Process->Win32Process);
+        ExReleaseResourceLite(&Provider->JobLock);
     }
 
 Exit:
-    ExReleaseResourceAndLeaveCriticalRegion(&Job->JobLock);
+    while (!IsListEmpty(&Pending))
+    {
+        PLIST_ENTRY Entry = RemoveTailList(&Pending);
+        Member = CONTAINING_RECORD(Entry, PSP_JOB_MEMBER, ProcessEntry);
+        ExReleaseResourceLite(&Member->Job->JobLock);
+        ExFreePoolWithTag(Member, TAG_EJOB);
+    }
+    ExReleaseResourceAndLeaveCriticalRegion(&PspJobHierarchyLock);
+    if (NT_SUCCESS(Status))
+    {
+        PspApplyProcessJobLimits(Process, NULL);
+        for (Current = Job; Current; Current = Current->ParentJob)
+        {
+            if (Current->CpuLimits.ControlFlags || Current->CycleLimit)
+            {
+                PspCheckJobLimits();
+                break;
+            }
+        }
+    }
     ExReleaseRundownProtection(&Process->RundownProtect);
 
-    /* The assignment is committed, but win32k will not be enforcing the UI
-       restrictions, so the process must not run at all. The caller is told
-       the assignment failed, since that is what it asked for. */
+    /* A process without its required UI restrictions cannot run. */
     if (!NT_SUCCESS(CalloutStatus))
     {
         DPRINT1("Failed to apply the UI restrictions of job %p to process %p: 0x%lx\n",
@@ -548,144 +1076,126 @@ Exit:
         Status = CalloutStatus;
     }
 
-    /* TODO: Ensure that job limits are respected */
-
     return Status;
 }
 
-/*!
- * Marks a process inactive in its assigned job.
- *
- * @param[in] Job
- *     A pointer to the process's assigned job.
- *
- * @param[in] Process
- *     A pointer to the process being marked inactive.
- *
- * @return
- *     TRUE if this call performed the active-to-inactive transition and
- *     reduced the job's active process count to zero; otherwise, FALSE.
- *
- * @remarks
- *     The caller must hold the job lock exclusively.
- */
-static 
-BOOLEAN
-PspDeactivateProcessFromJobLocked(
-    _In_ PEJOB Job,
-    _In_ PEPROCESS Process
-)
+static
+ULONG
+PspJobExitMessage(
+    _In_ NTSTATUS Status)
 {
-    ASSERT(Process->Job == Job);
-
-    ASSERT(ExIsResourceAcquiredExclusiveLite(&Job->JobLock) != 0);
-
-    if (FlagOn(Process->JobStatus, PSP_JOB_NOT_REALLY_ACTIVE))
+    switch (Status)
     {
-        return FALSE;
+        case STATUS_GUARD_PAGE_VIOLATION:
+        case STATUS_DATATYPE_MISALIGNMENT:
+        case STATUS_SINGLE_STEP:
+        case STATUS_ACCESS_VIOLATION:
+        case STATUS_IN_PAGE_ERROR:
+        case STATUS_ILLEGAL_INSTRUCTION:
+        case STATUS_NONCONTINUABLE_EXCEPTION:
+        case STATUS_INVALID_DISPOSITION:
+        case STATUS_ARRAY_BOUNDS_EXCEEDED:
+        case STATUS_FLOAT_DENORMAL_OPERAND:
+        case STATUS_FLOAT_DIVIDE_BY_ZERO:
+        case STATUS_FLOAT_INEXACT_RESULT:
+        case STATUS_FLOAT_INVALID_OPERATION:
+        case STATUS_FLOAT_OVERFLOW:
+        case STATUS_FLOAT_STACK_CHECK:
+        case STATUS_FLOAT_UNDERFLOW:
+        case STATUS_INTEGER_DIVIDE_BY_ZERO:
+        case STATUS_INTEGER_OVERFLOW:
+        case STATUS_PRIVILEGED_INSTRUCTION:
+        case STATUS_STACK_OVERFLOW:
+        case STATUS_BREAKPOINT:
+        case STATUS_CONTROL_C_EXIT:
+            return JOB_OBJECT_MSG_ABNORMAL_EXIT_PROCESS;
+        default:
+            return JOB_OBJECT_MSG_EXIT_PROCESS;
     }
-
-    ASSERT(Job->ActiveProcesses != 0);
-
-    Job->ActiveProcesses--;
-
-    InterlockedOr((PLONG)&Process->JobStatus, PSP_JOB_NOT_REALLY_ACTIVE);
-
-    return Job->ActiveProcesses == 0;
 }
 
-/*!
- * Removes a process from its assigned job.
- *
- * @param[in] Process
- *     A pointer to the process being removed from its assigned job.
- *
- * @remarks
- *     This function is called from PspDeleteProcess() during process object
- *     deletion. The process must still be linked to its assigned job.
- */
+static
 VOID
-NTAPI
-PspRemoveProcessFromJob(
-    _In_ PEPROCESS Process
-)
+PspDeactivateJobMember(
+    _In_ PEPROCESS Process,
+    _In_ BOOLEAN ReportExit)
 {
     PEJOB Job;
-    BOOLEAN ActiveProcessZero;
 
-    Job = Process->Job;
-    ASSERT(Job != NULL);
-
-    ExEnterCriticalRegionAndAcquireResourceExclusive(&Job->JobLock);
-
-    ASSERT(Process->Job == Job);
-    ASSERT(Process->JobLinks.Flink != NULL);
-    ASSERT(Process->JobLinks.Blink != NULL);
-    ASSERT(!IsListEmpty(&Process->JobLinks));
-
-    /* Remove the process from the job's process list */
-    RemoveEntryList(&Process->JobLinks);
-    InitializeListHead(&Process->JobLinks);
-
-    /* Decrement the job's active process count if it is still active */
-    ActiveProcessZero = PspDeactivateProcessFromJobLocked(Job, Process);
-
-    /* TODO: Ensure that job limits are respected */
-
-    /* If no active processes remain, notify the job completion port */
-    if (ActiveProcessZero && Job->CompletionPort)
+    ExEnterCriticalRegionAndAcquireResourceShared(&PspJobHierarchyLock);
+    if (!FlagOn(InterlockedOr((PLONG)&Process->JobStatus, PSP_JOB_NOT_REALLY_ACTIVE),
+                PSP_JOB_NOT_REALLY_ACTIVE))
     {
-        (VOID)PspSendJobMessageLocked(Job,
-                                      JOB_OBJECT_MSG_ACTIVE_PROCESS_ZERO,
-                                      NULL,
-                                      FALSE);
-    }
+        if (Process->JobStatus & PSP_JOB_EXIT_SUPPRESSED)
+            ReportExit = FALSE;
 
-    ExReleaseResourceAndLeaveCriticalRegion(&Job->JobLock);
+        /* Queue all exit packets before any active count reaches zero. */
+        for (Job = Process->Job; Job; Job = Job->ParentJob)
+        {
+            ExAcquireResourceExclusiveLite(&Job->JobLock, TRUE);
+            if (ReportExit && Job->CompletionPort && Process->UniqueProcessId)
+            {
+                PspSendJobMessageLocked(Job, PspJobExitMessage(Process->ExitStatus),
+                                        Process->UniqueProcessId, FALSE);
+            }
+        }
+        for (Job = Process->Job; Job; Job = Job->ParentJob)
+        {
+            ASSERT(Job->ActiveProcesses);
+            Job->ActiveProcesses -= 1;
+            if (!Job->ActiveProcesses && Job->CompletionPort)
+                PspSendJobMessageLocked(Job, JOB_OBJECT_MSG_ACTIVE_PROCESS_ZERO, NULL, FALSE);
+            ExReleaseResourceLite(&Job->JobLock);
+        }
+    }
+    ExReleaseResourceAndLeaveCriticalRegion(&PspJobHierarchyLock);
 }
 
-/*!
- * Handles the exit of a process from the specified job object.
- *
- * @param[in] Process
- *     A pointer to the process that is exiting the job.
- *
- * @remark
- *     This function is called from PspExitThread() when the last thread exits.
- *     The process must be assigned to a job.
- */
 VOID
 NTAPI
 PspExitProcessFromJob(
-    _In_ PEPROCESS Process
-)
+    _In_ PEPROCESS Process)
 {
-    PEJOB Job;
-    BOOLEAN ActiveProcessZero;
+    PspDeactivateJobMember(Process, TRUE);
+}
 
-    Job = Process->Job;
-    ASSERT(Job != NULL);
+VOID
+NTAPI
+PspRemoveProcessFromJob(
+    _In_ PEPROCESS Process)
+{
+    PROCESS_VALUES Values;
+    PLIST_ENTRY Entry;
 
-    ExEnterCriticalRegionAndAcquireResourceExclusive(&Job->JobLock);
-
-    /* Job membership is immutable in the current implementation */
-    ASSERT(Process->Job == Job);
-
-    /* Decrement the job's active process count if the process is still active */
-    ActiveProcessZero = PspDeactivateProcessFromJobLocked(Job, Process);
-
-    /* If no active processes remain, notify the job completion port */
-    if (ActiveProcessZero && Job->CompletionPort)
+    KeQueryValuesProcess(&Process->Pcb, &Values);
+    for (Entry = Process->JobLinks.Flink; Entry != &Process->JobLinks; Entry = Entry->Flink)
     {
-        (VOID)PspSendJobMessageLocked(Job,
-                                      JOB_OBJECT_MSG_ACTIVE_PROCESS_ZERO,
-                                      NULL,
-                                      FALSE);
+        PPSP_JOB_MEMBER Member = CONTAINING_RECORD(Entry, PSP_JOB_MEMBER, ProcessEntry);
+        PEJOB Job = Member->Job;
+
+        ExEnterCriticalRegionAndAcquireResourceExclusive(&Job->JobLock);
+        RemoveEntryList(&Member->JobEntry);
+        Job->TotalCycles += Process->CycleTime;
+        Job->TotalPageFaultCount += Process->Vm.PageFaultCount;
+        Job->TotalUserTime.QuadPart += Values.TotalUserTime.QuadPart;
+        Job->TotalKernelTime.QuadPart += Values.TotalKernelTime.QuadPart;
+        Job->ThisPeriodTotalUserTime.QuadPart += Values.TotalUserTime.QuadPart;
+        Job->ThisPeriodTotalKernelTime.QuadPart += Values.TotalKernelTime.QuadPart;
+        Job->ReadOperationCount += Values.IoInfo.ReadOperationCount;
+        Job->WriteOperationCount += Values.IoInfo.WriteOperationCount;
+        Job->OtherOperationCount += Values.IoInfo.OtherOperationCount;
+        Job->ReadTransferCount += Values.IoInfo.ReadTransferCount;
+        Job->WriteTransferCount += Values.IoInfo.WriteTransferCount;
+        Job->OtherTransferCount += Values.IoInfo.OtherTransferCount;
+        ExReleaseResourceAndLeaveCriticalRegion(&Job->JobLock);
     }
 
-    /* TODO: Ensure that job limits are respected */
-
-    ExReleaseResourceAndLeaveCriticalRegion(&Job->JobLock);
+    /* An ancestor enumerator may still be walking the process links. */
+    while (!IsListEmpty(&Process->JobLinks))
+    {
+        Entry = RemoveHeadList(&Process->JobLinks);
+        ExFreePoolWithTag(CONTAINING_RECORD(Entry, PSP_JOB_MEMBER, ProcessEntry), TAG_EJOB);
+    }
 }
 
 /*!
@@ -713,60 +1223,18 @@ PspTerminateProcessCallback(
     _In_ PVOID Context
 )
 {
-    NTSTATUS Status;
-    BOOLEAN ActiveProcessZero;
-    PPSP_TERMINATE_PROCESS_CONTEXT TerminateContext = (PPSP_TERMINATE_PROCESS_CONTEXT)Context;
-    PEJOB Job = TerminateContext->Job;
-    NTSTATUS ExitStatus = TerminateContext->ExitStatus;
+    PPSP_TERMINATE_PROCESS_CONTEXT TerminateContext = Context;
 
-    ASSERT(Job != NULL);
-    ASSERT(Process->Job == Job);
-
-    /* Avoid entering process termination when the process has already
-       completed its active job transition */
-    ExEnterCriticalRegionAndAcquireResourceExclusive(&Job->JobLock);
-
-    if (FlagOn(Process->JobStatus, PSP_JOB_NOT_REALLY_ACTIVE))
+    if (!(InterlockedOr((PLONG)&Process->JobStatus, PSP_JOB_EXIT_SUPPRESSED) &
+          (PSP_JOB_NOT_REALLY_ACTIVE | PSP_JOB_EXIT_SUPPRESSED)))
     {
-        goto Exit;
+        NTSTATUS Status = PsTerminateProcess(Process, TerminateContext->ExitStatus);
+
+        if (NT_SUCCESS(Status) || Status == STATUS_NOTHING_TO_TERMINATE)
+            PspDeactivateJobMember(Process, FALSE);
+        else
+            InterlockedAnd((PLONG)&Process->JobStatus, ~PSP_JOB_EXIT_SUPPRESSED);
     }
-
-    /* Terminate the process */
-    Status = PsTerminateProcess(Process, ExitStatus);
-
-    /* PsTerminateProcess can return STATUS_NOTHING_TO_TERMINATE
-       when it finds no threads (the ordinary process exit remains
-       responsible for completing job accounting in that case),
-       that should be treated as a no-op for job traversal */
-    if (!NT_SUCCESS(Status))
-    {
-        goto Exit;
-    }
-
-    /* Decrement the job's active process count if the process is still active */
-    ActiveProcessZero = PspDeactivateProcessFromJobLocked(Job, Process);
-
-    /* If there are no active processes left in the job, notify anyone waiting
-       for the job object by signaling completion */
-    if (ActiveProcessZero)
-    {
-        /* It is intended that the event is set to a signaled
-           state only in the termination path */
-        KeSetEvent(&Job->Event, IO_NO_INCREMENT, FALSE);
-
-        if (Job->CompletionPort)
-        {
-            (VOID)PspSendJobMessageLocked(Job,
-                                          JOB_OBJECT_MSG_ACTIVE_PROCESS_ZERO,
-                                          NULL,
-                                          FALSE);
-        }
-    }
-
-Exit:
-
-    ExReleaseResourceAndLeaveCriticalRegion(&Job->JobLock);
-
     return STATUS_SUCCESS;
 }
 
@@ -794,7 +1262,9 @@ PspTerminateJobObject(
     LONG PreviousFlags;
     PSP_TERMINATE_PROCESS_CONTEXT Context;
 
+    ExEnterCriticalRegionAndAcquireResourceExclusive(&PspJobHierarchyLock);
     PreviousFlags = InterlockedOr((PLONG)&Job->JobFlags, PSP_JOB_TERMINATING);
+    ExReleaseResourceAndLeaveCriticalRegion(&PspJobHierarchyLock);
 
     /* Termination is idempotent, another caller already owns the traversal */
     if (PreviousFlags & PSP_JOB_TERMINATING)
@@ -813,6 +1283,8 @@ PspTerminateJobObject(
        per-process termination failures are handled locally */
     ASSERT(NT_SUCCESS(Status));
 
+    if (!Job->ActiveProcesses)
+        KeSetEvent(&Job->Event, IO_NO_INCREMENT, FALSE);
     InterlockedAnd((PLONG)&Job->JobFlags, ~PSP_JOB_TERMINATING);
 
     return Status;
@@ -862,11 +1334,7 @@ PspCloseJob(
 
     /* Proceed only when the last handle is left */
     if (SystemHandleCount > 1)
-    {
-        DPRINT1("PspJobClose called with unexpected SystemHandleCount: %lu\n",
-                SystemHandleCount);
         return;
-    }
 
     /* Flag the job as closed */
     InterlockedOr((PLONG)&Job->JobFlags, PSP_JOB_CLOSE_DONE);
@@ -886,9 +1354,11 @@ PspCloseJob(
         ExEnterCriticalRegionAndAcquireResourceExclusive(&Job->JobLock);
     }
 
+    ExAcquirePushLockExclusive(&PspJobCommitLock);
     CompletionPort = Job->CompletionPort;
     Job->CompletionPort = NULL;
     Job->CompletionKey = NULL;
+    ExReleasePushLockExclusive(&PspJobCommitLock);
 
     ExReleaseResourceAndLeaveCriticalRegion(&Job->JobLock);
 
@@ -912,12 +1382,27 @@ PspDeleteJob(_In_ PVOID ObjectBody)
 
     PAGED_CODE();
 
+    if (Job->ParentJob)
+    {
+        PEJOB Parent;
+
+        if (Job->UIRestrictionsClass)
+        {
+            for (Parent = Job->ParentJob; Parent; Parent = Parent->ParentJob)
+                InterlockedDecrement(&Parent->RestrictedDescendants);
+        }
+        ObDereferenceObjectDeferDelete(Job->ParentJob);
+    }
+
     /* Let win32k tear down any per-job state it keeps for UI restrictions */
     if (Job->UIRestrictionsClass != 0)
     {
         (VOID)PspInvokeW32JobCallout(Job, PsW32JobCalloutTerminate, NULL);
         Job->UIRestrictionsClass = 0;
     }
+
+    if (Job->JobAtomTable)
+        RtlDestroyAtomTable(Job->JobAtomTable);
 
     Job->LimitFlags = 0;
 
@@ -928,8 +1413,6 @@ PspDeleteJob(_In_ PVOID ObjectBody)
         Job->CompletionPort = NULL;
     }
 
-    /* TODO: Ensure that job sets are respected */
-
     /* Unlink the job object under lock */
     ExAcquireFastMutex(&PsJobListLock);
 
@@ -937,8 +1420,6 @@ PspDeleteJob(_In_ PVOID ObjectBody)
     RemoveEntryList(&Job->JobLinks);
 
     ExReleaseFastMutex(&PsJobListLock);
-
-    /* TODO: Clean up security information */
 
     /* Delete the resource associated with the job object */
     ExDeleteResource(&Job->JobLock);
@@ -966,188 +1447,90 @@ NTSTATUS
 PspSetJobLimitsBasicOrExtended(
     _In_ PEJOB Job,
     _In_ PJOBOBJECT_EXTENDED_LIMIT_INFORMATION ExtendedLimit,
-    _In_ BOOLEAN IsExtendedLimit
-)
+    _In_ BOOLEAN IsExtendedLimit,
+    _In_ SIZE_T TotalMemoryLimit)
 {
-    NTSTATUS Status = STATUS_SUCCESS;
-    ULONG AllowedFlags;
-    KPROCESSOR_MODE PreviousMode = ExGetPreviousMode();
+    PJOBOBJECT_BASIC_LIMIT_INFORMATION Basic = &ExtendedLimit->BasicLimitInformation;
+    ULONG Flags = Basic->LimitFlags;
+    ULONG Allowed = IsExtendedLimit ? PSP_JOB_EXTENDED_LIMIT_VALID_FLAGS |
+                                     JOB_OBJECT_LIMIT_JOB_MEMORY_TOTAL :
+                                     PSP_JOB_BASIC_LIMIT_VALID_FLAGS;
+    ULONG Priority = (Flags & JOB_OBJECT_LIMIT_PRIORITY_CLASS) ? Basic->PriorityClass : 0;
+    ULONG Scheduling = (Flags & JOB_OBJECT_LIMIT_SCHEDULING_CLASS) ?
+                       Basic->SchedulingClass : PSP_JOB_SCHEDULING_CLASS_DEFAULT;
+    KPROCESSOR_MODE Mode = ExGetPreviousMode();
+    JOBOBJECT_BASIC_AND_IO_ACCOUNTING_INFORMATION Accounting;
 
     ASSERT(KeAreAllApcsDisabled());
-
-    AllowedFlags = IsExtendedLimit
-                       ? PSP_JOB_EXTENDED_LIMIT_VALID_FLAGS
-                       : PSP_JOB_BASIC_LIMIT_VALID_FLAGS;
-
-    /* Validate flags */
-    if (ExtendedLimit->BasicLimitInformation.LimitFlags & ~AllowedFlags)
-    {
-        DPRINT1("Invalid LimitFlags specified: 0x%08X\n",
-                ExtendedLimit->BasicLimitInformation.LimitFlags & ~AllowedFlags);
+    if ((Flags & ~Allowed) ||
+        ((Flags & JOB_OBJECT_LIMIT_JOB_TIME) &&
+         ((Flags & JOB_OBJECT_LIMIT_PRESERVE_JOB_TIME) || !Basic->PerJobUserTimeLimit.QuadPart)) ||
+        ((Flags & JOB_OBJECT_LIMIT_PROCESS_TIME) && !Basic->PerProcessUserTimeLimit.QuadPart) ||
+        ((Flags & JOB_OBJECT_LIMIT_PROCESS_MEMORY) && ExtendedLimit->ProcessMemoryLimit < PAGE_SIZE) ||
+        ((Flags & JOB_OBJECT_LIMIT_JOB_MEMORY) && ExtendedLimit->JobMemoryLimit < PAGE_SIZE) ||
+        ((Flags & JOB_OBJECT_LIMIT_JOB_MEMORY_TOTAL) && TotalMemoryLimit < PAGE_SIZE) ||
+        ((Flags & JOB_OBJECT_LIMIT_AFFINITY) && (!Basic->Affinity || (Basic->Affinity & ~KeActiveProcessors))) ||
+        Priority > PROCESS_PRIORITY_CLASS_ABOVE_NORMAL || Scheduling >= PSP_JOB_SCHEDULING_CLASSES)
         return STATUS_INVALID_PARAMETER;
+
+    if ((Priority == PROCESS_PRIORITY_CLASS_HIGH || Priority == PROCESS_PRIORITY_CLASS_REALTIME ||
+         Scheduling > PSP_JOB_SCHEDULING_CLASS_DEFAULT) &&
+        !SeCheckPrivilegedObject(SeIncreaseBasePriorityPrivilege, Job, JOB_OBJECT_SET_ATTRIBUTES, Mode))
+        return STATUS_PRIVILEGE_NOT_HELD;
+
+    if (Flags & JOB_OBJECT_LIMIT_WORKINGSET)
+    {
+        if (Basic->MinimumWorkingSetSize < 20 * PAGE_SIZE ||
+            Basic->MinimumWorkingSetSize > Basic->MaximumWorkingSetSize ||
+            Basic->MinimumWorkingSetSize == SIZE_T_MAX)
+            return STATUS_INVALID_PARAMETER;
+        if (!SeSinglePrivilegeCheck(SeIncreaseQuotaPrivilege, Mode))
+            return STATUS_PRIVILEGE_NOT_HELD;
     }
 
-    if (ExtendedLimit->BasicLimitInformation.LimitFlags & JOB_OBJECT_LIMIT_PRESERVE_JOB_TIME &&
-        ExtendedLimit->BasicLimitInformation.LimitFlags & JOB_OBJECT_LIMIT_JOB_TIME)
-    {
-        DPRINT1("Invalid LimitFlags combination specified "
-                "(PRESERVE_JOB_TIME and JOB_TIME are mutually exclusive)\n");
-        return STATUS_INVALID_PARAMETER;
-    }
-
-    /* Acquire the job lock */
     ExAcquireResourceExclusiveLite(&Job->JobLock, TRUE);
-
-    /*
-     * Basic Limits
-     */
-
-    if (ExtendedLimit->BasicLimitInformation.LimitFlags & JOB_OBJECT_LIMIT_WORKINGSET)
+    if (Flags & JOB_OBJECT_LIMIT_PRESERVE_JOB_TIME)
     {
-        /* https://learn.microsoft.com/en-us/windows/win32/api/winnt/ns-winnt-jobobject_basic_limit_information:
-           "If MaximumWorkingSetSize is nonzero, MinimumWorkingSetSize cannot be zero"
-           "If MinimumWorkingSetSize is nonzero, MaximumWorkingSetSize cannot be zero"
-           Also check that the minimum doesn't exceed the maximum or both aren't equal to zero. */
-        if ((ExtendedLimit->BasicLimitInformation.MaximumWorkingSetSize > 0 &&
-                ExtendedLimit->BasicLimitInformation.MinimumWorkingSetSize <= 0)
-            ||
-            (ExtendedLimit->BasicLimitInformation.MinimumWorkingSetSize > 0 &&
-                ExtendedLimit->BasicLimitInformation.MaximumWorkingSetSize <= 0)
-            ||
-            ExtendedLimit->BasicLimitInformation.MaximumWorkingSetSize <
-            ExtendedLimit->BasicLimitInformation.MinimumWorkingSetSize)
-        {
-            Status = STATUS_INVALID_PARAMETER;
-            goto ExitFromBasicLimits;
-        }
-
-        Job->MinimumWorkingSetSize = ExtendedLimit->BasicLimitInformation.MinimumWorkingSetSize;
-        Job->MaximumWorkingSetSize = ExtendedLimit->BasicLimitInformation.MaximumWorkingSetSize;
+        Flags &= ~JOB_OBJECT_LIMIT_PRESERVE_JOB_TIME;
+        Flags |= Job->LimitFlags & JOB_OBJECT_LIMIT_JOB_TIME;
     }
-
-    if (ExtendedLimit->BasicLimitInformation.LimitFlags & JOB_OBJECT_LIMIT_PROCESS_TIME)
+    else if (Flags & JOB_OBJECT_LIMIT_JOB_TIME)
     {
-        Job->PerProcessUserTimeLimit.QuadPart =
-            ExtendedLimit->BasicLimitInformation.PerProcessUserTimeLimit.QuadPart;
+        PspQueryJobBasicAccountingInfo(Job, &Accounting);
+        Job->UserTimeBase = Accounting.BasicInfo.TotalUserTime;
+        Job->KernelTimeBase = Accounting.BasicInfo.TotalKernelTime;
+        Job->PerJobUserTimeLimit = Basic->PerJobUserTimeLimit;
+        KeClearEvent(&Job->Event);
     }
+    else
+        Job->PerJobUserTimeLimit.QuadPart = 0;
 
-    if (ExtendedLimit->BasicLimitInformation.LimitFlags & JOB_OBJECT_LIMIT_JOB_TIME)
+    Job->MinimumWorkingSetSize = (Flags & JOB_OBJECT_LIMIT_WORKINGSET) ? Basic->MinimumWorkingSetSize : 0;
+    Job->MaximumWorkingSetSize = (Flags & JOB_OBJECT_LIMIT_WORKINGSET) ? Basic->MaximumWorkingSetSize : 0;
+    Job->PerProcessUserTimeLimit.QuadPart = (Flags & JOB_OBJECT_LIMIT_PROCESS_TIME) ?
+                                           Basic->PerProcessUserTimeLimit.QuadPart : 0;
+    Job->ActiveProcessLimit = (Flags & JOB_OBJECT_LIMIT_ACTIVE_PROCESS) ? Basic->ActiveProcessLimit : 0;
+    Job->PriorityClass = (UCHAR)Priority;
+    Job->SchedulingClass = Scheduling;
+    if (Flags & JOB_OBJECT_LIMIT_AFFINITY)
+        Job->Affinity = Basic->Affinity;
+
+    ExAcquirePushLockExclusive(&PspJobCommitLock);
+    if (IsExtendedLimit)
     {
-        Job->PerJobUserTimeLimit.QuadPart =
-            ExtendedLimit->BasicLimitInformation.PerJobUserTimeLimit.QuadPart;
+        Job->ProcessMemoryLimit = (Flags & JOB_OBJECT_LIMIT_PROCESS_MEMORY) ?
+                                  ExtendedLimit->ProcessMemoryLimit >> PAGE_SHIFT : 0;
+        Job->JobMemoryLimit = (Flags & JOB_OBJECT_LIMIT_JOB_MEMORY) ?
+                              ExtendedLimit->JobMemoryLimit >> PAGE_SHIFT : 0;
+        Job->TotalMemoryLimit = (Flags & JOB_OBJECT_LIMIT_JOB_MEMORY_TOTAL) ?
+                                TotalMemoryLimit >> PAGE_SHIFT : 0;
     }
-
-    if (ExtendedLimit->BasicLimitInformation.LimitFlags & JOB_OBJECT_LIMIT_ACTIVE_PROCESS)
-    {
-        Job->ActiveProcessLimit = ExtendedLimit->BasicLimitInformation.ActiveProcessLimit;
-    }
-
-    if (ExtendedLimit->BasicLimitInformation.LimitFlags & JOB_OBJECT_LIMIT_AFFINITY)
-    {
-        /* https://learn.microsoft.com/en-us/windows/win32/api/winnt/ns-winnt-jobobject_basic_limit_information:
-           "The affinity must be a subset of the system affinity mask obtained
-           by calling the GetProcessAffinityMask function"
-           The lpSystemAffinityMask obtained with GetProcessAffinityMask() corresponds
-           to ActiveProcessorsAffinityMask, which in turn corresponds to KeActiveProcessors */
-        if (ExtendedLimit->BasicLimitInformation.Affinity !=
-            (ExtendedLimit->BasicLimitInformation.Affinity & KeActiveProcessors))
-        {
-            Status = STATUS_INVALID_PARAMETER;
-            goto ExitFromBasicLimits;
-        }
-
-        Job->Affinity = ExtendedLimit->BasicLimitInformation.Affinity;
-    }
-
-    if (ExtendedLimit->BasicLimitInformation.LimitFlags & JOB_OBJECT_LIMIT_PRIORITY_CLASS)
-    {
-        if (ExtendedLimit->BasicLimitInformation.PriorityClass > PROCESS_PRIORITY_CLASS_ABOVE_NORMAL ||
-            ExtendedLimit->BasicLimitInformation.PriorityClass <= PROCESS_PRIORITY_CLASS_INVALID)
-        {
-            Status = STATUS_INVALID_PARAMETER;
-            goto ExitFromBasicLimits;
-        }
-
-        /* https://learn.microsoft.com/en-us/windows/win32/api/winnt/ns-winnt-jobobject_basic_limit_information:
-           "The calling process must enable the SE_INC_BASE_PRIORITY_NAME
-           privilege" */
-        if (SeCheckPrivilegedObject(SeIncreaseBasePriorityPrivilege,
-                                    Job,
-                                    JOB_OBJECT_SET_ATTRIBUTES,
-                                    PreviousMode))
-        {
-            Job->PriorityClass = ExtendedLimit->BasicLimitInformation.PriorityClass;
-        }
-        else
-        {
-            Status = STATUS_PRIVILEGE_NOT_HELD;
-            goto ExitFromBasicLimits;
-        }
-    }
-
-    if (ExtendedLimit->BasicLimitInformation.LimitFlags & JOB_OBJECT_LIMIT_SCHEDULING_CLASS)
-    {
-        if (ExtendedLimit->BasicLimitInformation.SchedulingClass >= PSP_JOB_SCHEDULING_CLASSES)
-        {
-            Status = STATUS_INVALID_PARAMETER;
-            goto ExitFromBasicLimits;
-        }
-
-        /* https://learn.microsoft.com/en-us/windows/win32/api/winnt/ns-winnt-jobobject_basic_limit_information:
-           "To use a scheduling class greater than 5, the calling process must
-           enable the SE_INC_BASE_PRIORITY_NAME privilege" */
-        if (ExtendedLimit->BasicLimitInformation.SchedulingClass > PSP_JOB_SCHEDULING_CLASS_DEFAULT)
-        {
-            if (SeCheckPrivilegedObject(SeIncreaseBasePriorityPrivilege,
-                                        Job,
-                                        JOB_OBJECT_SET_ATTRIBUTES,
-                                        PreviousMode))
-            {
-                Job->SchedulingClass = ExtendedLimit->BasicLimitInformation.SchedulingClass;
-            }
-            else
-            {
-                Status = STATUS_PRIVILEGE_NOT_HELD;
-                goto ExitFromBasicLimits;
-            }
-        }
-        else
-        {
-            Job->SchedulingClass = ExtendedLimit->BasicLimitInformation.SchedulingClass;
-        }
-    }
-
-    /*
-     * Extended Memory Limits
-     */
-
-    /* Acquire the memory limits lock */
-    KeAcquireGuardedMutexUnsafe(&Job->MemoryLimitsLock);
-
-    if (ExtendedLimit->BasicLimitInformation.LimitFlags & JOB_OBJECT_LIMIT_PROCESS_MEMORY)
-    {
-        Job->ProcessMemoryLimit = ExtendedLimit->ProcessMemoryLimit >> PAGE_SHIFT;
-    }
-
-    if (ExtendedLimit->BasicLimitInformation.LimitFlags & JOB_OBJECT_LIMIT_JOB_MEMORY)
-    {
-        Job->JobMemoryLimit = ExtendedLimit->JobMemoryLimit >> PAGE_SHIFT;
-    }
-
-    /* Update the job's limit flags with the new ones. This includes dealing
-       with those extended limits that only set some flag */
-    Job->LimitFlags = ExtendedLimit->BasicLimitInformation.LimitFlags;
-
-
-    /* Release locks */
-
-    KeReleaseGuardedMutexUnsafe(&Job->MemoryLimitsLock);
-
-ExitFromBasicLimits:
-
+    else
+        Flags |= Job->LimitFlags & ~PSP_JOB_BASIC_LIMIT_VALID_FLAGS;
+    Job->LimitFlags = Flags;
+    ExReleasePushLockExclusive(&PspJobCommitLock);
     ExReleaseResourceLite(&Job->JobLock);
-
-    return Status;
+    return STATUS_SUCCESS;
 }
 
 /*!
@@ -1179,7 +1562,7 @@ PspAssociateCompletionPortCallback(
 
     Job = (PEJOB)Context;
 
-    ASSERT(Process->Job == Job);
+    ASSERT(PspJobContains(Job, Process->Job));
     ASSERT(Job->CompletionPort != NULL);
 
     ASSERT(ExIsResourceAcquiredExclusiveLite(&Job->JobLock) != 0);
@@ -1257,8 +1640,10 @@ PspAssociateCompletionPortWithJob(
         return STATUS_INVALID_PARAMETER;
     }
 
+    ExAcquirePushLockExclusive(&PspJobCommitLock);
     Job->CompletionKey = AssociateCpInfo->CompletionKey;
     Job->CompletionPort = IoCompletion;
+    ExReleasePushLockExclusive(&PspJobCommitLock);
 
     /* Inform all processes in the job about the association
        N.B. Assignment is serialized by JobLock; a process is therefore covered
@@ -1331,7 +1716,7 @@ PspQueryJobBasicAccountingInfo(
          NextEntry != &Job->ProcessListHead;
          NextEntry = NextEntry->Flink)
     {
-        PEPROCESS Process = CONTAINING_RECORD(NextEntry, EPROCESS, JobLinks);
+        PEPROCESS Process = CONTAINING_RECORD(NextEntry, PSP_JOB_MEMBER, JobEntry)->Process;
 
         /* Skip folded accounting processes */
         if (!FlagOn(Process->JobStatus, PSP_JOB_ACCOUNTING_FOLDED))
@@ -1339,6 +1724,9 @@ PspQueryJobBasicAccountingInfo(
             KeQueryValuesProcess(&Process->Pcb, &Values);
 
             /* Accumulate user and kernel times, and I/O counts */
+            BasicAndIo->BasicInfo.TotalPageFaultCount += Process->Vm.PageFaultCount;
+            BasicAndIo->BasicInfo.ThisPeriodTotalUserTime.QuadPart += Values.TotalUserTime.QuadPart;
+            BasicAndIo->BasicInfo.ThisPeriodTotalKernelTime.QuadPart += Values.TotalKernelTime.QuadPart;
             BasicAndIo->BasicInfo.TotalUserTime.QuadPart += Values.TotalUserTime.QuadPart;
             BasicAndIo->BasicInfo.TotalKernelTime.QuadPart += Values.TotalKernelTime.QuadPart;
             BasicAndIo->IoInfo.ReadOperationCount += Values.IoInfo.ReadOperationCount;
@@ -1350,10 +1738,221 @@ PspQueryJobBasicAccountingInfo(
         }
     }
 
-    /* Release the job lock */
+    BasicAndIo->BasicInfo.ThisPeriodTotalUserTime.QuadPart -= Job->UserTimeBase.QuadPart;
+    BasicAndIo->BasicInfo.ThisPeriodTotalKernelTime.QuadPart -= Job->KernelTimeBase.QuadPart;
     ExReleaseResourceAndLeaveCriticalRegion(&Job->JobLock);
-
     return STATUS_SUCCESS;
+}
+
+static
+NTSTATUS
+NTAPI
+PspCheckProcessTime(
+    _In_ PEPROCESS Process,
+    _In_ PVOID Context)
+{
+    PEJOB Job = Context;
+    PROCESS_VALUES Values;
+    BOOLEAN Expired = FALSE;
+
+    KeQueryValuesProcess(&Process->Pcb, &Values);
+    ExEnterCriticalRegionAndAcquireResourceExclusive(&Job->JobLock);
+    if (!FlagOn(Process->JobStatus, PSP_JOB_NOT_REALLY_ACTIVE) &&
+        FlagOn(Job->LimitFlags, JOB_OBJECT_LIMIT_PROCESS_TIME) &&
+        (ULONGLONG)Values.TotalUserTime.QuadPart > (ULONGLONG)Job->PerProcessUserTimeLimit.QuadPart)
+    {
+        Expired = TRUE;
+        Job->TotalTerminatedProcesses++;
+        if (Job->CompletionPort)
+            PspSendJobMessageLocked(Job, JOB_OBJECT_MSG_END_OF_PROCESS_TIME,
+                                    Process->UniqueProcessId, FALSE);
+    }
+    ExReleaseResourceAndLeaveCriticalRegion(&Job->JobLock);
+    if (Expired)
+    {
+        PSP_TERMINATE_PROCESS_CONTEXT Terminate = {Job, STATUS_QUOTA_EXCEEDED};
+
+        PspTerminateProcessCallback(Process, &Terminate);
+    }
+    return STATUS_SUCCESS;
+}
+
+static
+ULONGLONG
+PspReadJobCycles(
+    _In_ PEJOB Job)
+{
+    ULONGLONG Cycles = Job->TotalCycles;
+    PLIST_ENTRY Entry;
+    PEPROCESS Process;
+
+    for (Entry = Job->ProcessListHead.Flink; Entry != &Job->ProcessListHead; Entry = Entry->Flink)
+    {
+        Process = CONTAINING_RECORD(Entry, PSP_JOB_MEMBER, JobEntry)->Process;
+        Cycles += Process->CycleTime;
+    }
+    return Cycles;
+}
+
+static
+VOID
+PspUpdateJobRate(
+    _Inout_ PEJOB Job,
+    _In_ ULONGLONG CpuTime)
+{
+    ULONGLONG Now = KeQueryInterruptTime();
+    ULONG Flags = Job->CpuLimits.ControlFlags;
+    ULONG Rate = 0;
+    BOOLEAN Limit;
+    LONGLONG Budget;
+
+    if (Flags & JOB_OBJECT_CPU_RATE_CONTROL_HARD_CAP)
+        Rate = Job->CpuLimits.CpuRate;
+    else if (Flags & JOB_OBJECT_CPU_RATE_CONTROL_MIN_MAX_RATE)
+        Rate = Job->CpuLimits.CpuRate >> 16;
+
+    /* Carry excess processor time forward, without banking idle time. */
+    if (Rate && Job->ActiveProcesses && Job->RateStart && CpuTime >= Job->RateTime)
+    {
+        Budget = (Now - Job->RateStart) * KeNumberProcessors * Rate / 10000;
+        Job->RateDebt += (LONGLONG)(CpuTime - Job->RateTime) - Budget;
+        Job->RateDebt = max(Job->RateDebt, 0);
+    }
+    else
+        Job->RateDebt = 0;
+
+    Job->RateStart = Job->ActiveProcesses ? Now : 0;
+    Job->RateTime = CpuTime;
+    Limit = Job->RateDebt > 0 && Rate < 10000;
+    if (Limit != Job->RateLimited)
+    {
+        Job->RateLimited = Limit;
+        PspEnumerateProcessesInJobLocked(Job, PspApplyJobFreeze, NULL);
+    }
+}
+
+static
+VOID
+PspEvaluateJobLimits(
+    _In_ PEJOB Job)
+{
+    JOBOBJECT_BASIC_AND_IO_ACCOUNTING_INFORMATION Usage;
+    JOBOBJECT_NOTIFICATION_LIMIT_INFORMATION_2 *Limits = &Job->NotificationLimits;
+    BOOLEAN Terminate = FALSE;
+    ULONG Violations = 0;
+    ULONGLONG Memory;
+
+    ExEnterCriticalRegionAndAcquireResourceExclusive(&PspJobHierarchyLock);
+    ExAcquireResourceExclusiveLite(&Job->JobLock, TRUE);
+    PspQueryJobBasicAccountingInfo(Job, &Usage);
+    if (Job->CpuLimits.ControlFlags || Job->RateLimited)
+        PspUpdateJobRate(Job, Usage.BasicInfo.TotalUserTime.QuadPart + Usage.BasicInfo.TotalKernelTime.QuadPart);
+    if (Job->CycleLimit && PspReadJobCycles(Job) >= Job->CycleLimit)
+    {
+        Job->CycleLimit = 0;
+        if (Job->CompletionPort)
+            PspSendJobMessageLocked(Job, JOB_OBJECT_MSG_JOB_CYCLE_TIME_LIMIT, NULL, FALSE);
+    }
+    Memory = (ULONGLONG)Job->CurrentJobMemoryUsed << PAGE_SHIFT;
+    if (Limits->LimitFlags & JOB_OBJECT_LIMIT_JOB_MEMORY_TOTAL)
+        Memory += (ULONGLONG)Job->SharedPages << PAGE_SHIFT;
+    if (Limits->IoReadBytesLimit && Usage.IoInfo.ReadTransferCount >= Limits->IoReadBytesLimit)
+        Violations |= JOB_OBJECT_LIMIT_JOB_READ_BYTES;
+    if (Limits->IoWriteBytesLimit && Usage.IoInfo.WriteTransferCount >= Limits->IoWriteBytesLimit)
+        Violations |= JOB_OBJECT_LIMIT_JOB_WRITE_BYTES;
+    if (Limits->PerJobUserTimeLimit.QuadPart &&
+        Usage.BasicInfo.TotalUserTime.QuadPart >= Limits->PerJobUserTimeLimit.QuadPart)
+        Violations |= JOB_OBJECT_LIMIT_JOB_TIME;
+    if (Limits->JobHighMemoryLimit && Memory > Limits->JobHighMemoryLimit)
+        Violations |= JOB_OBJECT_LIMIT_JOB_MEMORY;
+    if (Limits->JobLowMemoryLimit && Memory < Limits->JobLowMemoryLimit)
+        Violations |= JOB_OBJECT_LIMIT_JOB_MEMORY_LOW;
+    if (Violations && !InterlockedOr((PLONG)&Job->ViolationFlags, Violations) && Job->CompletionPort)
+        PspSendJobMessageLocked(Job, JOB_OBJECT_MSG_NOTIFICATION_LIMIT, NULL, FALSE);
+
+    if ((Job->LimitFlags & JOB_OBJECT_LIMIT_JOB_TIME) &&
+        (ULONGLONG)(Usage.BasicInfo.TotalUserTime.QuadPart - Job->UserTimeBase.QuadPart) >
+        (ULONGLONG)Job->PerJobUserTimeLimit.QuadPart)
+    {
+        if (!Job->EndOfJobTimeAction || !Job->CompletionPort ||
+            !(Job->CompletionFilter & (1UL << JOB_OBJECT_MSG_END_OF_JOB_TIME)))
+            Terminate = TRUE;
+        else if (NT_SUCCESS(PspSendJobMessageLocked(Job, JOB_OBJECT_MSG_END_OF_JOB_TIME, NULL, FALSE)))
+        {
+            Job->LimitFlags &= ~JOB_OBJECT_LIMIT_JOB_TIME;
+            Job->PerJobUserTimeLimit.QuadPart = 0;
+        }
+    }
+    ExReleaseResourceLite(&Job->JobLock);
+    ExReleaseResourceAndLeaveCriticalRegion(&PspJobHierarchyLock);
+
+    if (Terminate)
+    {
+        PspTerminateJobObject(Job, STATUS_QUOTA_EXCEEDED);
+        ExEnterCriticalRegionAndAcquireResourceShared(&Job->JobLock);
+        if (!Job->ActiveProcesses && Job->CompletionPort && !Job->EndOfJobTimeAction)
+            PspSendJobMessageLocked(Job, JOB_OBJECT_MSG_END_OF_JOB_TIME, NULL, FALSE);
+        ExReleaseResourceAndLeaveCriticalRegion(&Job->JobLock);
+    }
+    else if (Job->LimitFlags & JOB_OBJECT_LIMIT_PROCESS_TIME)
+        PspEnumerateProcessesInJob(Job, PspCheckProcessTime, Job);
+}
+
+static
+VOID
+NTAPI
+PspJobLimitWorker(
+    _In_opt_ PVOID Context)
+{
+    PLIST_ENTRY Entry;
+    PEJOB Job, Previous = NULL;
+    BOOLEAN RateTimer = FALSE;
+    LARGE_INTEGER DueTime;
+
+    ExAcquireFastMutex(&PsJobListLock);
+    Entry = PsJobListHead.Flink;
+    while (Entry != &PsJobListHead)
+    {
+        Job = CONTAINING_RECORD(Entry, EJOB, JobLinks);
+        Entry = Entry->Flink;
+        if ((!Job->ActiveProcesses && !Job->RateLimited) ||
+            (!(Job->LimitFlags & (JOB_OBJECT_LIMIT_PROCESS_TIME | JOB_OBJECT_LIMIT_JOB_TIME)) &&
+             !Job->NotificationLimits.LimitFlags && !Job->CycleLimit && !Job->RateLimited &&
+             !(Job->CpuLimits.ControlFlags & (JOB_OBJECT_CPU_RATE_CONTROL_HARD_CAP |
+                                               JOB_OBJECT_CPU_RATE_CONTROL_MIN_MAX_RATE))) ||
+            !ObReferenceObjectSafe(Job))
+            continue;
+
+        ExReleaseFastMutex(&PsJobListLock);
+        if (Previous)
+            ObDereferenceObject(Previous);
+        PspEvaluateJobLimits(Job);
+        if (Job->CycleLimit || Job->RateLimited ||
+            (Job->CpuLimits.ControlFlags & (JOB_OBJECT_CPU_RATE_CONTROL_HARD_CAP |
+                                            JOB_OBJECT_CPU_RATE_CONTROL_MIN_MAX_RATE)))
+            RateTimer = TRUE;
+        Previous = Job;
+        ExAcquireFastMutex(&PsJobListLock);
+        Entry = Job->JobLinks.Flink;
+    }
+    ExReleaseFastMutex(&PsJobListLock);
+    if (Previous)
+        ObDereferenceObject(Previous);
+    InterlockedExchange(&PspJobWorkPending, 0);
+    if (RateTimer)
+    {
+        DueTime.QuadPart = -(LONGLONG)KeMaximumIncrement;
+        KeSetTimer(&PspRateTimer, DueTime, &PspRateDpc);
+    }
+}
+
+VOID
+NTAPI
+PspCheckJobLimits(VOID)
+{
+    if (PspRateTimerReady && !IsListEmpty(&PsJobListHead) &&
+        !InterlockedCompareExchange(&PspJobWorkPending, 1, 0))
+        ExQueueWorkItem(&PspJobWork, DelayedWorkQueue);
 }
 
 /*!
@@ -1388,6 +1987,7 @@ PspQueryJobLimitInformation(
     KeEnterGuardedRegionThread(CurrentThread);
     ExAcquireResourceSharedLite(&Job->JobLock, TRUE);
 
+    RtlZeroMemory(ExtendedLimit, sizeof(*ExtendedLimit));
     /* Copy basic limit information */
     ExtendedLimit->BasicLimitInformation.LimitFlags = Job->LimitFlags;
     ExtendedLimit->BasicLimitInformation.MinimumWorkingSetSize = Job->MinimumWorkingSetSize;
@@ -1402,14 +2002,14 @@ PspQueryJobLimitInformation(
     /* If extended limits are requested, include memory limits */
     if (Extended)
     {
-        KeAcquireGuardedMutexUnsafe(&Job->MemoryLimitsLock);
+        ExAcquirePushLockShared(&PspJobCommitLock);
 
-        ExtendedLimit->ProcessMemoryLimit = Job->ProcessMemoryLimit << PAGE_SHIFT;
-        ExtendedLimit->JobMemoryLimit = Job->JobMemoryLimit << PAGE_SHIFT;
-        ExtendedLimit->PeakProcessMemoryUsed = Job->PeakProcessMemoryUsed << PAGE_SHIFT;
-        ExtendedLimit->PeakJobMemoryUsed = Job->PeakJobMemoryUsed << PAGE_SHIFT;
+        ExtendedLimit->ProcessMemoryLimit = (SIZE_T)Job->ProcessMemoryLimit << PAGE_SHIFT;
+        ExtendedLimit->JobMemoryLimit = (SIZE_T)Job->JobMemoryLimit << PAGE_SHIFT;
+        ExtendedLimit->PeakProcessMemoryUsed = (SIZE_T)Job->PeakProcessMemoryUsed << PAGE_SHIFT;
+        ExtendedLimit->PeakJobMemoryUsed = (SIZE_T)Job->PeakJobMemoryUsed << PAGE_SHIFT;
 
-        KeReleaseGuardedMutexUnsafe(&Job->MemoryLimitsLock);
+        ExReleasePushLockShared(&PspJobCommitLock);
 
         /* Zero out IoInfo to avoid kernel memory leaks */
         RtlZeroMemory(&ExtendedLimit->IoInfo, sizeof(ExtendedLimit->IoInfo));
@@ -1438,40 +2038,15 @@ PspQueryJobMemoryUsage(
     _Out_ PPROCESS_JOB_MEMORY_INFO MemoryInfo)
 {
     PKTHREAD CurrentThread = KeGetCurrentThread();
-    PLIST_ENTRY NextEntry;
-    SIZE_T CommitPages = 0;
-    SIZE_T PeakPages;
-
     RtlZeroMemory(MemoryInfo, sizeof(*MemoryInfo));
-
     KeEnterGuardedRegionThread(CurrentThread);
-    ExAcquireResourceSharedLite(&Job->JobLock, TRUE);
-
-    for (NextEntry = Job->ProcessListHead.Flink;
-         NextEntry != &Job->ProcessListHead;
-         NextEntry = NextEntry->Flink)
-    {
-        PEPROCESS Process = CONTAINING_RECORD(NextEntry, EPROCESS, JobLinks);
-
-        CommitPages += Process->CommitCharge;
-    }
-
-    KeAcquireGuardedMutexUnsafe(&Job->MemoryLimitsLock);
-
-    /* Nothing charges the job as it commits, so the peak moves forward when it is read */
-    PeakPages = max((SIZE_T)Job->PeakJobMemoryUsed, CommitPages);
-    Job->PeakJobMemoryUsed = (ULONG)min(PeakPages, (SIZE_T)MAXULONG);
-
+    ExAcquirePushLockShared(&PspJobCommitLock);
     if (Job->LimitFlags & JOB_OBJECT_LIMIT_JOB_MEMORY)
         MemoryInfo->PrivateCommitLimit = (ULONGLONG)Job->JobMemoryLimit << PAGE_SHIFT;
-
-    KeReleaseGuardedMutexUnsafe(&Job->MemoryLimitsLock);
-
-    ExReleaseResourceLite(&Job->JobLock);
+    MemoryInfo->PrivateCommitUsage = (ULONGLONG)Job->CurrentJobMemoryUsed << PAGE_SHIFT;
+    MemoryInfo->PeakPrivateCommitUsage = (ULONGLONG)Job->PeakJobMemoryUsed << PAGE_SHIFT;
+    ExReleasePushLockShared(&PspJobCommitLock);
     KeLeaveGuardedRegionThread(CurrentThread);
-
-    MemoryInfo->PrivateCommitUsage = (ULONGLONG)CommitPages << PAGE_SHIFT;
-    MemoryInfo->PeakPrivateCommitUsage = (ULONGLONG)PeakPages << PAGE_SHIFT;
 }
 
 /*!
@@ -1768,6 +2343,32 @@ PspSetJobUIRestrictions(
 
     ExEnterCriticalRegionAndAcquireResourceExclusive(&Job->JobLock);
 
+    if (UIRestrictionsClass && !Job->UIRestrictionsClass)
+    {
+        PEJOB Parent = Job->ParentJob;
+
+        while (Parent && !Parent->UIRestrictionsClass)
+            Parent = Parent->ParentJob;
+        if (Parent || Job->RestrictedDescendants)
+        {
+            ExReleaseResourceAndLeaveCriticalRegion(&Job->JobLock);
+            return STATUS_NOT_SUPPORTED;
+        }
+    }
+
+    if (FlagOn(UIRestrictionsClass, JOB_OBJECT_UILIMIT_GLOBALATOMS) && !Job->JobAtomTable)
+    {
+        PRTL_ATOM_TABLE Table = NULL;
+
+        Status = RtlCreateAtomTable(37, &Table);
+        if (!NT_SUCCESS(Status))
+        {
+            ExReleaseResourceAndLeaveCriticalRegion(&Job->JobLock);
+            return Status;
+        }
+        Job->JobAtomTable = Table;
+    }
+
     /* Only bother win32k if something actually changes */
     if (Job->UIRestrictionsClass != UIRestrictionsClass)
     {
@@ -1776,6 +2377,11 @@ PspSetJobUIRestrictions(
                                         UlongToPtr(UIRestrictionsClass));
         if (NT_SUCCESS(Status))
         {
+            PEJOB Parent;
+            LONG Change = (UIRestrictionsClass != 0) - (Job->UIRestrictionsClass != 0);
+
+            for (Parent = Job->ParentJob; Parent; Parent = Parent->ParentJob)
+                InterlockedExchangeAdd(&Parent->RestrictedDescendants, Change);
             Job->UIRestrictionsClass = UIRestrictionsClass;
         }
     }
@@ -1855,6 +2461,11 @@ NtCreateJobObject(
 
     RtlZeroMemory(Job, sizeof(*Job));
 
+    Job->CompletionFilter = 0x3FFE;
+    Job->JobId = InterlockedExchangeAdd(&PspNextJobId, 4) + 4;
+    Job->IoPriorityLimit = 5;
+    Job->PagePriorityLimit = 8;
+    Job->FreezeTime = TRUE;
     InitializeListHead(&Job->JobSetLinks);
     InitializeListHead(&Job->ProcessListHead);
 
@@ -1864,9 +2475,6 @@ NtCreateJobObject(
 
     /* Inherit the session ID from the caller */
     Job->SessionId = PsGetProcessSessionId(CurrentProcess);
-
-    /* Initialize the job limits lock */
-    KeInitializeGuardedMutex(&Job->MemoryLimitsLock);
 
     /* Initialize the job lock */
     (VOID)ExInitializeResource(&Job->JobLock);
@@ -1881,6 +2489,18 @@ NtCreateJobObject(
     ExAcquireFastMutex(&PsJobListLock);
     InsertTailList(&PsJobListHead, &Job->JobLinks);
     ExReleaseFastMutex(&PsJobListLock);
+
+    Status = ExUuidCreate(&Job->ContainerId);
+    if (!NT_SUCCESS(Status))
+    {
+        LARGE_INTEGER Time;
+
+        KeQuerySystemTime(&Time);
+        RtlCopyMemory(&Job->ContainerId, &Time, sizeof(Time));
+        Job->ContainerId.Data1 = Job->JobId;
+        Job->ContainerId.Data3 = (Job->ContainerId.Data3 & 0xfff) | 0x1000;
+        Job->ContainerId.Data4[0] = 0x80;
+    }
 
     /* Insert the job object into the object table  */
     Status = ObInsertObject(Job,
@@ -1900,6 +2520,7 @@ NtCreateJobObject(
         _SEH2_EXCEPT(EXCEPTION_EXECUTE_HANDLER)
         {
             Status = _SEH2_GetExceptionCode();
+            ObCloseHandle(Handle, PreviousMode);
         }
         _SEH2_END;
     }
@@ -1909,12 +2530,12 @@ NtCreateJobObject(
 
 NTSTATUS
 NTAPI
-NtCreateJobSet(IN ULONG NumJob,
-               IN PJOB_SET_ARRAY UserJobSet,
-               IN ULONG Flags)
+NtCreateJobSet(
+    _In_ ULONG NumJob,
+    _In_reads_(NumJob) PJOB_SET_ARRAY UserJobSet,
+    _In_ ULONG Flags)
 {
-    UNIMPLEMENTED;
-    return STATUS_NOT_IMPLEMENTED;
+    return STATUS_NOT_SUPPORTED;
 }
 
 /*!
@@ -1981,6 +2602,7 @@ NtOpenJobObject(
         _SEH2_EXCEPT(EXCEPTION_EXECUTE_HANDLER)
         {
             Status = _SEH2_GetExceptionCode();
+            ObCloseHandle(Handle, PreviousMode);
         }
         _SEH2_END;
     }
@@ -2048,22 +2670,14 @@ NtAssignProcessToJobObject(
     /* Get the session ID - it must match the process and the job creator */
     SessionId = PsGetProcessSessionId(Process);
 
-    if (Process->Job != NULL || SessionId != Job->SessionId)
+    if (SessionId != Job->SessionId)
     {
-        /* Return STATUS_ACCESS_DENIED if the process is already assigned
-           to a job or the session ID is different */
         ObDereferenceObject(Job);
         ObDereferenceObject(Process);
         return STATUS_ACCESS_DENIED;
     }
 
     Status = PspAssignProcessToJob(Process, Job);
-
-    if (Status == STATUS_QUOTA_EXCEEDED)
-    {
-        /* Preserve the assignment failure */
-        (VOID)PsTerminateProcess(Process, STATUS_QUOTA_EXCEEDED);
-    }
 
     ObDereferenceObject(Job);
     ObDereferenceObject(Process);
@@ -2096,7 +2710,6 @@ NtIsProcessInJob(
 {
     KPROCESSOR_MODE PreviousMode;
     PEPROCESS Process;
-    PEJOB ProcessJob;
     PEJOB JobObjectFromHandle;
     NTSTATUS Status;
 
@@ -2112,61 +2725,41 @@ NtIsProcessInJob(
     }
     else
     {
-        /* Reference the process object by handle */
         Status = ObReferenceObjectByHandle(ProcessHandle,
-                                           PROCESS_QUERY_INFORMATION,
+                                           PROCESS_QUERY_LIMITED_INFORMATION,
                                            PsProcessType,
                                            PreviousMode,
                                            (PVOID *)&Process,
                                            NULL);
-        if (!NT_SUCCESS(Status))
+        if (Status == STATUS_ACCESS_DENIED)
         {
-            return Status;
-        }
-    }
-
-    /* Get the job object associated with the process */
-    ProcessJob = Process->Job;
-
-    if (ProcessJob != NULL)
-    {
-        /* If no specific job handle is provided,
-           the process is assigned to a job */
-        if (JobHandle == NULL)
-        {
-            Status = STATUS_PROCESS_IN_JOB;
-        }
-        else
-        {
-            /* Get the job object from the provided job handle
-               and compare it with the process job */
-            Status = ObReferenceObjectByHandle(JobHandle,
-                                               JOB_OBJECT_QUERY,
-                                               PsJobType,
+            Status = ObReferenceObjectByHandle(ProcessHandle,
+                                               PROCESS_QUERY_INFORMATION,
+                                               PsProcessType,
                                                PreviousMode,
-                                               (PVOID *)&JobObjectFromHandle,
+                                               (PVOID *)&Process,
                                                NULL);
-            if (NT_SUCCESS(Status))
-            {
-                /* Compare the job objects */
-                if ((ProcessJob == JobObjectFromHandle))
-                {
-                    Status = STATUS_PROCESS_IN_JOB;
-                }
-                else
-                {
-                    Status = STATUS_PROCESS_NOT_IN_JOB;
-                }
-
-                /* Dereference the job object handle */
-                ObDereferenceObject(JobObjectFromHandle);
-            }
         }
+        if (!NT_SUCCESS(Status))
+            return Status;
     }
+
+    if (!JobHandle)
+        Status = Process->Job ? STATUS_PROCESS_IN_JOB : STATUS_PROCESS_NOT_IN_JOB;
     else
     {
-        /* The process is not assigned to any job */
-        Status = STATUS_PROCESS_NOT_IN_JOB;
+        Status = ObReferenceObjectByHandle(JobHandle,
+                                           JOB_OBJECT_QUERY,
+                                           PsJobType,
+                                           PreviousMode,
+                                           (PVOID *)&JobObjectFromHandle,
+                                           NULL);
+        if (NT_SUCCESS(Status))
+        {
+            Status = PspJobContains(JobObjectFromHandle, Process->Job) ?
+                     STATUS_PROCESS_IN_JOB : STATUS_PROCESS_NOT_IN_JOB;
+            ObDereferenceObject(JobObjectFromHandle);
+        }
     }
 
     /* Dereference the process object if it was referenced */
@@ -2263,12 +2856,32 @@ NtQueryInformationJobObject(
 )
 {
     PEJOB Job;
-    NTSTATUS Status;
+    NTSTATUS Status = STATUS_SUCCESS;
     BOOLEAN NoOutput;
-    PVOID JobInfoBuffer;
+    union
+    {
+        struct
+        {
+            JOBOBJECT_EXTENDED_LIMIT_INFORMATION Limits;
+            SIZE_T TotalMemoryLimit;
+        } Extended;
+        struct
+        {
+            GUID Container;
+            GUID Telemetry;
+            ULONG Id;
+        } Identity;
+        ULONG Words[156];
+        ULONGLONG Values[78];
+    } Output;
+    PVOID JobInfoBuffer = &Output;
+    ULONG Scalar;
+    JOBOBJECT_NOTIFICATION_LIMIT_INFORMATION_2 Limits;
+    JOBOBJECT_LIMIT_VIOLATION_INFORMATION_2 Violation;
+    JOBOBJECT_CPU_RATE_CONTROL_INFORMATION Cpu;
+    GROUP_AFFINITY Group = {0};
     PKTHREAD CurrentThread;
     KPROCESSOR_MODE PreviousMode;
-    JOBOBJECT_EXTENDED_LIMIT_INFORMATION ExtendedLimit;
     JOBOBJECT_BASIC_AND_IO_ACCOUNTING_INFORMATION BasicAndIo;
     JOBOBJECT_BASIC_UI_RESTRICTIONS UiRestrictions;
     ULONG RequiredLength, RequiredAlign, ReturnRequiredLength;
@@ -2278,7 +2891,7 @@ NtQueryInformationJobObject(
     CurrentThread  = KeGetCurrentThread();
 
     /* Validate that JobInformationClass is in the expected range */
-    if (JobInformationClass > JobObjectJobSetInformation ||
+    if (JobInformationClass >= MaxJobObjectInfoClass ||
         JobInformationClass < JobObjectBasicAccountingInformation)
     {
         return STATUS_INVALID_INFO_CLASS;
@@ -2286,25 +2899,21 @@ NtQueryInformationJobObject(
 
     /* Determine the required length and alignment for the class */
     RequiredLength = PspJobInfoLengths[JobInformationClass];
-    RequiredAlign = PspJobInfoAlign[JobInformationClass];
+    RequiredAlign = PspJobInformationAlignment(JobInformationClass);
     ReturnRequiredLength = RequiredLength;
 
-    /* If length mismatch (needed versus provided) */
-    if (JobInformationLength != RequiredLength)
-    {
-        /* This can only be accepted if the class is variable length
-           (JobObjectBasicProcessIdList or JobObjectSecurityLimitInformation) or
-           if size is bigger than needed */
-        if ((JobInformationClass != JobObjectBasicProcessIdList &&
-                JobInformationClass != JobObjectSecurityLimitInformation) ||
-            JobInformationLength < RequiredLength)
-        {
-            return STATUS_INFO_LENGTH_MISMATCH;
-        }
+    if (!PspValidJobInfoSize(JobInformationClass, JobInformationLength, FALSE))
+        return STATUS_INFO_LENGTH_MISMATCH;
 
-        /* Set what we need to copy out */
-        RequiredLength = JobInformationLength;
-    }
+    if (JobInformationClass == JobObjectSecurityLimitInformation)
+        ReturnRequiredLength = JobInformationLength;
+    if (JobInformationClass != JobObjectBasicProcessIdList &&
+        JobInformationClass != JobObjectSecurityLimitInformation &&
+        JobInformationClass != JobObjectGroupInformation &&
+        JobInformationClass != JobObjectGroupInformationEx &&
+        JobInformationClass != JobObjectSiloRootDirectory &&
+        JobInformationClass != JobObjectIoRateControlInformation)
+        ReturnRequiredLength = RequiredLength = JobInformationLength;
 
     PreviousMode = ExGetPreviousMode();
 
@@ -2367,7 +2976,7 @@ NtQueryInformationJobObject(
         ObReferenceObject(Job);
     }
 
-    /* By default, assume we'll have to copy data */
+    RtlZeroMemory(&Output, sizeof(Output));
     NoOutput = FALSE;
 
     switch (JobInformationClass)
@@ -2384,8 +2993,8 @@ NtQueryInformationJobObject(
     {
         Status = PspQueryJobLimitInformation(Job,
                                              JobInformationClass == JobObjectExtendedLimitInformation,
-                                             &ExtendedLimit);
-        JobInfoBuffer = &ExtendedLimit;
+                                             &Output.Extended.Limits);
+        Output.Extended.TotalMemoryLimit = Job->TotalMemoryLimit << PAGE_SHIFT;
         break;
     }
     case JobObjectBasicProcessIdList:
@@ -2406,29 +3015,260 @@ NtQueryInformationJobObject(
         break;
     }
     case JobObjectSecurityLimitInformation:
+        break;
+    case JobObjectGroupInformation:
+    case JobObjectGroupInformationEx:
+        if (JobInformationLength % RequiredLength)
+        {
+            ReturnRequiredLength = JobInformationLength;
+            Status = STATUS_INVALID_PARAMETER;
+            break;
+        }
+        if (JobInformationClass == JobObjectGroupInformation && !(Job->LimitFlags & JOB_OBJECT_LIMIT_AFFINITY))
+            ReturnRequiredLength = RequiredLength = 0;
+        if (JobInformationLength < RequiredLength)
+            Status = STATUS_BUFFER_TOO_SMALL;
+        Group.Mask = (Job->LimitFlags & JOB_OBJECT_LIMIT_AFFINITY) ? Job->Affinity : KeActiveProcessors;
+        JobInfoBuffer = JobInformationClass == JobObjectGroupInformation ?
+                        (PVOID)&Group.Group : (PVOID)&Group;
+        break;
+    case JobObjectMemoryUsageInformation:
+        KeEnterCriticalRegion();
+        ExAcquirePushLockShared(&PspJobCommitLock);
+        Output.Values[0] = (ULONGLONG)Job->CurrentJobMemoryUsed << PAGE_SHIFT;
+        Output.Values[1] = (ULONGLONG)Job->PeakJobMemoryUsed << PAGE_SHIFT;
+        Output.Values[2] = (ULONGLONG)Job->SharedPages << PAGE_SHIFT;
+        ExReleasePushLockShared(&PspJobCommitLock);
+        KeLeaveCriticalRegion();
+        break;
+    case JobObjectNotificationLimitInformation:
+    case JobObjectNotificationLimitInformation2:
+    case JobObjectLimitViolationInformation:
+    case JobObjectLimitViolationInformation2:
+    case JobObjectCpuRateControlInformation:
+        ExEnterCriticalRegionAndAcquireResourceShared(&Job->JobLock);
+        Limits = Job->NotificationLimits;
+        Cpu = Job->CpuLimits;
+        ExReleaseResourceAndLeaveCriticalRegion(&Job->JobLock);
+
+        if (JobInformationClass == JobObjectCpuRateControlInformation)
+            JobInfoBuffer = &Cpu;
+        else if (JobInformationClass == JobObjectNotificationLimitInformation ||
+                 JobInformationClass == JobObjectNotificationLimitInformation2)
+        {
+            if (JobInformationClass == JobObjectNotificationLimitInformation2)
+                JobInfoBuffer = &Limits;
+            else
+            {
+                RtlCopyMemory(&Output, &Limits, 3 * sizeof(ULONGLONG));
+                if (RequiredLength == 56)
+                {
+                    Output.Values[3] = Limits.JobLowMemoryLimit;
+                    Output.Values[4] = Limits.JobHighMemoryLimit;
+                    Output.Words[10] = Limits.RateControlTolerance;
+                    Output.Words[11] = Limits.RateControlToleranceInterval;
+                    Output.Words[12] = Limits.LimitFlags & ~(JOB_OBJECT_LIMIT_IO_RATE_CONTROL |
+                                                            JOB_OBJECT_LIMIT_NET_RATE_CONTROL);
+                }
+                else
+                {
+                    Output.Values[3] = Limits.JobHighMemoryLimit;
+                    Output.Words[8] = Limits.RateControlTolerance;
+                    Output.Words[9] = Limits.RateControlToleranceInterval;
+                    Output.Words[10] = Limits.LimitFlags & (JOB_OBJECT_LIMIT_JOB_READ_BYTES |
+                                       JOB_OBJECT_LIMIT_JOB_WRITE_BYTES | JOB_OBJECT_LIMIT_JOB_TIME |
+                                       JOB_OBJECT_LIMIT_JOB_MEMORY | JOB_OBJECT_LIMIT_RATE_CONTROL);
+                }
+            }
+        }
+        else
+        {
+            RtlZeroMemory(&Violation, sizeof(Violation));
+            PspQueryJobBasicAccountingInfo(Job, &BasicAndIo);
+            Violation.LimitFlags = Limits.LimitFlags;
+            Violation.ViolationLimitFlags = InterlockedExchangeUL(&Job->ViolationFlags, 0);
+            Violation.IoReadBytes = BasicAndIo.IoInfo.ReadTransferCount;
+            Violation.IoWriteBytes = BasicAndIo.IoInfo.WriteTransferCount;
+            Violation.PerJobUserTime = BasicAndIo.BasicInfo.TotalUserTime;
+            Violation.JobMemory = (ULONGLONG)Job->CurrentJobMemoryUsed << PAGE_SHIFT;
+            if (Limits.LimitFlags & JOB_OBJECT_LIMIT_JOB_MEMORY_TOTAL)
+                Violation.JobMemory += (ULONGLONG)Job->SharedPages << PAGE_SHIFT;
+            Violation.IoReadBytesLimit = Limits.IoReadBytesLimit;
+            Violation.IoWriteBytesLimit = Limits.IoWriteBytesLimit;
+            Violation.PerJobUserTimeLimit = Limits.PerJobUserTimeLimit;
+            Violation.JobHighMemoryLimit = Limits.JobHighMemoryLimit;
+            Violation.JobLowMemoryLimit = Limits.JobLowMemoryLimit;
+            Violation.RateControlToleranceLimit = Limits.RateControlTolerance;
+            Violation.IoRateControlToleranceLimit = Limits.IoRateControlTolerance;
+            Violation.NetRateControlToleranceLimit = Limits.NetRateControlTolerance;
+            if (JobInformationClass == JobObjectLimitViolationInformation2)
+                JobInfoBuffer = &Violation;
+            else
+            {
+                Violation.LimitFlags &= ~(JOB_OBJECT_LIMIT_IO_RATE_CONTROL | JOB_OBJECT_LIMIT_NET_RATE_CONTROL);
+                if (RequiredLength == 80)
+                    Violation.LimitFlags &= ~(JOB_OBJECT_LIMIT_JOB_MEMORY_LOW | JOB_OBJECT_LIMIT_JOB_MEMORY_TOTAL);
+                Violation.ViolationLimitFlags &= Violation.LimitFlags;
+                RtlCopyMemory(&Output, &Violation, 80);
+                if (RequiredLength == 88)
+                {
+                    Output.Values[8] = Violation.JobLowMemoryLimit;
+                    Output.Values[9] = Violation.JobHighMemoryLimit;
+                    Output.Words[20] = Violation.RateControlTolerance;
+                    Output.Words[21] = Violation.RateControlToleranceLimit;
+                }
+            }
+        }
+        break;
     case JobObjectEndOfJobTimeInformation:
-    case JobObjectAssociateCompletionPortInformation:
     case JobObjectJobSetInformation:
-        DPRINT1("Class %d not implemented\n", JobInformationClass);
+    case JobObjectCompletionFilter:
+        if (JobInformationClass == JobObjectCompletionFilter)
+            Scalar = Job->CompletionFilter;
+        else if (JobInformationClass == JobObjectJobSetInformation)
+            Scalar = Job->MemberLevel;
+        else
+            Scalar = Job->EndOfJobTimeAction;
+        JobInfoBuffer = &Scalar;
+        break;
+    case JobObjectSharedCommit:
+        Output.Values[0] = Job->SharedPages;
+        break;
+    case JobObjectCompletionCounter:
+    case JobObjectInterferenceInformation:
+    case JobObjectMemoryPartitionInformation:
+    case JobObjectNetworkAccountingInformation:
+        break;
+    case JobObjectExtendedAccountingInformation:
+        ExEnterCriticalRegionAndAcquireResourceShared(&Job->JobLock);
+        PspQueryJobBasicAccountingInfo(Job, &BasicAndIo);
+        RtlCopyMemory(&Output, &BasicAndIo, sizeof(BasicAndIo));
+        Output.Values[18] = PspReadJobCycles(Job);
+        ExReleaseResourceAndLeaveCriticalRegion(&Job->JobLock);
+        break;
+    case JobObjectFreezeInformation:
+        ExEnterCriticalRegionAndAcquireResourceShared(&Job->JobLock);
+        Output.Words[0] = Job->FreezeTime ? 15 : 7;
+        Output.Words[1] = Job->Frozen | (Job->SwapRequested << 8);
+        Output.Words[2] = Job->WakeFilter[0];
+        Output.Words[3] = Job->WakeFilter[1];
+        ExReleaseResourceAndLeaveCriticalRegion(&Job->JobLock);
+        break;
+    case JobObjectWakeInformation:
+        RtlCopyMemory(&Output, &Job->ContainerId, sizeof(ULONGLONG));
+        break;
+    case JobObjectBackgroundInformation:
+        Output.Words[0] = Job->Background;
+        break;
+    case JobObjectContainerId:
+    case JobObjectContainerTelemetryId:
+        ExEnterCriticalRegionAndAcquireResourceShared(&Job->JobLock);
+        Output.Identity.Container = JobInformationClass == JobObjectContainerId ?
+                                    Job->ContainerId : Job->TelemetryId;
+        Output.Identity.Telemetry = Job->TelemetryId;
+        Output.Identity.Id = Job->JobId;
+        ExReleaseResourceAndLeaveCriticalRegion(&Job->JobLock);
+        break;
+    case JobObjectIoRateControlInformation:
         Status = STATUS_NOT_IMPLEMENTED;
         break;
-    case MaxJobObjectInfoClass:
+    case JobObjectNetRateControlInformation:
+        ExEnterCriticalRegionAndAcquireResourceShared(&Job->JobLock);
+        Output.Values[0] = Job->NetworkBandwidth;
+        Output.Words[2] = Job->NetworkFlags;
+        Output.Words[3] = Job->DscpTag;
+        ExReleaseResourceAndLeaveCriticalRegion(&Job->JobLock);
+        break;
+    case JobObjectSiloBasicInformation:
+        if (!Job->AppSilo)
+            Status = STATUS_JOB_NO_CONTAINER;
+        else
+        {
+            PEJOB Parent = Job->ParentJob;
+
+            while (Parent && !Parent->AppSilo)
+                Parent = Parent->ParentJob;
+            Output.Words[0] = Job->JobId;
+            Output.Words[1] = Parent ? Parent->JobId : 0;
+            Output.Words[2] = Job->ActiveProcesses;
+        }
+        break;
+    case JobObjectSiloRootDirectory:
+    {
+        PEJOB Parent = Job;
+
+        while (Parent && !Parent->AppSilo)
+            Parent = Parent->ParentJob;
+        ReturnRequiredLength = JobInformationLength;
+        Status = Parent ? STATUS_NOT_FOUND : STATUS_JOB_NO_CONTAINER;
+        break;
+    }
+    case JobObjectServerSiloBasicInformation:
+    case JobObjectServerSiloDiagnosticInformation:
+        Status = STATUS_JOB_NO_CONTAINER;
+        break;
+    case JobObjectServerSiloUserSharedData:
+        Output.Words[6] = MAXULONG;
+        break;
+    case JobObjectIoAttribution:
+        ExEnterCriticalRegionAndAcquireResourceShared(&Job->JobLock);
+        if (!Job->IoAttribution)
+            Status = STATUS_NOT_FOUND;
+        else
+        {
+            PspQueryJobBasicAccountingInfo(Job, &BasicAndIo);
+            Output.Values[1] = BasicAndIo.IoInfo.ReadOperationCount - Job->IoBase.ReadOperationCount;
+            Output.Values[4] = BasicAndIo.IoInfo.ReadTransferCount - Job->IoBase.ReadTransferCount;
+            Output.Values[5] = BasicAndIo.IoInfo.WriteOperationCount - Job->IoBase.WriteOperationCount;
+            Output.Values[8] = BasicAndIo.IoInfo.WriteTransferCount - Job->IoBase.WriteTransferCount;
+        }
+        ExReleaseResourceAndLeaveCriticalRegion(&Job->JobLock);
+        break;
+    case JobObjectEnergyTrackingState:
+        Output.Values[0] = Job->EnergyTracking;
+        break;
+    case JobObjectThreadImpersonationInformation:
+        Output.Words[0] = Job->RestrictImpersonation;
+        break;
+    case JobObjectIoPriorityLimit:
+    case JobObjectPagePriorityLimit:
+        if (JobInformationClass == JobObjectIoPriorityLimit)
+        {
+            Output.Words[1] = Job->IoPriorityLimit;
+            Output.Words[0] = Output.Words[1] < 5;
+        }
+        else
+        {
+            Output.Words[1] = Job->PagePriorityLimit;
+            Output.Words[0] = Output.Words[1] < 8;
+        }
+        break;
+    case JobObjectSchedulingRankBiasInformation:
+    case JobObjectTimerVirtualizationInformation:
+    case JobObjectCycleTimeNotification:
+    case JobObjectClearEvent:
+    case JobObjectClearPeakJobMemoryUsed:
+    case JobObjectCreateSilo:
+    case JobObjectServerSiloInitialize:
+    case JobObjectServerSiloRunningState:
+    case JobObjectSiloSystemRoot:
+    case JobObjectAssociateCompletionPortInformation:
+        Status = STATUS_INVALID_INFO_CLASS;
+        break;
     default:
-        DPRINT1("Invalid class %d\n", JobInformationClass);
-        Status = STATUS_NOT_IMPLEMENTED;
+        Status = STATUS_INVALID_INFO_CLASS;
         break;
     }
 
     /* Job is no longer required */
     ObDereferenceObject(Job);
 
-    /* If we succeeded, copy back data */
-    if (NT_SUCCESS(Status))
+    if (NT_SUCCESS(Status) || ReturnLength)
     {
         _SEH2_TRY
         {
             /* If we have anything to copy, do it */
-            if (!NoOutput)
+            if (NT_SUCCESS(Status) && !NoOutput && RequiredLength)
             {
                 RtlCopyMemory(JobInformation, JobInfoBuffer, RequiredLength);
             }
@@ -2500,7 +3340,7 @@ NtSetInformationJobObject(
     CurrentThread = KeGetCurrentThread();
 
     /* Validate that JobInformationClass is in the expected range */
-    if (JobInformationClass > JobObjectJobSetInformation ||
+    if (JobInformationClass >= MaxJobObjectInfoClass ||
         JobInformationClass < JobObjectBasicAccountingInformation)
     {
         return STATUS_INVALID_INFO_CLASS;
@@ -2508,7 +3348,7 @@ NtSetInformationJobObject(
 
     /* Determine the required length and alignment for the class */
     RequiredLength = PspJobInfoLengths[JobInformationClass];
-    RequiredAlign = PspJobInfoAlign[JobInformationClass];
+    RequiredAlign = PspJobInformationAlignment(JobInformationClass);
 
     PreviousMode = ExGetPreviousMode();
 
@@ -2536,21 +3376,11 @@ NtSetInformationJobObject(
         _SEH2_END;
     }
 
-    /* Validate that the provided buffer length matches the expected size
-       for the class */
-    if (JobInformationLength != RequiredLength)
-    {
+    if (!PspValidJobInfoSize(JobInformationClass, JobInformationLength, TRUE))
         return STATUS_INFO_LENGTH_MISMATCH;
-    }
 
-    DesiredAccess = JOB_OBJECT_SET_ATTRIBUTES;
-
-    /* If setting security limits, additional security access rights
-       are required */
-    if (JobInformationClass == JobObjectSecurityLimitInformation)
-    {
-        DesiredAccess |= JOB_OBJECT_SET_SECURITY_ATTRIBUTES;
-    }
+    DesiredAccess = JobInformationClass == JobObjectSecurityLimitInformation ?
+                    JOB_OBJECT_SET_SECURITY_ATTRIBUTES : JOB_OBJECT_SET_ATTRIBUTES;
 
     Status = ObReferenceObjectByHandle(JobHandle,
                                        DesiredAccess,
@@ -2578,6 +3408,7 @@ NtSetInformationJobObject(
     case JobObjectExtendedLimitInformation:
     {
         JOBOBJECT_EXTENDED_LIMIT_INFORMATION ExtendedLimit;
+        SIZE_T TotalMemoryLimit = 0;
         BOOLEAN IsExtendedLimit = JobInformationClass == JobObjectExtendedLimitInformation;
 
         _SEH2_TRY
@@ -2586,6 +3417,8 @@ NtSetInformationJobObject(
             if (IsExtendedLimit)
             {
                 ExtendedLimit = *(PJOBOBJECT_EXTENDED_LIMIT_INFORMATION)JobInformation;
+                if (JobInformationLength == sizeof(ExtendedLimit) + sizeof(SIZE_T))
+                    TotalMemoryLimit = *(PSIZE_T)((PUCHAR)JobInformation + sizeof(ExtendedLimit));
             }
             else
             {
@@ -2603,7 +3436,10 @@ NtSetInformationJobObject(
 
         Status = PspSetJobLimitsBasicOrExtended(Job,
                                                 &ExtendedLimit,
-                                                IsExtendedLimit);
+                                                IsExtendedLimit,
+                                                TotalMemoryLimit);
+        if (NT_SUCCESS(Status))
+            PspEnumerateProcessesInJob(Job, PspApplyProcessJobLimits, NULL);
         goto Exit;
     }
     case JobObjectAssociateCompletionPortInformation:
@@ -2641,22 +3477,454 @@ NtSetInformationJobObject(
         }
         _SEH2_END;
 
+        ExAcquireResourceExclusiveLite(&PspJobHierarchyLock, TRUE);
         Status = PspSetJobUIRestrictions(Job, UiRestrictions.UIRestrictionsClass);
+        ExReleaseResourceLite(&PspJobHierarchyLock);
         break;
     }
-    case JobObjectBasicAccountingInformation:
-    case JobObjectBasicAndIoAccountingInformation:
-    case JobObjectBasicProcessIdList:
-    case JobObjectEndOfJobTimeInformation:
-    case JobObjectJobSetInformation:
-    case JobObjectSecurityLimitInformation:
-        DPRINT1("Class %d not implemented\n", JobInformationClass);
-        Status = STATUS_NOT_IMPLEMENTED;
+    case JobObjectGroupInformation:
+    case JobObjectGroupInformationEx:
+    {
+        GROUP_AFFINITY Group = {0};
+
+        if (JobInformationClass == JobObjectGroupInformation && JobInformationLength != sizeof(USHORT))
+        {
+            Status = STATUS_INVALID_PARAMETER;
+            break;
+        }
+        _SEH2_TRY
+        {
+            if (JobInformationClass == JobObjectGroupInformation)
+            {
+                Group.Group = *(PUSHORT)JobInformation;
+                Group.Mask = KeActiveProcessors;
+            }
+            else
+            {
+                ULONG i;
+                GROUP_AFFINITY Entry;
+
+                for (i = 0; i < JobInformationLength / sizeof(Entry); i++)
+                {
+                    RtlCopyMemory(&Entry, (PGROUP_AFFINITY)JobInformation + i, sizeof(Entry));
+                    if (Entry.Group || (Entry.Mask && Group.Mask))
+                    {
+                        Status = STATUS_INVALID_PARAMETER;
+                        break;
+                    }
+                    Group.Mask |= Entry.Mask;
+                }
+            }
+        }
+        _SEH2_EXCEPT(EXCEPTION_EXECUTE_HANDLER)
+        {
+            Status = _SEH2_GetExceptionCode();
+            goto Exit;
+        }
+        _SEH2_END;
+
+        if (!NT_SUCCESS(Status) || Group.Group || (Group.Mask & ~KeActiveProcessors))
+        {
+            Status = STATUS_INVALID_PARAMETER;
+            break;
+        }
+        ExAcquireResourceExclusiveLite(&Job->JobLock, TRUE);
+        Job->Affinity = Group.Mask;
+        if (Group.Mask)
+            Job->LimitFlags |= JOB_OBJECT_LIMIT_AFFINITY;
+        else
+            Job->LimitFlags &= ~JOB_OBJECT_LIMIT_AFFINITY;
+        ExReleaseResourceLite(&Job->JobLock);
+        PspEnumerateProcessesInJob(Job, PspApplyProcessJobLimits, NULL);
         break;
-    case MaxJobObjectInfoClass:
-    default:
-        DPRINT1("Invalid class %d\n", JobInformationClass);
+    }
+    case JobObjectCpuRateControlInformation:
+    {
+        JOBOBJECT_CPU_RATE_CONTROL_INFORMATION Cpu;
+        ULONG Flags, Rate;
+
+        _SEH2_TRY
+        {
+            RtlCopyMemory(&Cpu, JobInformation, sizeof(Cpu));
+        }
+        _SEH2_EXCEPT(EXCEPTION_EXECUTE_HANDLER)
+        {
+            Status = _SEH2_GetExceptionCode();
+            goto Exit;
+        }
+        _SEH2_END;
+
+        Flags = Cpu.ControlFlags;
+        Rate = Cpu.CpuRate;
+        ExAcquireResourceExclusiveLite(&PspJobHierarchyLock, TRUE);
+        ExAcquireResourceExclusiveLite(&Job->JobLock, TRUE);
+        if (!Flags && !Rate && Job->CpuLimits.ControlFlags)
+            Job->CpuLimits = Cpu;
+        else if (!(Flags & JOB_OBJECT_CPU_RATE_CONTROL_ENABLE) || (Flags & ~0x1FUL) || !Rate)
+            Status = STATUS_INVALID_PARAMETER;
+        else if (Flags & JOB_OBJECT_CPU_RATE_CONTROL_MIN_MAX_RATE)
+        {
+            if ((Flags & (JOB_OBJECT_CPU_RATE_CONTROL_WEIGHT_BASED | JOB_OBJECT_CPU_RATE_CONTROL_HARD_CAP)) ||
+                !(USHORT)Rate || (USHORT)Rate > (Rate >> 16) || (Rate >> 16) > 10000)
+                Status = STATUS_INVALID_PARAMETER;
+            else
+                Job->CpuLimits = Cpu;
+        }
+        else if (Rate > 10000 ||
+                 ((Flags & JOB_OBJECT_CPU_RATE_CONTROL_WEIGHT_BASED) &&
+                  (Rate > 9 || (Flags & JOB_OBJECT_CPU_RATE_CONTROL_HARD_CAP))))
+            Status = STATUS_INVALID_PARAMETER;
+        else
+            Job->CpuLimits = Cpu;
+        if (NT_SUCCESS(Status))
+        {
+            Job->RateStart = 0;
+            Job->RateDebt = 0;
+            Job->RankBias = FALSE;
+            if (Job->RateLimited)
+            {
+                Job->RateLimited = FALSE;
+                PspEnumerateProcessesInJobLocked(Job, PspApplyJobFreeze, NULL);
+            }
+            if (!Flags)
+                Job->CycleLimit = 0;
+        }
+        ExReleaseResourceLite(&Job->JobLock);
+        ExReleaseResourceLite(&PspJobHierarchyLock);
+        if (NT_SUCCESS(Status) && Flags)
+            PspCheckJobLimits();
+        break;
+    }
+    case JobObjectNotificationLimitInformation:
+    case JobObjectNotificationLimitInformation2:
+    {
+        JOBOBJECT_NOTIFICATION_LIMIT_INFORMATION_2 Input = {0}, Limits = {0};
+        ULONG Flags, Allowed;
+
+        _SEH2_TRY
+        {
+            if (JobInformationClass == JobObjectNotificationLimitInformation && JobInformationLength == 56)
+            {
+                ULONGLONG Data[7];
+
+                RtlCopyMemory(Data, JobInformation, sizeof(Data));
+                RtlCopyMemory(&Input, Data, 3 * sizeof(ULONGLONG));
+                Input.JobLowMemoryLimit = Data[3];
+                Input.JobHighMemoryLimit = Data[4];
+                Input.RateControlTolerance = (ULONG)Data[5];
+                Input.RateControlToleranceInterval = Data[5] >> 32;
+                Input.LimitFlags = (ULONG)Data[6];
+            }
+            else
+                RtlCopyMemory(&Input, JobInformation, RequiredLength);
+        }
+        _SEH2_EXCEPT(EXCEPTION_EXECUTE_HANDLER)
+        {
+            Status = _SEH2_GetExceptionCode();
+            goto Exit;
+        }
+        _SEH2_END;
+
+        Flags = Input.LimitFlags;
+        Allowed = JOB_OBJECT_LIMIT_JOB_READ_BYTES | JOB_OBJECT_LIMIT_JOB_WRITE_BYTES |
+                  JOB_OBJECT_LIMIT_JOB_TIME | JOB_OBJECT_LIMIT_JOB_MEMORY |
+                  JOB_OBJECT_LIMIT_RATE_CONTROL;
+        if (JobInformationClass == JobObjectNotificationLimitInformation2)
+            Allowed |= JOB_OBJECT_LIMIT_JOB_MEMORY_LOW | JOB_OBJECT_LIMIT_IO_RATE_CONTROL |
+                       JOB_OBJECT_LIMIT_NET_RATE_CONTROL;
+        else if (JobInformationLength == 56)
+            Allowed |= JOB_OBJECT_LIMIT_JOB_MEMORY_LOW | JOB_OBJECT_LIMIT_JOB_MEMORY_TOTAL;
+        if ((Flags & ~Allowed) ||
+            ((Flags & JOB_OBJECT_LIMIT_JOB_READ_BYTES) && !Input.IoReadBytesLimit) ||
+            ((Flags & JOB_OBJECT_LIMIT_JOB_WRITE_BYTES) && !Input.IoWriteBytesLimit) ||
+            ((Flags & JOB_OBJECT_LIMIT_JOB_TIME) && Input.PerJobUserTimeLimit.QuadPart <= 0) ||
+            ((Flags & JOB_OBJECT_LIMIT_JOB_MEMORY) && Input.JobHighMemoryLimit < PAGE_SIZE) ||
+            ((Flags & JOB_OBJECT_LIMIT_JOB_MEMORY_LOW) && Input.JobLowMemoryLimit < PAGE_SIZE) ||
+            ((Flags & JOB_OBJECT_LIMIT_JOB_MEMORY_LOW) && (Flags & JOB_OBJECT_LIMIT_JOB_MEMORY) &&
+             Input.JobLowMemoryLimit > Input.JobHighMemoryLimit) ||
+            ((Flags & JOB_OBJECT_LIMIT_IO_RATE_CONTROL) &&
+             (Input.IoRateControlTolerance - 1 > 2 || Input.IoRateControlToleranceInterval - 1 > 2)) ||
+            ((Flags & JOB_OBJECT_LIMIT_NET_RATE_CONTROL) &&
+             (Input.NetRateControlTolerance - 1 > 2 || Input.NetRateControlToleranceInterval - 1 > 2)) ||
+            ((Flags & JOB_OBJECT_LIMIT_RATE_CONTROL) &&
+             (Input.RateControlTolerance - 1 > 2 || Input.RateControlToleranceInterval - 1 > 2)))
+        {
+            Status = STATUS_INVALID_PARAMETER;
+            break;
+        }
+        Limits.LimitFlags = Flags;
+        if (Flags & JOB_OBJECT_LIMIT_JOB_READ_BYTES)
+            Limits.IoReadBytesLimit = Input.IoReadBytesLimit;
+        if (Flags & JOB_OBJECT_LIMIT_JOB_WRITE_BYTES)
+            Limits.IoWriteBytesLimit = Input.IoWriteBytesLimit;
+        if (Flags & JOB_OBJECT_LIMIT_JOB_TIME)
+            Limits.PerJobUserTimeLimit = Input.PerJobUserTimeLimit;
+        if (Flags & JOB_OBJECT_LIMIT_JOB_MEMORY)
+            Limits.JobHighMemoryLimit = Input.JobHighMemoryLimit & ~((ULONGLONG)PAGE_SIZE - 1);
+        if (Flags & JOB_OBJECT_LIMIT_JOB_MEMORY_LOW)
+            Limits.JobLowMemoryLimit = Input.JobLowMemoryLimit & ~((ULONGLONG)PAGE_SIZE - 1);
+        if (Flags & JOB_OBJECT_LIMIT_RATE_CONTROL)
+        {
+            Limits.RateControlTolerance = Input.RateControlTolerance;
+            Limits.RateControlToleranceInterval = Input.RateControlToleranceInterval;
+        }
+        if (Flags & JOB_OBJECT_LIMIT_IO_RATE_CONTROL)
+        {
+            Limits.IoRateControlTolerance = Input.IoRateControlTolerance;
+            Limits.IoRateControlToleranceInterval = Input.IoRateControlToleranceInterval;
+        }
+        if (Flags & JOB_OBJECT_LIMIT_NET_RATE_CONTROL)
+        {
+            Limits.NetRateControlTolerance = Input.NetRateControlTolerance;
+            Limits.NetRateControlToleranceInterval = Input.NetRateControlToleranceInterval;
+        }
+        ExAcquireResourceExclusiveLite(&Job->JobLock, TRUE);
+        ExAcquirePushLockExclusive(&PspJobCommitLock);
+        Job->NotificationLimits = Limits;
+        Job->ViolationFlags = 0;
+        PspCheckJobCommitThreshold(Job, TRUE);
+        PspCheckJobCommitThreshold(Job, FALSE);
+        ExReleasePushLockExclusive(&PspJobCommitLock);
+        ExReleaseResourceLite(&Job->JobLock);
+        break;
+    }
+    case JobObjectEndOfJobTimeInformation:
+    case JobObjectCompletionFilter:
+    {
+        ULONG Value;
+
+        _SEH2_TRY
+        {
+            Value = *(PULONG)JobInformation;
+        }
+        _SEH2_EXCEPT(EXCEPTION_EXECUTE_HANDLER)
+        {
+            Status = _SEH2_GetExceptionCode();
+            goto Exit;
+        }
+        _SEH2_END;
+
+        if (JobInformationClass == JobObjectCompletionFilter)
+        {
+            if (Value & ~0x3FFEUL)
+                Status = STATUS_INVALID_PARAMETER;
+            else
+                InterlockedExchangeUL(&Job->CompletionFilter, Value);
+        }
+        else if (Value > 1)
+            Status = STATUS_INVALID_PARAMETER;
+        else
+            InterlockedExchangeUL(&Job->EndOfJobTimeAction, Value);
+        break;
+    }
+    case JobObjectClearEvent:
+        KeClearEvent(&Job->Event);
+        break;
+    case JobObjectClearPeakJobMemoryUsed:
+        ExAcquirePushLockExclusive(&PspJobCommitLock);
+        Job->PeakJobMemoryUsed = 0;
+        ExReleasePushLockExclusive(&PspJobCommitLock);
+        break;
+    case JobObjectCreateSilo:
+        ExAcquireResourceExclusiveLite(&PspJobHierarchyLock, TRUE);
+        ExAcquireResourceExclusiveLite(&Job->JobLock, TRUE);
+        if (Job->AppSilo)
+            Status = STATUS_CONTAINER_ASSIGNED;
+        else if (!(Job->LimitFlags & JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE))
+            Status = STATUS_INVALID_PARAMETER;
+        else if (Job->ActiveProcesses)
+            Status = STATUS_JOB_NOT_EMPTY;
+        else
+            Job->AppSilo = TRUE;
+        ExReleaseResourceLite(&Job->JobLock);
+        ExReleaseResourceLite(&PspJobHierarchyLock);
+        break;
+    case JobObjectServerSiloInitialize:
+    case JobObjectSiloRootDirectory:
+        Status = SeSinglePrivilegeCheck(SeTcbPrivilege, PreviousMode) ?
+                 STATUS_NOT_SUPPORTED : STATUS_PRIVILEGE_NOT_HELD;
+        break;
+    case JobObjectServerSiloRunningState:
         Status = STATUS_INVALID_PARAMETER;
+        break;
+    case JobObjectSiloSystemRoot:
+        Status = Job->AppSilo ? STATUS_INVALID_PARAMETER : STATUS_JOB_NO_CONTAINER;
+        break;
+    case JobObjectFreezeInformation:
+    case JobObjectBackgroundInformation:
+    case JobObjectSchedulingRankBiasInformation:
+    case JobObjectTimerVirtualizationInformation:
+    case JobObjectCycleTimeNotification:
+    case JobObjectContainerTelemetryId:
+    case JobObjectIoAttribution:
+    case JobObjectIoPriorityLimit:
+    case JobObjectPagePriorityLimit:
+    case JobObjectEnergyTrackingState:
+    case JobObjectThreadImpersonationInformation:
+    case JobObjectMemoryPartitionInformation:
+    case JobObjectIoRateControlInformation:
+    case JobObjectNetRateControlInformation:
+    {
+        union
+        {
+            ULONGLONG Values[18];
+            ULONG Words[36];
+            GUID Id;
+            HANDLE Partition;
+        } Input = {0};
+        GUID Empty = {0};
+        ULONG Flags, Value;
+
+        if (JobInformationLength > sizeof(Input))
+        {
+            Status = STATUS_INFO_LENGTH_MISMATCH;
+            break;
+        }
+        _SEH2_TRY
+        {
+            RtlCopyMemory(&Input, JobInformation, JobInformationLength);
+        }
+        _SEH2_EXCEPT(EXCEPTION_EXECUTE_HANDLER)
+        {
+            Status = _SEH2_GetExceptionCode();
+            goto Exit;
+        }
+        _SEH2_END;
+
+        Flags = Input.Words[0];
+        Value = Input.Words[1];
+        if (JobInformationClass == JobObjectFreezeInformation)
+        {
+            Status = PspChangeJobFreeze(Job, Input.Words);
+            break;
+        }
+
+        ExAcquireResourceExclusiveLite(&Job->JobLock, TRUE);
+        switch (JobInformationClass)
+        {
+            case JobObjectBackgroundInformation:
+                if (Job->Background == !!Flags)
+                    Status = STATUS_INVALID_PARAMETER;
+                else
+                    Job->Background = !!Flags;
+                break;
+            case JobObjectSchedulingRankBiasInformation:
+                if (!Job->CpuLimits.ControlFlags || Job->RankBias == !!Flags)
+                    Status = STATUS_INVALID_PARAMETER;
+                else if (Job->CpuLimits.ControlFlags & (JOB_OBJECT_CPU_RATE_CONTROL_HARD_CAP |
+                                                       JOB_OBJECT_CPU_RATE_CONTROL_MIN_MAX_RATE))
+                    Status = STATUS_NOT_SUPPORTED;
+                else
+                    Job->RankBias = !!Flags;
+                break;
+            case JobObjectCycleTimeNotification:
+                if (!Job->CpuLimits.ControlFlags)
+                    Status = STATUS_INVALID_PARAMETER;
+                else
+                    Job->CycleLimit = Input.Values[0];
+                break;
+            case JobObjectTimerVirtualizationInformation:
+                if (Flags != 1)
+                    Status = STATUS_INVALID_PARAMETER;
+                else
+                    Job->VirtualizeTimers = TRUE;
+                break;
+            case JobObjectContainerTelemetryId:
+                if (!RtlEqualMemory(&Job->TelemetryId, &Empty, sizeof(Empty)))
+                    Status = STATUS_ALREADY_COMMITTED;
+                else
+                    Job->TelemetryId = Input.Id;
+                break;
+            case JobObjectIoAttribution:
+                if (!Flags || Flags > 3)
+                    Status = STATUS_INVALID_PARAMETER;
+                else
+                {
+                    JOBOBJECT_BASIC_AND_IO_ACCOUNTING_INFORMATION Usage;
+
+                    if ((Flags & 1) && (!Job->IoAttribution || (Flags & 2)))
+                    {
+                        PspQueryJobBasicAccountingInfo(Job, &Usage);
+                        Job->IoBase = Usage.IoInfo;
+                    }
+                    Job->IoAttribution = !!(Flags & 1);
+                }
+                break;
+            case JobObjectIoPriorityLimit:
+                if (Flags > 1 || (Flags && Value >= 5))
+                    Status = STATUS_INVALID_PARAMETER;
+                else
+                    Job->IoPriorityLimit = Flags ? Value : 5;
+                break;
+            case JobObjectPagePriorityLimit:
+                if (Flags > 1 || (Flags && (!Value || Value >= 8)))
+                    Status = STATUS_INVALID_PARAMETER;
+                else
+                    Job->PagePriorityLimit = Flags ? Value : 8;
+                break;
+            case JobObjectThreadImpersonationInformation:
+                if (Flags != 1)
+                    Status = STATUS_INVALID_PARAMETER;
+                else if (!SeSinglePrivilegeCheck(SeTcbPrivilege, PreviousMode))
+                    Status = STATUS_PRIVILEGE_NOT_HELD;
+                else if (!Job->AppSilo)
+                    Status = STATUS_ACCESS_DENIED;
+                else
+                    Status = STATUS_NOT_SUPPORTED;
+                break;
+            case JobObjectEnergyTrackingState:
+            {
+                SECURITY_SUBJECT_CONTEXT Subject;
+
+                if ((Flags & ~12UL) || (Value & ~Flags))
+                {
+                    Status = STATUS_INVALID_PARAMETER;
+                    break;
+                }
+                SeCaptureSubjectContext(&Subject);
+                if (PreviousMode == KernelMode || SeTokenIsAdmin(SeQuerySubjectContextToken(&Subject)))
+                    Job->EnergyTracking = Input.Values[0];
+                else
+                    Status = STATUS_ACCESS_DENIED;
+                SeReleaseSubjectContext(&Subject);
+                break;
+            }
+            case JobObjectMemoryPartitionInformation:
+                Status = Input.Partition ? STATUS_NOT_SUPPORTED : STATUS_INVALID_HANDLE;
+                break;
+            case JobObjectIoRateControlInformation:
+                if (Input.Words[9] & ~0xfUL)
+                    Status = STATUS_INVALID_PARAMETER;
+                else if (Input.Words[9] & 1)
+                    Status = STATUS_NOT_SUPPORTED;
+                break;
+            case JobObjectNetRateControlInformation:
+                Flags = Input.Words[2];
+                Value = (UCHAR)Input.Words[3];
+                if ((Flags & ~7UL) || ((Flags & 1) && !(Flags & 6)) ||
+                    ((Flags & 4) && Value > 63) || (!(Flags & 1) && !Job->NetworkFlags))
+                    Status = STATUS_INVALID_PARAMETER;
+                else
+                {
+                    Job->NetworkFlags = (Flags & 1) ? Flags : 0;
+                    Job->NetworkBandwidth = (Job->NetworkFlags & 2) ? Input.Values[0] : 0;
+                    Job->DscpTag = (Job->NetworkFlags & 4) ? (UCHAR)Value : 0;
+                }
+                break;
+            default:
+                Status = STATUS_INVALID_INFO_CLASS;
+                break;
+        }
+        ExReleaseResourceLite(&Job->JobLock);
+        if (NT_SUCCESS(Status) && JobInformationClass == JobObjectCycleTimeNotification)
+            PspCheckJobLimits();
+        break;
+    }
+    case JobObjectSecurityLimitInformation:
+        Status = STATUS_NOT_SUPPORTED;
+        break;
+    default:
+        Status = STATUS_INVALID_INFO_CLASS;
         break;
     }
 

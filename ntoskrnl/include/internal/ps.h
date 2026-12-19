@@ -133,6 +133,8 @@
 //
 #define PSP_JOB_NOT_REALLY_ACTIVE   0x00000001
 #define PSP_JOB_ACCOUNTING_FOLDED   0x00000002
+#define PSP_JOB_EXIT_SUPPRESSED     0x00000008
+#define PSP_JOB_MEMORY_REPORTED     0x00000020
 
 //
 // Job Flags
@@ -554,6 +556,36 @@ PspEnumerateProcessesInJob(
     _In_opt_ PVOID Context
 );
 
+UCHAR
+NTAPI
+PspJobPriorityClass(
+    _In_opt_ PEJOB Job,
+    _In_ UCHAR RequestedClass);
+
+BOOLEAN
+NTAPI
+PspChargeJobSharedCommit(
+    _In_opt_ PEJOB Job,
+    _In_ SIZE_T Pages);
+
+VOID
+NTAPI
+PspReturnJobSharedCommit(
+    _In_ PEJOB Job,
+    _In_ SIZE_T Pages);
+
+BOOLEAN
+NTAPI
+PspChargeProcessCommit(
+    _In_ PEPROCESS Process,
+    _In_ SIZE_T Pages);
+
+VOID
+NTAPI
+PspReturnProcessCommit(
+    _In_ PEPROCESS Process,
+    _In_ SIZE_T Pages);
+
 NTSTATUS
 NTAPI
 PspAssignProcessToJob(
@@ -572,6 +604,10 @@ NTAPI
 PspRemoveProcessFromJob(
     _In_ PEPROCESS Process
 );
+
+VOID
+NTAPI
+PspCheckJobLimits(VOID);
 
 CODE_SEG("INIT")
 VOID

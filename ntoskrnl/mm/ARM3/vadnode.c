@@ -239,6 +239,7 @@ MiInsertVadEx(
     TABLE_SEARCH_RESULT Result = TableEmptyTree;
     PMMADDRESS_NODE Parent = NULL;
     PMMVAD Placeholder = NULL;
+    SIZE_T Charge = 0;
 
     /* Align the view size to pages */
     ViewSize = ALIGN_UP_BY(ViewSize, PAGE_SIZE);
@@ -338,25 +339,30 @@ MiInsertVadEx(
     Vad->StartingVpn = StartingAddress >> PAGE_SHIFT;
     Vad->EndingVpn = EndingAddress >> PAGE_SHIFT;
 
-    /* Check if we already need to charge for the pages */
-    if ((Vad->u.VadFlags.PrivateMemory && Vad->u.VadFlags.MemCommit) ||
-        (!Vad->u.VadFlags.PrivateMemory &&
-         (Vad->u.VadFlags.Protection & PAGE_WRITECOPY)))
+    if (Vad->u.VadFlags.PrivateMemory)
     {
-        /* These pages need a place in memory or in a paging file */
-        if (!MiChargeCommitment(ViewSize / PAGE_SIZE))
+        if (Vad->u.VadFlags.MemCommit)
+            Charge = ViewSize >> PAGE_SHIFT;
+    }
+    else if (Vad->u.VadFlags.VadType == VadImageMap)
+        Charge = Vad->ControlArea->Segment->u1.ImageCommitment;
+    else if ((Vad->u.VadFlags.Protection & MM_WRITECOPY) == MM_WRITECOPY)
+        Charge = ViewSize >> PAGE_SHIFT;
+
+    if (Charge)
+    {
+        if (!MiChargeCommitment(Charge))
         {
             KeReleaseGuardedMutex(&CurrentProcess->AddressCreationLock);
             return STATUS_COMMITMENT_LIMIT;
         }
-
-        /* Set the commit charge */
-        Vad->u.VadFlags.CommitCharge = ViewSize / PAGE_SIZE;
-        CurrentProcess->CommitCharge += ViewSize / PAGE_SIZE;
-        if (CurrentProcess->CommitCharge > CurrentProcess->CommitChargePeak)
+        if (!PspChargeProcessCommit(CurrentProcess, Charge))
         {
-            CurrentProcess->CommitChargePeak = CurrentProcess->CommitCharge;
+            MiReturnCommitment(Charge);
+            KeReleaseGuardedMutex(&CurrentProcess->AddressCreationLock);
+            return STATUS_COMMITMENT_LIMIT;
         }
+        Vad->u.VadFlags.CommitCharge = Charge;
     }
 
     /* Check if the VAD is to be secured */

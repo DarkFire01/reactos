@@ -1013,9 +1013,15 @@ NtQueryInformationProcess(
             /* Enter SEH for writing back data */
             _SEH2_TRY
             {
-                /* Write the current processing mode */
-                *(PULONG)ProcessInformation = Process->
-                                              DefaultHardErrorProcessing;
+                PEJOB Job;
+                ULONG Mode = Process->DefaultHardErrorProcessing;
+
+                for (Job = Process->Job; Job; Job = Job->ParentJob)
+                {
+                    if (Job->LimitFlags & JOB_OBJECT_LIMIT_DIE_ON_UNHANDLED_EXCEPTION)
+                        Mode |= SEM_NOGPFAULTERRORBOX;
+                }
+                *(PULONG)ProcessInformation = Mode;
             }
             _SEH2_EXCEPT(EXCEPTION_EXECUTE_HANDLER)
             {
@@ -2383,18 +2389,7 @@ NtSetInformationProcess(
                 }
             }
 
-            /* A job that limits the priority class decides it for its processes */
-            Job = Process->Job;
-            if (Job)
-            {
-                ExEnterCriticalRegionAndAcquireResourceShared(&Job->JobLock);
-                if (Job->LimitFlags & JOB_OBJECT_LIMIT_PRIORITY_CLASS)
-                    PriorityClass.PriorityClass = Job->PriorityClass;
-                ExReleaseResourceAndLeaveCriticalRegion(&Job->JobLock);
-            }
-
-            /* Set process priority class */
-            Process->PriorityClass = PriorityClass.PriorityClass;
+            Process->PriorityClass = PspJobPriorityClass(Process->Job, PriorityClass.PriorityClass);
 
             /* Set process priority mode (foreground or background) */
             PspSetProcessPriorityAndQuantum(Process,
@@ -2645,26 +2640,16 @@ NtSetInformationProcess(
                 break;
             }
 
-            /*
-             * A job only constrains the affinity of its processes when it was
-             * given an affinity limit; otherwise it has nothing to say about
-             * this and the request is an ordinary one. Refusing every process
-             * that is in a job, which is what this did, refuses it for every
-             * sandboxed process in the system - they are all in one.
-             */
-            if (Process->Job != NULL)
+            for (Job = Process->Job; Job; Job = Job->ParentJob)
             {
-                PEJOB Job = Process->Job;
-
-                if (Job->LimitFlags & JOB_OBJECT_LIMIT_AFFINITY)
-                {
-                    /* The mask may only narrow the job's, never widen it */
-                    if ((ValidAffinity & Job->Affinity) != ValidAffinity)
-                    {
-                        Status = STATUS_INVALID_PARAMETER;
-                        break;
-                    }
-                }
+                if ((Job->LimitFlags & JOB_OBJECT_LIMIT_AFFINITY) &&
+                    (ValidAffinity & ~Job->Affinity))
+                    break;
+            }
+            if (Job)
+            {
+                Status = STATUS_INVALID_PARAMETER;
+                break;
             }
 
             /* Make sure the process isn't dying */

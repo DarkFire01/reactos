@@ -6572,9 +6572,11 @@ MiReplacePlaceholder(
         if (!MiChargeCommitment(PageCount))
             return STATUS_COMMITMENT_LIMIT;
 
-        Process->CommitCharge += PageCount;
-        if (Process->CommitCharge > Process->CommitChargePeak)
-            Process->CommitChargePeak = Process->CommitCharge;
+        if (!PspChargeProcessCommit(Process, PageCount))
+        {
+            MiReturnCommitment(PageCount);
+            return STATUS_COMMITMENT_LIMIT;
+        }
     }
 
     MiLockProcessWorkingSetUnsafe(Process, CurrentThread);
@@ -6809,6 +6811,7 @@ NtAllocateVirtualMemory(IN HANDLE ProcessHandle,
 {
     PEPROCESS Process;
     PMMVAD Vad = NULL, FoundVad;
+    SIZE_T NewPages;
     NTSTATUS Status;
     PMMSUPPORT AddressSpace;
     PVOID PBaseAddress;
@@ -6818,7 +6821,7 @@ NtAllocateVirtualMemory(IN HANDLE ProcessHandle,
     KPROCESSOR_MODE PreviousMode = KeGetPreviousMode();
     PETHREAD CurrentThread = PsGetCurrentThread();
     KAPC_STATE ApcState;
-    ULONG ProtectionMask, QuotaCharge = 0, QuotaFree = 0, CompatibleMask;
+    ULONG ProtectionMask, QuotaCharge = 0, CompatibleMask;
     BOOLEAN Attached = FALSE, ChangeProtection = FALSE, QuotaCharged = FALSE;
     MMPTE TempPte;
     PMMPTE PointerPte, LastPte;
@@ -7409,18 +7412,6 @@ NtAllocateVirtualMemory(IN HANDLE ProcessHandle,
             goto FailPath;
         }
 
-        //
-        // Compute the quota charge, then grab the commit lock
-        //
-        QuotaCharge = (ULONG)((EndingAddress >> PAGE_SHIFT) - (StartingAddress >> PAGE_SHIFT) + 1);
-
-        /* The pages of this section live in a paging file */
-        if (!MiChargeCommitment(QuotaCharge))
-        {
-            Status = STATUS_COMMITMENT_LIMIT;
-            goto FailPath;
-        }
-
         KeAcquireGuardedMutexUnsafe(&MmSectionCommitMutex);
 
         /* A large reserved section gives a chunk its prototype PTEs on the first commit there */
@@ -7428,38 +7419,30 @@ NtAllocateVirtualMemory(IN HANDLE ProcessHandle,
         if (!NT_SUCCESS(Status))
         {
             KeReleaseGuardedMutexUnsafe(&MmSectionCommitMutex);
-            MiReturnCommitment(QuotaCharge);
             goto FailPath;
         }
 
-        //
-        // Get the segment template PTE and start looping each page
-        //
-        TempPte = FoundVad->ControlArea->Segment->SegmentPteTemplate;
-        ASSERT(TempPte.u.Long != 0);
         for (Vpn = StartingAddress >> PAGE_SHIFT; Vpn <= (EndingAddress >> PAGE_SHIFT); Vpn++)
         {
-            //
-            // For each non-already-committed page, write the invalid template PTE
-            //
             PointerPte = MI_GET_PROTOTYPE_PTE_FOR_VPN(FoundVad, Vpn);
-            ASSERT(PointerPte != NULL);
-            if (PointerPte->u.Long == 0)
-            {
-                MI_WRITE_INVALID_PTE(PointerPte, TempPte);
-            }
-            else
-            {
-                QuotaFree++;
-            }
+            if (!PointerPte->u.Long)
+                QuotaCharge++;
         }
 
-        //
-        // Now do the commit accounting and release the lock
-        //
-        ASSERT(QuotaCharge >= QuotaFree);
-        QuotaCharge -= QuotaFree;
-        if (QuotaFree != 0) MiReturnCommitment(QuotaFree);
+        if (!MiChargeSectionPages(FoundVad->ControlArea->Segment, QuotaCharge))
+        {
+            KeReleaseGuardedMutexUnsafe(&MmSectionCommitMutex);
+            Status = STATUS_COMMITMENT_LIMIT;
+            goto FailPath;
+        }
+
+        TempPte = FoundVad->ControlArea->Segment->SegmentPteTemplate;
+        for (Vpn = StartingAddress >> PAGE_SHIFT; Vpn <= (EndingAddress >> PAGE_SHIFT); Vpn++)
+        {
+            PointerPte = MI_GET_PROTOTYPE_PTE_FOR_VPN(FoundVad, Vpn);
+            if (!PointerPte->u.Long)
+                MI_WRITE_INVALID_PTE(PointerPte, TempPte);
+        }
         FoundVad->ControlArea->Segment->NumberOfCommittedPages += QuotaCharge;
         KeReleaseGuardedMutexUnsafe(&MmSectionCommitMutex);
 
@@ -7532,22 +7515,26 @@ NtAllocateVirtualMemory(IN HANDLE ProcessHandle,
     PointerPte = MiAddressToPte(StartingAddress);
     LastPte = MiAddressToPte(EndingAddress);
 
-    //
-    // Update the commit charge in the VAD as well as in the process, and check
-    // if this commit charge was now higher than the last recorded peak, in which
-    // case we also update the peak
-    //
-    if (!MiChargeCommitment(1 + LastPte - PointerPte))
-    {
-        Status = STATUS_COMMITMENT_LIMIT;
-        goto FailPath;
-    }
+    /* Recommitting a page changes protection without consuming more commit. */
+    MiLockProcessWorkingSetUnsafe(Process, CurrentThread);
+    NewPages = 1 + LastPte - PointerPte;
+    NewPages -= MiCalculatePageCommitment(StartingAddress, EndingAddress, FoundVad, Process);
+    MiUnlockProcessWorkingSetUnsafe(Process, CurrentThread);
 
-    FoundVad->u.VadFlags.CommitCharge += (1 + LastPte - PointerPte);
-    Process->CommitCharge += (1 + LastPte - PointerPte);
-    if (Process->CommitCharge > Process->CommitChargePeak)
+    if (NewPages)
     {
-        Process->CommitChargePeak = Process->CommitCharge;
+        if (!MiChargeCommitment(NewPages))
+        {
+            Status = STATUS_COMMITMENT_LIMIT;
+            goto FailPath;
+        }
+        if (!PspChargeProcessCommit(Process, NewPages))
+        {
+            MiReturnCommitment(NewPages);
+            Status = STATUS_COMMITMENT_LIMIT;
+            goto FailPath;
+        }
+        FoundVad->u.VadFlags.CommitCharge += NewPages;
     }
 
     //
@@ -8198,7 +8185,7 @@ Done:
     // Update the process counters
     //
     PRegionSize = EndingAddress - StartingAddress + 1;
-    Process->CommitCharge -= CommitReduction;
+    PspReturnProcessCommit(Process, CommitReduction);
     if (CommitReduction != 0) MiReturnCommitment(CommitReduction);
     if (FreeType == MEM_RELEASE) Process->VirtualSize -= PRegionSize;
 
@@ -8216,7 +8203,7 @@ Done:
         if (Vad->u.VadFlags.CommitCharge != 0)
         {
             MiReturnCommitment(Vad->u.VadFlags.CommitCharge);
-            Process->CommitCharge -= Vad->u.VadFlags.CommitCharge;
+            PspReturnProcessCommit(Process, Vad->u.VadFlags.CommitCharge);
         }
 
         ExFreePool(Vad);

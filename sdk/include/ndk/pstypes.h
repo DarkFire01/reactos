@@ -527,6 +527,47 @@ typedef enum _JOBOBJECTINFOCLASS
     JobObjectBasicAndIoAccountingInformation,
     JobObjectExtendedLimitInformation,
     JobObjectJobSetInformation,
+    JobObjectGroupInformation,
+    JobObjectNotificationLimitInformation,
+    JobObjectLimitViolationInformation,
+    JobObjectGroupInformationEx,
+    JobObjectCpuRateControlInformation,
+    JobObjectCompletionFilter,
+    JobObjectCompletionCounter,
+    JobObjectFreezeInformation,
+    JobObjectExtendedAccountingInformation,
+    JobObjectWakeInformation,
+    JobObjectBackgroundInformation,
+    JobObjectSchedulingRankBiasInformation,
+    JobObjectTimerVirtualizationInformation,
+    JobObjectCycleTimeNotification,
+    JobObjectClearEvent,
+    JobObjectInterferenceInformation,
+    JobObjectClearPeakJobMemoryUsed,
+    JobObjectMemoryUsageInformation,
+    JobObjectSharedCommit,
+    JobObjectContainerId,
+    JobObjectIoRateControlInformation,
+    JobObjectNetRateControlInformation,
+    JobObjectNotificationLimitInformation2,
+    JobObjectLimitViolationInformation2,
+    JobObjectCreateSilo,
+    JobObjectSiloBasicInformation,
+    JobObjectSiloRootDirectory,
+    JobObjectServerSiloBasicInformation,
+    JobObjectServerSiloUserSharedData,
+    JobObjectServerSiloInitialize,
+    JobObjectServerSiloRunningState,
+    JobObjectIoAttribution,
+    JobObjectMemoryPartitionInformation,
+    JobObjectContainerTelemetryId,
+    JobObjectSiloSystemRoot,
+    JobObjectEnergyTrackingState,
+    JobObjectThreadImpersonationInformation,
+    JobObjectIoPriorityLimit,
+    JobObjectPagePriorityLimit,
+    JobObjectServerSiloDiagnosticInformation,
+    JobObjectNetworkAccountingInformation,
     MaxJobObjectInfoClass
 } JOBOBJECTINFOCLASS;
 
@@ -1956,6 +1997,52 @@ typedef struct _PS_JOB_TOKEN_FILTER
 } PS_JOB_TOKEN_FILTER, *PPS_JOB_TOKEN_FILTER;
 
 //
+// Job limit information
+//
+typedef struct _JOBOBJECT_NOTIFICATION_LIMIT_INFORMATION_2
+{
+    ULONGLONG IoReadBytesLimit;
+    ULONGLONG IoWriteBytesLimit;
+    LARGE_INTEGER PerJobUserTimeLimit;
+    ULONGLONG JobHighMemoryLimit;
+    ULONG RateControlTolerance;
+    ULONG RateControlToleranceInterval;
+    ULONG LimitFlags;
+    ULONG IoRateControlTolerance;
+    ULONGLONG JobLowMemoryLimit;
+    ULONG IoRateControlToleranceInterval;
+    ULONG NetRateControlTolerance;
+    ULONG NetRateControlToleranceInterval;
+} JOBOBJECT_NOTIFICATION_LIMIT_INFORMATION_2;
+
+typedef struct _JOBOBJECT_LIMIT_VIOLATION_INFORMATION_2
+{
+    ULONG LimitFlags;
+    ULONG ViolationLimitFlags;
+    ULONGLONG IoReadBytes;
+    ULONGLONG IoReadBytesLimit;
+    ULONGLONG IoWriteBytes;
+    ULONGLONG IoWriteBytesLimit;
+    LARGE_INTEGER PerJobUserTime;
+    LARGE_INTEGER PerJobUserTimeLimit;
+    ULONGLONG JobMemory;
+    ULONGLONG JobHighMemoryLimit;
+    ULONG RateControlTolerance;
+    ULONG RateControlToleranceLimit;
+    ULONGLONG JobLowMemoryLimit;
+    ULONG IoRateControlTolerance;
+    ULONG IoRateControlToleranceLimit;
+    ULONG NetRateControlTolerance;
+    ULONG NetRateControlToleranceLimit;
+} JOBOBJECT_LIMIT_VIOLATION_INFORMATION_2;
+
+typedef struct _JOBOBJECT_CPU_RATE_CONTROL_INFORMATION
+{
+    ULONG ControlFlags;
+    ULONG CpuRate;
+} JOBOBJECT_CPU_RATE_CONTROL_INFORMATION;
+
+//
 // Executive Job (EJOB)
 //
 typedef struct _EJOB
@@ -1975,10 +2062,10 @@ typedef struct _EJOB
     LARGE_INTEGER PerProcessUserTimeLimit;
     LARGE_INTEGER PerJobUserTimeLimit;
     ULONG LimitFlags;
-    ULONG MinimumWorkingSetSize;
-    ULONG MaximumWorkingSetSize;
+    SIZE_T MinimumWorkingSetSize;
+    SIZE_T MaximumWorkingSetSize;
     ULONG ActiveProcessLimit;
-    ULONG Affinity;
+    KAFFINITY Affinity;
     UCHAR PriorityClass;
     ULONG UIRestrictionsClass;
     ULONG SecurityLimitFlags;
@@ -1996,11 +2083,13 @@ typedef struct _EJOB
     ULONGLONG WriteTransferCount;
     ULONGLONG OtherTransferCount;
     IO_COUNTERS IoInfo;
-    ULONG ProcessMemoryLimit;
-    ULONG JobMemoryLimit;
-    ULONG PeakProcessMemoryUsed;
-    ULONG PeakJobMemoryUsed;
-    ULONG CurrentJobMemoryUsed;
+    SIZE_T ProcessMemoryLimit;
+    SIZE_T JobMemoryLimit;
+    SIZE_T PeakProcessMemoryUsed;
+    SIZE_T PeakJobMemoryUsed;
+    SIZE_T CurrentJobMemoryUsed;
+    SIZE_T TotalMemoryLimit;
+    SIZE_T SharedPages;
 #if (NTDDI_VERSION >= NTDDI_WINXP) && (NTDDI_VERSION < NTDDI_WS03)
     FAST_MUTEX MemoryLimitsLock;
 #elif (NTDDI_VERSION >= NTDDI_WS03) && (NTDDI_VERSION < NTDDI_LONGHORN)
@@ -2011,6 +2100,41 @@ typedef struct _EJOB
     LIST_ENTRY JobSetLinks;
     ULONG MemberLevel;
     ULONG JobFlags;
+    struct _EJOB *ParentJob;
+    LONG RestrictedDescendants;
+    ULONG CompletionFilter;
+    PVOID JobAtomTable;
+    JOBOBJECT_NOTIFICATION_LIMIT_INFORMATION_2 NotificationLimits;
+    JOBOBJECT_CPU_RATE_CONTROL_INFORMATION CpuLimits;
+    ULONG ViolationFlags;
+    LARGE_INTEGER UserTimeBase;
+    LARGE_INTEGER KernelTimeBase;
+    GUID ContainerId;
+    GUID TelemetryId;
+    ULONG JobId;
+    ULONG WakeFilter[2];
+    BOOLEAN Frozen;
+    BOOLEAN FreezeTime;
+    BOOLEAN SwapRequested;
+    BOOLEAN RankBias;
+    BOOLEAN Background;
+    BOOLEAN VirtualizeTimers;
+    ULONG IoPriorityLimit;
+    ULONG PagePriorityLimit;
+    ULONGLONG TotalCycles;
+    ULONGLONG CycleLimit;
+    ULONGLONG RateStart;
+    ULONGLONG RateTime;
+    LONGLONG RateDebt;
+    BOOLEAN RateLimited;
+    BOOLEAN IoAttribution;
+    BOOLEAN AppSilo;
+    BOOLEAN RestrictImpersonation;
+    ULONGLONG EnergyTracking;
+    ULONGLONG NetworkBandwidth;
+    ULONG NetworkFlags;
+    UCHAR DscpTag;
+    IO_COUNTERS IoBase;
 } EJOB, *PEJOB;
 
 //

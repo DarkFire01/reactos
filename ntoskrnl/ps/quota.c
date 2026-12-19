@@ -1131,6 +1131,16 @@ PspSetQuotaLimits(
         }
         else
         {
+            PEJOB Job;
+
+            for (Job = Process->Job; Job; Job = Job->ParentJob)
+            {
+                if ((Job->LimitFlags & JOB_OBJECT_LIMIT_WORKINGSET) &&
+                    (CapturedQuotaLimits.MinimumWorkingSetSize < Job->MinimumWorkingSetSize ||
+                     CapturedQuotaLimits.MaximumWorkingSetSize > Job->MaximumWorkingSetSize))
+                    return STATUS_ACCESS_DENIED;
+            }
+
             /* Check if the caller has the required privilege */
             IncreaseOkay = SeSinglePrivilegeCheck(SeIncreaseQuotaPrivilege,
                                                   PreviousMode);

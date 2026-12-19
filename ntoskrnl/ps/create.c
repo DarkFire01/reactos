@@ -1301,7 +1301,7 @@ PspApplyPriorityClass(
 
     KeEnterCriticalRegion();
     ExAcquirePushLockExclusive(&Process->ProcessLock);
-    Process->PriorityClass = PriorityClass;
+    Process->PriorityClass = PspJobPriorityClass(Process->Job, PriorityClass);
     PspSetProcessPriorityAndQuantum(Process, PsProcessPriorityBackground);
     ExReleasePushLockExclusive(&Process->ProcessLock);
     KeLeaveCriticalRegion();
@@ -1674,6 +1674,11 @@ NtCreateUserProcess(
 
     for (Index = 0; Index < Context.JobCount; Index++)
     {
+        if (Jobs[Index]->SessionId != PsGetProcessSessionId(Process))
+        {
+            Status = STATUS_ACCESS_DENIED;
+            goto Fail;
+        }
         Status = PspAssignProcessToJob(Process, Jobs[Index]);
         if (!NT_SUCCESS(Status))
             goto Fail;

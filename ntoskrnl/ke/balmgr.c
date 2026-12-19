@@ -181,6 +181,8 @@ KeBalanceSetManager(IN PVOID Context)
                 /* Call the working set manager */
                 MmWorkingSetManager();
 
+                PspCheckJobLimits();
+
                 /* FIXME: Outswap stacks */
 
                 /* Done */

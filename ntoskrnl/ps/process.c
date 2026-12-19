@@ -181,6 +181,23 @@ PsGetNextProcess(_In_opt_ PEPROCESS OldProcess)
     return PsGetNextProcessEx(OldProcess, FALSE);
 }
 
+UCHAR
+NTAPI
+PspJobPriorityClass(
+    _In_opt_ PEJOB Job,
+    _In_ UCHAR RequestedClass)
+{
+    UCHAR Limit = PROCESS_PRIORITY_CLASS_INVALID;
+
+    for (; Job; Job = Job->ParentJob)
+    {
+        if ((Job->LimitFlags & JOB_OBJECT_LIMIT_PRIORITY_CLASS) &&
+            (!Limit || PspPriorityTable[Job->PriorityClass] < PspPriorityTable[Limit]))
+            Limit = Job->PriorityClass;
+    }
+    return Limit ? Limit : RequestedClass;
+}
+
 /**
  * Computes the quantum for a process.
  *
@@ -198,7 +215,17 @@ PspComputeQuantum(_In_ PEPROCESS Process,
 
     if (Process->Job && PspUseJobSchedulingClasses)
     {
-        return PspJobSchedulingClasses[Process->Job->SchedulingClass];
+        PEJOB Job;
+        ULONG Class = PSP_JOB_SCHEDULING_CLASSES;
+
+        for (Job = Process->Job; Job; Job = Job->ParentJob)
+        {
+            if (Job->LimitFlags & JOB_OBJECT_LIMIT_SCHEDULING_CLASS)
+                Class = min(Class, Job->SchedulingClass);
+        }
+        if (Class == PSP_JOB_SCHEDULING_CLASSES)
+            Class = PSP_JOB_SCHEDULING_CLASS_DEFAULT;
+        return PspJobSchedulingClasses[Class];
     }
 
     return PspForegroundQuantum[Foreground ? PsPrioritySeparation : 0];
@@ -528,10 +555,48 @@ PspCreateProcessCore(
     /* Check if this is the initial process being built */
     if (Parent)
     {
-        /* Create the address space for the child */
-        if (!MmCreateProcessAddressSpace(MinWs,
-                                         Process,
-                                         DirectoryTableBase))
+        PVOID Session = NULL;
+        KAPC_STATE ApcState;
+        ULONG SessionId;
+
+        /* The address space inherits the attached process's session. */
+        if (BaseToken)
+        {
+            Status = SeQuerySessionIdToken(BaseToken, &SessionId);
+            if (!NT_SUCCESS(Status))
+                goto CleanupWithRef;
+
+            if (SessionId != MmGetSessionId(CurrentProcess))
+            {
+                if (!SeSinglePrivilegeCheck(SeAssignPrimaryTokenPrivilege, PreviousMode))
+                {
+                    Status = STATUS_PRIVILEGE_NOT_HELD;
+                    goto CleanupWithRef;
+                }
+
+                Session = MmGetSessionById(SessionId);
+                if (!Session)
+                {
+                    Status = STATUS_INVALID_PARAMETER;
+                    goto CleanupWithRef;
+                }
+
+                Status = MmAttachSession(Session, &ApcState);
+                if (!NT_SUCCESS(Status))
+                {
+                    MmQuitNextSession(Session);
+                    goto CleanupWithRef;
+                }
+            }
+        }
+
+        Result = MmCreateProcessAddressSpace(MinWs, Process, DirectoryTableBase);
+        if (Session)
+        {
+            MmDetachSession(Session, &ApcState);
+            MmQuitNextSession(Session);
+        }
+        if (!Result)
         {
             /* Failed */
             Status = STATUS_INSUFFICIENT_RESOURCES;
@@ -690,35 +755,29 @@ PspCreateProcessCore(
     /* Check if we need to audit */
     if (SeDetailedAuditingWithToken(NULL)) SeAuditProcessCreate(Process);
 
-    /*
-     * Attach the process to parent's job if:
-     *  a) parent exists,
-     *  b) parent has a job,
-     *  c) parent's job does NOT allow silent breakaway.
-     */
-    if (Parent && Parent->Job &&
-        !FlagOn(Parent->Job->LimitFlags, JOB_OBJECT_LIMIT_SILENT_BREAKAWAY_OK))
+    if (Parent && Parent->Job)
     {
-        PEJOB ParentJob = Parent->Job;
+        PEJOB Leaf = Parent->Job;
+        PEJOB Job = Leaf;
+        BOOLEAN Breakaway = BooleanFlagOn(Flags, PROCESS_CREATE_FLAGS_BREAKAWAY);
 
-        /* If caller explicitly requested breakaway from the job */
-        if (FlagOn(Flags, PROCESS_CREATE_FLAGS_BREAKAWAY))
+        while (Job)
         {
-            /* Deny if the job forbids breakaway */
-            if (!FlagOn(ParentJob->LimitFlags, JOB_OBJECT_LIMIT_BREAKAWAY_OK))
+            if (!FlagOn(Job->LimitFlags, JOB_OBJECT_LIMIT_SILENT_BREAKAWAY_OK) &&
+                !(Breakaway && FlagOn(Job->LimitFlags, JOB_OBJECT_LIMIT_BREAKAWAY_OK)))
             {
-                Status = STATUS_ACCESS_DENIED;
-                goto CleanupWithRef;
+                if (Breakaway && Job == Leaf)
+                {
+                    Status = STATUS_ACCESS_DENIED;
+                    goto CleanupWithRef;
+                }
+
+                Status = PspAssignProcessToJob(Process, Job);
+                if (!NT_SUCCESS(Status))
+                    goto CleanupWithRef;
+                break;
             }
-        }
-        else
-        {
-            /* Under normal conditions, child should join a parent's job */
-            Status = PspAssignProcessToJob(Process, ParentJob);
-            if (!NT_SUCCESS(Status))
-            {
-                goto CleanupWithRef;
-            }
+            Job = Job->ParentJob;
         }
     }
 
