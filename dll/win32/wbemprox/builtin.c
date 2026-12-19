@@ -709,11 +709,19 @@ static const struct column col_physicalmedia[] =
 };
 static const struct column col_physicalmemory[] =
 {
-    { prop_capacityW,             CIM_UINT64 },
+    { L"BankLabel",              CIM_STRING|COL_FLAG_DYNAMIC },
+    { prop_capacityW,            CIM_UINT64 },
+    { prop_captionW,             CIM_STRING },
     { prop_configuredclockspeedW, CIM_UINT32 },
-    { prop_devicelocatorW,        CIM_STRING },
-    { prop_memorytypeW,           CIM_UINT16 },
-    { prop_partnumberW,           CIM_STRING }
+    { prop_devicelocatorW,       CIM_STRING|COL_FLAG_DYNAMIC },
+    { L"FormFactor",             CIM_UINT16 },
+    { prop_manufacturerW,        CIM_STRING|COL_FLAG_DYNAMIC },
+    { prop_memorytypeW,          CIM_UINT16 },
+    { prop_partnumberW,          CIM_STRING|COL_FLAG_DYNAMIC },
+    { prop_serialnumberW,        CIM_STRING|COL_FLAG_DYNAMIC },
+    { L"SMBIOSMemoryType",       CIM_UINT32 },
+    { prop_speedW,               CIM_UINT32 },
+    { prop_tagW,                 CIM_STRING|COL_FLAG_DYNAMIC|COL_FLAG_KEY }
 };
 static const struct column col_pnpentity[] =
 {
@@ -730,6 +738,21 @@ static const struct column col_printer[] =
     { prop_nameW,                 CIM_STRING|COL_FLAG_DYNAMIC },
     { prop_networkW,              CIM_BOOLEAN },
     { prop_portnameW,             CIM_STRING|COL_FLAG_DYNAMIC },
+};
+static const struct column col_perfprocess[] =
+{
+    { prop_nameW,              CIM_STRING|COL_FLAG_DYNAMIC|COL_FLAG_KEY },
+    { L"IDProcess",            CIM_UINT32 },
+    { L"CreatingProcessID",    CIM_UINT32 },
+    { L"PriorityBase",         CIM_UINT32 },
+    { L"ElapsedTime",          CIM_UINT64 },
+    { L"WorkingSet",           CIM_UINT64 },
+    { L"WorkingSetPrivate",    CIM_UINT64 },
+    { L"PageFaultsPersec",     CIM_UINT32 },
+    { L"IOReadBytesPersec",    CIM_UINT64 },
+    { L"IOWriteBytesPersec",   CIM_UINT64 },
+    { L"HandleCount",          CIM_UINT32 },
+    { L"ThreadCount",          CIM_UINT32 },
 };
 static const struct column col_process[] =
 {
@@ -1193,11 +1216,19 @@ struct record_physicalmedia
 };
 struct record_physicalmemory
 {
+    const WCHAR *banklabel;
     UINT64       capacity;
+    const WCHAR *caption;
     UINT32       configuredclockspeed;
     const WCHAR *devicelocator;
+    UINT16       formfactor;
+    const WCHAR *manufacturer;
     UINT16       memorytype;
     const WCHAR *partnumber;
+    const WCHAR *serialnumber;
+    UINT32       smbiosmemorytype;
+    UINT32       speed;
+    const WCHAR *tag;
 };
 struct record_pnpentity
 {
@@ -1214,6 +1245,21 @@ struct record_printer
     const WCHAR *name;
     int          network;
     const WCHAR *portname;
+};
+struct record_perfprocess
+{
+    WCHAR *Name;
+    UINT32 Id;
+    UINT32 ParentId;
+    UINT32 BasePriority;
+    UINT64 Created;
+    UINT64 WorkingSet;
+    UINT64 PrivateSet;
+    UINT32 PageFaults;
+    UINT64 ReadBytes;
+    UINT64 WriteBytes;
+    UINT32 Handles;
+    UINT32 Threads;
 };
 struct record_process
 {
@@ -1494,6 +1540,7 @@ enum smbios_type
     SMBIOS_TYPE_SYSTEM,
     SMBIOS_TYPE_BASEBOARD,
     SMBIOS_TYPE_CHASSIS,
+    SMBIOS_TYPE_MEMORY_DEVICE = 17,
 };
 
 struct smbios_header
@@ -1541,6 +1588,16 @@ struct smbios_system
     BYTE                 version;
     BYTE                 serial;
     BYTE                 uuid[16];
+};
+struct smbios_memory_device
+{
+    struct smbios_header Header;
+    WORD Array, Error, TotalWidth, DataWidth, Size;
+    BYTE FormFactor, DeviceSet, Locator, Bank, Type;
+    WORD TypeDetail, Speed;
+    BYTE Manufacturer, Serial, Asset, Part, Attributes;
+    DWORD ExtendedSize;
+    WORD ConfiguredSpeed;
 };
 #include "poppack.h"
 
@@ -3429,27 +3486,145 @@ static enum fill_status fill_networkadapterconfig( struct table *table, const st
     return status;
 }
 
-static enum fill_status fill_physicalmemory( struct table *table, const struct expr *cond )
+static
+WCHAR *
+MemoryDeviceString(
+    _In_ BYTE Index,
+    _In_ const char *Strings,
+    _In_ const char *End)
 {
-    static const WCHAR dimm0W[] = {'D','I','M','M',' ','0',0};
-    struct record_physicalmemory *rec;
-    enum fill_status status = FILL_STATUS_UNFILTERED;
-    UINT row = 0;
+    UINT Number = 1;
 
-    if (!resize_table( table, 1, sizeof(*rec) )) return FILL_STATUS_FAILED;
+    while (Index && Strings < End && *Strings)
+    {
+        if (Number == Index)
+            return heap_strdupAW(Strings);
 
-    rec = (struct record_physicalmemory *)table->data;
-    rec->capacity             = get_total_physical_memory();
-    rec->configuredclockspeed = 0;
-    rec->devicelocator        = dimm0W;
-    rec->memorytype           = 9; /* RAM */
-    rec->partnumber           = NULL;
-    if (!match_row( table, row, cond, &status )) free_row_values( table, row );
-    else row++;
+        Strings += strlen(Strings) + 1;
+        Number++;
+    }
+    return heap_strdupW(L"");
+}
 
-    TRACE("created %u rows\n", row);
-    table->num_rows = row;
-    return status;
+static
+UINT64
+MemoryDeviceCapacity(
+    _In_ const struct smbios_memory_device *Device)
+{
+    WORD Size = Device->Size;
+
+    if (Size == 0xffff)
+        return 0;
+    if (Size == 0x7fff)
+        return (UINT64)(Device->ExtendedSize & 0x7fffffff) << 20;
+    return (UINT64)(Size & 0x7fff) << ((Size & 0x8000) ? 10 : 20);
+}
+
+static
+enum fill_status
+fill_physicalmemory(
+    _Inout_ struct table *Table,
+    _In_opt_ const struct expr *Condition)
+{
+    enum fill_status Status = FILL_STATUS_UNFILTERED;
+    struct smbios_prologue *Firmware = NULL;
+    const char *Next = NULL, *End = NULL;
+    UINT Length, Row = 0, Slot = 0;
+
+    Length = GetSystemFirmwareTable(RSMB, 0, NULL, 0);
+    if (Length >= sizeof(*Firmware))
+    {
+        Firmware = heap_alloc(Length);
+        if (!Firmware)
+            return FILL_STATUS_FAILED;
+
+        if (GetSystemFirmwareTable(RSMB, 0, Firmware, Length) == Length &&
+            Firmware->length <= Length - sizeof(*Firmware))
+        {
+            Next = (const char *)(Firmware + 1);
+            End = Next + Firmware->length;
+        }
+    }
+
+    for (;;)
+    {
+        struct smbios_memory_device Device = {0};
+        struct record_physicalmemory *Record;
+        const char *Strings = NULL;
+        WCHAR Tag[32];
+        UINT64 Capacity = 0;
+
+        while (Next && End - Next >= (int)sizeof(Device.Header))
+        {
+            const struct smbios_header *Header = (const struct smbios_header *)Next;
+
+            if (Header->type == 127 || Header->length < sizeof(*Header) || Header->length > End - Next)
+                break;
+
+            Strings = Next + Header->length;
+            Next = Strings;
+            while (End - Next >= 2 && (Next[0] || Next[1]))
+                Next++;
+            if (End - Next < 2)
+                break;
+            Next += 2;
+
+            if (Header->type != SMBIOS_TYPE_MEMORY_DEVICE || Header->length < 21)
+                continue;
+
+            ZeroMemory(&Device, sizeof(Device));
+            CopyMemory(&Device, Header, min(Header->length, sizeof(Device)));
+            Capacity = MemoryDeviceCapacity(&Device);
+            if (Capacity)
+                break;
+        }
+
+        /* Keep an aggregate row on machines without usable memory device records. */
+        if (!Capacity)
+        {
+            if (Slot)
+                break;
+            Capacity = get_total_physical_memory();
+            Strings = Next = End = "";
+            ZeroMemory(&Device, sizeof(Device));
+        }
+
+        if (!resize_table(Table, Row + 1, sizeof(*Record)))
+        {
+            Status = FILL_STATUS_FAILED;
+            break;
+        }
+        Record = (struct record_physicalmemory *)Table->data + Row;
+        swprintf(Tag, L"Physical Memory %u", Slot++);
+        Record->tag = heap_strdupW(Tag);
+        Record->capacity = Capacity;
+        Record->caption = L"Physical Memory";
+        Record->banklabel = MemoryDeviceString(Device.Bank, Strings, Next);
+        Record->devicelocator = MemoryDeviceString(Device.Locator, Strings, Next);
+        Record->manufacturer = MemoryDeviceString(Device.Manufacturer, Strings, Next);
+        Record->partnumber = MemoryDeviceString(Device.Part, Strings, Next);
+        Record->serialnumber = MemoryDeviceString(Device.Serial, Strings, Next);
+        Record->speed = Device.Speed == 0xffff ? 0 : Device.Speed;
+        Record->configuredclockspeed = Device.ConfiguredSpeed == 0xffff ? 0 : Device.ConfiguredSpeed;
+        Record->smbiosmemorytype = Device.Type;
+        /* WMI has its own memory type values. Recent DIMMs use SMBIOSMemoryType. */
+        if (Device.Type >= 3 && Device.Type <= 17)
+            Record->memorytype = Device.Type - 1;
+        else if (Device.Type >= 18 && Device.Type <= 20)
+            Record->memorytype = Device.Type + 2;
+        else
+            Record->memorytype = 0;
+        Record->formfactor = Device.FormFactor >= 3 && Device.FormFactor <= 16 ? Device.FormFactor - 1 : 0;
+
+        if (match_row(Table, Row, Condition, &Status))
+            Row++;
+        else
+            free_row_values(Table, Row);
+    }
+
+    heap_free(Firmware);
+    Table->num_rows = Row;
+    return Status;
 }
 
 static enum fill_status fill_pnpentity( struct table *table, const struct expr *cond )
@@ -3549,6 +3724,177 @@ static enum fill_status fill_printer( struct table *table, const struct expr *co
 
     heap_free( info );
     return status;
+}
+
+static
+WCHAR *
+process_instance_name(
+    _In_ const struct table *Table,
+    _In_ const SYSTEM_PROCESS_INFORMATION *Process)
+{
+    const struct record_perfprocess *Rows = (const struct record_perfprocess *)Table->data;
+    UINT Length = Process->ProcessName.Length / sizeof(WCHAR);
+    UINT Index, Suffix = 0;
+    WCHAR *Name;
+
+    if (!Length)
+        return heap_strdupW(L"Idle");
+
+    if (Length > 4 && !wcsnicmp(Process->ProcessName.Buffer + Length - 4, L".exe", 4))
+        Length -= 4;
+
+    Name = heap_alloc((Length + 12) * sizeof(*Name));
+    if (!Name)
+        return NULL;
+
+    memcpy(Name, Process->ProcessName.Buffer, Length * sizeof(*Name));
+    Name[Length] = 0;
+    Index = 0;
+    while (Index < Table->num_rows)
+    {
+        if (wcsicmp(Name, Rows[Index++].Name))
+            continue;
+        swprintf(Name + Length, L"#%u", ++Suffix);
+        Index = 0;
+    }
+    return Name;
+}
+
+static
+void
+query_process_counters(
+    _Inout_ struct record_perfprocess *Row)
+{
+    struct
+    {
+        VM_COUNTERS_EX Memory;
+        SIZE_T PrivateSet;
+        SIZE_T SharedCommit;
+    } Counters;
+    IO_COUNTERS Io;
+    FILETIME Created, Exited, Kernel, User;
+    HANDLE Process;
+
+    if (!Row->Id)
+        return;
+
+    Process = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, FALSE, Row->Id);
+    if (!Process)
+        return;
+
+    /* Do not combine counters if the PID was reused since the snapshot. */
+    if (!GetProcessTimes(Process, &Created, &Exited, &Kernel, &User) ||
+        Row->Created != (((UINT64)Created.dwHighDateTime << 32) | Created.dwLowDateTime))
+    {
+        CloseHandle(Process);
+        return;
+    }
+
+    if (NtQueryInformationProcess(Process, ProcessVmCounters, &Counters, sizeof(Counters), NULL) == STATUS_SUCCESS)
+        Row->PrivateSet = Counters.PrivateSet;
+
+    if (NtQueryInformationProcess(Process, ProcessIoCounters, &Io, sizeof(Io), NULL) == STATUS_SUCCESS)
+    {
+        Row->ReadBytes = Io.ReadTransferCount;
+        Row->WriteBytes = Io.WriteTransferCount;
+    }
+    CloseHandle(Process);
+}
+
+static
+enum fill_status
+fill_perfprocess(
+    _Inout_ struct table *Table,
+    _In_opt_ const struct expr *Condition)
+{
+    enum fill_status Status = FILL_STATUS_UNFILTERED;
+    struct record_perfprocess *Rows, *Row, Total = {0};
+    SYSTEM_PROCESS_INFORMATION *Process;
+    ULONG Size = 65536, Required;
+    BYTE *Buffer;
+    NTSTATUS Result;
+    UINT Index, Count;
+
+    for (;;)
+    {
+        Buffer = heap_alloc_zero(Size);
+        if (!Buffer)
+            return FILL_STATUS_FAILED;
+        Result = NtQuerySystemInformation(SystemProcessInformation, Buffer, Size, &Required);
+        if (Result == STATUS_SUCCESS)
+            break;
+        heap_free(Buffer);
+        if (Result != STATUS_INFO_LENGTH_MISMATCH || Size > MAXDWORD / 2)
+            return FILL_STATUS_FAILED;
+        Size = max(Required, Size * 2);
+    }
+
+    Table->num_rows = 0;
+    Process = (SYSTEM_PROCESS_INFORMATION *)Buffer;
+    for (;;)
+    {
+        if (!resize_table(Table, Table->num_rows + 2, sizeof(*Row)))
+            goto Failed;
+        Rows = (struct record_perfprocess *)Table->data;
+        Row = Rows + Table->num_rows;
+        memset(Row, 0, sizeof(*Row));
+        Row->Name = process_instance_name(Table, Process);
+        if (!Row->Name)
+            goto Failed;
+
+        Row->Id = HandleToULong(Process->UniqueProcessId);
+        Row->ParentId = HandleToULong(Process->ParentProcessId);
+        Row->BasePriority = Process->dwBasePriority;
+        Row->Created = Process->CreationTime.QuadPart;
+        Row->WorkingSet = Process->vmCounters.WorkingSetSize;
+        Row->PageFaults = Process->vmCounters.PageFaultCount;
+        Row->Handles = Process->HandleCount;
+        Row->Threads = Process->dwThreadCount;
+        Row->PrivateSet = Process->WorkingSetPrivateSize.QuadPart;
+        Row->ReadBytes = Process->ioCounters.ReadTransferCount;
+        Row->WriteBytes = Process->ioCounters.WriteTransferCount;
+        if (!Row->PrivateSet && !Row->ReadBytes && !Row->WriteBytes)
+            query_process_counters(Row);
+
+        Total.ReadBytes += Row->ReadBytes;
+        Total.WriteBytes += Row->WriteBytes;
+        Total.WorkingSet += Row->WorkingSet;
+        Total.PrivateSet += Row->PrivateSet;
+        Total.PageFaults += Row->PageFaults;
+        Total.Handles += Row->Handles;
+        Total.Threads += Row->Threads;
+        Table->num_rows++;
+        if (!Process->NextEntryOffset)
+            break;
+        Process = (SYSTEM_PROCESS_INFORMATION *)((BYTE *)Process + Process->NextEntryOffset);
+    }
+
+    Total.Name = heap_strdupW(L"_Total");
+    if (!Total.Name)
+        goto Failed;
+    Rows[Table->num_rows++] = Total;
+
+    /* Apply the filter after numbering instances so names do not depend on the query. */
+    Count = Table->num_rows;
+    Table->num_rows = 0;
+    for (Index = 0; Index < Count; Index++)
+    {
+        if (match_row(Table, Index, Condition, &Status))
+            Rows[Table->num_rows++] = Rows[Index];
+        else
+            free_row_values(Table, Index);
+    }
+    heap_free(Buffer);
+    return Status;
+
+Failed:
+    heap_free(Buffer);
+    while (Table->num_rows)
+    {
+        Table->num_rows -= 1;
+        free_row_values(Table, Table->num_rows);
+    }
+    return FILL_STATUS_FAILED;
 }
 
 static WCHAR *get_cmdline( DWORD process_id )
@@ -4580,6 +4926,7 @@ static struct table builtin_classes[] =
     { class_operatingsystemW, C(col_operatingsystem), 0, 0, NULL, fill_operatingsystem },
     { class_paramsW, C(col_param), D(data_param) },
     { class_physicalmediaW, C(col_physicalmedia), D(data_physicalmedia) },
+    { L"Win32_PerfRawData_PerfProc_Process", C(col_perfprocess), 0, 0, NULL, fill_perfprocess },
     { class_physicalmemoryW, C(col_physicalmemory), 0, 0, NULL, fill_physicalmemory },
     { class_pnpentityW, C(col_pnpentity), 0, 0, NULL, fill_pnpentity },
     { class_printerW, C(col_printer), 0, 0, NULL, fill_printer },

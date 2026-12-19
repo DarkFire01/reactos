@@ -1334,6 +1334,56 @@ static void test_Win32_ComputerSystemProduct( IWbemServices *services )
     SysFreeString( wql );
 }
 
+static
+void
+test_process_counters(
+    _In_ IWbemServices *Services)
+{
+    BSTR Language = SysAllocString(wqlW);
+    BSTR Query = SysAllocString(L"SELECT Name,IDProcess,CreatingProcessID,PriorityBase,ElapsedTime,"
+                                L"WorkingSet,WorkingSetPrivate,PageFaultsPersec,IOReadBytesPersec,IOWriteBytesPersec "
+                                L"FROM Win32_PerfRawData_PerfProc_Process WHERE NOT Name LIKE '%_Total'");
+    IEnumWbemClassObject *Rows;
+    IWbemClassObject *Object;
+    ULONG Count, Found = 0;
+    HRESULT Hr;
+
+    Hr = IWbemServices_ExecQuery(Services, Language, Query, WBEM_FLAG_FORWARD_ONLY, NULL, &Rows);
+    SysFreeString(Query);
+    SysFreeString(Language);
+    if (Hr == WBEM_E_INVALID_CLASS)
+    {
+        win_skip("Process performance counters unavailable\n");
+        return;
+    }
+    ok(Hr == S_OK, "Query failed with %08x\n", Hr);
+    if (FAILED(Hr))
+        return;
+
+    while (IEnumWbemClassObject_Next(Rows, 10000, 1, &Object, &Count) == S_OK && Count)
+    {
+        VARIANT Value;
+
+        VariantInit(&Value);
+        Hr = IWbemClassObject_Get(Object, L"IDProcess", 0, &Value, NULL, NULL);
+        ok(Hr == S_OK && V_VT(&Value) == VT_I4, "Invalid process ID, hr %08x\n", Hr);
+        if (Hr == S_OK && V_VT(&Value) == VT_I4 && (DWORD)V_I4(&Value) == GetCurrentProcessId())
+        {
+            Found++;
+            check_property(Object, L"Name", VT_BSTR, CIM_STRING);
+            check_property(Object, L"CreatingProcessID", VT_I4, CIM_UINT32);
+            check_property(Object, L"ElapsedTime", VT_BSTR, CIM_UINT64);
+            check_property(Object, L"WorkingSetPrivate", VT_BSTR, CIM_UINT64);
+            check_property(Object, L"PageFaultsPersec", VT_I4, CIM_UINT32);
+            check_property(Object, L"IOReadBytesPersec", VT_BSTR, CIM_UINT64);
+        }
+        VariantClear(&Value);
+        IWbemClassObject_Release(Object);
+    }
+    ok(Found == 1, "Expected one matching process, found %u\n", Found);
+    IEnumWbemClassObject_Release(Rows);
+}
+
 static void test_Win32_PhysicalMemory( IWbemServices *services )
 {
     static const WCHAR capacityW[] = {'C','a','p','a','c','i','t','y',0};
@@ -1360,6 +1410,11 @@ static void test_Win32_PhysicalMemory( IWbemServices *services )
 
     if (count > 0)
     {
+        check_property( obj, L"BankLabel", VT_BSTR, CIM_STRING );
+        check_property( obj, L"Manufacturer", VT_BSTR, CIM_STRING );
+        check_property( obj, L"Speed", VT_I4, CIM_UINT32 );
+        check_property( obj, L"PartNumber", VT_BSTR, CIM_STRING );
+        check_property( obj, L"SerialNumber", VT_BSTR, CIM_STRING );
         check_property( obj, capacityW, VT_BSTR, CIM_UINT64 );
         check_property( obj, devicelocatorW, VT_BSTR, CIM_STRING );
         check_property( obj, memorytypeW, VT_I4, CIM_UINT16 );
@@ -1838,6 +1893,7 @@ START_TEST(query)
     test_Win32_DisplayControllerConfiguration( services );
     test_Win32_IP4RouteTable( services );
     test_Win32_OperatingSystem( services );
+    test_process_counters(services);
     test_Win32_PhysicalMemory( services );
     test_Win32_PnPEntity( services );
     test_Win32_Printer( services );
