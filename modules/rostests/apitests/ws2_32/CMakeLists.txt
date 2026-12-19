@@ -9,6 +9,7 @@ list(APPEND SOURCE
     getservbyname.c
     getservbyport.c
     helpers.c
+    inherit.c
     ioctlsocket.c
     nonblocking.c
     nostartup.c

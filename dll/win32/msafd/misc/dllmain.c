@@ -75,7 +75,7 @@ WSPSocket(int AddressFamily,
 
     if (lpProtocolInfo && lpProtocolInfo->dwServiceFlags3 != 0 && lpProtocolInfo->dwServiceFlags4 != 0)
     {
-        /* Duplpicating socket from different process */
+        /* Reopen a socket supplied by WSPDuplicateSocket. */
         if (UlongToPtr(lpProtocolInfo->dwServiceFlags3) == INVALID_HANDLE_VALUE)
         {
             Status = WSAEINVAL;
@@ -94,6 +94,14 @@ WSPSocket(int AddressFamily,
         if (!SharedData)
         {
             Status = WSAEINVAL;
+            goto error;
+        }
+        /* Only the socket descriptor is inheritable, never its state mapping. */
+        Sock = UlongToHandle(lpProtocolInfo->dwServiceFlags4);
+        if (!(dwFlags & WSA_FLAG_NO_HANDLE_INHERIT) &&
+            !SetHandleInformation(Sock, HANDLE_FLAG_INHERIT, HANDLE_FLAG_INHERIT))
+        {
+            Status = WSAENOTSOCK;
             goto error;
         }
         InterlockedIncrement(&SharedData->RefCount);
@@ -185,8 +193,7 @@ WSPSocket(int AddressFamily,
     {
         Socket->SharedData = SharedData;
         Socket->SharedDataHandle = UlongToHandle(lpProtocolInfo->dwServiceFlags3);
-        Sock = UlongToHandle(lpProtocolInfo->dwServiceFlags4);
-        Socket->Handle = (SOCKET)lpProtocolInfo->dwServiceFlags4;
+        Socket->Handle = (SOCKET)Sock;
     }
     else
     {
@@ -336,7 +343,8 @@ WSPSocket(int AddressFamily,
     /* Set up Object Attributes */
     InitializeObjectAttributes (&Object,
                                 &DevName,
-                                OBJ_CASE_INSENSITIVE | OBJ_INHERIT,
+                                OBJ_CASE_INSENSITIVE |
+                                ((dwFlags & WSA_FLAG_NO_HANDLE_INHERIT) ? 0 : OBJ_INHERIT),
                                 0,
                                 0);
 
