@@ -2740,7 +2740,17 @@ ProcessPageDlgProc(HWND hwndDlg,
             else
             {
                 SendDlgItemMessage(hwndDlg, IDC_CHECK1 + wParam, STM_SETIMAGE, IMAGE_ICON, (LPARAM)s_hCrossIcon);
-                ShowItemError(hwndDlg, (DWORD)lParam);
+                if (SetupData->UnattendSetup)
+                {
+                    WCHAR Message[96];
+
+                    StringCchPrintfW(Message, ARRAYSIZE(Message),
+                                     L"Setup task %lu failed with error %lu", (ULONG)wParam, (DWORD)lParam);
+                    LogItem(NULL, Message);
+                    DPRINT1("%S\n", Message);
+                }
+                else
+                    ShowItemError(hwndDlg, (DWORD)lParam);
             }
             break;
 
@@ -2757,7 +2767,19 @@ ProcessPageDlgProc(HWND hwndDlg,
             SendDlgItemMessage(hwndDlg, IDC_PROCESSPROGRESS, PBM_SETPOS, RegistrationNotify->Progress, 0);
             if (RegistrationNotify->LastError != ERROR_SUCCESS)
             {
-                ShowStepError(hwndDlg, RegistrationNotify);
+                if (SetupData->UnattendSetup)
+                {
+                    WCHAR Message[MAX_PATH + 80];
+
+                    StringCchPrintfW(Message, ARRAYSIZE(Message),
+                                     L"Registration of %s failed with error %lu",
+                                     RegistrationNotify->CurrentItem ? RegistrationNotify->CurrentItem : L"(unknown)",
+                                     RegistrationNotify->LastError);
+                    LogItem(NULL, Message);
+                    DPRINT1("%S\n", Message);
+                }
+                else
+                    ShowStepError(hwndDlg, RegistrationNotify);
             }
             break;
 
