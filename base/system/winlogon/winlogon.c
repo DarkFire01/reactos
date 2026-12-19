@@ -117,11 +117,18 @@ WaitForLsass(VOID)
 {
     HANDLE hEvent;
     DWORD dwError;
+    LPCWSTR EventName;
+
+    /* lsass runs in session 0, other sessions find its event through Global */
+    if (NtCurrentPeb()->SessionId == 0)
+        EventName = L"LSA_RPC_SERVER_ACTIVE";
+    else
+        EventName = L"Global\\LSA_RPC_SERVER_ACTIVE";
 
     hEvent = CreateEventW(NULL,
                           TRUE,
                           FALSE,
-                          L"LSA_RPC_SERVER_ACTIVE");
+                          EventName);
     if (hEvent == NULL)
     {
         dwError = GetLastError();
@@ -131,7 +138,7 @@ WaitForLsass(VOID)
         {
             hEvent = OpenEventW(SYNCHRONIZE,
                                 FALSE,
-                                L"LSA_RPC_SERVER_ACTIVE");
+                                EventName);
             if (hEvent == NULL)
             {
                ERR("WL: Could not open the notification event (Error %lu)\n", GetLastError());
@@ -453,9 +460,15 @@ WinMain(
 
     hAppInstance = hInstance;
 
-    /* Make us critical */
-    RtlSetProcessIsCritical(TRUE, NULL, FALSE);
-    RtlSetThreadIsCritical(TRUE, NULL, FALSE);
+    /*
+     * Make us critical. Another session has no logoff path yet that lets
+     * winlogon leave on its own, the session manager ends it instead.
+     */
+    if (NtCurrentPeb()->SessionId == 0)
+    {
+        RtlSetProcessIsCritical(TRUE, NULL, FALSE);
+        RtlSetThreadIsCritical(TRUE, NULL, FALSE);
+    }
 
     /* Update the cached TCP/IP Information in the registry */
     UpdateTcpIpInformation();
@@ -498,25 +511,33 @@ WinMain(
         ExitProcess(1);
     }
 
-    if (!StartRpcServer())
+    /* The system processes belong to session 0, later sessions use the running ones */
+    if (NtCurrentPeb()->SessionId == 0)
     {
-        ERR("WL: Could not start the RPC server\n");
-        NtRaiseHardError(STATUS_SYSTEM_PROCESS_TERMINATED, 0, 0, NULL, OptionOk, &HardErrorResponse);
-        ExitProcess(1);
-    }
+        if (!StartRpcServer())
+        {
+            ERR("WL: Could not start the RPC server\n");
+            NtRaiseHardError(STATUS_SYSTEM_PROCESS_TERMINATED, 0, 0, NULL, OptionOk, &HardErrorResponse);
+            ExitProcess(1);
+        }
 
-    if (!StartServicesManager())
-    {
-        ERR("WL: Could not start services.exe\n");
-        NtRaiseHardError(STATUS_SYSTEM_PROCESS_TERMINATED, 0, 0, NULL, OptionOk, &HardErrorResponse);
-        ExitProcess(1);
-    }
+        if (!StartServicesManager())
+        {
+            ERR("WL: Could not start services.exe\n");
+            NtRaiseHardError(STATUS_SYSTEM_PROCESS_TERMINATED, 0, 0, NULL, OptionOk, &HardErrorResponse);
+            ExitProcess(1);
+        }
 
-    if (!StartLsass())
+        if (!StartLsass())
+        {
+            ERR("WL: Failed to start lsass.exe service (error %lu)\n", GetLastError());
+            NtRaiseHardError(STATUS_SYSTEM_PROCESS_TERMINATED, 0, 0, NULL, OptionOk, &HardErrorResponse);
+            ExitProcess(1);
+        }
+    }
+    else
     {
-        ERR("WL: Failed to start lsass.exe service (error %lu)\n", GetLastError());
-        NtRaiseHardError(STATUS_SYSTEM_PROCESS_TERMINATED, 0, 0, NULL, OptionOk, &HardErrorResponse);
-        ExitProcess(1);
+        ERR("WL: Session %lu uses the services and lsass of session 0\n", NtCurrentPeb()->SessionId);
     }
 
     /* Wait for the LSA server */
