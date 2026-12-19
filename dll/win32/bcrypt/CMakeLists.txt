@@ -3,6 +3,7 @@ spec2def(bcrypt.dll bcrypt.spec ADD_IMPORTLIB)
 
 list(APPEND SOURCE
     bcrypt_main.c
+    provreg.c
     ${CMAKE_CURRENT_BINARY_DIR}/bcrypt_stubs.c)
 
 add_library(bcrypt MODULE

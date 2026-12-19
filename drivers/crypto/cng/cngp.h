@@ -121,35 +121,7 @@ typedef struct _BCRYPT_MULTI_OBJECT_LENGTH_STRUCT
     ULONG cbPerElement;
 } BCRYPT_MULTI_OBJECT_LENGTH_STRUCT;
 
-typedef struct _CRYPT_PROPERTY_REF
-{
-    PWSTR pszProperty;
-    ULONG cbValue;
-    PUCHAR pbValue;
-} CRYPT_PROPERTY_REF, *PCRYPT_PROPERTY_REF;
-
-typedef struct _CRYPT_IMAGE_REF
-{
-    PWSTR pszImage;
-    ULONG dwFlags;
-} CRYPT_IMAGE_REF, *PCRYPT_IMAGE_REF;
-
-typedef struct _CRYPT_PROVIDER_REF
-{
-    ULONG dwInterface;
-    PWSTR pszFunction;
-    PWSTR pszProvider;
-    ULONG cProperties;
-    PCRYPT_PROPERTY_REF *rgpProperties;
-    PCRYPT_IMAGE_REF pUM;
-    PCRYPT_IMAGE_REF pKM;
-} CRYPT_PROVIDER_REF, *PCRYPT_PROVIDER_REF;
-
-typedef struct _CRYPT_PROVIDER_REFS
-{
-    ULONG cProviders;
-    PCRYPT_PROVIDER_REF *rgpProviders;
-} CRYPT_PROVIDER_REFS, *PCRYPT_PROVIDER_REFS;
+/* CRYPT_PROPERTY_REF, CRYPT_IMAGE_REF and CRYPT_PROVIDER_REF(S) come from bcrypt.h */
 
 /* TAGS AND SIGNATURES ********************************************************/
 

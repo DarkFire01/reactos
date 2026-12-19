@@ -136,12 +136,16 @@ extern "C" {
 #define BCRYPT_CHAIN_MODE_GCM       L"ChainingModeGCM"
 
 #define BCRYPT_ECC_CURVE_NAME             L"ECCCurveName"
+#define BCRYPT_ECC_CURVE_NAME_LIST        L"ECCCurveNameList"
 #define BCRYPT_ECC_CURVE_25519            L"curve25519"
 #define BCRYPT_ECC_CURVE_BRAINPOOLP256R1  L"brainpoolP256r1"
 #define BCRYPT_ECC_CURVE_BRAINPOOLP384R1  L"brainpoolP384r1"
 #define BCRYPT_ECC_CURVE_SECP256R1        L"secP256r1"
 #define BCRYPT_ECC_CURVE_SECP384R1        L"secP384r1"
 #define BCRYPT_ECC_CURVE_SECP521R1        L"secP521r1"
+#define BCRYPT_ECC_CURVE_NISTP256         L"nistP256"
+#define BCRYPT_ECC_CURVE_NISTP384         L"nistP384"
+#define BCRYPT_ECC_CURVE_NISTP521         L"nistP521"
 
 #define BCRYPT_KDF_HASH             L"HASH"
 #define BCRYPT_KDF_HMAC             L"HMAC"
@@ -231,6 +235,12 @@ typedef struct _BCRYPT_KEY_BLOB
 {
     ULONG Magic;
 } BCRYPT_KEY_BLOB;
+
+typedef struct _BCRYPT_ECC_CURVE_NAMES
+{
+    ULONG dwEccCurveNames;
+    LPWSTR *pEccCurveNames;
+} BCRYPT_ECC_CURVE_NAMES;
 
 typedef struct _BCRYPT_ECCKEY_BLOB
 {
@@ -487,6 +497,9 @@ typedef PVOID BCRYPT_SECRET_HANDLE;
 /* Flags for BCryptCreateHash */
 #define BCRYPT_HASH_REUSABLE_FLAG   0x00000020
 
+/* Flags for BCryptImportKeyPair and BCryptFinalizeKeyPair */
+#define BCRYPT_NO_KEY_VALIDATION    0x00000008
+
 #define CRYPT_LOCAL     0x00000001
 #define CRYPT_DOMAIN    0x00000002
 
@@ -531,6 +544,79 @@ NTSTATUS WINAPI BCryptSecretAgreement(BCRYPT_KEY_HANDLE, BCRYPT_KEY_HANDLE, BCRY
 NTSTATUS WINAPI BCryptSetProperty(BCRYPT_HANDLE, LPCWSTR, PUCHAR, ULONG, ULONG);
 NTSTATUS WINAPI BCryptSignHash(BCRYPT_KEY_HANDLE, void *, PUCHAR, ULONG, PUCHAR, ULONG, ULONG *, ULONG);
 NTSTATUS WINAPI BCryptVerifySignature(BCRYPT_KEY_HANDLE, void *, UCHAR *, ULONG, UCHAR *, ULONG, ULONG);
+
+/* Provider registration and resolution */
+#ifndef CRYPT_UM
+#define CRYPT_MIN_DEPENDENCIES  0x00000001
+#define CRYPT_PROCESS_ISOLATE   0x00010000
+
+#define CRYPT_UM                0x00000001
+#define CRYPT_KM                0x00000002
+#define CRYPT_MM                0x00000003
+#define CRYPT_ANY               0x00000004
+
+#define CRYPT_OVERWRITE         0x00000001
+
+#define CRYPT_PRIORITY_TOP      0x00000000
+#define CRYPT_PRIORITY_BOTTOM   0xFFFFFFFF
+
+#define CRYPT_ALL_FUNCTIONS     0x00000001
+#define CRYPT_ALL_PROVIDERS     0x00000002
+
+#define CRYPT_DEFAULT_CONTEXT   L"Default"
+#endif
+
+#ifndef BCRYPT_MAKE_INTERFACE_VERSION
+typedef struct _BCRYPT_INTERFACE_VERSION
+{
+    USHORT MajorVersion;
+    USHORT MinorVersion;
+} BCRYPT_INTERFACE_VERSION, *PBCRYPT_INTERFACE_VERSION;
+
+#define BCRYPT_MAKE_INTERFACE_VERSION(major, minor) {(USHORT)(major), (USHORT)(minor)}
+#define BCRYPT_IS_INTERFACE_VERSION_COMPATIBLE(loader, provider) \
+    ((loader).MajorVersion <= (provider).MajorVersion)
+#endif
+
+typedef struct _CRYPT_PROPERTY_REF
+{
+    PWSTR pszProperty;
+    ULONG cbValue;
+    PUCHAR pbValue;
+} CRYPT_PROPERTY_REF, *PCRYPT_PROPERTY_REF;
+
+typedef struct _CRYPT_IMAGE_REF
+{
+    PWSTR pszImage;
+    ULONG dwFlags;
+} CRYPT_IMAGE_REF, *PCRYPT_IMAGE_REF;
+
+typedef struct _CRYPT_PROVIDER_REF
+{
+    ULONG dwInterface;
+    PWSTR pszFunction;
+    PWSTR pszProvider;
+    ULONG cProperties;
+    PCRYPT_PROPERTY_REF *rgpProperties;
+    PCRYPT_IMAGE_REF pUM;
+    PCRYPT_IMAGE_REF pKM;
+} CRYPT_PROVIDER_REF, *PCRYPT_PROVIDER_REF;
+
+typedef struct _CRYPT_PROVIDER_REFS
+{
+    ULONG cProviders;
+    PCRYPT_PROVIDER_REF *rgpProviders;
+} CRYPT_PROVIDER_REFS, *PCRYPT_PROVIDER_REFS;
+
+typedef struct _CRYPT_PROVIDERS
+{
+    ULONG cProviders;
+    PWSTR *rgpszProviders;
+} CRYPT_PROVIDERS, *PCRYPT_PROVIDERS;
+
+NTSTATUS WINAPI BCryptResolveProviders(LPCWSTR, ULONG, LPCWSTR, LPCWSTR, ULONG, ULONG, ULONG *, PCRYPT_PROVIDER_REFS *);
+NTSTATUS WINAPI BCryptEnumRegisteredProviders(ULONG *, PCRYPT_PROVIDERS *);
+NTSTATUS WINAPI BCryptQueryProviderRegistration(LPCWSTR, ULONG, ULONG, ULONG *, PCRYPT_PROVIDER_REG *);
 
 #ifdef __cplusplus
 }

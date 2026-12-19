@@ -21,7 +21,7 @@
 @ stdcall BCryptEnumContextFunctions(long wstr long ptr ptr)
 @ stub BCryptEnumContexts
 @ stub BCryptEnumProviders
-@ stub BCryptEnumRegisteredProviders
+@ stdcall BCryptEnumRegisteredProviders(ptr ptr)
 @ stdcall BCryptExportKey(ptr ptr wstr ptr long ptr long)
 @ stdcall BCryptFinalizeKeyPair(ptr long)
 @ stdcall BCryptFinishHash(ptr ptr long long)
@@ -45,7 +45,7 @@
 @ stdcall BCryptRegisterProvider(wstr long ptr)
 @ stdcall BCryptRemoveContextFunction(long wstr long wstr)
 @ stdcall BCryptRemoveContextFunctionProvider(long wstr long wstr wstr)
-@ stub BCryptResolveProviders
+@ stdcall BCryptResolveProviders(wstr long wstr wstr long long ptr ptr)
 @ stdcall BCryptSecretAgreement(ptr ptr ptr long)
 @ stub BCryptSetAuditingInterface
 @ stub BCryptSetContextFunctionProperty
