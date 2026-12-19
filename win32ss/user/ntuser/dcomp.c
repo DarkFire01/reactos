@@ -102,6 +102,12 @@ typedef struct _DCOMP_BINDING
     ULONG Animation;
 } DCOMP_BINDING, *PDCOMP_BINDING;
 
+typedef struct _DCOMP_PENDING_SHARE
+{
+    struct _DCOMP_PENDING_SHARE* Next;
+    PVOID Object;
+} DCOMP_PENDING_SHARE, *PDCOMP_PENDING_SHARE;
+
 typedef struct _DCOMP_CHANNEL
 {
     LIST_ENTRY Link;
@@ -114,6 +120,7 @@ typedef struct _DCOMP_CHANNEL
     PDCOMP_BINDING Bindings;
     ULONG BindingCount;
     ULONG BindingCapacity;
+    PDCOMP_PENDING_SHARE PendingShares;
     PUCHAR Pending;
     ULONG PendingSize;
     ULONG PendingCapacity;
@@ -1296,6 +1303,22 @@ DcompReferenceShared(
     return STATUS_SUCCESS;
 }
 
+static
+VOID
+DcompReleasePendingShares(
+    _Inout_ PDCOMP_CHANNEL Channel)
+{
+    PDCOMP_PENDING_SHARE Share;
+
+    while (Channel->PendingShares)
+    {
+        Share = Channel->PendingShares;
+        Channel->PendingShares = Share->Next;
+        ObDereferenceObject(Share->Object);
+        ExFreePoolWithTag(Share, TAG_DCOMP);
+    }
+}
+
 /* Puts the shared object's resource under Handle in the channel, which takes over the reference */
 static
 NTSTATUS
@@ -1308,6 +1331,7 @@ DcompBindShared(
     PDCOMP_RESOURCE Resource;
     ULONG Payload[2];
     NTSTATUS Status;
+    PDCOMP_PENDING_SHARE Share;
 
     Status = DcompClaimResource(Channel, Handle, Shared->Type, &Resource);
     if (!NT_SUCCESS(Status))
@@ -1319,12 +1343,29 @@ DcompBindShared(
     Resource->SharedObject = Shared;
     Resource->ReadOnly = !Write;
 
+    /* A release in this batch must not retire the system handle before the duplicate is queued. */
+    Share = ExAllocatePoolWithTag(PagedPool, sizeof(*Share), TAG_DCOMP);
+    if (!Share)
+    {
+        DcompReleaseResourceState(Channel, Resource);
+        return STATUS_NO_MEMORY;
+    }
+
     Payload[0] = DCOMP_SYSTEM_CHANNEL;
     Payload[1] = Shared->SystemHandle;
     Status = DcompEmit(Channel, DCOMP_MILCMD_CHANNEL_DUPLICATE_HANDLE, Handle, Payload, sizeof(Payload), NULL, 0);
     if (!NT_SUCCESS(Status))
+    {
+        ExFreePoolWithTag(Share, TAG_DCOMP);
         DcompReleaseResourceState(Channel, Resource);
-    return Status;
+        return Status;
+    }
+
+    ObReferenceObject(Shared);
+    Share->Object = Shared;
+    Share->Next = Channel->PendingShares;
+    Channel->PendingShares = Share;
+    return STATUS_SUCCESS;
 }
 
 /* The system channel's resources went with the compositor; objects made under it stay dead */
@@ -2188,6 +2229,7 @@ DcompDestroyChannel(
             DcompReleaseResourceState(Channel, &Channel->Resources[Index]);
         ExFreePoolWithTag(Channel->Resources, TAG_DCOMP);
     }
+    DcompReleasePendingShares(Channel);
     if (Channel->Bindings)
         ExFreePoolWithTag(Channel->Bindings, TAG_DCOMP);
     if (Channel->Pending)
@@ -2646,6 +2688,7 @@ NtDCompositionCommitChannel(
         if (!NT_SUCCESS(Status))
             goto Exit;
         Channel->PendingSize = 0;
+        DcompReleasePendingShares(Channel);
     }
     Id = ++Channel->BatchId;
 
