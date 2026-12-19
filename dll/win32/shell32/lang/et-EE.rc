@@ -977,6 +977,7 @@ BEGIN
     IDS_OPEN_VERB "&Ava"
     IDS_EXPLORE_VERB "&Uuri"
     IDS_RUNAS_VERB "Käivita kasutajana..."
+    IDS_RUNASUSER_VERB "Run as different &user"
     IDS_EDIT_VERB "Muuda"
     IDS_FIND_VERB "Leia"
     IDS_PRINT_VERB "Prindi"

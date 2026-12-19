@@ -970,6 +970,7 @@ BEGIN
     IDS_OPEN_VERB "Ö&ppna"
     IDS_EXPLORE_VERB "&Utforska"
     IDS_RUNAS_VERB "Kör som..."
+    IDS_RUNASUSER_VERB "Run as different &user"
     IDS_EDIT_VERB "Redigera"
     IDS_FIND_VERB "Hitta"
     IDS_PRINT_VERB "Skriv ut"

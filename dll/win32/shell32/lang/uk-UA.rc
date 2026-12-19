@@ -970,6 +970,7 @@ BEGIN
     IDS_OPEN_VERB "&Відкрити"
     IDS_EXPLORE_VERB "В&ідкрити в дереві"
     IDS_RUNAS_VERB "Запустити як..."
+    IDS_RUNASUSER_VERB "Run as different &user"
     IDS_EDIT_VERB "Змінити"
     IDS_FIND_VERB "Пошук"
     IDS_PRINT_VERB "Друк"

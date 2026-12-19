@@ -978,6 +978,7 @@ BEGIN
     IDS_OPEN_VERB "&Deschidere"
     IDS_EXPLORE_VERB "E&xplorare"
     IDS_RUNAS_VERB "Executare ca…"
+    IDS_RUNASUSER_VERB "Run as different &user"
     IDS_EDIT_VERB "Editare"
     IDS_FIND_VERB "Căutare"
     IDS_PRINT_VERB "Imprimare"

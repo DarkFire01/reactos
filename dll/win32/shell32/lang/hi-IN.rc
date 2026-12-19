@@ -972,6 +972,7 @@ BEGIN
     IDS_OPEN_VERB "&ओपन"
     IDS_EXPLORE_VERB "&इक्स्प्लॉर"
     IDS_RUNAS_VERB "रन ऐज़..."
+    IDS_RUNASUSER_VERB "Run as different &user"
     IDS_EDIT_VERB "संपादित करें"
     IDS_FIND_VERB "ढूंढे"
     IDS_PRINT_VERB "प्रिंट"

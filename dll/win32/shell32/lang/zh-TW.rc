@@ -979,6 +979,7 @@ BEGIN
     IDS_OPEN_VERB "開啟(&O)"
     IDS_EXPLORE_VERB "檔案總管(&X)"
     IDS_RUNAS_VERB "執行身分..."
+    IDS_RUNASUSER_VERB "Run as different &user"
     IDS_EDIT_VERB "編輯"
     IDS_FIND_VERB "搜尋"
     IDS_PRINT_VERB "列印"

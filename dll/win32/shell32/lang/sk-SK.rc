@@ -970,6 +970,7 @@ BEGIN
     IDS_OPEN_VERB "&Otvoriť"
     IDS_EXPLORE_VERB "E&xplore"
     IDS_RUNAS_VERB "Spustiť ako..."
+    IDS_RUNASUSER_VERB "Run as different &user"
     IDS_EDIT_VERB "Upraviť"
     IDS_FIND_VERB "Find"
     IDS_PRINT_VERB "Tlačiť"

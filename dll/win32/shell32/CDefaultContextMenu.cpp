@@ -260,6 +260,7 @@ static HRESULT GetFriendlyVerb(_In_ PCWSTR pszVerb, _Out_ PWSTR pszBuf, _In_ SIZ
         { L"edit", IDS_EDIT_VERB },
         { L"print", IDS_PRINT_VERB },
         { L"runas", IDS_RUNAS_VERB },
+        { L"runasuser", IDS_RUNASUSER_VERB },
         { L"openas", IDS_OPEN_VERB },
         { L"find", IDS_FIND_VERB },
     };

@@ -970,6 +970,7 @@ BEGIN
     IDS_OPEN_VERB "Å&pne"
     IDS_EXPLORE_VERB "E&xplore"
     IDS_RUNAS_VERB "Kjør som..."
+    IDS_RUNASUSER_VERB "Run as different &user"
     IDS_EDIT_VERB "Rediger"
     IDS_FIND_VERB "Finn"
     IDS_PRINT_VERB "Skriv ut"

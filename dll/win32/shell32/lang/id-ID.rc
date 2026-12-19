@@ -967,6 +967,7 @@ BEGIN
     IDS_OPEN_VERB "&Buka"
     IDS_EXPLORE_VERB "&Jelajahi"
     IDS_RUNAS_VERB "Jalankan sebagai..."
+    IDS_RUNASUSER_VERB "Run as different &user"
     IDS_EDIT_VERB "Edit"
     IDS_FIND_VERB "Cari"
     IDS_PRINT_VERB "Cetak"

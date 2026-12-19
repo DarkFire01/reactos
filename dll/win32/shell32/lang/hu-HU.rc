@@ -969,6 +969,7 @@ BEGIN
     IDS_OPEN_VERB "&Megnyitás"
     IDS_EXPLORE_VERB "&Intéző"
     IDS_RUNAS_VERB "Futtatás mint..."
+    IDS_RUNASUSER_VERB "Run as different &user"
     IDS_EDIT_VERB "Szerkesztés"
     IDS_FIND_VERB "Keresés"
     IDS_PRINT_VERB "Nyomtatás"

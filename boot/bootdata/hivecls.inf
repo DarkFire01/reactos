@@ -116,6 +116,8 @@ HKCR,"batfile","FriendlyTypeName",0x00020000,"@%SystemRoot%\system32\shell32.dll
 HKCR,"batfile\DefaultIcon","",0x00020000,"%SystemRoot%\system32\shell32.dll,-153"
 HKCR,"batfile\shell\edit\command","",0x00020000,"%SystemRoot%\system32\notepad.exe ""%1"""
 HKCR,"batfile\shell\open\command","",0x00000000,"""%1"" %*"
+HKCR,"batfile\shell\runas","HasLUAShield",0x00000000,""
+HKCR,"batfile\shell\runas\command","",0x00020000,"%SystemRoot%\System32\cmd.exe /C ""%1"" %*"
 HKCR,"batfile\shellex\DropHandler","",0x00000000,"{86C86720-42A0-1069-A2E8-08002B30309D}"
 
 ; Certificate
@@ -133,6 +135,8 @@ HKCR,"cmdfile","FriendlyTypeName",0x00020000,"@%SystemRoot%\system32\shell32.dll
 HKCR,"cmdfile\DefaultIcon","",0x00020000,"%SystemRoot%\system32\shell32.dll,-153"
 HKCR,"cmdfile\shell\edit\command","",0x00020000,"%SystemRoot%\system32\notepad.exe ""%1"""
 HKCR,"cmdfile\shell\open\command","",0x00000000,"""%1"" %*"
+HKCR,"cmdfile\shell\runas","HasLUAShield",0x00000000,""
+HKCR,"cmdfile\shell\runas\command","",0x00020000,"%SystemRoot%\System32\cmd.exe /C ""%1"" %*"
 HKCR,"cmdfile\shellex\DropHandler","",0x00000000,"{86C86720-42A0-1069-A2E8-08002B30309D}"
 
 ; DOS Applications
@@ -199,6 +203,10 @@ HKCR,"exefile","FriendlyTypeName",0x00020000,"@%SystemRoot%\system32\shell32.dll
 HKCR,"exefile\DefaultIcon","",0x00000000,"%1"
 HKCR,"exefile\shell\open\command","",0x00000000,"""%1"" %*"
 HKCR,"exefile\shell\runas\command","",0x00020000,"""%1"" %*"
+HKCR,"exefile\shell\runas","HasLUAShield",0x00000000,""
+HKCR,"exefile\shell\runasuser","",0x00020000,"@%SystemRoot%\system32\shell32.dll,-307"
+HKCR,"exefile\shell\runasuser","Extended",0x00000000,""
+HKCR,"exefile\shell\runasuser\command","",0x00000000,"""%1"" %*"
 HKCR,"exefile\shellex\DropHandler","",0x00000000,"{86C86720-42A0-1069-A2E8-08002B30309D}"
 
 ; National Language Support File

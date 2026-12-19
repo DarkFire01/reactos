@@ -970,6 +970,7 @@ BEGIN
     IDS_OPEN_VERB "&Отваряне"
     IDS_EXPLORE_VERB "E&xplore"
     IDS_RUNAS_VERB "Изпълняване като..."
+    IDS_RUNASUSER_VERB "Run as different &user"
     IDS_EDIT_VERB "Обработка"
     IDS_FIND_VERB "Търсене"
     IDS_PRINT_VERB "Разпечатване"

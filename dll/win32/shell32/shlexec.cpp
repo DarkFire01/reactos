@@ -800,8 +800,9 @@ static UINT_PTR SHELL_ExecuteW(const WCHAR *lpCmd, WCHAR *env, BOOL shWait,
         if (!createdProcess)
             SetLastError(error);
     }
-    else if (psei->lpVerb && !StrCmpIW(L"runas", psei->lpVerb))
+    else if (psei->lpVerb && !StrCmpIW(L"runasuser", psei->lpVerb))
     {
+        /* Run as a different user asks for the account to run under */
         HRESULT hr = PromptAndRunProcessAs(psei->hwnd, (LPWSTR)lpCmd, dwCreationFlags,
                                                  env, lpDirectory, &startup, &info);
         createdProcess = hr == S_OK;
