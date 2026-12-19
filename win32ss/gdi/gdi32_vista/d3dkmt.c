@@ -697,3 +697,37 @@ D3DKMTWaitForSynchronizationObject(
 
     return NtGdiDdDDIWaitForSynchronizationObject((const D3DKMT_WAITFORSYNCHRONIZATIONOBJECT*)&Wait);
 }
+
+typedef NTSTATUS (APIENTRY *PFN_QUERY_FEATURE_INTERFACE)(_Inout_ VOID*);
+
+static PFN_QUERY_FEATURE_INTERFACE D3DKMTFeatureInterfaceEntry;
+
+/* dxcore owns the feature interface tables; this is ordinal 243 there, as on Windows */
+NTSTATUS
+WINAPI
+D3DKMTQueryFeatureInterface(
+    _Inout_ VOID* pData)
+{
+    PFN_QUERY_FEATURE_INTERFACE Entry = D3DKMTFeatureInterfaceEntry;
+    HMODULE DxCore;
+
+    if (!Entry)
+    {
+        DxCore = LoadLibraryW(L"dxcore.dll");
+        if (!DxCore)
+            return STATUS_NOT_SUPPORTED;
+
+        Entry = (PFN_QUERY_FEATURE_INTERFACE)GetProcAddress(DxCore, MAKEINTRESOURCEA(243));
+        if (!Entry)
+        {
+            FreeLibrary(DxCore);
+            return STATUS_NOT_SUPPORTED;
+        }
+
+        /* Keep one module reference for the life of the process */
+        if (InterlockedCompareExchangePointer((PVOID*)&D3DKMTFeatureInterfaceEntry, (PVOID)Entry, NULL) != NULL)
+            FreeLibrary(DxCore);
+    }
+
+    return Entry(pData);
+}

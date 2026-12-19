@@ -820,6 +820,7 @@
 @ stdcall -version=0x600+ D3DKMTPinResources(ptr ptr ptr) NtDxgkPinResources
 @ stdcall -version=0x600+ D3DKMTPresentMultiPlaneOverlay(ptr) NtGdiDdDDIPresentMultiPlaneOverlay
 @ stdcall -version=0x600+ D3DKMTPresentRedirected(ptr) NtGdiDdDDIPresentRedirected
+@ stdcall -version=0x600+ D3DKMTQueryFeatureInterface(ptr)
 @ stdcall -version=0x600+ D3DKMTQueryFSEBlock(ptr) NtGdiDdDDIQueryFSEBlock
 @ stdcall -version=0x600+ D3DKMTQueryProcessOfferInfo(ptr) NtGdiDdDDIQueryProcessOfferInfo
 @ stdcall -version=0x600+ D3DKMTQueryProtectedSessionInfoFromNtHandle(ptr) NtGdiDdDDIQueryProtectedSessionInfoFromNtHandle
