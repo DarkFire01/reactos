@@ -168,6 +168,147 @@ SepPrivilegeCheck(
 
 /**
  * @brief
+ * Enables a privilege on the effective token of the current thread until
+ * SepReleasePrivilege. A thread that is not impersonating gets a copy of
+ * its process token to impersonate, so the process token is not changed.
+ *
+ * @param[in] PrivilegeValue
+ * The privilege to enable.
+ *
+ * @param[out] State
+ * Receives what SepReleasePrivilege needs to undo the change.
+ *
+ * @return
+ * STATUS_PRIVILEGE_NOT_HELD if the token does not hold the privilege.
+ */
+NTSTATUS
+NTAPI
+SepAcquirePrivilege(
+    _In_ LUID PrivilegeValue,
+    _Out_ PSEP_ACQUIRED_PRIVILEGE State)
+{
+    SECURITY_QUALITY_OF_SERVICE Sqos;
+    OBJECT_ATTRIBUTES ObjectAttributes;
+    TOKEN_PRIVILEGES NewState;
+    HANDLE ProcessToken;
+    HANDLE NoToken = NULL;
+    ULONG ReturnLength;
+    NTSTATUS Status;
+
+    PAGED_CODE();
+
+    RtlZeroMemory(State, sizeof(*State));
+
+    if (PsIsThreadImpersonating(PsGetCurrentThread()))
+    {
+        Status = ZwOpenThreadTokenEx(NtCurrentThread(),
+                                     TOKEN_ADJUST_PRIVILEGES | TOKEN_QUERY,
+                                     TRUE,
+                                     OBJ_KERNEL_HANDLE,
+                                     &State->Token);
+        if (!NT_SUCCESS(Status))
+            return Status;
+    }
+    else
+    {
+        Status = ZwOpenProcessTokenEx(NtCurrentProcess(),
+                                      TOKEN_DUPLICATE,
+                                      OBJ_KERNEL_HANDLE,
+                                      &ProcessToken);
+        if (!NT_SUCCESS(Status))
+            return Status;
+
+        Sqos.Length = sizeof(Sqos);
+        Sqos.ImpersonationLevel = SecurityDelegation;
+        Sqos.ContextTrackingMode = SECURITY_STATIC_TRACKING;
+        Sqos.EffectiveOnly = FALSE;
+        InitializeObjectAttributes(&ObjectAttributes, NULL, OBJ_KERNEL_HANDLE, NULL, NULL);
+        ObjectAttributes.SecurityQualityOfService = &Sqos;
+
+        Status = ZwDuplicateToken(ProcessToken,
+                                  TOKEN_ADJUST_PRIVILEGES | TOKEN_QUERY | TOKEN_IMPERSONATE,
+                                  &ObjectAttributes,
+                                  FALSE,
+                                  TokenImpersonation,
+                                  &State->Token);
+        ZwClose(ProcessToken);
+        if (!NT_SUCCESS(Status))
+            return Status;
+
+        Status = ZwSetInformationThread(NtCurrentThread(),
+                                        ThreadImpersonationToken,
+                                        &State->Token,
+                                        sizeof(State->Token));
+        if (!NT_SUCCESS(Status))
+        {
+            ZwClose(State->Token);
+            State->Token = NULL;
+            return Status;
+        }
+        State->Impersonated = TRUE;
+    }
+
+    NewState.PrivilegeCount = 1;
+    NewState.Privileges[0].Luid = PrivilegeValue;
+    NewState.Privileges[0].Attributes = SE_PRIVILEGE_ENABLED;
+
+    Status = ZwAdjustPrivilegesToken(State->Token,
+                                     FALSE,
+                                     &NewState,
+                                     sizeof(State->OldState),
+                                     &State->OldState,
+                                     &ReturnLength);
+    if (Status == STATUS_NOT_ALL_ASSIGNED)
+        Status = STATUS_PRIVILEGE_NOT_HELD;
+    if (NT_SUCCESS(Status))
+        return Status;
+
+    if (State->Impersonated)
+    {
+        ZwSetInformationThread(NtCurrentThread(),
+                               ThreadImpersonationToken,
+                               &NoToken,
+                               sizeof(NoToken));
+    }
+    ZwClose(State->Token);
+    RtlZeroMemory(State, sizeof(*State));
+    return Status;
+}
+
+/**
+ * @brief
+ * Undoes SepAcquirePrivilege.
+ *
+ * @param[in] State
+ * The state SepAcquirePrivilege filled in.
+ */
+VOID
+NTAPI
+SepReleasePrivilege(
+    _In_ PSEP_ACQUIRED_PRIVILEGE State)
+{
+    HANDLE NoToken = NULL;
+
+    PAGED_CODE();
+
+    if (State->Impersonated)
+    {
+        ZwSetInformationThread(NtCurrentThread(),
+                               ThreadImpersonationToken,
+                               &NoToken,
+                               sizeof(NoToken));
+    }
+    else
+    {
+        ZwAdjustPrivilegesToken(State->Token, FALSE, &State->OldState, 0, NULL, NULL);
+    }
+
+    ZwClose(State->Token);
+    RtlZeroMemory(State, sizeof(*State));
+}
+
+/**
+ * @brief
  * Checks only single privilege based upon the privilege pointed by a LUID and
  * if it matches with the one from an access token.
  *

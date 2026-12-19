@@ -66,12 +66,54 @@ PspDeleteThreadSecurity(IN PETHREAD Thread)
     }
 }
 
+#define PSP_CHILD_RESTRICTED 1
+#define PSP_CHILD_OVERRIDE 2
+#define PSP_CHILD_SECURE_ONLY 4
+
+#define PSP_TOKEN_BLOCK_CHILDREN 0x00080000
+#define PSP_TOKEN_ALLOW_SECURE_CHILDREN 0x00100000
+
+static
+BOOLEAN
+NTAPI
+PspMayCreateChild(
+    _In_ PTOKEN Source,
+    _In_ ULONG ChildPolicy)
+{
+    TOKEN_TYPE Type;
+    SECURITY_IMPERSONATION_LEVEL Level;
+    BOOLEAN EffectiveOnly, Allowed;
+    PTOKEN Caller;
+
+    if (!(Source->TokenFlags & PSP_TOKEN_BLOCK_CHILDREN))
+        return TRUE;
+
+    /* A broker can override the restriction if its effective token allows creation. */
+    if (!(ChildPolicy & PSP_CHILD_OVERRIDE))
+        return FALSE;
+
+    Caller = PsReferenceEffectiveToken(PsGetCurrentThread(), &Type, &EffectiveOnly, &Level);
+    if (!Caller)
+        return FALSE;
+    Allowed = !(Caller->TokenFlags & PSP_TOKEN_BLOCK_CHILDREN);
+    if (Type == TokenPrimary)
+        PsDereferencePrimaryToken(Caller);
+    else
+    {
+        if (Level < SecurityImpersonation)
+            Allowed = FALSE;
+        PsDereferenceImpersonationToken(Caller);
+    }
+    return Allowed;
+}
+
 NTSTATUS
 NTAPI
 PspInitializeProcessSecurity(
     _In_ PEPROCESS Process,
     _In_opt_ PEPROCESS Parent,
     _In_opt_ PACCESS_TOKEN BaseToken,
+    _In_ ULONG ChildPolicy,
     _Out_ PBOOLEAN OwnSecurity)
 {
     NTSTATUS Status = STATUS_SUCCESS;
@@ -89,15 +131,22 @@ PspInitializeProcessSecurity(
         /* An explicit creation token replaces the parent's as the source */
         ParentToken = BaseToken ? BaseToken : PsReferencePrimaryToken(Parent);
 
-        /* Duplicate it */
-        Status = SeSubProcessToken(ParentToken,
-                                   &NewToken,
-                                   TRUE,
-                                   MmGetSessionId(Process));
+        if (!PspMayCreateChild(ParentToken, ChildPolicy))
+            Status = STATUS_CHILD_PROCESS_BLOCKED;
+        else
+            Status = SeSubProcessToken(ParentToken, &NewToken, TRUE, MmGetSessionId(Process), BaseToken != NULL);
 
-        /* Lower the level to the image label, UIAccess rules only apply when inherited */
         if (NT_SUCCESS(Status))
+        {
+            if (ChildPolicy & PSP_CHILD_RESTRICTED)
+            {
+                NewToken->TokenFlags |= PSP_TOKEN_BLOCK_CHILDREN;
+                if (ChildPolicy & PSP_CHILD_SECURE_ONLY)
+                    NewToken->TokenFlags |= PSP_TOKEN_ALLOW_SECURE_CHILDREN;
+            }
+
             SeApplySubProcessIntegrity(BaseToken ? NULL : ParentToken, NewToken, Process, &LevelSet);
+        }
 
         /* Dereference the Parent */
         if (!BaseToken)
@@ -187,184 +236,99 @@ PspWriteTebImpersonationInfo(IN PETHREAD Thread,
     return STATUS_SUCCESS;
 }
 
-NTSTATUS
+static
+ULONG
 NTAPI
-PspAssignPrimaryToken(IN PEPROCESS Process,
-                      IN HANDLE Token,
-                      IN PACCESS_TOKEN AccessToken OPTIONAL)
+PspReadTokenIntegrity(
+    _In_ PTOKEN Token)
 {
-    PACCESS_TOKEN NewToken = AccessToken, OldToken;
-    NTSTATUS Status;
-    PAGED_CODE();
-    PSTRACE(PS_SECURITY_DEBUG, "Process: %p Token: %p\n", Process, Token);
+    ULONG Level;
 
-    /* Check if we don't have a pointer */
-    if (!AccessToken)
-    {
-        /* Reference it from the handle */
-        Status = ObReferenceObjectByHandle(Token,
-                                           TOKEN_ASSIGN_PRIMARY,
-                                           SeTokenObjectType,
-                                           ExGetPreviousMode(),
-                                           &NewToken,
-                                           NULL);
-        if (!NT_SUCCESS(Status)) return Status;
-    }
-
-    /* Exchange tokens */
-    Status = SeExchangePrimaryToken(Process, NewToken, &OldToken);
-
-    /* Acquire and release the lock */
-    PspLockProcessSecurityExclusive(Process);
-    PspUnlockProcessSecurityExclusive(Process);
-
-    /* Dereference Tokens and Return */
-    if (NT_SUCCESS(Status)) ObDereferenceObject(OldToken);
-    if (!AccessToken) ObDereferenceObject(NewToken);
-    return Status;
+    SepAcquireTokenLockShared(Token);
+    Level = SepGetIntegrityRid(SepGetTokenIntegritySid(Token));
+    SepReleaseTokenLock(Token);
+    return Level;
 }
 
 NTSTATUS
 NTAPI
-PspSetPrimaryToken(IN PEPROCESS Process,
-                   IN HANDLE TokenHandle OPTIONAL,
-                   IN PACCESS_TOKEN Token OPTIONAL)
+PspCheckPrimaryToken(
+    _In_ PTOKEN Token,
+    _In_ KPROCESSOR_MODE PreviousMode)
 {
-    KPROCESSOR_MODE PreviousMode = ExGetPreviousMode();
-    BOOLEAN IsChildOrSibling;
-    PACCESS_TOKEN NewToken = Token;
-    NTSTATUS Status, AccessStatus;
-    BOOLEAN Result, SdAllocated;
-    PSECURITY_DESCRIPTOR SecurityDescriptor = NULL;
-    SECURITY_SUBJECT_CONTEXT SubjectContext;
-    PETHREAD Thread;
+    PTOKEN Caller;
+    BOOLEAN Related = FALSE;
+    NTSTATUS Status;
+    ULONG Level;
 
-    PSTRACE(PS_SECURITY_DEBUG, "Process: %p Token: %p\n", Process, Token);
+    if (Token->TokenType != TokenPrimary)
+        return STATUS_BAD_TOKEN_TYPE;
 
-    /* Reference the token by handle if we don't already have a token object */
+    Caller = PsReferencePrimaryToken(PsGetCurrentProcess());
+    if (!Caller)
+        return STATUS_UNSUCCESSFUL;
+    Level = PspReadTokenIntegrity(Caller);
+    PsDereferencePrimaryToken(Caller);
+    if (Level >= PspReadTokenIntegrity(Token))
+    {
+        Status = SeIsTokenChild(Token, &Related);
+        if (NT_SUCCESS(Status) && !Related)
+            Status = SeIsTokenSibling(Token, &Related);
+        if (!NT_SUCCESS(Status))
+            return Status;
+    }
+
+    if (!Related && !SeSinglePrivilegeCheck(SeAssignPrimaryTokenPrivilege, PreviousMode))
+        return STATUS_PRIVILEGE_NOT_HELD;
+
+    return STATUS_SUCCESS;
+}
+
+NTSTATUS
+NTAPI
+PspSetPrimaryToken(
+    _In_ PEPROCESS Process,
+    _In_opt_ HANDLE TokenHandle,
+    _In_opt_ PACCESS_TOKEN Token)
+{
+    KPROCESSOR_MODE Mode = ExGetPreviousMode();
+    PACCESS_TOKEN OldToken, NewToken = Token;
+    NTSTATUS Status;
+
+    PAGED_CODE();
+
     if (!Token)
     {
         Status = ObReferenceObjectByHandle(TokenHandle,
                                            TOKEN_ASSIGN_PRIMARY,
                                            SeTokenObjectType,
-                                           PreviousMode,
-                                           (PVOID*)&NewToken,
+                                           Mode,
+                                           &NewToken,
                                            NULL);
-        if (!NT_SUCCESS(Status)) return Status;
-    }
-
-    /*
-     * Check whether this token is a child or sibling of the current process token.
-     * NOTE: On Windows Vista+ both of these checks (together with extra steps)
-     * are now performed by a new SeIsTokenAssignableToProcess() helper.
-     */
-    Status = SeIsTokenChild(NewToken, &IsChildOrSibling);
-    if (!NT_SUCCESS(Status))
-    {
-        /* Failed, dereference */
-        if (!Token) ObDereferenceObject(NewToken);
-        return Status;
-    }
-    if (!IsChildOrSibling)
-    {
-        Status = SeIsTokenSibling(NewToken, &IsChildOrSibling);
         if (!NT_SUCCESS(Status))
-        {
-            /* Failed, dereference */
-            if (!Token) ObDereferenceObject(NewToken);
             return Status;
-        }
     }
 
-    /* Check if this was an independent token */
-    if (!IsChildOrSibling)
-    {
-        /* Make sure we have the privilege to assign a new one */
-        if (!SeSinglePrivilegeCheck(SeAssignPrimaryTokenPrivilege,
-                                    PreviousMode))
-        {
-            /* Failed, dereference */
-            if (!Token) ObDereferenceObject(NewToken);
-            return STATUS_PRIVILEGE_NOT_HELD;
-        }
-    }
-
-    /* Assign the token */
-    Status = PspAssignPrimaryToken(Process, NULL, NewToken);
+    Status = PspCheckPrimaryToken(NewToken, Mode);
     if (NT_SUCCESS(Status))
     {
-        /* The process and its threads take the level of the token, as if they were created with it */
-        SeLabelObjectFromToken(Process,
-                               NewToken,
-                               SYSTEM_MANDATORY_LABEL_NO_WRITE_UP | SYSTEM_MANDATORY_LABEL_NO_READ_UP);
-        for (Thread = PsGetNextProcessThread(Process, NULL);
-             Thread != NULL;
-             Thread = PsGetNextProcessThread(Process, Thread))
-        {
-            SeLabelObjectFromToken(Thread,
-                                   NewToken,
-                                   SYSTEM_MANDATORY_LABEL_NO_WRITE_UP | SYSTEM_MANDATORY_LABEL_NO_READ_UP);
-        }
+        PspLockProcessSecurityExclusive(Process);
+        if (Process->JobStatus & PSP_PRIMARY_TOKEN_FROZEN)
+            Status = STATUS_NOT_SUPPORTED;
+        else
+            Status = SeExchangePrimaryToken(Process, NewToken, &OldToken);
+        PspUnlockProcessSecurityExclusive(Process);
 
-        /*
-         * We need to completely reverify if the process still has access to
-         * itself under this new token.
-         */
-        Status = ObGetObjectSecurity(Process,
-                                     &SecurityDescriptor,
-                                     &SdAllocated);
         if (NT_SUCCESS(Status))
         {
-            /* Setup the security context */
-            SubjectContext.ProcessAuditId = Process;
-            SubjectContext.PrimaryToken = PsReferencePrimaryToken(Process);
-            SubjectContext.ClientToken = NULL;
-
-            /* Do the access check */
-            Result = SeAccessCheck(SecurityDescriptor,
-                                   &SubjectContext,
-                                   FALSE,
-                                   MAXIMUM_ALLOWED,
-                                   0,
-                                   NULL,
-                                   &PsProcessType->TypeInfo.GenericMapping,
-                                   PreviousMode,
-                                   &Process->GrantedAccess,
-                                   &AccessStatus);
-
-            /* Dereference the token and let go the SD */
-            ObFastDereferenceObject(&Process->Token,
-                                    SubjectContext.PrimaryToken);
-            ObReleaseObjectSecurity(SecurityDescriptor, SdAllocated);
-
-            /* Remove access if it failed */
-            if (!Result) Process->GrantedAccess = 0;
-
-            /* Setup granted access */
-            Process->GrantedAccess |= (PROCESS_VM_OPERATION |
-                                       PROCESS_VM_READ |
-                                       PROCESS_VM_WRITE |
-                                       PROCESS_QUERY_INFORMATION |
-                                       PROCESS_TERMINATE |
-                                       PROCESS_CREATE_THREAD |
-                                       PROCESS_DUP_HANDLE |
-                                       PROCESS_CREATE_PROCESS |
-                                       PROCESS_SET_INFORMATION |
-                                       STANDARD_RIGHTS_ALL |
-                                       PROCESS_SET_QUOTA);
+            ObDereferenceObject(OldToken);
+            if (ObIsLUIDDeviceMapsEnabled())
+                ObDereferenceDeviceMap(Process);
         }
-
-        /*
-         * In case LUID device maps are enable, we may not be using
-         * system device map for this process, but a logon LUID based
-         * device map. Because we change primary token, this usage is
-         * no longer valid, so dereference the process device map
-         */
-        if (ObIsLUIDDeviceMapsEnabled()) ObDereferenceDeviceMap(Process);
     }
 
-    /* Dereference the token */
-    if (!Token) ObDereferenceObject(NewToken);
+    if (!Token)
+        ObDereferenceObject(NewToken);
     return Status;
 }
 

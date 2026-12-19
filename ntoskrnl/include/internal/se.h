@@ -550,7 +550,8 @@ SeSubProcessToken(
     _In_ PTOKEN Parent,
     _Out_ PTOKEN *Token,
     _In_ BOOLEAN InUse,
-    _In_ ULONG SessionId);
+    _In_ ULONG SessionId,
+    _In_ BOOLEAN SecureFromSelf);
 
 NTSTATUS
 NTAPI
@@ -638,6 +639,24 @@ SepPrivilegeCheck(
     _In_ ULONG PrivilegeCount,
     _In_ ULONG PrivilegeControl,
     _In_ KPROCESSOR_MODE PreviousMode);
+
+typedef struct _SEP_ACQUIRED_PRIVILEGE
+{
+    HANDLE Token;
+    BOOLEAN Impersonated;
+    TOKEN_PRIVILEGES OldState;
+} SEP_ACQUIRED_PRIVILEGE, *PSEP_ACQUIRED_PRIVILEGE;
+
+NTSTATUS
+NTAPI
+SepAcquirePrivilege(
+    _In_ LUID PrivilegeValue,
+    _Out_ PSEP_ACQUIRED_PRIVILEGE State);
+
+VOID
+NTAPI
+SepReleasePrivilege(
+    _In_ PSEP_ACQUIRED_PRIVILEGE State);
 
 NTSTATUS
 NTAPI

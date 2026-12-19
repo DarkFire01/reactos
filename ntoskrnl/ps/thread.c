@@ -202,7 +202,8 @@ PspCreateThread(OUT PHANDLE ThreadHandle,
                 IN PINITIAL_TEB InitialTeb,
                 IN BOOLEAN CreateSuspended,
                 IN PKSTART_ROUTINE StartRoutine OPTIONAL,
-                IN PVOID StartContext OPTIONAL)
+                IN PVOID StartContext OPTIONAL,
+                IN BOOLEAN TargetSecurity)
 {
     HANDLE hThread;
     PEPROCESS Process;
@@ -422,6 +423,8 @@ PspCreateThread(OUT PHANDLE ThreadHandle,
      */
     InsertTailList(&Process->ThreadListHead, &Thread->ThreadListEntry);
     Process->ActiveThreads++;
+    if (Process->ActiveThreads == 2)
+        InterlockedOr((PLONG)&Process->JobStatus, PSP_PRIMARY_TOKEN_FROZEN);
 
     /* Start the thread */
     KeStartThread(&Thread->Tcb);
@@ -449,9 +452,9 @@ PspCreateThread(OUT PHANDLE ThreadHandle,
     /* Check if we were already terminated */
     if (Thread->Terminated) KeForceResumeThread(&Thread->Tcb);
 
-    /* Create an access state */
+    /* A user thread is secured as its creator unless its new process got a token of its own */
     Status = SeCreateAccessStateEx(NULL,
-                                   ThreadContext ?
+                                   (ThreadContext && !TargetSecurity) ?
                                    PsGetCurrentProcess() : Process,
                                    &LocalAccessState,
                                    &AuxData,
@@ -661,7 +664,8 @@ PsCreateSystemThread(OUT PHANDLE ThreadHandle,
                            NULL,
                            FALSE,
                            StartRoutine,
-                           StartContext);
+                           StartContext,
+                           FALSE);
 }
 
 /*
@@ -1031,7 +1035,8 @@ NtCreateThread(OUT PHANDLE ThreadHandle,
                            &SafeInitialTeb,
                            CreateSuspended,
                            NULL,
-                           NULL);
+                           NULL,
+                           FALSE);
 }
 
 /*

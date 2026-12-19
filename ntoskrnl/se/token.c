@@ -1428,6 +1428,10 @@ SepOpenThreadToken(
  * @param[in] SessionId
  * Session ID for the token to be assigned.
  *
+ * @param[in] SecureFromSelf
+ * TRUE for a token given at process creation. Its copy is then secured with its
+ * own owner and default DACL instead of the creating thread's.
+ *
  * @return
  * Returns STATUS_SUCCESS if token subtracting and duplication have completed successfully.
  * A failure NTSTATUS code is returned otherwise.
@@ -1438,11 +1442,15 @@ SeSubProcessToken(
     _In_ PTOKEN ParentToken,
     _Out_ PTOKEN *Token,
     _In_ BOOLEAN InUse,
-    _In_ ULONG SessionId)
+    _In_ ULONG SessionId,
+    _In_ BOOLEAN SecureFromSelf)
 {
     PTOKEN NewToken;
     OBJECT_ATTRIBUTES ObjectAttributes;
     PSEP_SECURITY_ATTRIBUTES Inherited;
+    ACCESS_STATE AccessState;
+    AUX_ACCESS_DATA AuxData;
+    PACCESS_STATE PassedState = NULL;
     NTSTATUS Status;
 
     /* Initialize the attributes and duplicate it */
@@ -1467,13 +1475,36 @@ SeSubProcessToken(
         SepFreeSecurityAttributes(NewToken->pSecurityAttributes);
         NewToken->pSecurityAttributes = Inherited;
 
+        /* The new token stands in as the creator, so the process can open its own token */
+        if (SecureFromSelf)
+        {
+            Status = SeCreateAccessState(&AccessState,
+                                         &AuxData,
+                                         0,
+                                         &SeTokenObjectType->TypeInfo.GenericMapping);
+            if (!NT_SUCCESS(Status))
+            {
+                ObDereferenceObject(NewToken);
+                return Status;
+            }
+
+            SeReleaseSubjectContext(&AccessState.SubjectSecurityContext);
+            ObReferenceObject(NewToken);
+            AccessState.SubjectSecurityContext.PrimaryToken = NewToken;
+            AccessState.SubjectSecurityContext.ClientToken = NULL;
+            AccessState.SubjectSecurityContext.ImpersonationLevel = SecurityAnonymous;
+            PassedState = &AccessState;
+        }
+
         /* Insert it */
         Status = ObInsertObject(NewToken,
-                                NULL,
+                                PassedState,
                                 0,
                                 0,
                                 NULL,
                                 NULL);
+        if (PassedState)
+            SeDeleteAccessState(PassedState);
         if (NT_SUCCESS(Status))
         {
             /* Set the session ID */

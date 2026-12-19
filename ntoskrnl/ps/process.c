@@ -374,9 +374,11 @@ PspCreateProcessCore(
     _In_opt_ PDEBUG_OBJECT DebugObject,
     _In_opt_ PVOID ExceptionPortObject,
     _In_opt_ PACCESS_TOKEN BaseToken,
+    _In_ ULONG ChildPolicy,
     _In_reads_opt_(InheritCount) PHANDLE InheritHandles,
     _In_ ULONG InheritCount,
-    _Outptr_opt_ PEPROCESS *CreatedProcess)
+    _Outptr_opt_ PEPROCESS *CreatedProcess,
+    _Out_opt_ PBOOLEAN SecuredAsSelf)
 {
     HANDLE hProcess;
     PEPROCESS Process;
@@ -559,7 +561,7 @@ PspCreateProcessCore(
                                       SEM_NOALIGNMENTFAULTEXCEPT));
 
     /* Duplicate Parent Token */
-    Status = PspInitializeProcessSecurity(Process, Parent, BaseToken, &OwnSecurity);
+    Status = PspInitializeProcessSecurity(Process, Parent, BaseToken, ChildPolicy, &OwnSecurity);
     if (!NT_SUCCESS(Status)) goto CleanupWithRef;
 
     /* Set default priority class */
@@ -882,6 +884,8 @@ PspCreateProcessCore(
     if (++ProcessCount == 12) Ki386PerfEnd();
 
     *ProcessHandle = hProcess;
+    if (SecuredAsSelf)
+        *SecuredAsSelf = (AccessSubject == Process);
     if (CreatedProcess)
     {
         ObReferenceObject(Process);
@@ -929,12 +933,25 @@ PspCreateProcess(
     if (Flags & ~(PROCESS_CREATE_FLAGS_LEGAL_MASK | PROCESS_CREATE_FLAGS_CREATE_SESSION))
         return STATUS_INVALID_PARAMETER;
 
-    /* Only the session leader or a caller that may load drivers starts a session */
+    /* Only the session leader or a caller holding the load driver privilege starts a session */
     if ((Flags & PROCESS_CREATE_FLAGS_CREATE_SESSION) &&
-        !MmIsSessionLeaderProcess(PsGetCurrentProcess()) &&
-        !SeSinglePrivilegeCheck(SeLoadDriverPrivilege, PreviousMode))
+        !MmIsSessionLeaderProcess(PsGetCurrentProcess()))
     {
-        return STATUS_PRIVILEGE_NOT_HELD;
+        SEP_ACQUIRED_PRIVILEGE Acquired;
+        BOOLEAN Allowed;
+        BOOLEAN Enabled = FALSE;
+
+        /* The privilege is enabled only for the check, the caller's token stays as it was */
+        if (PreviousMode != KernelMode)
+            Enabled = NT_SUCCESS(SepAcquirePrivilege(SeLoadDriverPrivilege, &Acquired));
+
+        Allowed = SeSinglePrivilegeCheck(SeLoadDriverPrivilege, PreviousMode);
+
+        if (Enabled)
+            SepReleasePrivilege(&Acquired);
+
+        if (!Allowed)
+            return STATUS_PRIVILEGE_NOT_HELD;
     }
 
     if (ParentProcess)
@@ -998,9 +1015,11 @@ PspCreateProcess(
                                   DebugObject,
                                   ExceptionPortObject,
                                   NULL,
+                                  0,
                                   NULL,
                                   0,
-                                  &Process);
+                                  &Process,
+                                  NULL);
     SectionObject = NULL;
     DebugObject = NULL;
     ExceptionPortObject = NULL;

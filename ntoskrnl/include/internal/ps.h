@@ -265,7 +265,8 @@ PspCreateThread(
     _In_opt_ PINITIAL_TEB InitialTeb,
     _In_ BOOLEAN CreateSuspended,
     _In_opt_ PKSTART_ROUTINE StartRoutine,
-    _In_opt_ PVOID StartContext
+    _In_opt_ PVOID StartContext,
+    _In_ BOOLEAN TargetSecurity
 );
 
 NTSTATUS
@@ -280,9 +281,11 @@ PspCreateProcessCore(
     _In_opt_ PDEBUG_OBJECT DebugObject,
     _In_opt_ PVOID ExceptionPortObject,
     _In_opt_ PACCESS_TOKEN BaseToken,
+    _In_ ULONG ChildPolicy,
     _In_reads_opt_(InheritCount) PHANDLE InheritHandles,
     _In_ ULONG InheritCount,
-    _Outptr_opt_ PEPROCESS *CreatedProcess
+    _Outptr_opt_ PEPROCESS *CreatedProcess,
+    _Out_opt_ PBOOLEAN SecuredAsSelf
 );
 
 //
@@ -304,12 +307,21 @@ PsOpenTokenOfProcess(
     OUT PACCESS_TOKEN* Token
 );
 
+#define PSP_PRIMARY_TOKEN_FROZEN 0x00008000
+
+NTSTATUS
+NTAPI
+PspCheckPrimaryToken(
+    _In_ PTOKEN Token,
+    _In_ KPROCESSOR_MODE PreviousMode
+);
+
 NTSTATUS
 NTAPI
 PspSetPrimaryToken(
-    IN PEPROCESS Process,
-    IN HANDLE TokenHandle OPTIONAL,
-    IN PACCESS_TOKEN Token OPTIONAL
+    _In_ PEPROCESS Process,
+    _In_opt_ HANDLE TokenHandle,
+    _In_opt_ PACCESS_TOKEN Token
 );
 
 NTSTATUS
@@ -318,6 +330,7 @@ PspInitializeProcessSecurity(
     _In_ PEPROCESS Process,
     _In_opt_ PEPROCESS Parent,
     _In_opt_ PACCESS_TOKEN BaseToken,
+    _In_ ULONG ChildPolicy,
     _Out_ PBOOLEAN OwnSecurity
 );
 

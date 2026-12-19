@@ -81,6 +81,7 @@ typedef struct _PSP_CREATE_CONTEXT
     UNICODE_STRING ImageName;
     UCHAR PriorityClass;
     ULONG ErrorMode;
+    ULONG ChildPolicy;
     ULONG StdHandleState;
     ULONG StdHandleSubsystem;
     PHANDLE JobHandles;
@@ -632,18 +633,19 @@ PspParseAttributeList(
 
             case PS_ATTRIBUTE_HANDLE_LIST:
             case PS_ATTRIBUTE_JOB_LIST:
+            {
+                PHANDLE Source = Attribute->ValuePtr;
+
                 if (Size == 0 || (Size % sizeof(HANDLE)) || Size > MAXULONG)
                     return STATUS_INVALID_PARAMETER;
                 if (PreviousMode != KernelMode)
-                    ProbeForRead(Attribute->ValuePtr, Size, sizeof(ULONG));
+                    ProbeForRead(Source, Size, sizeof(ULONG));
 
                 Handles = ExAllocatePool2(POOL_FLAG_NON_PAGED | POOL_FLAG_USE_QUOTA,
                                           Size,
                                           TAG_PS_CREATE);
                 if (Handles == NULL)
                     return STATUS_INSUFFICIENT_RESOURCES;
-                RtlCopyMemory(Handles, Attribute->ValuePtr, Size);
-
                 if (Number == PS_ATTRIBUTE_HANDLE_LIST)
                 {
                     Context->InheritHandles = Handles;
@@ -654,7 +656,9 @@ PspParseAttributeList(
                     Context->JobHandles = Handles;
                     Context->JobCount = (ULONG)(Size / sizeof(HANDLE));
                 }
+                RtlCopyMemory(Handles, Source, Size);
                 break;
+            }
 
             case PS_ATTRIBUTE_PREFERRED_NODE:
                 if (Size != sizeof(USHORT))
@@ -675,6 +679,14 @@ PspParseAttributeList(
             case PsAttributeValue(PsAttributeAllApplicationPackagesPolicy, FALSE, TRUE, FALSE):
             case PsAttributeValue(PsAttributeDesktopAppPolicy, FALSE, TRUE, FALSE):
                 if (Size != sizeof(ULONG))
+                    return STATUS_INVALID_PARAMETER;
+                if (PreviousMode != KernelMode)
+                    ProbeForRead(Attribute->ValuePtr, Size, sizeof(ULONG));
+                Value32 = *(PULONG)Attribute->ValuePtr;
+                if (Number == PS_ATTRIBUTE_CHILD_PROCESS_POLICY)
+                    Context->ChildPolicy = Value32;
+                else if (Number == PsAttributeValue(PsAttributeDesktopAppPolicy, FALSE, TRUE, FALSE) &&
+                         (Value32 & 3) == 3)
                     return STATUS_INVALID_PARAMETER;
                 break;
 
@@ -789,6 +801,7 @@ PspReportCreateState(
 
             if (PreviousMode != KernelMode)
             {
+                /* The source is a kernel handle opened by NtCreateUserProcess. */
                 Status = ObDuplicateObject(CurrentProcess,
                                            *Owned[Index],
                                            CurrentProcess,
@@ -796,7 +809,7 @@ PspReportCreateState(
                                            0,
                                            0,
                                            DUPLICATE_SAME_ACCESS,
-                                           UserMode);
+                                           KernelMode);
                 if (!NT_SUCCESS(Status))
                     break;
             }
@@ -1224,6 +1237,36 @@ PspBuildInitialContext(
     Context->FltSave.ControlWord = 0x27F;
     Context->FltSave.MxCsr = INITIAL_MXCSR;
     return STATUS_SUCCESS;
+#elif defined(_M_IX86)
+    KAPC_STATE ApcState;
+    PULONG Frame = (PULONG)InitialTeb->StackBase - 3;
+    NTSTATUS Status = STATUS_SUCCESS;
+
+    KeStackAttachProcess(&Process->Pcb, &ApcState);
+    _SEH2_TRY
+    {
+        Frame[0] = 0;
+        Frame[1] = (ULONG_PTR)ImageInfo->TransferAddress;
+        Frame[2] = (ULONG_PTR)Process->Peb;
+    }
+    _SEH2_EXCEPT(EXCEPTION_EXECUTE_HANDLER)
+    {
+        Status = _SEH2_GetExceptionCode();
+    }
+    _SEH2_END;
+    KeUnstackDetachProcess(&ApcState);
+
+    RtlZeroMemory(Context, sizeof(*Context));
+    Context->ContextFlags = CONTEXT_FULL;
+    Context->Eax = (ULONG_PTR)ImageInfo->TransferAddress;
+    Context->Ebx = (ULONG_PTR)Process->Peb;
+    Context->Eip = (ULONG_PTR)PspUserThreadStartRoutine;
+    Context->Esp = (ULONG_PTR)Frame;
+    Context->SegCs = KGDT_R3_CODE | RPL_MASK;
+    Context->SegDs = Context->SegEs = Context->SegSs = KGDT_R3_DATA | RPL_MASK;
+    Context->SegFs = KGDT_R3_TEB | RPL_MASK;
+    Context->EFlags = EFLAGS_INTERRUPT_MASK;
+    return Status;
 #else
     UNREFERENCED_PARAMETER(Process);
     UNREFERENCED_PARAMETER(ImageInfo);
@@ -1231,33 +1274,6 @@ PspBuildInitialContext(
     RtlZeroMemory(Context, sizeof(*Context));
     return STATUS_NOT_SUPPORTED;
 #endif
-}
-
-/**
- * @brief Checks that a token may become the primary token of a new process.
- */
-static
-NTSTATUS
-PspCheckCreationToken(
-    _In_ PACCESS_TOKEN Token,
-    _In_ KPROCESSOR_MODE PreviousMode)
-{
-    BOOLEAN Related = FALSE;
-    NTSTATUS Status;
-
-    if (SeTokenType(Token) != TokenPrimary)
-        return STATUS_BAD_TOKEN_TYPE;
-
-    Status = SeIsTokenChild(Token, &Related);
-    if (NT_SUCCESS(Status) && !Related)
-        Status = SeIsTokenSibling(Token, &Related);
-    if (!NT_SUCCESS(Status))
-        return Status;
-
-    if (!Related && !SeSinglePrivilegeCheck(SeAssignPrimaryTokenPrivilege, PreviousMode))
-        return STATUS_PRIVILEGE_NOT_HELD;
-
-    return STATUS_SUCCESS;
 }
 
 /**
@@ -1348,6 +1364,7 @@ NtCreateUserProcess(
     CONTEXT ThreadContext;
     CLIENT_ID ClientId;
     BOOLEAN Suspended;
+    BOOLEAN OwnSecurity = FALSE;
     ULONG Index;
     NTSTATUS Status;
 
@@ -1462,7 +1479,7 @@ NtCreateUserProcess(
         goto Cleanup;
     }
 
-    if (Context.Token != NULL)
+    if (Context.Present & PspAttributeBit(PS_ATTRIBUTE_TOKEN))
     {
         Status = ObReferenceObjectByHandle(Context.Token,
                                            TOKEN_ASSIGN_PRIMARY,
@@ -1476,7 +1493,7 @@ NtCreateUserProcess(
             goto Cleanup;
         }
 
-        Status = PspCheckCreationToken(Token, PreviousMode);
+        Status = PspCheckPrimaryToken(Token, PreviousMode);
         if (!NT_SUCCESS(Status))
             goto Cleanup;
     }
@@ -1637,9 +1654,11 @@ NtCreateUserProcess(
                                   DebugObject,
                                   NULL,
                                   Token,
+                                  Context.ChildPolicy,
                                   Context.InheritHandles,
                                   Context.InheritCount,
-                                  &Process);
+                                  &Process,
+                                  &OwnSecurity);
     SectionObject = NULL;
     DebugObject = NULL;
     if (!NT_SUCCESS(Status))
@@ -1693,7 +1712,8 @@ NtCreateUserProcess(
                              &InitialTeb,
                              Suspended,
                              NULL,
-                             NULL);
+                             NULL,
+                             OwnSecurity);
     if (!NT_SUCCESS(Status))
     {
         hThread = NULL;
