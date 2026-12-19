@@ -335,6 +335,9 @@ InstallStartMenuItems(
         return;
     }
 
+    /* Optional desktop tools share the localized System Tools folder. */
+    SetupOpenAppendInfFileW(L"desktop_shortcuts.inf", hShortcutsInf1, NULL);
+
     hShortcutsInf2 = SetupOpenInfFileW(L"rosapps_shortcuts.inf",
                                        NULL,
                                        INF_STYLE_WIN4,
