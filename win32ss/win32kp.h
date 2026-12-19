@@ -103,6 +103,9 @@ typedef struct _DC *PDC;
 /* CSRSS Interface */
 #include "user/ntuser/csr.h"
 
+/* Terminal connection of the session */
+#include "user/ntuser/remote.h"
+
 #endif // __cplusplus
 
 #include "gdi/ntgdi/gdidebug.h"

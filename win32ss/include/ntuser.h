@@ -1387,12 +1387,12 @@ NtUserCheckMenuItem(
     UINT uIDCheckItem,
     UINT uCheck);
 
-DWORD
+NTSTATUS
 NTAPI
 NtUserCtxDisplayIOCtl(
-    DWORD dwUnknown1,
-    DWORD dwUnknown2,
-    DWORD dwUnknown3);
+    _In_ ULONG Flags,
+    _In_reads_bytes_(BufferSize) PVOID Buffer,
+    _In_ ULONG BufferSize);
 
 DWORD
 APIENTRY
@@ -3587,28 +3587,53 @@ NTAPI
 NtUserRegisterWindowMessage(
     PUNICODE_STRING MessageName);
 
-DWORD
+/* WIN32_REMOTE_CONNECT, see reactos/subsys/win/winstamsg.h */
+struct _WIN32_REMOTE_CONNECT;
+
+NTSTATUS
 NTAPI
 NtUserRemoteConnect(
-    DWORD dwUnknown1,
-    DWORD dwUnknown2,
-    DWORD dwUnknown3);
+    _In_ struct _WIN32_REMOTE_CONNECT *ConnectData,
+    _In_ ULONG NameLength,
+    _In_reads_(NameLength) PCWSTR DisplayDriverName);
 
-DWORD
+NTSTATUS
+NTAPI
+NtUserRemoteReconnect(
+    _In_ struct _WIN32_REMOTE_CONNECT *ConnectData);
+
+NTSTATUS
+NTAPI
+NtUserRemoteDisconnect(VOID);
+
+NTSTATUS
+NTAPI
+NtUserRemoteNotify(
+    _In_ PULONG Notification);
+
+ULONG
+NTAPI
+NtUserRemoteConnectState(VOID);
+
+NTSTATUS
 NTAPI
 NtUserRemoteRedrawRectangle(
-    DWORD dwUnknown1,
-    DWORD dwUnknown2,
-    DWORD dwUnknown3,
-    DWORD dwUnknown4);
+    _In_ LONG Left,
+    _In_ LONG Top,
+    _In_ LONG Right,
+    _In_ LONG Bottom);
 
-DWORD
+NTSTATUS
 NTAPI
 NtUserRemoteRedrawScreen(VOID);
 
-DWORD
+NTSTATUS
 NTAPI
 NtUserRemoteStopScreenUpdates(VOID);
+
+NTSTATUS
+NTAPI
+NtUserWakeRITForShutdown(VOID);
 
 HANDLE
 NTAPI

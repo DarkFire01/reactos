@@ -115,9 +115,10 @@ typedef struct _CSR_WS_DOCONNECT
     ULONG DesktopWidth;                     /* 0x114 */
     ULONG DesktopHeight;                    /* 0x118 */
     ULONG DesktopFlags;                     /* 0x11C */
-    ULONG64 TerminalLuid;                   /* 0x120 */
-    UCHAR Reserved128[0x320];
-    ULONG64 AdapterLuid;                    /* 0x448 */
+    ULONG64 AdapterLuid;                    /* 0x120 */
+    WCHAR DisplayHardwareId[200];           /* 0x128 */
+    WCHAR DisplayInstanceId[200];           /* 0x2B8 */
+    ULONG64 TerminalLuid;                   /* 0x448 */
     ULONG CreateDisplayDevice;              /* 0x450 */
     GUID ActivityId;                        /* 0x454 */
     ULONG DisplayDeviceExists;              /* 0x464 */
@@ -160,6 +161,9 @@ C_ASSERT(FIELD_OFFSET(CSR_WS_DOCONNECT, WinStationName) == 0x44);
 C_ASSERT(FIELD_OFFSET(CSR_WS_DOCONNECT, DisplayDriverName) == 0x86);
 C_ASSERT(FIELD_OFFSET(CSR_WS_DOCONNECT, HRes) == 0xBC);
 C_ASSERT(FIELD_OFFSET(CSR_WS_DOCONNECT, DisplayDeviceName) == 0xEC);
+C_ASSERT(FIELD_OFFSET(CSR_WS_DOCONNECT, DisplayHardwareId) == 0x128);
+C_ASSERT(FIELD_OFFSET(CSR_WS_DOCONNECT, DisplayInstanceId) == 0x2B8);
+C_ASSERT(FIELD_OFFSET(CSR_WS_DOCONNECT, TerminalLuid) == 0x448);
 C_ASSERT(FIELD_OFFSET(CSR_WS_DOCONNECT, CreateDisplayDevice) == 0x450);
 C_ASSERT(sizeof(CSR_WS_DOCONNECT) == 0x468);
 C_ASSERT(sizeof(CSR_WS_MESSAGE) == CSR_WS_MESSAGE_SIZE);
@@ -208,8 +212,8 @@ typedef struct _WIN32_REMOTE_CONNECT
     ULONG DesktopWidth;                     /* 0x11C */
     ULONG DesktopHeight;                    /* 0x120 */
     ULONG DesktopFlags;                     /* 0x124 */
-    ULONG64 TerminalLuid;                   /* 0x128 */
-    ULONG64 AdapterLuid;                    /* 0x130 */
+    ULONG64 AdapterLuid;                    /* 0x128 */
+    ULONG64 TerminalLuid;                   /* 0x130 */
     ULONG CreateDisplayDevice;              /* 0x138 */
     UCHAR Reserved13C[4];
 } WIN32_REMOTE_CONNECT, *PWIN32_REMOTE_CONNECT;
@@ -217,7 +221,7 @@ typedef struct _WIN32_REMOTE_CONNECT
 #ifdef _WIN64
 C_ASSERT(sizeof(WIN32_REMOTE_CONNECT) == WIN32_REMOTE_CONNECT_SIZE);
 C_ASSERT(FIELD_OFFSET(WIN32_REMOTE_CONNECT, ProtocolType) == 0x108);
-C_ASSERT(FIELD_OFFSET(WIN32_REMOTE_CONNECT, TerminalLuid) == 0x128);
+C_ASSERT(FIELD_OFFSET(WIN32_REMOTE_CONNECT, TerminalLuid) == 0x130);
 #endif
 
 /* Notification codes for NtUserRemoteNotify */

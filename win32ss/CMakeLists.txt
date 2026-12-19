@@ -96,6 +96,7 @@ list(APPEND SOURCE
     gdi/eng/stretchblt.c
     gdi/eng/surface.c
     gdi/eng/transblt.c
+    gdi/eng/tsddd.c
     gdi/eng/engwindow.c
     gdi/eng/xlateobj.c
     user/ntuser/main.c
@@ -164,6 +165,7 @@ list(APPEND SOURCE
     user/ntuser/prop.c
     user/ntuser/rotation.c
     user/ntuser/rawinput.c
+    user/ntuser/remote.c
     user/ntuser/touch.c
     user/ntuser/touchpad.c
     user/ntuser/interactivectrl.c

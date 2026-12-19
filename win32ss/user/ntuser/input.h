@@ -73,6 +73,7 @@ typedef struct _INPUT_DEVICE_INFO
     IO_STATUS_BLOCK Iosb;
     NTSTATUS Status;
     ULONG DeviceType;
+    BOOLEAN Remote;
     union
     {
         MOUSE_DEVICE_INFO Mouse;
@@ -94,6 +95,20 @@ CODE_SEG("INIT") NTSTATUS NTAPI InitInputImpl(VOID);
 CODE_SEG("INIT") NTSTATUS NTAPI InitRawInputImpl(VOID);
 VOID NTAPI CleanupRawInputImpl(VOID);
 VOID NTAPI RawInputThreadMain(VOID);
+
+_Requires_exclusive_lock_held_(UserLock)
+NTSTATUS
+NTAPI
+UserWakeRITForShutdown(VOID);
+
+VOID
+NTAPI
+UserCleanupInput(VOID);
+
+VOID
+NTAPI
+UserRemoteInputChanged(VOID);
+
 BOOL FASTCALL IntBlockInput(PTHREADINFO W32Thread, BOOL BlockIt);
 NTSTATUS FASTCALL UserAttachThreadInput(PTHREADINFO,PTHREADINFO,BOOL);
 BOOL FASTCALL IsRemoveAttachThread(PTHREADINFO);
@@ -168,6 +183,7 @@ extern DWORD gSystemFS;
 extern UINT gSystemCPCharSet; 
 #define KBD_UPDATE_LEDS      0x1
 #define KBD_UPDATE_TYPEMATIC 0x2
+#define KBD_UPDATE_LEDS_INJECTED 0x4
 extern LONG gKeyboardFlags;
 extern PKEVENT gKeyboardUpdatesEvent;
 extern PTHREADINFO ptiRawInput;

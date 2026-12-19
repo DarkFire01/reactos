@@ -13,6 +13,10 @@
 
 DBG_DEFAULT_CHANNEL(EngDev);
 
+/* DPRINT1 for what session bring-up needs to show in release builds too */
+#define NDEBUG
+#include <debug.h>
+
 static PGRAPHICS_DEVICE gpPrimaryGraphicsDevice;
 static PGRAPHICS_DEVICE gpVgaGraphicsDevice;
 
@@ -35,6 +39,23 @@ static ULONG giDevNumConfigured = 1;
 
 /* TRUE once dxgkrnl applied a display configuration, which then decides the desktop's displays */
 static BOOLEAN gbDisplayConfigApplied;
+
+/* The display of a session without the console, see EngpRegisterDisconnectedGraphicsDevice */
+static PGRAPHICS_DEVICE gpDisconnectGraphicsDevice;
+
+#define ENGP_DISCONNECT_NT_NAME     L"\\Device\\Disc"
+#define ENGP_DISCONNECT_WIN_NAME    L"WinDisc"
+#define ENGP_DISCONNECT_KEY         L"\\REGISTRY\\Machine\\System\\CurrentControlSet\\Services\\TSDDD\\Device0"
+
+static
+HKEY
+EngpGetRegistryHandleFromDeviceMap(
+    _In_ PGRAPHICS_DEVICE pGraphicsDevice);
+
+static
+VOID
+EngpFreeGraphicsDevice(
+    _In_ PGRAPHICS_DEVICE pGraphicsDevice);
 CODE_SEG("INIT")
 NTSTATUS
 NTAPI
@@ -199,6 +220,112 @@ EngpUnlinkGraphicsDevice(
  * - set gpPrimaryGraphicsDevice
  * - set gpVgaGraphicsDevice
  */
+/**
+ * @brief
+ * Gives a session that does not own the console its only display: one with no device behind it,
+ * driven by the built-in TSDDD driver. It is listed in the device map like any display, under
+ * \Device\Disc, and is the primary of the session from then on.
+ *
+ * @return
+ * STATUS_SUCCESS once the device is in the list.
+ */
+static
+NTSTATUS
+EngpRegisterDisconnectedGraphicsDevice(VOID)
+{
+    /* REG_MULTI_SZ, the literal adds the second NUL */
+    static const WCHAR awcDrivers[] = TSDDD_DRIVER_NAME L"\0";
+    WCHAR awcDescription[128];
+    PGRAPHICS_DEVICE pGraphicsDevice;
+    SIZE_T cbDescription;
+    NTSTATUS Status;
+    HKEY hKey;
+    PWSTR pwsz;
+
+    if (gpDisconnectGraphicsDevice != NULL)
+        return STATUS_SUCCESS;
+
+    Status = RtlWriteRegistryValue(RTL_REGISTRY_DEVICEMAP,
+                                   L"VIDEO",
+                                   ENGP_DISCONNECT_NT_NAME,
+                                   REG_SZ,
+                                   (PVOID)ENGP_DISCONNECT_KEY,
+                                   sizeof(ENGP_DISCONNECT_KEY));
+    if (!NT_SUCCESS(Status))
+        ERR("Could not list %S in the device map: 0x%lx\n", ENGP_DISCONNECT_NT_NAME, Status);
+
+    pGraphicsDevice = ExAllocatePoolZero(PagedPool, sizeof(*pGraphicsDevice), GDITAG_GDEVICE);
+    if (pGraphicsDevice == NULL)
+        return STATUS_INSUFFICIENT_RESOURCES;
+
+    RtlStringCbCopyW(pGraphicsDevice->szNtDeviceName,
+                     sizeof(pGraphicsDevice->szNtDeviceName),
+                     ENGP_DISCONNECT_NT_NAME);
+    RtlStringCbCopyW(pGraphicsDevice->szWinDeviceName,
+                     sizeof(pGraphicsDevice->szWinDeviceName),
+                     ENGP_DISCONNECT_WIN_NAME);
+    pGraphicsDevice->StateFlags = DISPLAY_DEVICE_DISCONNECT | DISPLAY_DEVICE_PRIMARY_DEVICE;
+    pGraphicsDevice->ProtocolType = USER_PROTOCOL_DISCONNECTED;
+
+    /* The TSDDD service key may name it, the driver name does otherwise */
+    RtlStringCbCopyW(awcDescription, sizeof(awcDescription), TSDDD_DRIVER_NAME);
+    hKey = EngpGetRegistryHandleFromDeviceMap(pGraphicsDevice);
+    if (hKey != NULL)
+    {
+        EngpQueryDeviceDescription(hKey, FALSE, awcDescription, sizeof(awcDescription));
+        ZwClose(hKey);
+    }
+
+    cbDescription = (wcslen(awcDescription) + 1) * sizeof(WCHAR);
+    pwsz = ExAllocatePoolWithTag(PagedPool, sizeof(awcDrivers) + cbDescription, GDITAG_DRVSUP);
+    if (pwsz == NULL)
+    {
+        ExFreePoolWithTag(pGraphicsDevice, GDITAG_GDEVICE);
+        return STATUS_INSUFFICIENT_RESOURCES;
+    }
+
+    RtlCopyMemory(pwsz, awcDrivers, sizeof(awcDrivers));
+    pGraphicsDevice->pDiplayDrivers = pwsz;
+    pGraphicsDevice->pwszDescription = pwsz + RTL_NUMBER_OF(awcDrivers);
+    RtlCopyMemory(pGraphicsDevice->pwszDescription, awcDescription, cbDescription);
+
+    EngAcquireSemaphore(ghsemGraphicsDeviceList);
+    EngpLinkGraphicsDevice(pGraphicsDevice);
+    giDevNum++;
+    if (gpPrimaryGraphicsDevice != NULL)
+        gpPrimaryGraphicsDevice->StateFlags &= ~DISPLAY_DEVICE_PRIMARY_DEVICE;
+    gpPrimaryGraphicsDevice = pGraphicsDevice;
+    gpDisconnectGraphicsDevice = pGraphicsDevice;
+    EngReleaseSemaphore(ghsemGraphicsDeviceList);
+
+    DPRINT1("win32k: session %lu takes the disconnect display %S (%S), no \\Device\\Video is opened\n",
+            PsGetCurrentProcessSessionId(), pGraphicsDevice->szNtDeviceName, pGraphicsDevice->pwszDescription);
+    return STATUS_SUCCESS;
+}
+
+/**
+ * @brief Drops the disconnect display when the session goes away. Its PDEV is gone by then or
+ *        never existed.
+ */
+VOID
+NTAPI
+EngpCleanupDisconnectedGraphicsDevice(VOID)
+{
+    PGRAPHICS_DEVICE pGraphicsDevice = gpDisconnectGraphicsDevice;
+
+    if (pGraphicsDevice == NULL)
+        return;
+
+    EngAcquireSemaphore(ghsemGraphicsDeviceList);
+    EngpUnlinkGraphicsDevice(pGraphicsDevice);
+    if (gpPrimaryGraphicsDevice == pGraphicsDevice)
+        gpPrimaryGraphicsDevice = NULL;
+    gpDisconnectGraphicsDevice = NULL;
+    EngReleaseSemaphore(ghsemGraphicsDeviceList);
+
+    EngpFreeGraphicsDevice(pGraphicsDevice);
+}
+
 NTSTATUS
 EngpUpdateGraphicsDeviceList(VOID)
 {
@@ -211,6 +338,10 @@ EngpUpdateGraphicsDeviceList(VOID)
     PGRAPHICS_DEVICE pGraphicsDevice, pNewPrimaryGraphicsDevice = NULL;
     ULONG cbValue;
     HKEY hkey;
+
+    /* Only the console session opens the \Device\VideoN displays, any other one gets the disconnect display */
+    if (!UserIsConsoleConnection())
+        return EngpRegisterDisconnectedGraphicsDevice();
 
     /* Open the key for the adapters */
     Status = RegOpenKey(L"\\Registry\\Machine\\HARDWARE\\DEVICEMAP\\VIDEO", &hkey);
@@ -576,7 +707,12 @@ EngpGetDisplayDriverParameters(
 
     hKey = EngpGetRegistryHandleFromDeviceMap(pGraphicsDevice);
     if (!hKey)
+    {
+        /* Without a TSDDD key the disconnect display takes the closest mode it has */
+        if (pGraphicsDevice->StateFlags & DISPLAY_DEVICE_DISCONNECT)
+            return STATUS_SUCCESS;
         return STATUS_UNSUCCESSFUL;
+    }
 
     Status = RtlQueryRegistryValues(RTL_REGISTRY_HANDLE,
                                     (PWSTR)hKey,
@@ -684,6 +820,10 @@ EngpUpdateMonitorDevices(
 
     /* Only videoprt answers this, dxgkrnl owns the monitors of a WDDM adapter */
     if (pGraphicsDevice->DxgAdapter)
+        return STATUS_NOT_SUPPORTED;
+
+    /* The disconnect display has no device, so no monitors */
+    if (pGraphicsDevice->DeviceObject == NULL)
         return STATUS_NOT_SUPPORTED;
 
     /* Request right PDO for device relations */
@@ -1111,6 +1251,10 @@ EngpFindGraphicsDeviceByHandle(
     _In_ HANDLE hDevObj)
 {
     PGRAPHICS_DEVICE pGraphicsDevice;
+
+    /* The disconnect display has no device object, nothing hands out a NULL one */
+    if (hDevObj == NULL)
+        return NULL;
 
     EngAcquireSemaphoreShared(ghsemGraphicsDeviceList);
 

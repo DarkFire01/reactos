@@ -51,6 +51,16 @@ LDEVOBJ_pLoadInternal(
     _In_ PFN_DrvEnableDriver pfnEnableDriver,
     _In_ ULONG ldevtype);
 
+/* The display driver of a session without a terminal, built into win32k (tsddd.c) */
+#define TSDDD_DRIVER_NAME   L"TSDDD"
+
+BOOL
+APIENTRY
+TsdddEnableDriver(
+    _In_ ULONG iEngineVersion,
+    _In_ ULONG cj,
+    _Inout_updates_bytes_(cj) PDRVENABLEDATA pded);
+
 PLDEVOBJ
 APIENTRY
 LDEVOBJ_pLoadDriver(

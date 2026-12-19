@@ -9,6 +9,10 @@
 #include <win32k.h>
 DBG_DEFAULT_CHANNEL(UserMisc);
 
+/* DPRINT1 for what session bring-up needs to show in release builds too */
+#define NDEBUG
+#include <debug.h>
+
 USHORT gusLanguageID;
 
 BOOL NTAPI GDI_CleanupForProcess(struct _EPROCESS *Process);
@@ -87,9 +91,16 @@ VOID NTAPI DlNotifySessionOpen(VOID);
 BOOL
 InitializeGreCSRSS(VOID)
 {
-    /* Initialize Dxgkrnl interfaces and run startup routine */
     DxStartupDxgkInt();
-    DlNotifySessionOpen();
+    if (UserIsConsoleConnection() || gbDxgkInitialized)
+        DlNotifySessionOpen();
+
+    if (!UserIsConsoleConnection())
+    {
+        DPRINT1("win32k: remote session %lu dxgkrnl interface %u\n",
+                PsGetCurrentProcessSessionId(), gbDxgkInitialized);
+        goto Fonts;
+    }
 
     /*
      * Start the legacy DirectDraw/D3D path (dxg.sys) unconditionally - it coexists with WDDM
@@ -106,6 +117,7 @@ InitializeGreCSRSS(VOID)
        return FALSE;
     }
 
+Fonts:
     /* Get global language ID */
     gusLanguageID = UserGetLanguageID();
 

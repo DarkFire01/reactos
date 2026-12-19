@@ -753,6 +753,7 @@ NTSTATUS NTAPI SMgrNotifySessionChange(_In_ ULONG SessionState);
 #endif
 
 #define DL_SESSION_OPEN     0
+#define DL_SESSION_CLOSE    1
 
 /**
  * @brief Open \Device\DxgKrnl. dxgkrnl is boot start, so it is there on every boot; whether the
@@ -2380,7 +2381,7 @@ DlNotifySessionOpen(VOID)
         DPRINT1("win32k: VGA mode requested, the desktop stays on the XDDM drivers\n");
         return;
     }
-    else if (!DlpWaitForWddmDisplayAdapter())
+    else if (UserIsConsoleConnection() && !DlpWaitForWddmDisplayAdapter())
     {
         /* dxgkrnl would hold the session for a display adapter that never comes, GDI stays on XDDM */
         DPRINT1("win32k: no WDDM display adapter, the desktop stays on the XDDM drivers\n");
@@ -2388,7 +2389,8 @@ DlNotifySessionOpen(VOID)
         return;
     }
 
-    DPRINT1("win32k: opening session, dxgkrnl waits for its display and render adapters to start\n");
+    DPRINT1("win32k: opening graphics session %lu, protocol 0x%x\n",
+            PsGetCurrentProcessSessionId(), UserGetProtocolType());
 #if DL_SMGR_SESSION_CALLOUT
     Status = SMgrNotifySessionChange(DL_SESSION_OPEN, (PVOID)VideoPortCallout);
 #else
@@ -2402,6 +2404,42 @@ DlNotifySessionOpen(VOID)
 
     gbDlSessionOpened = TRUE;
     gbDlSessionOpenDeferred = FALSE;
+    DPRINT1("win32k: graphics session %lu opened\n", PsGetCurrentProcessSessionId());
+}
+
+VOID
+NTAPI
+DlConnectRemoteSession(VOID)
+{
+#if DXGKRNL_TARGET >= DXGKRNL_TARGET_19041
+    if (!gbDlSessionOpened || !gbDxgkInitialized || !gDxgkInterface.pfnDxgkSessionConnected ||
+        !UserIsRemoteAndNotDisconnectConnection())
+    {
+        return;
+    }
+
+    gDxgkInterface.pfnDxgkSessionConnected(FALSE);
+    DPRINT1("win32k: remote session %lu connected to dxgkrnl\n", PsGetCurrentProcessSessionId());
+#endif
+}
+
+VOID
+NTAPI
+DlCloseRemoteSession(VOID)
+{
+    NTSTATUS Status;
+
+    if (!gbDlSessionOpened || UserIsConsoleConnection())
+        return;
+
+#if DL_SMGR_SESSION_CALLOUT
+    Status = SMgrNotifySessionChange(DL_SESSION_CLOSE, NULL);
+#else
+    Status = SMgrNotifySessionChange(DL_SESSION_CLOSE);
+#endif
+    DPRINT1("win32k: graphics session %lu close returned 0x%lx\n",
+            PsGetCurrentProcessSessionId(), Status);
+    gbDlSessionOpened = FALSE;
 }
 
 /**
@@ -2419,6 +2457,10 @@ DlpConnectConsoleSession(VOID)
 {
 #if DXGKRNL_TARGET >= DXGKRNL_TARGET_19041
     if (gbDlSessionConnected || !gbDlSessionOpened || (gDxgkInterface.pfnDxgkSessionConnected == NULL))
+        return;
+
+    /* Only the console connects to dxgkrnl, a disconnected session never does */
+    if (!UserIsConsoleConnection())
         return;
 
     /* Logged before the call too, so a boot that stops in it says so */
@@ -4127,7 +4169,7 @@ static W32_SESSION_STATE_BLOCK gW32SessionState;
 
 /**
  * @brief Gets the win32k data of the current session.
- * @remarks Only the console session exists, so every caller shares one block.
+ * @remarks Every session loads its own copy of win32k, so the block is the session's own.
  */
 PVOID
 NTAPI

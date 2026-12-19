@@ -87,6 +87,14 @@ VOID
 NTAPI
 EngpBumpDisplayUniqueness(VOID);
 
+NTSTATUS
+NTAPI
+EngpInitDisplayCounters(VOID);
+
+VOID
+NTAPI
+EngpFreeDisplayCounters(VOID);
+
 BOOLEAN
 NTAPI
 EngpMarkGraphicsDevicesRemoved(
@@ -107,6 +115,10 @@ EngpRegisterGraphicsDevice(
 
 NTSTATUS
 EngpUpdateGraphicsDeviceList(VOID);
+
+VOID
+NTAPI
+EngpCleanupDisconnectedGraphicsDevice(VOID);
 
 BOOLEAN
 NTAPI

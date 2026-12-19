@@ -368,27 +368,30 @@ W32kCddReleaseDynamicModeChangeLockShared(VOID)
 #if DL_CDD_REMOTE_SLOTS
 /**
  * @brief
- * Tells cdd whether the session is remote. Every session here is local.
+ * Tells cdd whether the session is remote, the way DxgkCddEngIsRemoteConnection answers: whether
+ * the session is connected, its remote adapter context and whether a remote WDDM adapter drives
+ * it. No remote session has a WDDM adapter yet, so the last two stay empty.
  *
  * @return
- * FALSE.
+ * TRUE for any protocol but the console's.
  */
 static
 BOOL
 APIENTRY
 W32kCddIsRemoteConnection(
-    _Out_opt_ PULONG pulProtocol,
+    _Out_opt_ PULONG pulConnected,
     _Out_opt_ PVOID *ppvConnection,
-    _Out_opt_ PULONG pulFlags)
+    _Out_opt_ PULONG pulRemoteWddm)
 {
-    if (pulProtocol)
-        *pulProtocol = 0;
+    /* The console has always answered 0 here and cdd keeps seeing that */
+    if (pulConnected)
+        *pulConnected = UserIsConsoleConnection() ? 0 : UserIsSessionConnected();
     if (ppvConnection)
         *ppvConnection = NULL;
-    if (pulFlags)
-        *pulFlags = 0;
+    if (pulRemoteWddm)
+        *pulRemoteWddm = 0;
 
-    return FALSE;
+    return UserIsRemoteConnection();
 }
 
 /**

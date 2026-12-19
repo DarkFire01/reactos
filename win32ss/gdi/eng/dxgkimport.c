@@ -469,14 +469,6 @@ UserUnsafeIsProcessDwm(
     return Process && IntDwmIsProcess(Process);
 }
 
-/* The console session is never disconnected */
-BOOL
-NTAPI
-UserIsDisconnectConnection(VOID)
-{
-    return FALSE;
-}
-
 /* Composed means the DWM shows what is presented to composition surfaces, so it needs its token thread */
 static
 BOOLEAN

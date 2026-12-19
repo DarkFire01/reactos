@@ -200,7 +200,8 @@ static
 NTSTATUS APIENTRY
 IntKeyboardUpdateLeds(
     _In_ WORD wVk,
-    _In_ WORD wScanCode)
+    _In_ WORD wScanCode,
+    _In_ BOOL bInjected)
 {
     UINT i;
     USHORT LedFlag = 0;
@@ -227,7 +228,9 @@ IntKeyboardUpdateLeds(
     if (LedFlag)
     {
         gIndicators.LedFlags ^= LedFlag;
-        InterlockedOr(&gKeyboardFlags, KBD_UPDATE_LEDS);
+
+        /* A remote keyboard tells its client only of lights that injected input changed */
+        InterlockedOr(&gKeyboardFlags, bInjected ? (KBD_UPDATE_LEDS | KBD_UPDATE_LEDS_INJECTED) : KBD_UPDATE_LEDS);
         KeSetEvent(gKeyboardUpdatesEvent, IO_NO_INCREMENT, FALSE);
     }
 
@@ -1173,7 +1176,8 @@ ProcessKeyEvent(WORD wVk, WORD wScanCode, DWORD dwFlags, BOOL bInjected, DWORD d
     {
         /* Update keyboard LEDs */
         IntKeyboardUpdateLeds(wSimpleVk,
-                              wScanCode);
+                              wScanCode,
+                              bInjected);
     }
 
     /* Call WH_KEYBOARD_LL hook */

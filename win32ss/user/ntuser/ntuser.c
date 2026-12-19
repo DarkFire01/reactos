@@ -8,6 +8,10 @@
 #include <win32k.h>
 DBG_DEFAULT_CHANNEL(UserMisc);
 
+/* DPRINT1 for what session bring-up needs to show in release builds too */
+#define NDEBUG
+#include <debug.h>
+
 BOOL FASTCALL RegisterControlAtoms(VOID);
 
 /* GLOBALS ********************************************************************/
@@ -145,7 +149,13 @@ UserInitialize(VOID)
     Status = InitVideo();
     if (!NT_SUCCESS(Status))
     {
-        /* We failed, bugcheck */
+        /* Only the console needs a display to go on, any other session just fails to start */
+        if (!UserIsConsoleConnection())
+        {
+            DPRINT1("win32k: session %lu has no display (0x%lx)\n", PsGetCurrentProcessSessionId(), Status);
+            return Status;
+        }
+
         KeBugCheckEx(VIDEO_DRIVER_INIT_FAILURE, Status, 0, 0, USER_VERSION);
     }
 
@@ -211,6 +221,9 @@ NtUserInitialize(
     /* Save the EPROCESS of CSRSS */
     InitCsrProcess(/*PsGetCurrentProcess()*/);
 
+    /* Whether this session drives the physical display decides everything below */
+    UserInitSessionConnection();
+
     /* Initialize Power Request List */
     Status = IntInitWin32PowerManagement(hPowerRequestEvent);
     if (!NT_SUCCESS(Status))
@@ -223,7 +236,10 @@ NtUserInitialize(
 
     /* Initialize various GDI stuff (DirectX, fonts, language ID etc.) */
     if (!InitializeGreCSRSS())
+    {
+        UserLeave();
         return STATUS_UNSUCCESSFUL;
+    }
 
     /* Initialize USER */
     Status = UserInitialize();

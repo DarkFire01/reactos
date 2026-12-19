@@ -6,6 +6,7 @@ list(APPEND USERSRV_SOURCE
     usersrv/init.c
     usersrv/register.c
     usersrv/shutdown.c
+    usersrv/wsapi.c
     # usersrv/usersrv.rc
     usersrv/usersrv.h)
 

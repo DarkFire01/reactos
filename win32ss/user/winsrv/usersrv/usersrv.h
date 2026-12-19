@@ -27,6 +27,11 @@
 /* USER Headers */
 #include <win/winmsg.h>
 
+/* Session manager messages */
+#include <ndk/iofuncs.h>
+#include <ndk/lpcfuncs.h>
+#include <win/winstamsg.h>
+
 /* Globals */
 extern HINSTANCE UserServerDllInstance;
 extern HANDLE UserServerHeap;
@@ -40,5 +45,11 @@ FindTopLevelWnd(
 
 VOID
 UserInitHardErrorsCache(VOID);
+
+extern HANDLE ghRitExitedEvent;
+
+NTSTATUS
+NTAPI
+UserWinStationApiInit(VOID);
 
 #endif /* __USERSRV_H__ */

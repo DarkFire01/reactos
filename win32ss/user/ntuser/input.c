@@ -8,7 +8,13 @@
  */
 
 #include <win32k.h>
+#include <ndk/lpctypes.h>
+#include <reactos/subsys/win/winstamsg.h>
 DBG_DEFAULT_CHANNEL(UserInput);
+
+/* DPRINT1 for what session bring-up needs to show in release builds too */
+#define NDEBUG
+#include <debug.h>
 
 /* LastRITEventTickCount update cycle has been adjusted from 60s to 1s since NT6 */
 #if (NTDDI_VERSION < NTDDI_VISTA)
@@ -47,6 +53,16 @@ PERESOURCE gpDeviceInfoListMutex = NULL;
 static DWORD gNumberOfKeyboards = 0;
 static DWORD LastInputTick = 0;
 static PKEVENT gDeviceListChangedEvent;
+
+/* Set by a connect or disconnect, the raw input thread then takes the new remote channels */
+static LONG gRemoteInputChanged;
+
+/* Remote channel file each remote device reads, by RIM_TYPEMOUSE and RIM_TYPEKEYBOARD */
+static PFILE_OBJECT gRemoteInputSource[RIM_TYPEKEYBOARD + 1];
+
+/* Set when csrss ends the session, the raw input thread then exits */
+static PKEVENT gRitExitEvent;
+static BOOLEAN gbRitExited;
 
 /* HID collections are rescanned on this period, win32k cannot take PnP callbacks in session space */
 #define HID_SCAN_PERIOD_MS 2000
@@ -819,6 +835,189 @@ HidAddTouchDevice(
 }
 
 /**
+ * @brief Starts reading a remote keyboard or mouse through its own kernel handle to the
+ *        channel file. The connect block only lends the handle of csrss.
+ */
+static
+VOID
+AddRemoteInputDevice(
+    _In_ UCHAR DeviceType,
+    _In_ PFILE_OBJECT FileObject,
+    _In_ ACCESS_MASK GrantedAccess)
+{
+    static UNICODE_STRING KeyboardName = RTL_CONSTANT_STRING(L"\\RemoteKeyboard");
+    static UNICODE_STRING MouseName = RTL_CONSTANT_STRING(L"\\RemoteMouse");
+    PINPUT_DEVICE_INFO DeviceInfo;
+    PUNICODE_STRING Name;
+    HANDLE Handle;
+    NTSTATUS Status;
+
+    Status = ObOpenObjectByPointer(FileObject,
+                                   OBJ_KERNEL_HANDLE,
+                                   NULL,
+                                   GrantedAccess,
+                                   *IoFileObjectType,
+                                   KernelMode,
+                                   &Handle);
+    if (!NT_SUCCESS(Status))
+    {
+        ERR("Remote input channel could not be opened, 0x%08lx\n", Status);
+        return;
+    }
+
+    Name = (DeviceType == RIM_TYPEKEYBOARD) ? &KeyboardName : &MouseName;
+    DeviceInfo = ExAllocatePoolWithTag(PagedPool,
+                                       sizeof(*DeviceInfo) + Name->Length + sizeof(UNICODE_NULL),
+                                       USERTAG_PNP);
+    if (!DeviceInfo)
+    {
+        ObCloseHandle(Handle, KernelMode);
+        return;
+    }
+
+    RtlZeroMemory(DeviceInfo, sizeof(*DeviceInfo));
+    DeviceInfo->DeviceType = DeviceType;
+    DeviceInfo->Remote = TRUE;
+    DeviceInfo->Handle = Handle;
+    DeviceInfo->DeviceName.Buffer = (PWCH)(DeviceInfo + 1);
+    DeviceInfo->DeviceName.MaximumLength = Name->Length + sizeof(UNICODE_NULL);
+    RtlCopyUnicodeString(&DeviceInfo->DeviceName, Name);
+
+    if (DeviceType == RIM_TYPEKEYBOARD)
+    {
+        Status = ZwDeviceIoControlFile(Handle,
+                                       NULL,
+                                       NULL,
+                                       NULL,
+                                       &DeviceInfo->Iosb,
+                                       IOCTL_KEYBOARD_QUERY_ATTRIBUTES,
+                                       NULL, 0,
+                                       &DeviceInfo->Keyboard.Attributes,
+                                       sizeof(DeviceInfo->Keyboard.Attributes));
+        if (!NT_SUCCESS(Status))
+            ERR("Remote keyboard attributes failed, 0x%08lx\n", Status);
+
+        UserInitKeyboard(Handle);
+        InterlockedOr(&gKeyboardFlags, KBD_UPDATE_LEDS | KBD_UPDATE_TYPEMATIC);
+        KeSetEvent(gKeyboardUpdatesEvent, IO_NO_INCREMENT, FALSE);
+    }
+    else
+    {
+        Status = ZwDeviceIoControlFile(Handle,
+                                       NULL,
+                                       NULL,
+                                       NULL,
+                                       &DeviceInfo->Iosb,
+                                       IOCTL_MOUSE_QUERY_ATTRIBUTES,
+                                       NULL, 0,
+                                       &DeviceInfo->Mouse.Attributes,
+                                       sizeof(DeviceInfo->Mouse.Attributes));
+        if (!NT_SUCCESS(Status))
+            ERR("Remote mouse attributes failed, 0x%08lx\n", Status);
+    }
+
+    AcquireDeviceInfoListMutex();
+    DeviceInfo->pNextDeviceInfo = gpInputDeviceInfo;
+    gpInputDeviceInfo = DeviceInfo;
+    ReleaseDeviceInfoListMutex();
+
+    StartReadInputDevice(DeviceInfo);
+}
+
+/**
+ * @brief Stops the remote devices of one type. A cancelled read fails and the next scan
+ *        drops the device.
+ */
+static
+VOID
+RemoveRemoteInputDevices(
+    _In_ UCHAR DeviceType)
+{
+    PINPUT_DEVICE_INFO DeviceInfo;
+    IO_STATUS_BLOCK Iosb;
+
+    AcquireDeviceInfoListMutex();
+    for (DeviceInfo = gpInputDeviceInfo; DeviceInfo; DeviceInfo = DeviceInfo->pNextDeviceInfo)
+    {
+        if (!DeviceInfo->Remote || DeviceInfo->DeviceType != DeviceType)
+            continue;
+
+        if (NT_SUCCESS(DeviceInfo->Status) && DeviceInfo->Handle)
+            (void)ZwCancelIoFile(DeviceInfo->Handle, &Iosb);
+    }
+    ReleaseDeviceInfoListMutex();
+}
+
+/**
+ * @brief Follows the remote channels of the session: a connect opens its keyboard and mouse,
+ *        a disconnect or reconnect drops the ones of the terminal that went away.
+ */
+static
+VOID
+SyncRemoteInputDevices(VOID)
+{
+    static const UCHAR Types[] = { RIM_TYPEKEYBOARD, RIM_TYPEMOUSE };
+    OBJECT_HANDLE_INFORMATION HandleInfo;
+    PFILE_OBJECT FileObject;
+    HANDLE Channel;
+    ULONG i;
+    NTSTATUS Status;
+
+    for (i = 0; i < RTL_NUMBER_OF(Types); i++)
+    {
+        FileObject = NULL;
+        HandleInfo.GrantedAccess = 0;
+
+        UserEnterShared();
+        Channel = UserGetRemoteInputChannel(Types[i]);
+        if (Channel)
+        {
+            Status = ObReferenceObjectByHandle(Channel,
+                                               0,
+                                               *IoFileObjectType,
+                                               KernelMode,
+                                               (PVOID *)&FileObject,
+                                               &HandleInfo);
+            if (!NT_SUCCESS(Status))
+                FileObject = NULL;
+        }
+        UserLeave();
+
+        if (FileObject == gRemoteInputSource[Types[i]])
+        {
+            if (FileObject)
+                ObDereferenceObject(FileObject);
+            continue;
+        }
+
+        if (gRemoteInputSource[Types[i]])
+        {
+            RemoveRemoteInputDevices(Types[i]);
+            ObDereferenceObject(gRemoteInputSource[Types[i]]);
+            gRemoteInputSource[Types[i]] = NULL;
+        }
+
+        if (FileObject)
+        {
+            AddRemoteInputDevice(Types[i], FileObject, HandleInfo.GrantedAccess);
+            gRemoteInputSource[Types[i]] = FileObject;
+        }
+    }
+}
+
+/**
+ * @brief Tells the raw input thread that the remote channels of the session changed.
+ */
+VOID
+NTAPI
+UserRemoteInputChanged(VOID)
+{
+    InterlockedExchange(&gRemoteInputChanged, 1);
+    if (gDeviceListChangedEvent)
+        KeSetEvent(gDeviceListChangedEvent, EVENT_INCREMENT, FALSE);
+}
+
+/**
  * @brief Adds every keyboard or mouse class device not read yet.
  */
 static
@@ -848,6 +1047,31 @@ ScanClassDevices(
     }
 
     ExFreePool(List);
+}
+
+/**
+ * @brief Stops reading the physical devices in a session that does not own the console. A
+ *        cancelled read fails and the next scan drops its device, one never opened goes at once.
+ */
+static
+VOID
+CancelPhysicalInput(VOID)
+{
+    PINPUT_DEVICE_INFO DeviceInfo;
+    IO_STATUS_BLOCK Iosb;
+
+    AcquireDeviceInfoListMutex();
+    for (DeviceInfo = gpInputDeviceInfo; DeviceInfo; DeviceInfo = DeviceInfo->pNextDeviceInfo)
+    {
+        if (!NT_SUCCESS(DeviceInfo->Status) || DeviceInfo->Remote)
+            continue;
+
+        if (DeviceInfo->Handle == NULL)
+            DeviceInfo->Status = STATUS_DEVICE_NOT_CONNECTED;
+        else
+            (void)ZwCancelIoFile(DeviceInfo->Handle, &Iosb);
+    }
+    ReleaseDeviceInfoListMutex();
 }
 
 /**
@@ -899,6 +1123,17 @@ ScanHidDevices(
         KeSetEvent(gDeviceListChangedEvent, EVENT_INCREMENT, FALSE);
     }
 
+    /*
+     * Only the console session reads the keyboards, mice and digitizers of the machine. A
+     * disconnected session has no input, a remote one reads the mouse and keyboard channels
+     * its connect handed in (UserGetRemoteInputChannel) instead.
+     */
+    if (!UserIsConsoleConnection())
+    {
+        CancelPhysicalInput();
+        return;
+    }
+
     ScanClassDevices(&KeyboardInterfaceGuid, RIM_TYPEKEYBOARD);
     ScanClassDevices(&MouseInterfaceGuid, RIM_TYPEMOUSE);
 
@@ -941,7 +1176,7 @@ ProcessDeviceChanges(
     AcquireDeviceInfoListMutex();
     for (DeviceInfo = gpInputDeviceInfo; DeviceInfo; DeviceInfo = DeviceInfo->pNextDeviceInfo)
     {
-        if (!DeviceInfo->Handle)
+        if (!DeviceInfo->Handle && UserIsConsoleConnection())
         {
             Status = OpenInputDevice(DeviceInfo);
             if (NT_SUCCESS(Status))
@@ -1048,12 +1283,17 @@ ProcessKeyboardUpdates(
 {
     PINPUT_DEVICE_INFO DeviceInfo;
     KEYBOARD_TYPEMATIC_PARAMETERS GlobalTypematic, LocalTypematic;
+    KEYBOARD_INDICATOR_PARAMETERS Indicators;
     IO_STATUS_BLOCK Iosb;
     DWORD Updates;
 
     Updates = InterlockedExchange(&gKeyboardFlags, 0);
     if (!Updates)
         return;
+
+    Indicators = gIndicators;
+    if (Updates & KBD_UPDATE_LEDS_INJECTED)
+        Indicators.LedFlags |= KEYBOARD_LED_INJECTED;
 
     RtlZeroMemory(&LocalTypematic, sizeof(LocalTypematic));
     RtlZeroMemory(&GlobalTypematic, sizeof(GlobalTypematic));
@@ -1075,7 +1315,7 @@ ProcessKeyboardUpdates(
                                   NULL,
                                   &Iosb,
                                   IOCTL_KEYBOARD_SET_INDICATORS,
-                                  &gIndicators, sizeof(gIndicators),
+                                  &Indicators, sizeof(Indicators),
                                   NULL, 0);
         }
 
@@ -1102,6 +1342,47 @@ ProcessKeyboardUpdates(
     ReleaseDeviceInfoListMutex();
 }
 
+/**
+ * @brief
+ * Tells csrss of a session other than 0 that the raw input thread is gone.
+ * csrss created the event in the session's named objects and waits on it
+ * when the session ends.
+ */
+static
+VOID
+UserSignalRitExited(VOID)
+{
+    WCHAR NameBuffer[96];
+    UNICODE_STRING Name;
+    OBJECT_ATTRIBUTES ObjectAttributes;
+    HANDLE Event;
+    NTSTATUS Status;
+
+    Status = RtlStringCbPrintfW(NameBuffer,
+                                sizeof(NameBuffer),
+                                L"\\Sessions\\%lu\\BaseNamedObjects\\%ws",
+                                PsGetCurrentProcessSessionId(),
+                                USER_RIT_EXITED_EVENT_NAME);
+    if (!NT_SUCCESS(Status))
+        return;
+
+    RtlInitUnicodeString(&Name, NameBuffer);
+    InitializeObjectAttributes(&ObjectAttributes,
+                               &Name,
+                               OBJ_OPENIF | OBJ_CASE_INSENSITIVE | OBJ_KERNEL_HANDLE,
+                               NULL,
+                               NULL);
+    Status = ZwCreateEvent(&Event, EVENT_ALL_ACCESS, &ObjectAttributes, SynchronizationEvent, FALSE);
+    if (!NT_SUCCESS(Status))
+    {
+        DPRINT1("win32k: %wZ could not be opened, 0x%08lx\n", &Name, Status);
+        return;
+    }
+
+    ZwSetEvent(Event, NULL);
+    ZwClose(Event);
+}
+
 /*
  * RawInputThreadMain
  *
@@ -1113,12 +1394,14 @@ RawInputThreadMain(VOID)
     PINPUT_DEVICE_INFO DeviceInfo;
     NTSTATUS Status;
     //LARGE_INTEGER WaitTimeout;
-    PVOID WaitObjects[7], pSignaledObject = NULL;
+    PVOID WaitObjects[8], pSignaledObject = NULL;
     ULONG WaitCount;
     LARGE_INTEGER DueTime;
     KWAIT_BLOCK WaitBlockArray[RTL_NUMBER_OF(WaitObjects)];
     PVOID ShutdownEvent;
+    PKEVENT RitExitEvent;
     HWINSTA hWinSta;
+    ULONG i;
 
     gDeviceListChangedEvent = ExAllocatePoolWithTag(NonPagedPool, sizeof(*gDeviceListChangedEvent), USERTAG_PNP);
     ASSERT(gDeviceListChangedEvent);
@@ -1127,6 +1410,14 @@ RawInputThreadMain(VOID)
     gKeyboardUpdatesEvent = ExAllocatePoolWithTag(NonPagedPool, sizeof(*gKeyboardUpdatesEvent), USERTAG_PNP);
     ASSERT(gKeyboardUpdatesEvent);
     KeInitializeEvent(gKeyboardUpdatesEvent, SynchronizationEvent, FALSE);
+
+    /* Waited on from here, so it has to live in nonpaged pool rather than in this image */
+    RitExitEvent = ExAllocatePoolWithTag(NonPagedPool, sizeof(*RitExitEvent), USERTAG_PNP);
+    if (RitExitEvent)
+        KeInitializeEvent(RitExitEvent, NotificationEvent, FALSE);
+    UserEnterExclusive();
+    gRitExitEvent = RitExitEvent;
+    UserLeave();
 
     //WaitTimeout.QuadPart = (LONGLONG)(-10000000);
 
@@ -1173,6 +1464,8 @@ RawInputThreadMain(VOID)
 
     /* Pick up the keyboards and mice already present, the timer catches later ones */
     ScanHidDevices();
+    InterlockedExchange(&gRemoteInputChanged, 0);
+    SyncRemoteInputDevices();
 
     gHidScanTimer = ExAllocatePoolWithTag(NonPagedPool, sizeof(*gHidScanTimer), USERTAG_PNP);
     ASSERT(gHidScanTimer);
@@ -1190,6 +1483,8 @@ RawInputThreadMain(VOID)
         WaitObjects[3] = gKeyboardUpdatesEvent;
         WaitObjects[4] = gHidScanTimer;
         WaitCount = 5;
+        if (RitExitEvent)
+            WaitObjects[WaitCount++] = RitExitEvent;
         if (gTouchpadTimer)
             WaitObjects[WaitCount++] = gTouchpadTimer;
         if (gInteractiveCtrlTimer)
@@ -1212,6 +1507,8 @@ RawInputThreadMain(VOID)
 
             if (pSignaledObject == gDeviceListChangedEvent)
             {
+                if (InterlockedExchange(&gRemoteInputChanged, 0))
+                    SyncRemoteInputDevices();
                 ProcessDeviceChanges();
             }
             else if (pSignaledObject == gKeyboardUpdatesEvent)
@@ -1238,7 +1535,7 @@ RawInputThreadMain(VOID)
                 UserInteractiveCtrlTimer();
                 UserLeave();
             }
-            else if (pSignaledObject == ShutdownEvent)
+            else if ((pSignaledObject == ShutdownEvent) || (pSignaledObject == RitExitEvent))
             {
                 break;
             }
@@ -1257,6 +1554,15 @@ RawInputThreadMain(VOID)
     gpInputDeviceInfo = NULL;
     ReleaseDeviceInfoListMutex();
 
+    for (i = 0; i < RTL_NUMBER_OF(gRemoteInputSource); i++)
+    {
+        if (gRemoteInputSource[i])
+        {
+            ObDereferenceObject(gRemoteInputSource[i]);
+            gRemoteInputSource[i] = NULL;
+        }
+    }
+
     ExDeleteResourceLite(gpDeviceInfoListMutex);
     ExFreePoolWithTag(gpDeviceInfoListMutex, USERTAG_SYSTEM);
     ExFreePoolWithTag(gDeviceListChangedEvent, USERTAG_PNP);
@@ -1265,7 +1571,97 @@ RawInputThreadMain(VOID)
     KeCancelTimer(gHidScanTimer);
     ExFreePoolWithTag(gHidScanTimer, USERTAG_PNP);
 
+    UserEnterExclusive();
+    gRitExitEvent = NULL;
+    gbRitExited = TRUE;
+    UserLeave();
+    if (RitExitEvent)
+        ExFreePoolWithTag(RitExitEvent, USERTAG_PNP);
+
+    if (PsGetCurrentProcessSessionId() != 0)
+        UserSignalRitExited();
+
     ERR("Raw Input Thread Exit!\n");
+}
+
+/**
+ * @brief Asks the raw input thread to leave its loop and clean up, for a session that ends.
+ *
+ * @return STATUS_UNSUCCESSFUL when the session has no raw input thread.
+ */
+_Requires_exclusive_lock_held_(UserLock)
+NTSTATUS
+NTAPI
+UserWakeRITForShutdown(VOID)
+{
+    if ((ptiRawInput == NULL) || (gRitExitEvent == NULL))
+        return STATUS_UNSUCCESSFUL;
+
+    DPRINT1("win32k: session %lu stops its raw input thread\n", PsGetCurrentProcessSessionId());
+    KeSetEvent(gRitExitEvent, IO_NO_INCREMENT, FALSE);
+    return STATUS_SUCCESS;
+}
+
+/**
+ * @brief Frees what the raw input thread left when the session goes away. A thread that died
+ *        with csrss never ran its own cleanup.
+ */
+VOID
+NTAPI
+UserCleanupInput(VOID)
+{
+    PINPUT_DEVICE_INFO DeviceInfo;
+
+    if (MasterTimer)
+    {
+        KeCancelTimer(MasterTimer);
+        ExFreePoolWithTag(MasterTimer, USERTAG_SYSTEM);
+        MasterTimer = NULL;
+    }
+
+    if ((ptiRawInput == NULL) || gbRitExited)
+        return;
+
+    while (gpInputDeviceInfo)
+    {
+        DeviceInfo = gpInputDeviceInfo;
+        gpInputDeviceInfo = DeviceInfo->pNextDeviceInfo;
+        if (DeviceInfo->Handle)
+            ObCloseHandle(DeviceInfo->Handle, KernelMode);
+        ExFreePoolWithTag(DeviceInfo, USERTAG_PNP);
+    }
+
+    if (gpDeviceInfoListMutex)
+    {
+        ExDeleteResourceLite(gpDeviceInfoListMutex);
+        ExFreePoolWithTag(gpDeviceInfoListMutex, USERTAG_SYSTEM);
+        gpDeviceInfoListMutex = NULL;
+    }
+
+    if (gHidScanTimer)
+    {
+        KeCancelTimer(gHidScanTimer);
+        ExFreePoolWithTag(gHidScanTimer, USERTAG_PNP);
+        gHidScanTimer = NULL;
+    }
+
+    if (gDeviceListChangedEvent)
+    {
+        ExFreePoolWithTag(gDeviceListChangedEvent, USERTAG_PNP);
+        gDeviceListChangedEvent = NULL;
+    }
+
+    if (gKeyboardUpdatesEvent)
+    {
+        ExFreePoolWithTag(gKeyboardUpdatesEvent, USERTAG_PNP);
+        gKeyboardUpdatesEvent = NULL;
+    }
+
+    if (gRitExitEvent)
+    {
+        ExFreePoolWithTag(gRitExitEvent, USERTAG_PNP);
+        gRitExitEvent = NULL;
+    }
 }
 
 /*

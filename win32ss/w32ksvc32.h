@@ -1119,3 +1119,8 @@
     SVC_(DCompositionCreateSharedResourceHandle, 2)
     SVC_(DCompositionRegisterThumbnailVisual, 9)
     SVC_(UserGetProcessUIContextInformation, 2)
+    SVC_(UserRemoteDisconnect, 0)
+    SVC_(UserRemoteReconnect, 1)
+    SVC_(UserRemoteNotify, 1)
+    SVC_(UserRemoteConnectState, 0)
+    SVC_(UserWakeRITForShutdown, 0)

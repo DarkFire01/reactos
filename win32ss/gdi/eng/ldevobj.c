@@ -22,6 +22,9 @@ static HSEMAPHORE ghsemLDEVList;
 static LIST_ENTRY gleLdevListHead;
 static LDEVOBJ *gpldevWin32k = NULL;
 
+/* The built-in disconnect display driver, shared by every PDEV that uses it */
+static PLDEVOBJ gpldevDisconnect = NULL;
+
 
 /** Private functions *********************************************************/
 
@@ -451,6 +454,34 @@ leave:
     return pldev;
 }
 
+/**
+ * @brief Gets the LDEV of the built-in disconnect display driver, enabling it on first use.
+ */
+static
+PLDEVOBJ
+LDEVOBJ_pLoadDisconnectDriver(
+    _In_ ULONG ldevtype)
+{
+    PLDEVOBJ pldev;
+
+    /* The loader lock nests, so LDEVOBJ_pLoadInternal can take it again */
+    EngAcquireSemaphore(ghsemLDEVList);
+
+    pldev = gpldevDisconnect;
+    if (pldev != NULL)
+    {
+        pldev->cRefs++;
+    }
+    else
+    {
+        pldev = LDEVOBJ_pLoadInternal(TsdddEnableDriver, ldevtype);
+        gpldevDisconnect = pldev;
+    }
+
+    EngReleaseSemaphore(ghsemLDEVList);
+    return pldev;
+}
+
 PLDEVOBJ
 NTAPI
 LDEVOBJ_pLoadDriver(
@@ -466,6 +497,10 @@ LDEVOBJ_pLoadDriver(
 
     TRACE("LDEVOBJ_pLoadDriver(%ls, %lu)\n", pwszDriverName, ldevtype);
     ASSERT(pwszDriverName);
+
+    /* No image backs the disconnect display driver */
+    if ((ldevtype == LDEV_DEVICE_DISPLAY) && (_wcsicmp(pwszDriverName, TSDDD_DRIVER_NAME) == 0))
+        return LDEVOBJ_pLoadDisconnectDriver(ldevtype);
 
     /* Initialize buffer for the the driver name */
     RtlInitEmptyUnicodeString(&strDriverName, acwBuffer, sizeof(acwBuffer));
@@ -598,6 +633,8 @@ LDEVOBJ_vDereference(
     /* A driver built into win32k has no image to unload */
     if (pldev->pGdiDriverInfo == NULL)
     {
+        if (pldev == gpldevDisconnect)
+            gpldevDisconnect = NULL;
         RemoveEntryList(&pldev->leLink);
         LDEVOBJ_vFreeLDEV(pldev);
     }

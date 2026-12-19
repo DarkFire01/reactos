@@ -725,6 +725,13 @@ NtUserSetInformationThread(IN HANDLE ThreadHandle,
                 break;
             }
 
+            /* A session that is still coming up has no input desktop yet */
+            if (gpdeskInputDesktop == NULL)
+            {
+                Status = STATUS_UNSUCCESSFUL;
+                break;
+            }
+
             hdesk = IntGetDesktopObjectHandle(gpdeskInputDesktop);
             IntSetThreadDesktop(hdesk, FALSE);
 
@@ -768,56 +775,6 @@ DWORD
 APIENTRY
 NtUserTestForInteractiveUser(
     DWORD dwUnknown1)
-{
-    STUB;
-    return 0;
-}
-
-DWORD
-APIENTRY
-NtUserRemoteConnect(
-    DWORD dwUnknown1,
-    DWORD dwUnknown2,
-    DWORD dwUnknown3)
-{
-    STUB;
-    return 0;
-}
-
-DWORD
-APIENTRY
-NtUserRemoteRedrawRectangle(
-    DWORD dwUnknown1,
-    DWORD dwUnknown2,
-    DWORD dwUnknown3,
-    DWORD dwUnknown4)
-{
-    STUB;
-    return 0;
-}
-
-DWORD
-APIENTRY
-NtUserRemoteRedrawScreen(VOID)
-{
-    STUB;
-    return 0;
-}
-
-DWORD
-APIENTRY
-NtUserRemoteStopScreenUpdates(VOID)
-{
-    STUB;
-    return 0;
-}
-
-DWORD
-APIENTRY
-NtUserCtxDisplayIOCtl(
-    DWORD dwUnknown1,
-    DWORD dwUnknown2,
-    DWORD dwUnknown3)
 {
     STUB;
     return 0;

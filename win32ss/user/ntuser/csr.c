@@ -323,7 +323,8 @@ DWORD UserSystemThreadProc(BOOL bRemoteProcess)
 
     UserEnterShared();
 
-    return 0;
+    /* csrss learns from this which thread came back, it waits for the raw input thread when a session ends */
+    return Type;
 }
 
 /**

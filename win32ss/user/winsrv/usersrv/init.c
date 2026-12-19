@@ -331,6 +331,14 @@ CSR_SERVER_DLL_INIT(UserServerDllInitialization)
         return Status;
     }
 
+    /* win32k sets it when the raw input thread of the session has left */
+    ghRitExitedEvent = CreateEventW(NULL, TRUE, FALSE, USER_RIT_EXITED_EVENT_NAME);
+    if (ghRitExitedEvent == NULL)
+    {
+        DPRINT1("Raw input thread exit event creation failed with error %lu\n", GetLastError());
+        return STATUS_UNSUCCESSFUL;
+    }
+
     /* Set the process creation notify routine for BASE */
     BaseSetProcessCreateNotify(NtUserNotifyProcessCreate);
 
@@ -352,6 +360,14 @@ CSR_SERVER_DLL_INIT(UserServerDllInitialization)
     if (!NT_SUCCESS(Status))
     {
         DPRINT1("Power request thread creation failed with Status 0x%08x\n", Status);
+        return Status;
+    }
+
+    /* The session manager talks to the subsystem of the session through this thread */
+    Status = UserWinStationApiInit();
+    if (!NT_SUCCESS(Status))
+    {
+        DPRINT1("WinStation API initialization failed with Status 0x%08x\n", Status);
         return Status;
     }
 

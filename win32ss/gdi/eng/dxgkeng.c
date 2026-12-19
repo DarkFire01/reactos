@@ -141,14 +141,42 @@ typedef struct _DXGKENG_SCALE_FACTORS
     const ULONG *Cutoffs;
 } DXGKENG_SCALE_FACTORS, *PDXGKENG_SCALE_FACTORS;
 
-/* Session protocol value dxgkrnl expects for a local console session */
-#define DXGKENG_PROTOCOL_CONSOLE    0
-
 static ULONG gulVisRgnUniq = 0;
 static volatile LONG glDetectGdiPathCalls = 0;
 static volatile LONG glBltViaGdiCalls = 0;
 static ULONG gulSpriteUniq = 0;
-static volatile LONG glAdapterUniqueness = 0;
+
+/* Graphics workers retain these addresses outside the owning session. */
+typedef struct _ENG_DISPLAY_COUNTERS
+{
+    volatile LONG Adapter;
+    volatile LONG Monitor;
+} ENG_DISPLAY_COUNTERS, *PENG_DISPLAY_COUNTERS;
+
+static PENG_DISPLAY_COUNTERS gpDisplayCounters;
+
+NTSTATUS
+NTAPI
+EngpInitDisplayCounters(VOID)
+{
+    gpDisplayCounters = ExAllocatePoolWithTag(NonPagedPool, sizeof(*gpDisplayCounters), 'cDxG');
+    if (!gpDisplayCounters)
+        return STATUS_INSUFFICIENT_RESOURCES;
+
+    RtlZeroMemory(gpDisplayCounters, sizeof(*gpDisplayCounters));
+    return STATUS_SUCCESS;
+}
+
+VOID
+NTAPI
+EngpFreeDisplayCounters(VOID)
+{
+    if (gpDisplayCounters)
+    {
+        ExFreePoolWithTag(gpDisplayCounters, 'cDxG');
+        gpDisplayCounters = NULL;
+    }
+}
 
 #if DXGKRNL_TARGET == DXGKRNL_TARGET_1607
 static const ULONG gaulScaleFactors[] = { 100, 125, 150, 175, 200, 225, 250, 300, 350, 400, 450, 500 };
@@ -899,7 +927,11 @@ DxgkEngIsDwmProcess(VOID)
     return IntDwmIsCurrentProcess();
 }
 
-/* The console session is always connected and never remote; dxgkrnl tests all 32 bits of the result */
+/*
+ * Any protocol but the console's counts as remote, the disconnect one too. No remote session
+ * drives a WDDM adapter yet, so there is no remote adapter context. dxgkrnl tests all 32 bits
+ * of the result.
+ */
 static
 ULONG
 APIENTRY
@@ -909,13 +941,13 @@ DxgkEngIsRemoteConnection(
     _Out_opt_ PBOOL pbRemote)
 {
     if (pConnected != NULL)
-        *pConnected = TRUE;
+        *pConnected = UserIsSessionConnected();
     if (pRemoteConnection != NULL)
         *pRemoteConnection = NULL;
     if (pbRemote != NULL)
         *pbRemote = FALSE;
 
-    return FALSE;
+    return UserIsRemoteConnection();
 }
 
 /* Redirection surfaces are GDI bitmaps with no D3D surface behind them, so there is no handle to give */
@@ -1372,7 +1404,7 @@ volatile LONG *
 APIENTRY
 DxgkEngGetAdapterUniquenessPointer(VOID)
 {
-    return &glAdapterUniqueness;
+    return &gpDisplayCounters->Adapter;
 }
 
 static
@@ -1421,7 +1453,7 @@ DxgkEngQueryWin32Info(
         case DxgkEngQuerySessionProtocol:
             if (pQuery->DataSize != sizeof(ULONG))
                 return STATUS_INVALID_PARAMETER;
-            *(PULONG)pQuery->Data = DXGKENG_PROTOCOL_CONSOLE;
+            *(PULONG)pQuery->Data = UserGetProtocolType();
             return STATUS_SUCCESS;
 
         case DxgkEngQueryTtmSupport:
@@ -1483,11 +1515,6 @@ DxgkEngNotifyDisplayChange(VOID)
     EngpBumpDisplayUniqueness();
     IntDwmNotifyDisplayModeChange();
 }
-
-#if DXGKRNL_TARGET >= DXGKRNL_TARGET_19041
-/* Bumped whenever the set of monitors changes */
-static volatile LONG glMonitorUniqueness = 0;
-#endif
 
 #if DXGKRNL_TARGET == DXGKRNL_TARGET_WIN11
 /*
@@ -1554,7 +1581,7 @@ volatile LONG *
 APIENTRY
 DxgkEngGetMonitorUniquenessPointer(VOID)
 {
-    return &glMonitorUniqueness;
+    return &gpDisplayCounters->Monitor;
 }
 
 /**
@@ -1579,8 +1606,8 @@ DxgkEngSampleDisplayState(
         return STATUS_INVALID_PARAMETER;
 
     RtlZeroMemory(pulState, DXGKENG_DISPLAY_STATE_COUNT * sizeof(ULONG));
-    pulState[1] = (ULONG)glMonitorUniqueness;
-    pulState[2] = (ULONG)glAdapterUniqueness;
+    pulState[1] = (ULONG)gpDisplayCounters->Monitor;
+    pulState[2] = (ULONG)gpDisplayCounters->Adapter;
     return STATUS_SUCCESS;
 }
 

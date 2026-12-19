@@ -982,6 +982,15 @@ DriverUnload(IN PDRIVER_OBJECT DriverObject)
     ResetCsrApiPort();
     ResetCsrProcess();
     IntWin32PowerManagementCleanup();
+
+    /* Only a session that ends gets here, the console runs until the machine stops */
+    DPRINT1("win32k: unloading from session %lu\n", PsGetCurrentProcessSessionId());
+    UserCleanupSessionConnection();
+    UserCleanupInput();
+    CleanupRawInputImpl();
+    EngpCleanupDisconnectedGraphicsDevice();
+    CleanupUserImpl();
+    EngpFreeDisplayCounters();
 }
 
 // Return on failure
@@ -1128,10 +1137,11 @@ DriverEntry(
     NT_ROF(InitDesktopImpl());
     NT_ROF(InitInputImpl());
     NT_ROF(InitKeyboardImpl());
-    NT_ROF(InitRawInputImpl());
     NT_ROF(MsqInitializeImpl());
     NT_ROF(InitTimerImpl());
     NT_ROF(InitDCEImpl());
+    NT_ROF(InitRawInputImpl());
+    NT_ROF(EngpInitDisplayCounters());
 
     return STATUS_SUCCESS;
 }

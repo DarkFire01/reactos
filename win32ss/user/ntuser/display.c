@@ -187,6 +187,20 @@ UserpCreateDesktopMdev(VOID)
     PMDEVOBJ pmdev = NULL;
     LONG lRet;
 
+    /* A session without the console only has the disconnect display, dxgkrnl is never asked */
+    if (!UserIsConsoleConnection())
+    {
+        lRet = PDEVOBJ_lChangeDisplaySettings(NULL, NULL, NULL, &gpmdev, TRUE);
+        if (lRet != DISP_CHANGE_SUCCESSFUL)
+        {
+            DPRINT1("win32k: the disconnect display could not be enabled (%ld)\n", lRet);
+            return STATUS_UNSUCCESSFUL;
+        }
+
+        DPRINT1("win32k: session %lu runs on the disconnect display\n", PsGetCurrentProcessSessionId());
+        return STATUS_SUCCESS;
+    }
+
     /* The session owns its adapters now, so dxgkrnl can commit a VidPn for them */
     if (NT_SUCCESS(DlApplyDisplayConfig(&pmdev)) && (pmdev != NULL))
     {
@@ -244,9 +258,12 @@ InitVideo(VOID)
      * Bring up the WDDM stack: load dxgkrnl and acquire the D3DKMT callback table. Non-fatal - if
      * dxgkrnl is absent or unsupported (no WDDM miniport), win32k continues on the legacy XPDM path.
      */
-    Status = DlInitDxgkrnl();
-    if (!NT_SUCCESS(Status))
-        ERR("WDDM dxgkrnl init failed (0x%lX); using legacy display path.\n", Status);
+    if (UserIsConsoleConnection())
+    {
+        Status = DlInitDxgkrnl();
+        if (!NT_SUCCESS(Status))
+            ERR("WDDM dxgkrnl init failed (0x%lX); using legacy display path.\n", Status);
+    }
 
     /* Initialize all display devices */
     Status = EngpUpdateGraphicsDeviceList();
@@ -1396,7 +1413,7 @@ UserpPickUpLateDisplayDevices(VOID)
     BOOLEAN bPending;
     BOOLEAN bAdded;
 
-    if (!gbVideoInitialized || (ScreenDeviceContext == NULL))
+    if (!gbVideoInitialized || (ScreenDeviceContext == NULL) || !UserIsConsoleConnection())
         return;
 
     bPending = DlIsDisplayConfigPending();
@@ -1838,7 +1855,33 @@ UserVideoPortCalloutThread(
 
     UserEnterExclusive();
 
-    UserpWaitForVideoPortCalloutReady(Params->CalloutType);
+    if (UserIsConsoleConnection())
+        UserpWaitForVideoPortCalloutReady(Params->CalloutType);
+
+    if (UserIsRemoteConnection())
+    {
+        switch (Params->CalloutType)
+        {
+            case VideoPnpNotifyCallout:
+                /* The disconnect display has no physical adapter to replace. */
+                Params->Status = gpdeskInputDesktop ? STATUS_SUCCESS : STATUS_UNSUCCESSFUL;
+                break;
+
+            case VideoDxgkFindAdapterTdrCallout:
+                if (Params->Param && UserIsRemoteAndNotDisconnectConnection() &&
+                    gpdeskInputDesktop && ScreenDeviceContext)
+                {
+                    UserRedrawDesktop();
+                }
+                Params->Status = STATUS_SUCCESS;
+                break;
+
+            default:
+                Params->Status = STATUS_UNSUCCESSFUL;
+                break;
+        }
+        goto Done;
+    }
 
     switch (Params->CalloutType)
     {
@@ -1900,8 +1943,8 @@ UserVideoPortCalloutThread(
             break;
     }
 
+Done:
     UserLeave();
-
     KeSetEvent(&pRequest->Done, IO_NO_INCREMENT, FALSE);
 }
 
