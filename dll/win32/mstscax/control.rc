@@ -1,0 +1,28 @@
+#include <windef.h>
+#include <winuser.h>
+#include "resource.h"
+#define REACTOS_VERSION_DLL
+#define REACTOS_STR_FILE_DESCRIPTION "Remote Desktop ActiveX Control"
+#define REACTOS_STR_INTERNAL_NAME "mstscax"
+#define REACTOS_STR_ORIGINAL_FILENAME "mstscax.dll"
+#include <reactos/version.rc>
+
+1 TYPELIB "control.tlb"
+
+IDD_VERIFY_SERVER DIALOGEX 0, 0, 332, 230
+STYLE DS_SETFONT | DS_MODALFRAME | DS_CENTER | WS_POPUP | WS_CAPTION | WS_SYSMENU
+CAPTION "Remote Desktop Connection"
+FONT 9, "Segoe UI"
+BEGIN
+    LTEXT "The identity of the remote computer cannot be verified. Do you want to connect anyway?", -1, 12, 10, 308, 26
+    LTEXT "Requested remote computer", -1, 12, 39, 308, 11
+    EDITTEXT IDC_SERVER_NAME, 12, 51, 308, 15, ES_READONLY | ES_AUTOHSCROLL
+    LTEXT "Name in the certificate", -1, 12, 72, 308, 11
+    EDITTEXT IDC_CERT_NAME, 12, 84, 308, 15, ES_READONLY | ES_AUTOHSCROLL
+    GROUPBOX "Certificate errors", -1, 12, 107, 308, 60
+    LTEXT "This computer does not trust the issuer of the remote computer's certificate. Connecting may be unsafe.", IDC_CERT_ERROR, 21, 121, 290, 41
+    AUTOCHECKBOX "&Don't ask me again for connections to this computer", IDC_REMEMBER, 12, 175, 308, 13
+    PUSHBUTTON "&View certificate...", IDC_VIEW_CERT, 12, 201, 90, 18
+    PUSHBUTTON "&Yes", IDYES, 192, 201, 60, 18
+    DEFPUSHBUTTON "&No", IDNO, 260, 201, 60, 18
+END

@@ -1,0 +1,8 @@
+#pragma once
+
+#define IDD_VERIFY_SERVER 101
+#define IDC_SERVER_NAME 102
+#define IDC_CERT_NAME 103
+#define IDC_CERT_ERROR 104
+#define IDC_REMEMBER 105
+#define IDC_VIEW_CERT 106

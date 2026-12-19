@@ -1,0 +1,84 @@
+import "ocidl.idl";
+
+[uuid(327bb5cd-834e-4400-aef2-b30e15e5d682), dual, oleautomation, object]
+interface IMsTscAx_Redist : IDispatch
+{
+};
+
+[uuid(8c11efae-92c3-11d1-bc1e-00c04fa31489), dual, oleautomation, object]
+interface IMsTscAx : IMsTscAx_Redist
+{
+    [id(1), propput] HRESULT Server([in] BSTR Value);
+    [id(1), propget] HRESULT Server([out, retval] BSTR *Value);
+    [id(2), propput] HRESULT Domain([in] BSTR Value);
+    [id(2), propget] HRESULT Domain([out, retval] BSTR *Value);
+    [id(3), propput] HRESULT UserName([in] BSTR Value);
+    [id(3), propget] HRESULT UserName([out, retval] BSTR *Value);
+    [id(4), propput] HRESULT DisconnectedText([in] BSTR Value);
+    [id(4), propget] HRESULT DisconnectedText([out, retval] BSTR *Value);
+    [id(5), propput] HRESULT ConnectingText([in] BSTR Value);
+    [id(5), propget] HRESULT ConnectingText([out, retval] BSTR *Value);
+    [id(6), propget] HRESULT Connected([out, retval] short *Value);
+    [id(12), propput] HRESULT DesktopWidth([in] LONG Value);
+    [id(12), propget] HRESULT DesktopWidth([out, retval] LONG *Value);
+    [id(13), propput] HRESULT DesktopHeight([in] LONG Value);
+    [id(13), propget] HRESULT DesktopHeight([out, retval] LONG *Value);
+    [id(16), propput] HRESULT StartConnected([in] LONG Value);
+    [id(16), propget] HRESULT StartConnected([out, retval] LONG *Value);
+    [id(17), propget] HRESULT HorizontalScrollBarVisible([out, retval] LONG *Value);
+    [id(18), propget] HRESULT VerticalScrollBarVisible([out, retval] LONG *Value);
+    [id(19), propput] HRESULT FullScreenTitle([in] BSTR Value);
+    [id(20), propget] HRESULT CipherStrength([out, retval] LONG *Value);
+    [id(21), propget] HRESULT Version([out, retval] BSTR *Value);
+    [id(22), propget] HRESULT SecuredSettingsEnabled([out, retval] LONG *Value);
+    [id(97), propget] HRESULT SecuredSettings([out, retval] IDispatch* *Value);
+    [id(98), propget] HRESULT AdvancedSettings([out, retval] IDispatch* *Value);
+    [id(99), propget] HRESULT Debugger([out, retval] IDispatch* *Value);
+    [id(30)] HRESULT Connect();
+    [id(31)] HRESULT Disconnect();
+    [id(33)] HRESULT CreateVirtualChannels([in] BSTR Names);
+    [id(34)] HRESULT SendOnVirtualChannel([in] BSTR Name, [in] BSTR Data);
+};
+
+[uuid(92b4a539-7115-4b7c-a5a9-e5d9efc2780a), dual, oleautomation, object]
+interface IMsRdpClient : IMsTscAx
+{
+    [id(100), propput] HRESULT ColorDepth([in] LONG Value);
+    [id(100), propget] HRESULT ColorDepth([out, retval] LONG *Value);
+    [id(101), propget] HRESULT AdvancedSettings2([out, retval] IDispatch* *Value);
+    [id(102), propget] HRESULT SecuredSettings2([out, retval] IDispatch* *Value);
+    [id(103), propget] HRESULT ExtendedDisconnectReason([out, retval] LONG *Value);
+    [id(104), propput] HRESULT FullScreen([in] VARIANT_BOOL Value);
+    [id(104), propget] HRESULT FullScreen([out, retval] VARIANT_BOOL *Value);
+    [id(35)] HRESULT SetVirtualChannelOptions([in] BSTR Name, [in] LONG Options);
+    [id(36)] HRESULT GetVirtualChannelOptions([in] BSTR Name, [out, retval] LONG *Options);
+    [id(37)] HRESULT RequestClose([out, retval] LONG *Status);
+};
+
+[uuid(8c11efa1-92c3-11d1-bc1e-00c04fa31489), version(1.0)]
+library MSTSCLib
+{
+
+    importlib("stdole2.tlb");
+    interface IMsRdpClient;
+
+    [uuid(336d5562-efa8-482e-8cb3-c5c0fc7a7db6)]
+    dispinterface IMsTscAxEvents
+    {
+        properties:
+        methods:
+        [id(1)] void OnConnecting();
+        [id(2)] void OnConnected();
+        [id(3)] void OnLoginComplete();
+        [id(4)] void OnDisconnected([in] LONG Reason);
+        [id(10)] void OnFatalError([in] LONG ErrorCode);
+    };
+
+    [uuid(7cacbd7b-0d99-468f-ac33-22e495c0afe5), control]
+    coclass MsRdpClientNotSafeForScripting
+    {
+        [default] interface IMsRdpClient;
+        [default, source] dispinterface IMsTscAxEvents;
+    };
+};
+

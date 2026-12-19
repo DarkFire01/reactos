@@ -1,0 +1,5 @@
+1 stdcall -private DllCanUnloadNow()
+2 stdcall -private DllGetClassObject(ptr ptr ptr)
+3 stdcall DllGetTscCtlVer()
+4 stdcall -private DllRegisterServer()
+5 stdcall -private DllUnregisterServer()
