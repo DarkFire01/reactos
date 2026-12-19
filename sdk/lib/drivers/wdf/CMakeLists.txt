@@ -1,6 +1,8 @@
 
 add_subdirectory(wdfldr)
 add_subdirectory(wdfdriverentry)
+add_subdirectory(wdfdriverstubum)
+add_subdirectory(iddcxstub)
 
 remove_definitions(-D_WIN32_WINNT=0x502)
 
