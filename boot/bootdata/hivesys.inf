@@ -1233,6 +1233,11 @@ HKLM,"SYSTEM\CurrentControlSet\Control\Lsa","Authentication Packages",0x00010000
 HKLM,"SYSTEM\CurrentControlSet\Control\Lsa","EveryoneIncludesAnonymous",0x00010001,0
 HKLM,"SYSTEM\CurrentControlSet\Control\Lsa\FipsAlgorithmPolicy","Enabled",0x00010001,0
 
+; Kerberos
+HKLM,"SYSTEM\CurrentControlSet\Control\Lsa","Authentication Packages",0x00010008,"kerberos"
+HKLM,"SYSTEM\CurrentControlSet\Control\Lsa","Security Packages",0x00010008,"kerberos"
+HKLM,"SYSTEM\CurrentControlSet\Control\Lsa\Kerberos\Parameters",,0x00000012
+
 ; Network
 HKLM,"SYSTEM\CurrentControlSet\Control\Network\{4D36E972-E325-11CE-BFC1-08002BE10318}",,0x00000000,"Network Adapters"
 HKLM,"SYSTEM\CurrentControlSet\Control\Network\{4D36E972-E325-11CE-BFC1-08002BE10318}","Class",0x00000000,"Net"
