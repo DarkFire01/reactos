@@ -3585,9 +3585,16 @@ BOOL WINAPI RSAENH_CPGenKey(HCRYPTPROV hProv, ALG_ID Algid, DWORD dwFlags, HCRYP
             if (pCryptKey) { 
                 new_key_impl(pCryptKey->aiAlgid, &pCryptKey->context, pCryptKey->dwKeyLen);
                 setup_key(pCryptKey);
+#ifdef __REACTOS__
+                /* A new key pair is in the container right away, other handles see it */
+                release_and_install_key(hProv, *phKey,
+                                        &pKeyContainer->hSignatureKeyPair,
+                                        !(pKeyContainer->dwFlags & CRYPT_VERIFYCONTEXT));
+#else
                 release_and_install_key(hProv, *phKey,
                                         &pKeyContainer->hSignatureKeyPair,
                                         FALSE);
+#endif
             }
             break;
 
@@ -3597,9 +3604,16 @@ BOOL WINAPI RSAENH_CPGenKey(HCRYPTPROV hProv, ALG_ID Algid, DWORD dwFlags, HCRYP
             if (pCryptKey) { 
                 new_key_impl(pCryptKey->aiAlgid, &pCryptKey->context, pCryptKey->dwKeyLen);
                 setup_key(pCryptKey);
+#ifdef __REACTOS__
+                /* A new key pair is in the container right away, other handles see it */
+                release_and_install_key(hProv, *phKey,
+                                        &pKeyContainer->hKeyExchangeKeyPair,
+                                        !(pKeyContainer->dwFlags & CRYPT_VERIFYCONTEXT));
+#else
                 release_and_install_key(hProv, *phKey,
                                         &pKeyContainer->hKeyExchangeKeyPair,
                                         FALSE);
+#endif
             }
             break;
 
