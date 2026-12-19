@@ -235,7 +235,7 @@ IntDwmSendWindowNotification(
         TRACE("DWM notification %lu for %p failed 0x%08lx\n", Event, UserHMGetHandle(Window), Status);
 }
 
-/* Called for every window event; forwards top level window changes once the DWM has started */
+/* The sprite tree also follows layered children and changes of parent. */
 VOID
 FASTCALL
 IntDwmNotifyWinEvent(
@@ -256,16 +256,17 @@ IntDwmNotifyWinEvent(
         case EVENT_OBJECT_NAMECHANGE:
         case EVENT_OBJECT_STATECHANGE:
         case EVENT_OBJECT_REORDER:
+        case EVENT_OBJECT_PARENTCHANGE:
             break;
 
         default:
             return;
     }
 
-    if (Window->spwndParent != UserGetDesktopWindow())
-        return;
+    if (Window->spwndParent == UserGetDesktopWindow() ||
+        (Event == EVENT_OBJECT_DESTROY && IntDwmIsRedirected(Window)))
+        IntDwmSendWindowNotification(Window, Event);
 
-    IntDwmSendWindowNotification(Window, Event);
     IntDwmSpriteWinEvent(Event, Window);
 }
 

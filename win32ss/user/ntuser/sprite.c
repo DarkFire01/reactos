@@ -1,7 +1,7 @@
 /*
  * PROJECT:     ReactOS Win32k subsystem
  * LICENSE:     MIT (https://spdx.org/licenses/MIT)
- * PURPOSE:     DWM sprites: redirected top level windows and the surfaces they draw into
+ * PURPOSE:     DWM sprites and their redirection surfaces
  * COPYRIGHT:   Copyright 2026 Justin Miller <justin.miller@reactos.org>
  */
 
@@ -18,10 +18,12 @@ typedef struct _DWM_SPRITE
 {
     LIST_ENTRY Link;
     PWND Window;
+    HWND Parent;
     ULONG64 Handle;
     PLOGICAL_SURFACE Surface;   /* none for a window created without a redirection bitmap */
     RECT WindowRect;
     RECT ClientRect;            /* as last sent */
+    BOOLEAN Child;
     BOOLEAN Visible;
     BOOLEAN ActiveFrame;
     BOOLEAN RendersFrame;
@@ -33,6 +35,7 @@ typedef struct _DWM_SPRITE
 /* Every sprite; only touched with the user lock held exclusively */
 static LIST_ENTRY gDwmSprites = { &gDwmSprites, &gDwmSprites };
 static ULONG64 gNextSprite = 0x100;
+static ULONG gDwmChildSprites;
 
 /* The window whose caption button the DWM last showed under the pointer */
 static HWND ghwndDwmHover = NULL;
@@ -54,7 +57,7 @@ IntDwmFindSprite(
     return NULL;
 }
 
-/* The redirected top level window a window draws into, and the bitmap it draws to */
+/* A layered child draws into its own surface, as do its unredirected descendants. */
 PWND
 FASTCALL
 IntDwmGetRedirectedWindow(
@@ -70,13 +73,17 @@ IntDwmGetRedirectedWindow(
     if (IsListEmpty(&gDwmSprites) || !Desktop || !Window)
         return NULL;
 
-    while (TopLevel->spwndParent && TopLevel->spwndParent != Desktop)
+    Sprite = NULL;
+    while (TopLevel->spwndParent)
+    {
+        if (gDwmChildSprites || TopLevel->spwndParent == Desktop)
+            Sprite = IntDwmFindSprite(TopLevel);
+        if (Sprite || TopLevel->spwndParent == Desktop)
+            break;
         TopLevel = TopLevel->spwndParent;
-    if (TopLevel->spwndParent != Desktop)
-        return NULL;
+    }
 
     /* Without a surface GDI draws where it always did, and the DWM shows none of it */
-    Sprite = IntDwmFindSprite(TopLevel);
     if (!Sprite || !Sprite->Surface)
         return NULL;
 
@@ -117,7 +124,8 @@ BOOLEAN
 IntDwmRendersFrame(
     _In_ PWND Window)
 {
-    return (Window->style & WS_THICKFRAME) || (Window->style & WS_CAPTION) == WS_CAPTION;
+    return Window->spwndParent == UserGetDesktopWindow() &&
+           ((Window->style & WS_THICKFRAME) || (Window->style & WS_CAPTION) == WS_CAPTION);
 }
 
 /* Tells the window, and so the theme, whether the DWM draws its frame */
@@ -249,6 +257,116 @@ IntDwmCopyLayer(
     SURFACE_ShareUnlockSurface(psurf);
 }
 
+/* The color a background brush paints: a system color index plus one, or a solid brush */
+static
+BOOLEAN
+IntDwmGetFillColor(
+    _In_opt_ HBRUSH Brush,
+    _Out_ COLORREF *Color)
+{
+    PBRUSH pbrush;
+    BOOLEAN Solid;
+
+    *Color = 0;
+    if (!Brush)
+        return FALSE;
+
+    if ((ULONG_PTR)Brush - 1 <= COLOR_MENUBAR)
+    {
+        *Color = IntGetSysColor((INT)((ULONG_PTR)Brush - 1));
+        return TRUE;
+    }
+
+    pbrush = BRUSH_ShareLockBrush(Brush);
+    if (!pbrush)
+        return FALSE;
+    Solid = (pbrush->flAttrs & BR_IS_SOLID) != 0;
+    if (Solid)
+        *Color = pbrush->BrushAttr.lbColor & 0x00FFFFFF;
+    BRUSH_ShareUnlockBrush(pbrush);
+    return Solid;
+}
+
+static
+VOID
+IntDwmFillSurfaceRect(
+    _Inout_ PSURFACE psurf,
+    _In_ LONG Left,
+    _In_ LONG Top,
+    _In_ LONG Right,
+    _In_ LONG Bottom,
+    _In_ COLORREF Color)
+{
+    ULONG Pixel = ((ULONG)GetRValue(Color) << 16) | ((ULONG)GetGValue(Color) << 8) | GetBValue(Color);
+    PULONG Row;
+    LONG x, y;
+
+    for (y = Top; y < Bottom; y++)
+    {
+        Row = (PULONG)((PUCHAR)psurf->SurfObj.pvScan0 + y * psurf->SurfObj.lDelta);
+        for (x = Left; x < Right; x++)
+            Row[x] = Pixel;
+    }
+}
+
+/**
+ * @brief Gives a new redirection surface what the window showed before it paints into it.
+ *
+ * A resized window keeps its old pixels where they still fit and its class background past them;
+ * a window composed for the first time with a frame starts in the window color.
+ */
+static
+VOID
+IntDwmPrepareNewSurface(
+    _In_ PWND Window,
+    _In_ PLOGICAL_SURFACE Surface,
+    _In_opt_ PLOGICAL_SURFACE Old)
+{
+    PSURFACE psurf, psurfOld;
+    COLORREF Color;
+    BOOLEAN Fill;
+    LONG Width, Height, CopyWidth = 0, CopyHeight = 0, y;
+
+    if (Old)
+    {
+        Fill = IntDwmGetFillColor(Window->pcls->hbrBackground, &Color);
+    }
+    else
+    {
+        if (Window->rcWindow.left == Window->rcClient.left && Window->rcWindow.top == Window->rcClient.top)
+            return;
+        Fill = TRUE;
+        Color = IntGetSysColor(COLOR_WINDOW);
+    }
+
+    psurf = SURFACE_ShareLockSurface(Surface->hbm);
+    if (!psurf)
+        return;
+    Width = psurf->SurfObj.sizlBitmap.cx;
+    Height = psurf->SurfObj.sizlBitmap.cy;
+
+    psurfOld = Old ? SURFACE_ShareLockSurface(Old->hbm) : NULL;
+    if (psurfOld)
+    {
+        CopyWidth = min(Width, psurfOld->SurfObj.sizlBitmap.cx);
+        CopyHeight = min(Height, psurfOld->SurfObj.sizlBitmap.cy);
+        for (y = 0; y < CopyHeight; y++)
+        {
+            RtlCopyMemory((PUCHAR)psurf->SurfObj.pvScan0 + y * psurf->SurfObj.lDelta,
+                          (PUCHAR)psurfOld->SurfObj.pvScan0 + y * psurfOld->SurfObj.lDelta,
+                          CopyWidth * sizeof(ULONG));
+        }
+        SURFACE_ShareUnlockSurface(psurfOld);
+    }
+
+    if (Fill)
+    {
+        IntDwmFillSurfaceRect(psurf, CopyWidth, 0, Width, CopyHeight, Color);
+        IntDwmFillSurfaceRect(psurf, 0, CopyHeight, Width, Height, Color);
+    }
+    SURFACE_ShareUnlockSurface(psurf);
+}
+
 static
 VOID
 IntDwmSendShowSprite(
@@ -324,7 +442,7 @@ IntDwmSendFrameMargins(
     SIZE Border;
     ULONG Scope;
 
-    if ((Window->style & WS_THICKFRAME) || (Window->style & WS_CAPTION) == WS_CAPTION)
+    if (IntDwmRendersFrame(Window))
     {
         Scope = UserDpiBeginWindowScope(Window);
         UserGetWindowBorders(Window->style, Window->ExStyle, &Border, FALSE);
@@ -438,18 +556,82 @@ IntDwmRepaintWindow(
     co_UserRedrawWindow(Window, NULL, NULL, RDW_INVALIDATE | RDW_ERASE | RDW_FRAME | RDW_ALLCHILDREN);
 }
 
+/* Skip GDI children that draw into their ancestor's bitmap. */
+static
+PWND
+IntDwmVisualParent(
+    _In_ PWND Window,
+    _Out_ PBOOLEAN Visible)
+{
+    PWND Desktop = UserGetDesktopWindow();
+    PWND Parent = Window->spwndParent;
+
+    *Visible = (Window->style & WS_VISIBLE) != 0;
+    while (Parent && Parent != Desktop && Parent->spwndParent != Desktop)
+    {
+        if (IntDwmFindSprite(Parent))
+            break;
+        if (!(Parent->style & WS_VISIBLE))
+            *Visible = FALSE;
+        Parent = Parent->spwndParent;
+    }
+    return Parent;
+}
+
+static
+VOID
+IntDwmLinkSprite(
+    _Inout_ PDWM_SPRITE Sprite,
+    _In_ PWND Parent)
+{
+    DWM_CHILD_LINK Link;
+    DWM_CHILD_UNLINK Unlink;
+    HWND Handle = UserHMGetHandle(Parent);
+    PWND Window = Sprite->Window;
+    PWND Above;
+
+    if (Sprite->Parent == Handle)
+        return;
+
+    if (Sprite->Parent)
+    {
+        RtlZeroMemory(&Unlink, sizeof(Unlink));
+        Unlink.Command = DWM_PORT_CHILD_UNLINK;
+        Unlink.Window = (ULONG64)(ULONG_PTR)UserHMGetHandle(Window);
+        Unlink.Parent = (ULONG64)(ULONG_PTR)Sprite->Parent;
+        IntDwmSendMessage(&Unlink.Header, sizeof(Unlink));
+    }
+
+    if (Sprite->Child)
+        gDwmChildSprites -= 1;
+    Sprite->Child = Parent != UserGetDesktopWindow();
+    if (Sprite->Child)
+        gDwmChildSprites++;
+    Sprite->Parent = Handle;
+
+    for (Above = Window->spwndPrev; Above && !IntDwmFindSprite(Above); Above = Above->spwndPrev)
+        ;
+
+    RtlZeroMemory(&Link, sizeof(Link));
+    Link.Command = DWM_PORT_CHILD_LINK;
+    Link.Window = (ULONG64)(ULONG_PTR)UserHMGetHandle(Window);
+    Link.Parent = (ULONG64)(ULONG_PTR)Handle;
+    Link.InsertAfter = Above ? (ULONG64)(ULONG_PTR)UserHMGetHandle(Above) : 0;
+    IntDwmSendMessage(&Link.Header, sizeof(Link));
+}
+
 static
 BOOLEAN
 IntDwmShouldCompose(
     _In_ PWND Window)
 {
     return IntDwmIsKernelStarted() &&
-           Window->spwndParent == UserGetDesktopWindow() &&
+           (Window->spwndParent == UserGetDesktopWindow() || (Window->ExStyle & WS_EX_LAYERED)) &&
            (Window->style & WS_VISIBLE) &&
            !(Window->state & WNDS_DESTROYED);
 }
 
-/* Gives a top level window a sprite and a surface to draw into, the first time it is shown */
+/* A redirected window keeps its sprite across changes of parent. */
 static
 VOID
 IntDwmComposeWindow(
@@ -457,8 +639,14 @@ IntDwmComposeWindow(
 {
     DWM_CREATE_SPRITE Message;
     PDWM_SPRITE Sprite;
+    PWND Parent;
+    BOOLEAN Visible;
 
     if (!IntDwmShouldCompose(Window) || IntDwmFindSprite(Window))
+        return;
+
+    Parent = IntDwmVisualParent(Window, &Visible);
+    if (!Parent)
         return;
 
     Sprite = ExAllocatePoolZero(PagedPool, sizeof(*Sprite), TAG_SPRITE);
@@ -469,7 +657,7 @@ IntDwmComposeWindow(
     Sprite->Handle = gNextSprite++;
     Sprite->WindowRect = Window->rcWindow;
     Sprite->ClientRect = Window->rcClient;
-    Sprite->Visible = TRUE;
+    Sprite->Visible = Visible;
     Sprite->ActiveFrame = (Window->state & WNDS_ACTIVEFRAME) != 0;
     if (!(Window->ExStyle & WS_EX_NOREDIRECTIONBITMAP))
     {
@@ -482,8 +670,13 @@ IntDwmComposeWindow(
             ExFreePoolWithTag(Sprite, TAG_SPRITE);
             return;
         }
+        IntDwmPrepareNewSurface(Window, Sprite->Surface, NULL);
     }
     InsertTailList(&gDwmSprites, &Sprite->Link);
+    if (Parent == UserGetDesktopWindow())
+        Sprite->Parent = UserHMGetHandle(Parent);
+    else
+        IntDwmLinkSprite(Sprite, Parent);
 
     RtlZeroMemory(&Message, sizeof(Message));
     Message.Command = DWM_PORT_CREATE_SPRITE;
@@ -517,6 +710,8 @@ IntDwmDestroySprite(
     DWM_SPRITE_HANDLE Message;
 
     RemoveEntryList(&Sprite->Link);
+    if (Sprite->Child)
+        gDwmChildSprites -= 1;
     if (ghwndDwmHover == UserHMGetHandle(Sprite->Window))
         ghwndDwmHover = NULL;
     IntDwmSendNcRendering(Sprite, FALSE);
@@ -586,6 +781,7 @@ IntDwmMoveSprite(
         return;
     }
 
+    IntDwmPrepareNewSurface(Window, Sprite->Surface, Old);
     IntDwmCopyLayer(Sprite, NULL);
     IntDwmSendUpdateSprite(Sprite, TRUE);
     DceResetActiveDCEs(Window);
@@ -615,14 +811,118 @@ IntDwmLayeredWindowUpdated(
     IntDwmSendUpdateSprite(Sprite, FALSE);
 }
 
-/* SetLayeredWindowAttributes changed the alpha the DWM fades the window by */
+static
+VOID
+IntDwmSyncSpriteParent(
+    _Inout_ PDWM_SPRITE Sprite)
+{
+    BOOLEAN Visible;
+    PWND Parent = IntDwmVisualParent(Sprite->Window, &Visible);
+
+    if ((!Parent || !Visible) && Sprite->Visible)
+    {
+        Sprite->Visible = FALSE;
+        IntDwmSendShowSprite(Sprite);
+    }
+    if (!Parent)
+        return;
+
+    if (Sprite->Parent != UserHMGetHandle(Parent))
+    {
+        IntDwmLinkSprite(Sprite, Parent);
+        IntDwmSendNcRendering(Sprite, IntDwmRendersFrame(Sprite->Window));
+        DceResetActiveDCEs(Sprite->Window);
+        IntDwmSendFrameMargins(Sprite);
+        IntDwmSendChildMoveSize(Sprite->Window);
+        IntDwmSendUpdateSprite(Sprite, FALSE);
+    }
+
+    if (Visible && !Sprite->Visible)
+    {
+        Sprite->Visible = TRUE;
+        IntDwmSendShowSprite(Sprite);
+    }
+}
+
+/* Visit parents first and siblings from bottom to top. */
+static
+PWND
+IntDwmNextInSubtree(
+    _In_ PWND Root,
+    _In_ PWND Window)
+{
+    if (Window->spwndChild)
+    {
+        Window = Window->spwndChild;
+        while (Window->spwndNext)
+            Window = Window->spwndNext;
+        return Window;
+    }
+
+    while (Window != Root && !Window->spwndPrev)
+        Window = Window->spwndParent;
+    return Window == Root ? NULL : Window->spwndPrev;
+}
+
+/* SetWindowPos moves descendants without sending each one a position event. */
+static
+VOID
+IntDwmSyncDescendants(
+    _In_ PWND Window)
+{
+    PDWM_SPRITE Sprite;
+    PWND Child;
+    LONG Dx, Dy;
+
+    if (!gDwmChildSprites)
+        return;
+
+    for (Child = IntDwmNextInSubtree(Window, Window); Child; Child = IntDwmNextInSubtree(Window, Child))
+    {
+        Sprite = IntDwmFindSprite(Child);
+        if (!Sprite || !Sprite->Child)
+            continue;
+
+        IntDwmSyncSpriteParent(Sprite);
+        Dx = Child->rcWindow.left - Sprite->WindowRect.left;
+        Dy = Child->rcWindow.top - Sprite->WindowRect.top;
+        if (Dx || Dy)
+        {
+            RECTL_vOffsetRect(&Sprite->WindowRect, Dx, Dy);
+            RECTL_vOffsetRect(&Sprite->ClientRect, Dx, Dy);
+            IntDwmSendChildMoveSize(Child);
+        }
+    }
+}
+
+/* A visible child can gain or lose a surface when its layered style changes. */
 VOID
 FASTCALL
 IntDwmLayeredAttributesChanged(
     _In_ PWND Window)
 {
-    PDWM_SPRITE Sprite = IntDwmFindSprite(Window);
+    PDWM_SPRITE Sprite;
 
+    if (!IntDwmIsKernelStarted())
+        return;
+
+    Sprite = IntDwmFindSprite(Window);
+    if (Window->spwndParent != UserGetDesktopWindow())
+    {
+        if (!Sprite && (Window->ExStyle & WS_EX_LAYERED))
+        {
+            IntDwmComposeWindow(Window);
+            IntDwmSyncDescendants(Window);
+            return;
+        }
+        if (Sprite && !(Window->ExStyle & WS_EX_LAYERED))
+        {
+            IntDwmDestroySprite(Sprite, TRUE);
+            IntDwmSyncDescendants(Window);
+            IntDwmRepaintWindow(Window);
+            return;
+        }
+    }
     if (Sprite)
         IntDwmSendUpdateSprite(Sprite, FALSE);
 }
@@ -637,6 +937,7 @@ IntDwmWindowRectChanged(
 
     if (Sprite && Sprite->Visible)
         IntDwmMoveSprite(Sprite);
+    IntDwmSyncDescendants(Window);
 }
 
 /* The screen's resolution changed under a window the DWM stretches; its rectangles stay, its scale does not */
@@ -660,8 +961,13 @@ IntDwmSpriteWinEvent(
     _In_ DWORD Event,
     _In_ PWND Window)
 {
-    PDWM_SPRITE Sprite = IntDwmFindSprite(Window);
+    PDWM_SPRITE Sprite;
 
+    if (!gDwmChildSprites && Window->spwndParent != UserGetDesktopWindow() &&
+        Event != EVENT_OBJECT_PARENTCHANGE && !(Window->ExStyle & WS_EX_LAYERED))
+        return;
+
+    Sprite = IntDwmFindSprite(Window);
     switch (Event)
     {
         case EVENT_OBJECT_SHOW:
@@ -669,12 +975,19 @@ IntDwmSpriteWinEvent(
             {
                 IntDwmComposeWindow(Window);
             }
-            else if (!Sprite->Visible)
+            else
             {
-                Sprite->Visible = TRUE;
-                IntDwmSendShowSprite(Sprite);
-                IntDwmMoveSprite(Sprite);
+                IntDwmSyncSpriteParent(Sprite);
+                if (Sprite->Visible)
+                    IntDwmMoveSprite(Sprite);
             }
+            IntDwmSyncDescendants(Window);
+            break;
+
+        case EVENT_OBJECT_PARENTCHANGE:
+            if (Sprite)
+                IntDwmSyncSpriteParent(Sprite);
+            IntDwmSyncDescendants(Window);
             break;
 
         case EVENT_OBJECT_HIDE:
@@ -683,6 +996,7 @@ IntDwmSpriteWinEvent(
                 Sprite->Visible = FALSE;
                 IntDwmSendShowSprite(Sprite);
             }
+            IntDwmSyncDescendants(Window);
             break;
 
         case EVENT_OBJECT_LOCATIONCHANGE:
@@ -715,7 +1029,6 @@ IntDwmWindowFreed(
     IntDwmSwapChainWindowFreed(Window);
 }
 
-/* Composes every visible top level window, bottom first so each lands above the last */
 VOID
 FASTCALL
 IntDwmComposeAll(VOID)
@@ -723,12 +1036,10 @@ IntDwmComposeAll(VOID)
     PWND Desktop = UserGetDesktopWindow();
     PWND Window;
 
-    if (!Desktop || !Desktop->spwndChild)
+    if (!Desktop)
         return;
 
-    for (Window = Desktop->spwndChild; Window->spwndNext; Window = Window->spwndNext)
-        ;
-    for (; Window; Window = Window->spwndPrev)
+    for (Window = IntDwmNextInSubtree(Desktop, Desktop); Window; Window = IntDwmNextInSubtree(Desktop, Window))
         IntDwmComposeWindow(Window);
 }
 
@@ -845,7 +1156,8 @@ co_IntDwmHitTestFrame(
     _Out_ PUSHORT HitTest)
 {
     *HitTest = HTNOWHERE;
-    if (!IntDwmFindSprite(Window) || RECTL_bPointInRect(&Window->rcClient, Point.x, Point.y))
+    if (Window->spwndParent != UserGetDesktopWindow() || !IntDwmFindSprite(Window) ||
+        RECTL_bPointInRect(&Window->rcClient, Point.x, Point.y))
         return FALSE;
 
     if (!co_IntDwmHitTestQuery(Window, Point, WM_MOUSEMOVE, DWM_HIT_TEST_NONE, HitTest))

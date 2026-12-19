@@ -30,7 +30,7 @@ typedef struct _DWM_WINDOW_NOTIFICATION
 } DWM_WINDOW_NOTIFICATION, *PDWM_WINDOW_NOTIFICATION;
 
 /*
- * Sprites: the composed form of a redirected top level window. The command values and
+ * A sprite represents a redirected window. The command values and
  * payload sizes are the ones Windows sends, and the receiver requires the sizes exactly.
  */
 #define DWM_PORT_CREATE_SPRITE      0x40000002
@@ -146,7 +146,29 @@ typedef struct _DWM_DISPLAY_MODE_CHANGE
     ULONG Command;
 } DWM_DISPLAY_MODE_CHANGE, *PDWM_DISPLAY_MODE_CHANGE;
 
-/* Where a top level window's client area and content are; content is what the DWM shows of GDI's drawing */
+/* Links use window handles, independently of the lifetime of the sprite. */
+#define DWM_PORT_CHILD_LINK         0x40000012
+#define DWM_PORT_CHILD_UNLINK       0x40000013
+
+typedef struct _DWM_CHILD_LINK
+{
+    PORT_MESSAGE Header;
+    ULONG Command;
+    ULONG64 Window;
+    ULONG64 Parent;
+    ULONG64 InsertAfter;
+    ULONG Band;
+} DWM_CHILD_LINK, *PDWM_CHILD_LINK;
+
+typedef struct _DWM_CHILD_UNLINK
+{
+    PORT_MESSAGE Header;
+    ULONG Command;
+    ULONG64 Window;
+    ULONG64 Parent;
+} DWM_CHILD_UNLINK, *PDWM_CHILD_UNLINK;
+
+/* Where the window's client area and content are. */
 #define DWM_PORT_CHILD_MOVE_SIZE    0x40000015
 
 typedef struct _DWM_CHILD_MOVE_SIZE
@@ -602,6 +624,8 @@ C_ASSERT(DWM_PORT_DATA_SIZE(DWM_SPRITE_HANDLE) == 0x0C);
 C_ASSERT(DWM_PORT_DATA_SIZE(DWM_SHOW_SPRITE) == 0x10);
 C_ASSERT(DWM_PORT_DATA_SIZE(DWM_ZORDER_SPRITE) == 0x14);
 C_ASSERT(DWM_PORT_DATA_SIZE(DWM_DIRTY_SPRITE) == 0x18);
+C_ASSERT(DWM_PORT_DATA_SIZE(DWM_CHILD_LINK) == 0x20);
+C_ASSERT(DWM_PORT_DATA_SIZE(DWM_CHILD_UNLINK) == 0x14);
 C_ASSERT(DWM_PORT_DATA_SIZE(DWM_CHILD_MOVE_SIZE) == 0x40);
 C_ASSERT(DWM_PORT_DATA_SIZE(DWM_FRAME_MARGINS_CHANGE) == 0x1C);
 C_ASSERT(DWM_PORT_DATA_SIZE(DWM_WINDOW_HANDLE) == 0x0C);

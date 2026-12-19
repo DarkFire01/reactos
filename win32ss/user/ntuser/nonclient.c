@@ -1859,7 +1859,7 @@ NC_DoButton(PWND pWnd, WPARAM wParam, LPARAM lParam)
    co_IntUpdateWindows(pWnd, RDW_ALLCHILDREN, FALSE);
 
    /* On a composed frame the DWM draws the button and says whether the pointer is on it */
-   Composed = IntDwmIsRedirected(pWnd);
+   Composed = pWnd->spwndParent == UserGetDesktopWindow() && IntDwmIsRedirected(pWnd);
    if (Composed)
    {
       Msg.pt.x = GET_X_LPARAM(lParam);
