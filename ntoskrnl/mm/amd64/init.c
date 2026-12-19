@@ -643,8 +643,8 @@ MiAddDescriptorToDatabase(
         /* Loop all pages */
         while (PageCount--)
         {
-            /* Add it to the free list */
-            Pfn->u3.e1.CacheAttribute = MiNonCached; // FIXME: Windows ASSERTs MiChached, but why not MiNotMapped?
+            /* Free RAM uses the same cache type as its normal kernel mapping. */
+            Pfn->u3.e1.CacheAttribute = MiCached;
             MiInsertPageInFreeList(BasePage + PageCount);
 
             /* Go to the previous page */

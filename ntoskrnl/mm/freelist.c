@@ -227,7 +227,8 @@ MiAllocatePagesForMdl(IN PHYSICAL_ADDRESS LowAddress,
             Pfn1->u3.e2.ReferenceCount = 1;
             Pfn1->u2.ShareCount = 1;
             MI_SET_PFN_DELETED(Pfn1);
-            Pfn1->u4.PteFrame = 0x1FFEDCB;
+            Pfn1->u4.PteFrame = MI_MDL_PTE_FRAME;
+            Pfn1->u3.e1.CacheAttribute = CacheAttribute;
             Pfn1->u3.e1.StartOfAllocation = 1;
             Pfn1->u3.e1.EndOfAllocation = 1;
             Pfn1->u4.VerifierAllocation = 0;
@@ -280,7 +281,8 @@ MiAllocatePagesForMdl(IN PHYSICAL_ADDRESS LowAddress,
                 Pfn1->u3.e2.ReferenceCount = 1;
                 Pfn1->u2.ShareCount = 1;
                 MI_SET_PFN_DELETED(Pfn1);
-                Pfn1->u4.PteFrame = 0x1FFEDCB;
+                Pfn1->u4.PteFrame = MI_MDL_PTE_FRAME;
+                Pfn1->u3.e1.CacheAttribute = CacheAttribute;
                 Pfn1->u3.e1.StartOfAllocation = 1;
                 Pfn1->u3.e1.EndOfAllocation = 1;
                 Pfn1->u4.VerifierAllocation = 0;

@@ -249,6 +249,7 @@ extern ULONG MmCompatibleProtectionMask[8];
 //
 // Marks a PTE as deleted
 //
+#define MI_MDL_PTE_FRAME                    0x1FFEDCB
 #define MI_SET_PFN_DELETED(x)               ((x)->PteAddress = (PMMPTE)((ULONG_PTR)(x)->PteAddress | 1))
 #define MI_IS_PFN_DELETED(x)                ((ULONG_PTR)((x)->PteAddress) & 1)
 

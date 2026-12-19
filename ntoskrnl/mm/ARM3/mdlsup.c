@@ -25,6 +25,58 @@ ULONG MiCacheOverride[MiNotMapped + 1];
 
 /* INTERNAL FUNCTIONS *********************************************************/
 static
+VOID
+MiSetMdlPageCache(
+    _Inout_ PMMPTE Pte,
+    _In_ PFN_NUMBER Page,
+    _In_ MI_PFN_CACHE_ATTRIBUTE Requested)
+{
+    MI_PFN_CACHE_ATTRIBUTE Attribute = Requested;
+    PMMPFN Pfn = MiGetPfnEntry(Page);
+    KIRQL OldIrql;
+
+    /* Device pages without a PFN use the caller's cache type. */
+    if (Pfn && Pfn->u3.e2.ReferenceCount)
+    {
+        Attribute = Pfn->u3.e1.CacheAttribute;
+        if (Attribute == MiNotMapped)
+        {
+            /* MmAllocatePagesForMdl leaves the choice to the first mapper. */
+            OldIrql = MiAcquirePfnLock();
+            if (Pfn->u3.e1.CacheAttribute == MiNotMapped)
+                Pfn->u3.e1.CacheAttribute = Requested;
+            Attribute = Pfn->u3.e1.CacheAttribute;
+            MiReleasePfnLock(OldIrql);
+        }
+    }
+
+    switch (Attribute)
+    {
+        case MiCached:
+            if (Requested != MiCached)
+                MiCacheOverride[0]++;
+            MI_MAKE_PTE_CACHED(Pte);
+            break;
+
+        case MiNonCached:
+            if (Requested != MiNonCached)
+                MiCacheOverride[1]++;
+            MI_MAKE_PTE_NON_CACHED(Pte);
+            break;
+
+        case MiWriteCombined:
+            if (Requested != MiWriteCombined)
+                MiCacheOverride[2]++;
+            MI_MAKE_PTE_WRITE_COMBINE(Pte);
+            break;
+
+        default:
+            ASSERT(FALSE);
+            break;
+    }
+}
+
+static
 PVOID
 NTAPI
 MiMapLockedPagesInUserSpace(
@@ -38,7 +90,6 @@ MiMapLockedPagesInUserSpace(
     PETHREAD Thread = PsGetCurrentThread();
     TABLE_SEARCH_RESULT Result;
     MI_PFN_CACHE_ATTRIBUTE CacheAttribute;
-    MI_PFN_CACHE_ATTRIBUTE EffectiveCacheAttribute;
     BOOLEAN IsIoMapping;
     KIRQL OldIrql;
     ULONG_PTR StartingVa;
@@ -51,7 +102,6 @@ MiMapLockedPagesInUserSpace(
     MMPTE TempPte;
     PPFN_NUMBER MdlPages;
     PMMPFN Pfn1;
-    PMMPFN Pfn2;
     BOOLEAN AddressSpaceLocked = FALSE;
 
     PAGED_CODE();
@@ -190,64 +240,7 @@ MiMapLockedPagesInUserSpace(
                                   MM_READWRITE,
                                   *MdlPages);
 
-        EffectiveCacheAttribute = CacheAttribute;
-
-        /* We need to respect the PFN's caching information in some cases */
-        Pfn2 = MiGetPfnEntry(*MdlPages);
-        if (Pfn2 != NULL)
-        {
-            ASSERT(Pfn2->u3.e2.ReferenceCount != 0);
-
-            switch (Pfn2->u3.e1.CacheAttribute)
-            {
-                case MiNonCached:
-                    if (CacheAttribute != MiNonCached)
-                    {
-                        MiCacheOverride[1]++;
-                        EffectiveCacheAttribute = MiNonCached;
-                    }
-                    break;
-
-                case MiCached:
-                    if (CacheAttribute != MiCached)
-                    {
-                        MiCacheOverride[0]++;
-                        EffectiveCacheAttribute = MiCached;
-                    }
-                    break;
-
-                case MiWriteCombined:
-                    if (CacheAttribute != MiWriteCombined)
-                    {
-                        MiCacheOverride[2]++;
-                        EffectiveCacheAttribute = MiWriteCombined;
-                    }
-                    break;
-
-                default:
-                    /* We don't support AWE magic (MiNotMapped) */
-                    DPRINT1("FIXME: MiNotMapped is not supported\n");
-                    ASSERT(FALSE);
-                    break;
-            }
-        }
-
-        /* Configure caching */
-        switch (EffectiveCacheAttribute)
-        {
-            case MiNonCached:
-                MI_MAKE_PTE_NON_CACHED(&TempPte);
-                break;
-            case MiCached:
-                MI_MAKE_PTE_CACHED(&TempPte);
-                break;
-            case MiWriteCombined:
-                MI_MAKE_PTE_WRITE_COMBINE(&TempPte);
-                break;
-            default:
-                ASSERT(FALSE);
-                break;
-        }
+        MiSetMdlPageCache(&TempPte, *MdlPages, CacheAttribute);
 
         /* Make the page valid */
         MI_WRITE_VALID_PTE(PointerPte, TempPte);
@@ -514,7 +507,7 @@ MiAllocateChunksForMdl(
     _In_ PFN_NUMBER ChunkPages,
     _In_ BOOLEAN AlignChunks,
     _In_ SIZE_T TotalBytes,
-    _In_ MEMORY_CACHING_TYPE CacheType,
+    _In_ MI_PFN_CACHE_ATTRIBUTE CacheAttribute,
     _In_ ULONG Flags)
 {
     PFN_NUMBER PageCount, PagesFound = 0, RunPages, Base, Page, NextLow;
@@ -522,6 +515,12 @@ MiAllocateChunksForMdl(
     PMMPFN Pfn1;
     KIRQL OldIrql;
     PMDL Mdl;
+    MEMORY_CACHING_TYPE CacheType = MmCached;
+
+    if (CacheAttribute == MiNonCached)
+        CacheType = MmNonCached;
+    else if (CacheAttribute == MiWriteCombined)
+        CacheType = MmWriteCombined;
 
     PageCount = (PFN_NUMBER)ADDRESS_AND_SIZE_TO_SPAN_PAGES(0, TotalBytes);
     if (PageCount == 0 || ChunkPages == 0)
@@ -568,7 +567,8 @@ MiAllocateChunksForMdl(
             MI_SET_PROCESS2("Kernel");
             Pfn1->PteAddress = NULL;
             MI_SET_PFN_DELETED(Pfn1);
-            Pfn1->u4.PteFrame = 0x1FFEDCB;
+            Pfn1->u4.PteFrame = MI_MDL_PTE_FRAME;
+            Pfn1->u3.e1.CacheAttribute = CacheAttribute;
             Pfn1->u3.e1.StartOfAllocation = 1;
             Pfn1->u3.e1.EndOfAllocation = 1;
             Pfn1->u4.VerifierAllocation = 0;
@@ -596,7 +596,7 @@ MiAllocateChunksForMdl(
             MiZeroPhysicalPage(*MdlPage);
     }
 
-    MiFlushPagesForCacheAttribute((PPFN_NUMBER)(Mdl + 1), PagesFound, MiPlatformCacheAttributes[FALSE][CacheType]);
+    MiFlushPagesForCacheAttribute((PPFN_NUMBER)(Mdl + 1), PagesFound, CacheAttribute);
 
     Mdl->Process = NULL;
     Mdl->MdlFlags |= MDL_PAGES_LOCKED;
@@ -619,23 +619,10 @@ MmAllocatePagesForMdlEx(IN PHYSICAL_ADDRESS LowAddress,
     PFN_NUMBER LowPage, HighPage, ChunkPages;
     PMDL Mdl;
 
-    //
-    // Check for invalid cache type
-    //
-    if (CacheType > MmWriteCombined)
-    {
-        //
-        // Normalize to default
-        //
+    if ((ULONG)CacheType >= MmMaximumCacheType)
         CacheAttribute = MiNotMapped;
-    }
     else
-    {
-        //
-        // Convert to internal caching attribute
-        //
         CacheAttribute = MiPlatformCacheAttributes[FALSE][CacheType];
-    }
 
     //
     // Only these flags are allowed
@@ -661,7 +648,7 @@ MmAllocatePagesForMdlEx(IN PHYSICAL_ADDRESS LowAddress,
             Mdl = MiAllocateChunksForMdl(LowPage, HighPage,
                                          (PFN_NUMBER)ADDRESS_AND_SIZE_TO_SPAN_PAGES(0, TotalBytes),
                                          FALSE, TotalBytes,
-                                         (CacheType > MmWriteCombined) ? MmCached : CacheType, Flags);
+                                         CacheAttribute, Flags);
         }
         else
         {
@@ -677,7 +664,7 @@ MmAllocatePagesForMdlEx(IN PHYSICAL_ADDRESS LowAddress,
 
             ChunkPages = (PFN_NUMBER)(SkipBytes.QuadPart >> PAGE_SHIFT);
             Mdl = MiAllocateChunksForMdl(LowPage, HighPage, ChunkPages, TRUE, TotalBytes,
-                                         (CacheType > MmWriteCombined) ? MmCached : CacheType, Flags);
+                                         CacheAttribute, Flags);
         }
     }
     else
@@ -690,7 +677,7 @@ MmAllocatePagesForMdlEx(IN PHYSICAL_ADDRESS LowAddress,
             Mdl = MiAllocateChunksForMdl(LowPage, HighPage,
                                          (PFN_NUMBER)ADDRESS_AND_SIZE_TO_SPAN_PAGES(0, TotalBytes),
                                          FALSE, TotalBytes,
-                                         (CacheType > MmWriteCombined) ? MmCached : CacheType, Flags);
+                                         CacheAttribute, Flags);
             if (Mdl && Mdl->ByteCount < TotalBytes)
             {
                 MmFreePagesFromMdl(Mdl);
@@ -784,7 +771,7 @@ MmFreePagesFromMdl(IN PMDL Mdl)
         ASSERT(Pfn1);
         ASSERT(Pfn1->u2.ShareCount == 1);
         ASSERT(MI_IS_PFN_DELETED(Pfn1) == TRUE);
-        if (Pfn1->u4.PteFrame != 0x1FFEDCB)
+        if (Pfn1->u4.PteFrame != MI_MDL_PTE_FRAME)
         {
             /* Corrupted PFN entry or invalid free */
             KeBugCheckEx(MEMORY_MANAGEMENT, 0x1236, (ULONG_PTR)Mdl, (ULONG_PTR)Pages, *Pages);
@@ -921,30 +908,6 @@ MmMapLockedPagesSpecifyCache(IN PMDL Mdl,
         // Get the template
         //
         TempPte = ValidKernelPte;
-        switch (CacheAttribute)
-        {
-            case MiNonCached:
-
-                //
-                // Disable caching
-                //
-                MI_MAKE_PTE_NON_CACHED(&TempPte);
-                break;
-
-            case MiWriteCombined:
-
-                //
-                // Enable write combining
-                //
-                MI_MAKE_PTE_WRITE_COMBINE(&TempPte);
-                break;
-
-            default:
-                //
-                // Nothing to do
-                //
-                break;
-        }
 
         /* RAM mapped uncached or write combined must not keep lines from an earlier cached view */
         if (!IsIoMapping)
@@ -963,6 +926,7 @@ MmMapLockedPagesSpecifyCache(IN PMDL Mdl,
             //
             // Write the PTE
             //
+            MiSetMdlPageCache(&TempPte, *MdlPages, CacheAttribute);
             TempPte.u.Hard.PageFrameNumber = *MdlPages;
             MI_WRITE_VALID_PTE(PointerPte++, TempPte);
         } while (++MdlPages < LastPage);
@@ -1884,27 +1848,14 @@ MmMapLockedPagesWithReservedMapping(
 
     // Get the template
     TempPte = ValidKernelPte;
-    switch (CacheAttribute)
-    {
-        case MiNonCached:
-            // Disable caching
-            MI_MAKE_PTE_NON_CACHED(&TempPte);
-            break;
-
-        case MiWriteCombined:
-            // Enable write combining
-            MI_MAKE_PTE_WRITE_COMBINE(&TempPte);
-            break;
-
-        default:
-            // Nothing to do
-            break;
-    }
+    if (!IsIoMapping)
+        MiFlushPagesForCacheAttribute(MdlPages, PageCount, CacheAttribute);
 
     // Loop all PTEs
     for (; (MdlPages < LastPage) && (*MdlPages != LIST_HEAD); ++MdlPages)
     {
         // Write the PTE
+        MiSetMdlPageCache(&TempPte, *MdlPages, CacheAttribute);
         TempPte.u.Hard.PageFrameNumber = *MdlPages;
         MI_WRITE_VALID_PTE(PointerPte++, TempPte);
     }

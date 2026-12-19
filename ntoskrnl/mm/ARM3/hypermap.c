@@ -146,16 +146,7 @@ MiMapPagesInZeroSpace(IN PMMPFN Pfn1,
     //
     PointerPte->u.Hard.PageFrameNumber = Offset - NumberOfPages;
 
-    /* Choose the correct PTE to use, and which template */
     PointerPte += (Offset + 1);
-    TempPte = ValidKernelPte;
-
-#ifndef _M_ARM64
-    /* Disable caching */
-    MI_MAKE_PTE_NON_CACHED(&TempPte);
-#else
-    /* Caches here do not snoop a non cached alias, dirty lines from the page's last use would land on the zeros */
-#endif
 
     /* Make sure the list isn't empty and loop it */
     ASSERT(Pfn1 != (PVOID)LIST_HEAD);
@@ -163,6 +154,15 @@ MiMapPagesInZeroSpace(IN PMMPFN Pfn1,
     {
         /* Get the page index for this PFN */
         PageFrameIndex = MiGetPfnEntryIndex(Pfn1);
+
+        /* Keep ordinary RAM cached even when the batch contains uncached pages. */
+        TempPte = ValidKernelPte;
+#if defined(_M_IX86) || defined(_M_AMD64)
+        if (Pfn1->u3.e1.CacheAttribute != MiCached)
+            MI_MAKE_PTE_NON_CACHED(&TempPte);
+#elif !defined(_M_ARM64)
+        MI_MAKE_PTE_NON_CACHED(&TempPte);
+#endif
 
         //
         // Write the PFN

@@ -328,6 +328,87 @@ TestMap(
     ExFreePool(Mdl);
 }
 
+#if defined(_M_IX86) || defined(_M_AMD64)
+static
+VOID
+TestMdlCache(
+    _In_ PVOID Mapping,
+    _In_ ULONG Tag,
+    _In_ MEMORY_CACHING_TYPE CacheType,
+    _In_ ULONG Flags)
+{
+    PHYSICAL_ADDRESS Low, High;
+    PMDL Mdl;
+    PVOID Base;
+    ULONG64 Initial, Remapped;
+    MEMORY_CACHING_TYPE First, Second;
+
+    Low.QuadPart = 0;
+    High.QuadPart = MAXLONGLONG;
+    First = CacheType == MmMaximumCacheType ? MmNonCached : CacheType;
+    Second = First == MmCached ? MmNonCached : MmCached;
+    if (CacheType == MmMaximumCacheType)
+        Mdl = MmAllocatePagesForMdl(Low, High, Low, PAGE_SIZE);
+    else
+        Mdl = pMmAllocatePagesForMdlEx(Low, High, Low, PAGE_SIZE, CacheType, Flags);
+
+    ok(Mdl != NULL, "Allocation failed for type %u and flags %lu\n", CacheType, Flags);
+    if (!Mdl)
+        return;
+
+    Base = MmMapLockedPagesSpecifyCache(Mdl, KernelMode, First, NULL, FALSE, NormalPagePriority);
+    ok(Base != NULL, "First mapping failed\n");
+    if (Base)
+    {
+        Initial = GET_PTE_VALUE(Base) & 0x18;
+        MmUnmapLockedPages(Base, Mdl);
+        ok((Initial == 0) == (First == MmCached), "Unexpected cache bits %I64x for %u\n", Initial, First);
+
+        Base = MmMapLockedPagesWithReservedMapping(Mapping, Tag, Mdl, Second);
+        ok(Base != NULL, "Reserved mapping failed\n");
+        if (Base)
+        {
+            Remapped = GET_PTE_VALUE(Base) & 0x18;
+            MmUnmapReservedMapping(Base, Tag, Mdl);
+            ok(Remapped == Initial, "Reserved mapping changed cache bits from %I64x to %I64x\n",
+               Initial, Remapped);
+        }
+
+        Base = MmMapLockedPagesSpecifyCache(Mdl, KernelMode, Second, NULL, FALSE, NormalPagePriority);
+        ok(Base != NULL, "Second mapping failed\n");
+        if (Base)
+        {
+            Remapped = GET_PTE_VALUE(Base) & 0x18;
+            MmUnmapLockedPages(Base, Mdl);
+            ok(Remapped == Initial, "Second mapping changed cache bits from %I64x to %I64x\n",
+               Initial, Remapped);
+        }
+
+        Base = NULL;
+        _SEH2_TRY
+        {
+            Base = MmMapLockedPagesSpecifyCache(Mdl, UserMode, Second, NULL, FALSE, NormalPagePriority);
+        }
+        _SEH2_EXCEPT (EXCEPTION_EXECUTE_HANDLER)
+        {
+            ok(FALSE, "User mapping exception %lx\n", _SEH2_GetExceptionCode());
+        }
+        _SEH2_END;
+
+        ok(Base != NULL, "User mapping failed\n");
+        if (Base)
+        {
+            Remapped = GET_PTE_VALUE(Base) & 0x18;
+            MmUnmapLockedPages(Base, Mdl);
+            ok(Remapped == Initial, "User mapping changed cache bits from %I64x to %I64x\n",
+               Initial, Remapped);
+        }
+    }
+    MmFreePagesFromMdl(Mdl);
+    ExFreePool(Mdl);
+}
+#endif
+
 START_TEST(MmReservedMapping)
 {
     PVOID Mapping;
@@ -365,6 +446,18 @@ START_TEST(MmReservedMapping)
         }
 
         TestMap(Mapping, 10, 'MRmK');
+
+#if defined(_M_IX86) || defined(_M_AMD64)
+        /* The fixed PTE base used here only applies to ReactOS on recent systems. */
+        if (g_IsReactOS && pMmAllocatePagesForMdlEx)
+        {
+            TestMdlCache(Mapping, 'MRmK', MmCached, 0);
+            TestMdlCache(Mapping, 'MRmK', MmNonCached, 0);
+            TestMdlCache(Mapping, 'MRmK', MmWriteCombined, 0);
+            TestMdlCache(Mapping, 'MRmK', MmMaximumCacheType, 0);
+            TestMdlCache(Mapping, 'MRmK', MmWriteCombined, MM_ALLOCATE_REQUIRE_CONTIGUOUS_CHUNKS);
+        }
+#endif
 
         MmFreeMappingAddress(Mapping, 'MRmK');
     }

@@ -791,6 +791,9 @@ MiInsertPageInFreeList(IN PFN_NUMBER PageFrameIndex)
     ASSERT(Pfn1->u4.VerifierAllocation == 0);
     ASSERT(Pfn1->u3.e2.ReferenceCount == 0);
 
+    if (Pfn1->u4.PteFrame == MI_MDL_PTE_FRAME && MI_IS_PFN_DELETED(Pfn1))
+        Pfn1->u3.e1.CacheAttribute = MiCached;
+
     /* Get the free page list and increment its count */
     ListHead = &MmFreePageListHead;
     ASSERT_LIST_INVARIANT(ListHead);
