@@ -26,7 +26,10 @@ EfiEntry(
     _In_ EFI_HANDLE ImageHandle,
     _In_ EFI_SYSTEM_TABLE *SystemTable)
 {
-    PCSTR CmdLine = ""; // FIXME: Determine a command-line from UEFI boot options
+    EFI_GUID ImageProtocol = EFI_LOADED_IMAGE_PROTOCOL_GUID;
+    EFI_LOADED_IMAGE_PROTOCOL *Loaded;
+    CHAR CmdLine[256] = {0};
+    UINTN Index;
 
     SystemTable->ConOut->OutputString(SystemTable->ConOut, L"UEFI EntryPoint: Starting freeldr from UEFI");
     GlobalImageHandle = ImageHandle;
@@ -34,6 +37,29 @@ EfiEntry(
 
     /* The firmware resets the machine after 5 minutes unless the loader turns its watchdog off */
     SystemTable->BootServices->SetWatchdogTimer(0, 0, 0, NULL);
+
+    /* UEFI load options can also be binary. Only accept terminated ASCII text in UTF-16. */
+    if (SystemTable->BootServices->HandleProtocol(ImageHandle, &ImageProtocol, (VOID **)&Loaded) == EFI_SUCCESS &&
+        Loaded->LoadOptions && Loaded->LoadOptionsSize >= sizeof(WCHAR) &&
+        Loaded->LoadOptionsSize <= sizeof(CmdLine) * sizeof(WCHAR) &&
+        Loaded->LoadOptionsSize % sizeof(WCHAR) == 0)
+    {
+        PCWSTR Options = Loaded->LoadOptions;
+        UINTN Length = Loaded->LoadOptionsSize / sizeof(WCHAR) - 1;
+
+        if (Options[Length] == UNICODE_NULL)
+        {
+            for (Index = 0; Index < Length; ++Index)
+            {
+                if (Options[Index] < ' ' || Options[Index] > '~')
+                {
+                    CmdLine[0] = ANSI_NULL;
+                    break;
+                }
+                CmdLine[Index] = (CHAR)Options[Index];
+            }
+        }
+    }
 
     /* Load the default settings from the command-line */
     LoadSettings(CmdLine);
