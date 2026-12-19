@@ -1828,10 +1828,8 @@ HRESULT CDefView::FillList(BOOL IsRefreshCommand)
     m_viewinfo_data.cbSize = sizeof(m_viewinfo_data);
     _DoFolderViewCB(SFVM_GET_CUSTOMVIEWINFO, 0, (LPARAM)&m_viewinfo_data);
 
-    // turn listview's redrawing back on and force it to draw
-    m_ListView.SetRedraw(TRUE);
-
     UpdateListColors();
+    m_ListView.SetRedraw(TRUE);
 
     if (!(m_FolderSettings.fFlags & FWF_DESKTOP))
     {
