@@ -10,268 +10,299 @@
 
 #include "afd.h"
 
-static VOID PrintEvents( ULONG Events ) {
-#if DBG
-    char *events_list[] = { "AFD_EVENT_RECEIVE",
-                            "AFD_EVENT_OOB_RECEIVE",
-                            "AFD_EVENT_SEND",
-                            "AFD_EVENT_DISCONNECT",
-                            "AFD_EVENT_ABORT",
-                            "AFD_EVENT_CLOSE",
-                            "AFD_EVENT_CONNECT",
-                            "AFD_EVENT_ACCEPT",
-                            "AFD_EVENT_CONNECT_FAIL",
-                            "AFD_EVENT_QOS",
-                            "AFD_EVENT_GROUP_QOS",
-                            NULL };
-    int i;
+C_ASSERT(FIELD_OFFSET(AFD_POLL_INFO, Handles) == 16);
+C_ASSERT(FIELD_OFFSET(AFD_POLL_INFO, Exclusive) == 12);
 
-    for( i = 0; events_list[i]; i++ )
-        if( Events & (1 << i) ) AFD_DbgPrint(MID_TRACE,("%s ", events_list[i] ));
-#endif
-}
-
-static VOID CopyBackStatus( PAFD_HANDLE HandleArray,
-                            UINT HandleCount ) {
-    UINT i;
-
-    for( i = 0; i < HandleCount; i++ ) {
-        HandleArray[i].Events = HandleArray[i].Status;
-        HandleArray[i].Status = 0;
-    }
-}
-
-VOID ZeroEvents( PAFD_HANDLE HandleArray,
-                 UINT HandleCount ) {
-    UINT i;
-
-    for( i = 0; i < HandleCount; i++ ) {
-        HandleArray[i].Status = 0;
-        HandleArray[i].Events = 0;
-    }
-}
-
-
-/* you must pass either Poll OR Irp */
-VOID SignalSocket(
-   PAFD_ACTIVE_POLL Poll OPTIONAL,
-   PIRP _Irp OPTIONAL,
-   PAFD_POLL_INFO PollReq,
-   NTSTATUS Status
-   )
+typedef struct _AFD_ACTIVE_POLL
 {
-    UINT i;
-    PIRP Irp = _Irp ? _Irp : Poll->Irp;
-    AFD_DbgPrint(MID_TRACE,("Called (Status %x)\n", Status));
+    LIST_ENTRY ListEntry;
+    PIRP Irp;
+    PAFD_DEVICE_EXTENSION DeviceExt;
+    KDPC TimeoutDpc;
+    KTIMER Timer;
+    LONG References;
+    BOOLEAN Pending;
+    PFILE_OBJECT Files[ANYSIZE_ARRAY];
+} AFD_ACTIVE_POLL, *PAFD_ACTIVE_POLL;
 
-    if (Poll)
-    {
-        RemoveEntryList( &Poll->ListEntry );
-
-        /* A timer that already went off has its DPC on the way, which frees the poll and must not complete the IRP again */
-        if (KeCancelTimer( &Poll->Timer ))
-            ExFreePoolWithTag(Poll, TAG_AFD_ACTIVE_POLL);
-        else
-            Poll->Irp = NULL;
-    }
-
-    Irp->IoStatus.Status = Status;
-    Irp->IoStatus.Information =
-        FIELD_OFFSET(AFD_POLL_INFO, Handles) + sizeof(AFD_HANDLE) * PollReq->HandleCount;
-    CopyBackStatus( PollReq->Handles,
-                    PollReq->HandleCount );
-    for( i = 0; i < PollReq->HandleCount; i++ ) {
-        AFD_DbgPrint
-            (MAX_TRACE,
-             ("Handle(%x): Got %x,%x\n",
-              PollReq->Handles[i].Handle,
-              PollReq->Handles[i].Events,
-              PollReq->Handles[i].Status));
-    }
-    UnlockHandles( AFD_HANDLES(PollReq), PollReq->HandleCount );
-    if( Irp->MdlAddress ) UnlockRequest( Irp, IoGetCurrentIrpStackLocation( Irp ) );
-    AFD_DbgPrint(MID_TRACE,("Completing\n"));
-    (void)IoSetCancelRoutine(Irp, NULL);
-    IoCompleteRequest( Irp, IO_NETWORK_INCREMENT );
-    AFD_DbgPrint(MID_TRACE,("Done\n"));
+static
+VOID
+AfdReleasePoll(
+    _In_ PAFD_ACTIVE_POLL Poll)
+{
+    if (InterlockedDecrement(&Poll->References) == 0)
+        ExFreePoolWithTag(Poll, TAG_AFD_ACTIVE_POLL);
 }
 
-static KDEFERRED_ROUTINE SelectTimeout;
-static VOID NTAPI SelectTimeout( PKDPC Dpc,
-                           PVOID DeferredContext,
-                           PVOID SystemArgument1,
-                           PVOID SystemArgument2 ) {
-    PAFD_ACTIVE_POLL Poll = DeferredContext;
-    PAFD_POLL_INFO PollReq;
-    PIRP Irp;
+static
+BOOLEAN
+AfdCheckPoll(
+    _In_ PAFD_ACTIVE_POLL Poll)
+{
+    PAFD_POLL_INFO Request = Poll->Irp->AssociatedIrp.SystemBuffer;
+    BOOLEAN Ready = FALSE;
+    ULONG i;
+
+    ASSERT(KeGetCurrentIrql() == DISPATCH_LEVEL);
+    for (i = 0; i < Request->HandleCount; i++)
+    {
+        PAFD_FCB Fcb = Poll->Files[i]->FsContext;
+
+        Request->Handles[i].Status = Request->Handles[i].Events & Fcb->PollState;
+        if (Request->Handles[i].Status)
+            Ready = TRUE;
+    }
+
+    return Ready;
+}
+
+static
+VOID
+AfdCompletePoll(
+    _In_ PAFD_ACTIVE_POLL Poll,
+    _In_ NTSTATUS Status)
+{
+    PIRP Irp = Poll->Irp;
+    PAFD_POLL_INFO Request = Irp->AssociatedIrp.SystemBuffer;
+    ULONG i;
+
+    for (i = 0; i < Request->HandleCount; i++)
+    {
+        PAFD_HANDLE Entry = &Request->Handles[i];
+
+        Entry->Events = Status == STATUS_SUCCESS ? Entry->Status : 0;
+        Entry->Status = STATUS_SUCCESS;
+        ObDereferenceObject(Poll->Files[i]);
+    }
+
+    Irp->Tail.Overlay.DriverContext[0] = NULL;
+    Irp->IoStatus.Status = Status;
+    Irp->IoStatus.Information = NT_SUCCESS(Status) ?
+        FIELD_OFFSET(AFD_POLL_INFO, Handles) + Request->HandleCount * sizeof(AFD_HANDLE) : 0;
+    AfdReleasePoll(Poll);
+    IoCompleteRequest(Irp, IO_NETWORK_INCREMENT);
+}
+
+/* Only the owner of the cancel routine can remove a pending poll. */
+static
+VOID
+AfdRemovePollLocked(
+    _In_ PAFD_ACTIVE_POLL Poll)
+{
+    RemoveEntryList(&Poll->ListEntry);
+    Poll->Pending = FALSE;
+    if (KeCancelTimer(&Poll->Timer))
+        AfdReleasePoll(Poll);
+}
+
+static DRIVER_CANCEL AfdCancelPoll;
+static
+VOID
+NTAPI
+AfdCancelPoll(
+    _In_ PDEVICE_OBJECT DeviceObject,
+    _In_ PIRP Irp)
+{
+    PAFD_ACTIVE_POLL Poll = Irp->Tail.Overlay.DriverContext[0];
+    PAFD_DEVICE_EXTENSION DeviceExt = DeviceObject->DeviceExtension;
     KIRQL OldIrql;
-    PAFD_DEVICE_EXTENSION DeviceExt;
+
+    IoReleaseCancelSpinLock(Irp->CancelIrql);
+    KeAcquireSpinLock(&DeviceExt->Lock, &OldIrql);
+    AfdRemovePollLocked(Poll);
+    KeReleaseSpinLock(&DeviceExt->Lock, OldIrql);
+    AfdCompletePoll(Poll, STATUS_CANCELLED);
+}
+
+static KDEFERRED_ROUTINE AfdPollTimeout;
+static
+VOID
+NTAPI
+AfdPollTimeout(
+    _In_ PKDPC Dpc,
+    _In_opt_ PVOID DeferredContext,
+    _In_opt_ PVOID SystemArgument1,
+    _In_opt_ PVOID SystemArgument2)
+{
+    PAFD_ACTIVE_POLL Poll = DeferredContext;
+    PAFD_DEVICE_EXTENSION DeviceExt = Poll->DeviceExt;
+    BOOLEAN Complete = FALSE;
 
     UNREFERENCED_PARAMETER(Dpc);
     UNREFERENCED_PARAMETER(SystemArgument1);
     UNREFERENCED_PARAMETER(SystemArgument2);
 
-    AFD_DbgPrint(MID_TRACE,("Called\n"));
-
-    DeviceExt = Poll->DeviceExt;
-    KeAcquireSpinLock( &DeviceExt->Lock, &OldIrql );
-
-    /* Signaled while this DPC was queued; its IRP is completed and only the memory is left */
-    Irp = Poll->Irp;
-    if (!Irp)
+    KeAcquireSpinLockAtDpcLevel(&DeviceExt->Lock);
+    if (Poll->Pending && IoSetCancelRoutine(Poll->Irp, NULL))
     {
-        KeReleaseSpinLock( &DeviceExt->Lock, OldIrql );
-        ExFreePoolWithTag(Poll, TAG_AFD_ACTIVE_POLL);
-        return;
+        AfdRemovePollLocked(Poll);
+        Complete = TRUE;
     }
+    KeReleaseSpinLockFromDpcLevel(&DeviceExt->Lock);
 
-    PollReq = Irp->AssociatedIrp.SystemBuffer;
-    ZeroEvents( PollReq->Handles, PollReq->HandleCount );
-
-    /* The timer has fired, so signalling leaves the poll to this DPC to free */
-    SignalSocket( Poll, NULL, PollReq, STATUS_TIMEOUT );
-    KeReleaseSpinLock( &DeviceExt->Lock, OldIrql );
-    ExFreePoolWithTag(Poll, TAG_AFD_ACTIVE_POLL);
-
-    AFD_DbgPrint(MID_TRACE,("Timeout\n"));
+    if (Complete)
+        AfdCompletePoll(Poll, STATUS_TIMEOUT);
+    AfdReleasePoll(Poll);
 }
 
-VOID KillSelectsForFCB( PAFD_DEVICE_EXTENSION DeviceExt,
-                        PFILE_OBJECT FileObject,
-                        BOOLEAN OnlyExclusive ) {
+static
+VOID
+AfdFinishPolls(
+    _Inout_ PLIST_ENTRY Completed,
+    _In_ NTSTATUS Status)
+{
+    while (!IsListEmpty(Completed))
+    {
+        PLIST_ENTRY Entry = RemoveHeadList(Completed);
+        AfdCompletePoll(CONTAINING_RECORD(Entry, AFD_ACTIVE_POLL, ListEntry), Status);
+    }
+}
+
+VOID
+KillSelectsForFCB(
+    _In_ PAFD_DEVICE_EXTENSION DeviceExt,
+    _In_ PFILE_OBJECT FileObject,
+    _In_ BOOLEAN OnlyExclusive)
+{
+    LIST_ENTRY Completed;
+    PLIST_ENTRY Entry;
     KIRQL OldIrql;
-    PLIST_ENTRY ListEntry;
-    PAFD_ACTIVE_POLL Poll;
-    PIRP Irp;
-    PAFD_POLL_INFO PollReq;
-    PAFD_HANDLE HandleArray;
-    UINT i;
+    ULONG i;
 
-    AFD_DbgPrint(MID_TRACE,("Killing selects that refer to %p\n", FileObject));
+    InitializeListHead(&Completed);
+    KeAcquireSpinLock(&DeviceExt->Lock, &OldIrql);
+    Entry = DeviceExt->Polls.Flink;
+    while (Entry != &DeviceExt->Polls)
+    {
+        PAFD_ACTIVE_POLL Poll = CONTAINING_RECORD(Entry, AFD_ACTIVE_POLL, ListEntry);
+        PAFD_POLL_INFO Request = Poll->Irp->AssociatedIrp.SystemBuffer;
+        Entry = Entry->Flink;
+        if (OnlyExclusive && !Request->Exclusive)
+            continue;
 
-    KeAcquireSpinLock( &DeviceExt->Lock, &OldIrql );
+        for (i = 0; i < Request->HandleCount; i++)
+        {
+            if (Poll->Files[i] != FileObject)
+                continue;
 
-    ListEntry = DeviceExt->Polls.Flink;
-    while ( ListEntry != &DeviceExt->Polls ) {
-        Poll = CONTAINING_RECORD(ListEntry, AFD_ACTIVE_POLL, ListEntry);
-        ListEntry = ListEntry->Flink;
-        Irp = Poll->Irp;
-        PollReq = Irp->AssociatedIrp.SystemBuffer;
-        HandleArray = AFD_HANDLES(PollReq);
-
-        for( i = 0; i < PollReq->HandleCount; i++ ) {
-            AFD_DbgPrint(MAX_TRACE,("Req: %u, This %p\n",
-                                    HandleArray[i].Handle, FileObject));
-            if( (PVOID)HandleArray[i].Handle == FileObject &&
-                (!OnlyExclusive || (OnlyExclusive && Poll->Exclusive)) ) {
-                ZeroEvents( PollReq->Handles, PollReq->HandleCount );
-                SignalSocket( Poll, NULL, PollReq, STATUS_CANCELLED );
+            if (IoSetCancelRoutine(Poll->Irp, NULL))
+            {
+                AfdRemovePollLocked(Poll);
+                InsertTailList(&Completed, &Poll->ListEntry);
             }
+            break;
         }
     }
-
-    KeReleaseSpinLock( &DeviceExt->Lock, OldIrql );
-
-    AFD_DbgPrint(MID_TRACE,("Done\n"));
+    KeReleaseSpinLock(&DeviceExt->Lock, OldIrql);
+    AfdFinishPolls(&Completed, STATUS_CANCELLED);
 }
 
-NTSTATUS NTAPI
-AfdSelect( PDEVICE_OBJECT DeviceObject, PIRP Irp,
-           PIO_STACK_LOCATION IrpSp ) {
-    NTSTATUS Status = STATUS_NO_MEMORY;
-    PAFD_FCB FCB;
-    PFILE_OBJECT FileObject;
-    PAFD_POLL_INFO PollReq = Irp->AssociatedIrp.SystemBuffer;
+NTSTATUS
+NTAPI
+AfdSelect(
+    _In_ PDEVICE_OBJECT DeviceObject,
+    _Inout_ PIRP Irp,
+    _In_ PIO_STACK_LOCATION IrpSp)
+{
     PAFD_DEVICE_EXTENSION DeviceExt = DeviceObject->DeviceExtension;
+    PAFD_POLL_INFO Request = Irp->AssociatedIrp.SystemBuffer;
+    ULONG InputSize = IrpSp->Parameters.DeviceIoControl.InputBufferLength;
+    ULONG OutputSize = IrpSp->Parameters.DeviceIoControl.OutputBufferLength;
+    const ULONG HeaderSize = FIELD_OFFSET(AFD_POLL_INFO, Handles);
+    PAFD_ACTIVE_POLL Poll;
+    NTSTATUS Status;
     KIRQL OldIrql;
-    UINT i, Signalled = 0;
-    ULONG Exclusive = PollReq->Exclusive;
+    ULONG i;
 
-    UNREFERENCED_PARAMETER(IrpSp);
-
-    AFD_DbgPrint(MID_TRACE,("Called (HandleCount %u Timeout %d)\n",
-                            PollReq->HandleCount,
-                            (INT)(PollReq->Timeout.QuadPart)));
-
-    SET_AFD_HANDLES(PollReq,
-                    LockHandles( PollReq->Handles, PollReq->HandleCount ));
-
-    if( !AFD_HANDLES(PollReq) ) {
-        Irp->IoStatus.Status = STATUS_NO_MEMORY;
-        Irp->IoStatus.Information = 0;
-        IoCompleteRequest( Irp, IO_NETWORK_INCREMENT );
-        return STATUS_NO_MEMORY;
+    if (!Request || InputSize < HeaderSize || OutputSize < InputSize ||
+        !Request->HandleCount ||
+        Request->HandleCount > (InputSize - HeaderSize) / sizeof(AFD_HANDLE))
+    {
+        Status = STATUS_INVALID_PARAMETER;
+        goto Fail;
     }
 
-    if( Exclusive ) {
-        for( i = 0; i < PollReq->HandleCount; i++ ) {
-            if( !AFD_HANDLES(PollReq)[i].Handle ) continue;
+    Poll = ExAllocatePoolWithTag(NonPagedPool,
+                                 FIELD_OFFSET(AFD_ACTIVE_POLL, Files) +
+                                 Request->HandleCount * sizeof(PFILE_OBJECT),
+                                 TAG_AFD_ACTIVE_POLL);
+    if (!Poll)
+    {
+        Status = STATUS_INSUFFICIENT_RESOURCES;
+        goto Fail;
+    }
 
-            KillSelectsForFCB( DeviceExt,
-                               (PFILE_OBJECT)AFD_HANDLES(PollReq)[i].Handle,
-                               TRUE );
+    for (i = 0; i < Request->HandleCount; i++)
+    {
+        Status = ObReferenceObjectByHandle((HANDLE)Request->Handles[i].Handle,
+                                           0,
+                                           *IoFileObjectType,
+                                           Irp->RequestorMode,
+                                           (PVOID *)&Poll->Files[i],
+                                           NULL);
+        if (!NT_SUCCESS(Status))
+            goto ReleaseFiles;
+        if (Poll->Files[i]->DeviceObject != DeviceObject || !Poll->Files[i]->FsContext)
+        {
+            ObDereferenceObject(Poll->Files[i]);
+            Status = STATUS_INVALID_HANDLE;
+            goto ReleaseFiles;
         }
     }
 
-    KeAcquireSpinLock( &DeviceExt->Lock, &OldIrql );
-
-    for( i = 0; i < PollReq->HandleCount; i++ ) {
-        if( !AFD_HANDLES(PollReq)[i].Handle ) continue;
-
-        FileObject = (PFILE_OBJECT)AFD_HANDLES(PollReq)[i].Handle;
-        FCB = FileObject->FsContext;
-
-        AFD_DbgPrint(MID_TRACE, ("AFD: Select Events: "));
-        PrintEvents( PollReq->Handles[i].Events );
-        AFD_DbgPrint(MID_TRACE,("\n"));
-
-        PollReq->Handles[i].Status =
-            PollReq->Handles[i].Events & FCB->PollState;
-        if( PollReq->Handles[i].Status ) {
-            AFD_DbgPrint(MID_TRACE,("Signalling %p with %x\n",
-                                    FCB, FCB->PollState));
-            Signalled++;
-        }
+    if (Request->Exclusive)
+    {
+        for (i = 0; i < Request->HandleCount; i++)
+            KillSelectsForFCB(DeviceExt, Poll->Files[i], TRUE);
     }
 
-    if( Signalled ) {
+    Poll->Irp = Irp;
+    Poll->DeviceExt = DeviceExt;
+    Poll->References = 1;
+    KeAcquireSpinLock(&DeviceExt->Lock, &OldIrql);
+    if (AfdCheckPoll(Poll))
         Status = STATUS_SUCCESS;
-        Irp->IoStatus.Status = Status;
-        SignalSocket( NULL, Irp, PollReq, Status );
-    } else {
+    else if (Request->Timeout.QuadPart == 0)
+        Status = STATUS_TIMEOUT;
+    else
+    {
+        /* The timer holds its own reference until canceled or dispatched. */
+        Poll->References++;
+        Poll->Pending = TRUE;
+        KeInitializeTimer(&Poll->Timer);
+        KeInitializeDpc(&Poll->TimeoutDpc, AfdPollTimeout, Poll);
+        InsertTailList(&DeviceExt->Polls, &Poll->ListEntry);
+        KeSetTimer(&Poll->Timer, Request->Timeout, &Poll->TimeoutDpc);
 
-       PAFD_ACTIVE_POLL Poll = NULL;
-
-       Poll = ExAllocatePoolWithTag(NonPagedPool,
-                                    sizeof(AFD_ACTIVE_POLL),
-                                    TAG_AFD_ACTIVE_POLL);
-
-       if (Poll){
-          Poll->Irp = Irp;
-          Poll->DeviceExt = DeviceExt;
-          Poll->Exclusive = Exclusive;
-
-          KeInitializeTimerEx( &Poll->Timer, NotificationTimer );
-
-          KeInitializeDpc( (PRKDPC)&Poll->TimeoutDpc, SelectTimeout, Poll );
-
-          InsertTailList( &DeviceExt->Polls, &Poll->ListEntry );
-
-          KeSetTimer( &Poll->Timer, PollReq->Timeout, &Poll->TimeoutDpc );
-
-          Status = STATUS_PENDING;
-          IoMarkIrpPending( Irp );
-          (void)IoSetCancelRoutine(Irp, AfdCancelHandler);
-       } else {
-          AFD_DbgPrint(MAX_TRACE, ("FIXME: do something with the IRP!\n"));
-          Status = STATUS_NO_MEMORY;
-       }
+        Irp->Tail.Overlay.DriverContext[0] = Poll;
+        IoMarkIrpPending(Irp);
+        IoSetCancelRoutine(Irp, AfdCancelPoll);
+        if (Irp->Cancel && IoSetCancelRoutine(Irp, NULL))
+        {
+            AfdRemovePollLocked(Poll);
+            KeReleaseSpinLock(&DeviceExt->Lock, OldIrql);
+            AfdCompletePoll(Poll, STATUS_CANCELLED);
+            return STATUS_PENDING;
+        }
+        KeReleaseSpinLock(&DeviceExt->Lock, OldIrql);
+        return STATUS_PENDING;
     }
 
-    KeReleaseSpinLock( &DeviceExt->Lock, OldIrql );
+    KeReleaseSpinLock(&DeviceExt->Lock, OldIrql);
+    AfdCompletePoll(Poll, Status);
+    return Status;
 
-    AFD_DbgPrint(MID_TRACE,("Returning %x\n", Status));
-
+ReleaseFiles:
+    while (i > 0)
+    {
+        i -= 1;
+        ObDereferenceObject(Poll->Files[i]);
+    }
+    ExFreePoolWithTag(Poll, TAG_AFD_ACTIVE_POLL);
+Fail:
+    Irp->IoStatus.Status = Status;
+    Irp->IoStatus.Information = 0;
+    IoCompleteRequest(Irp, IO_NO_INCREMENT);
     return Status;
 }
 
@@ -392,78 +423,38 @@ AfdEnumEvents( PDEVICE_OBJECT DeviceObject, PIRP Irp,
     return UnlockAndMaybeComplete( FCB, STATUS_SUCCESS, Irp, 0 );
 }
 
-/* * * NOTE ALWAYS CALLED AT DISPATCH_LEVEL * * */
-static BOOLEAN UpdatePollWithFCB( PAFD_ACTIVE_POLL Poll, PFILE_OBJECT FileObject ) {
-    UINT i;
-    PAFD_FCB FCB;
-    UINT Signalled = 0;
-    PAFD_POLL_INFO PollReq = Poll->Irp->AssociatedIrp.SystemBuffer;
+VOID
+PollReeval(
+    _In_ PAFD_DEVICE_EXTENSION DeviceExt,
+    _In_ PFILE_OBJECT FileObject)
+{
+    LIST_ENTRY Completed;
+    PLIST_ENTRY Entry;
+    PAFD_FCB Fcb = FileObject->FsContext;
+    KIRQL OldIrql;
 
-    ASSERT( KeGetCurrentIrql() == DISPATCH_LEVEL );
+    if (!Fcb)
+        return;
 
-    for( i = 0; i < PollReq->HandleCount; i++ ) {
-        if( !AFD_HANDLES(PollReq)[i].Handle ) continue;
-
-        FileObject = (PFILE_OBJECT)AFD_HANDLES(PollReq)[i].Handle;
-        FCB = FileObject->FsContext;
-
-        PollReq->Handles[i].Status = PollReq->Handles[i].Events & FCB->PollState;
-        if( PollReq->Handles[i].Status ) {
-            AFD_DbgPrint(MID_TRACE,("Signalling %p with %x\n",
-                                    FCB, FCB->PollState));
-            Signalled++;
+    InitializeListHead(&Completed);
+    KeAcquireSpinLock(&DeviceExt->Lock, &OldIrql);
+    Entry = DeviceExt->Polls.Flink;
+    while (Entry != &DeviceExt->Polls)
+    {
+        PAFD_ACTIVE_POLL Poll = CONTAINING_RECORD(Entry, AFD_ACTIVE_POLL, ListEntry);
+        Entry = Entry->Flink;
+        if (AfdCheckPoll(Poll) && IoSetCancelRoutine(Poll->Irp, NULL))
+        {
+            AfdRemovePollLocked(Poll);
+            InsertTailList(&Completed, &Poll->ListEntry);
         }
     }
+    KeReleaseSpinLock(&DeviceExt->Lock, OldIrql);
+    AfdFinishPolls(&Completed, STATUS_SUCCESS);
 
-    return Signalled ? 1 : 0;
-}
-
-VOID PollReeval( PAFD_DEVICE_EXTENSION DeviceExt, PFILE_OBJECT FileObject ) {
-    PAFD_ACTIVE_POLL Poll = NULL;
-    PLIST_ENTRY ThePollEnt = NULL;
-    PAFD_FCB FCB;
-    KIRQL OldIrql;
-    PAFD_POLL_INFO PollReq;
-
-    AFD_DbgPrint(MID_TRACE,("Called: DeviceExt %p FileObject %p\n",
-                            DeviceExt, FileObject));
-
-    KeAcquireSpinLock( &DeviceExt->Lock, &OldIrql );
-
-    /* Take care of any event select signalling */
-    FCB = (PAFD_FCB)FileObject->FsContext;
-
-    if( !FCB ) {
-        KeReleaseSpinLock( &DeviceExt->Lock, OldIrql );
-        return;
-    }
-
-    /* Now signal normal select irps */
-    ThePollEnt = DeviceExt->Polls.Flink;
-
-    while( ThePollEnt != &DeviceExt->Polls ) {
-        Poll = CONTAINING_RECORD( ThePollEnt, AFD_ACTIVE_POLL, ListEntry );
-        PollReq = Poll->Irp->AssociatedIrp.SystemBuffer;
-        AFD_DbgPrint(MID_TRACE,("Checking poll %p\n", Poll));
-
-        if( UpdatePollWithFCB( Poll, FileObject ) ) {
-            ThePollEnt = ThePollEnt->Flink;
-            AFD_DbgPrint(MID_TRACE,("Signalling socket\n"));
-            SignalSocket( Poll, NULL, PollReq, STATUS_SUCCESS );
-        } else
-            ThePollEnt = ThePollEnt->Flink;
-    }
-
-    KeReleaseSpinLock( &DeviceExt->Lock, OldIrql );
-
-    if((FCB->EventSelect) &&
-       (FCB->PollState & (FCB->EventSelectTriggers & ~FCB->EventSelectDisabled)))
+    if (Fcb->EventSelect &&
+        (Fcb->PollState & Fcb->EventSelectTriggers & ~Fcb->EventSelectDisabled))
     {
-        AFD_DbgPrint(MID_TRACE,("Setting event %p\n", FCB->EventSelect));
-
-        /* Set the application's event */
-        KeSetEvent( FCB->EventSelect, IO_NETWORK_INCREMENT, FALSE );
+        KeSetEvent(Fcb->EventSelect, IO_NETWORK_INCREMENT, FALSE);
     }
-
-    AFD_DbgPrint(MID_TRACE,("Leaving\n"));
 }

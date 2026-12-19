@@ -403,58 +403,6 @@ VOID UnlockBuffers( PAFD_WSABUF Buf, UINT Count, UINT ExtraBuffers ) {
     Buf = NULL;
 }
 
-/* Produce a kernel-land handle array with handles replaced by object
- * pointers.  This will allow the system to do proper alerting */
-PAFD_HANDLE LockHandles( PAFD_HANDLE HandleArray, UINT HandleCount ) {
-    UINT i;
-    NTSTATUS Status = STATUS_SUCCESS;
-
-    PAFD_HANDLE FileObjects = ExAllocatePoolWithTag(NonPagedPool,
-                                                    HandleCount * sizeof(AFD_HANDLE),
-                                                    TAG_AFD_POLL_HANDLE);
-
-    for( i = 0; FileObjects && i < HandleCount; i++ ) {
-        FileObjects[i].Status = 0;
-        FileObjects[i].Events = HandleArray[i].Events;
-        FileObjects[i].Handle = 0;
-        if( !HandleArray[i].Handle ) continue;
-        if( NT_SUCCESS(Status) ) {
-                Status = ObReferenceObjectByHandle
-                    ( (PVOID)HandleArray[i].Handle,
-                      FILE_ALL_ACCESS,
-                      NULL,
-                       KernelMode,
-                       (PVOID*)&FileObjects[i].Handle,
-                       NULL );
-        }
-
-        if( !NT_SUCCESS(Status) )
-        {
-            AFD_DbgPrint(MIN_TRACE,("Failed to reference handles (0x%x)\n", Status));
-            FileObjects[i].Handle = 0;
-        }
-    }
-
-    if( !NT_SUCCESS(Status) ) {
-        UnlockHandles( FileObjects, HandleCount );
-        return NULL;
-    }
-
-    return FileObjects;
-}
-
-VOID UnlockHandles( PAFD_HANDLE HandleArray, UINT HandleCount ) {
-    UINT i;
-
-    for( i = 0; i < HandleCount; i++ ) {
-        if( HandleArray[i].Handle )
-            ObDereferenceObject( (PVOID)HandleArray[i].Handle );
-    }
-
-    ExFreePoolWithTag(HandleArray, TAG_AFD_POLL_HANDLE);
-    HandleArray = NULL;
-}
-
 BOOLEAN SocketAcquireStateLock( PAFD_FCB FCB ) {
     if( !FCB ) return FALSE;
 

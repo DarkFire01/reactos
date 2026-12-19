@@ -1161,11 +1161,13 @@ UINT CheckUnlockExtraBuffers(PAFD_FCB FCB, PIO_STACK_LOCATION IrpSp)
 }
 
 VOID
-CleanupPendingIrp(PAFD_FCB FCB, PIRP Irp, PIO_STACK_LOCATION IrpSp, PAFD_ACTIVE_POLL Poll)
+CleanupPendingIrp(
+    _In_ PAFD_FCB FCB,
+    _Inout_ PIRP Irp,
+    _In_ PIO_STACK_LOCATION IrpSp)
 {
     PAFD_RECV_INFO RecvReq;
     PAFD_SEND_INFO SendReq;
-    PAFD_POLL_INFO PollReq;
 
     if (IrpSp->MajorFunction == IRP_MJ_READ)
     {
@@ -1195,14 +1197,6 @@ CleanupPendingIrp(PAFD_FCB FCB, PIRP Irp, PIO_STACK_LOCATION IrpSp, PAFD_ACTIVE_
             SendReq = GetLockedData(Irp, IrpSp);
             UnlockBuffers(SendReq->BufferArray, SendReq->BufferCount, CheckUnlockExtraBuffers(FCB, IrpSp));
         }
-        else if (IrpSp->Parameters.DeviceIoControl.IoControlCode == IOCTL_AFD_SELECT)
-        {
-            ASSERT(Poll);
-
-            PollReq = Irp->AssociatedIrp.SystemBuffer;
-            ZeroEvents(PollReq->Handles, PollReq->HandleCount);
-            SignalSocket(Poll, NULL, PollReq, STATUS_CANCELLED);
-        }
     }
 }
 
@@ -1217,10 +1211,8 @@ AfdCancelHandler(PDEVICE_OBJECT DeviceObject,
     ULONG Function, IoctlCode;
     PIRP CurrentIrp;
     PLIST_ENTRY CurrentEntry;
-    PAFD_DEVICE_EXTENSION DeviceExt = DeviceObject->DeviceExtension;
-    KIRQL OldIrql;
-    PAFD_ACTIVE_POLL Poll;
 
+    UNREFERENCED_PARAMETER(DeviceObject);
     IoReleaseCancelSpinLock(Irp->CancelIrql);
 
     if (!SocketAcquireStateLock(FCB))
@@ -1276,34 +1268,6 @@ AfdCancelHandler(PDEVICE_OBJECT DeviceObject,
             Function = FUNCTION_PREACCEPT;
             break;
 
-        case IOCTL_AFD_SELECT:
-            KeAcquireSpinLock(&DeviceExt->Lock, &OldIrql);
-
-            CurrentEntry = DeviceExt->Polls.Flink;
-            while (CurrentEntry != &DeviceExt->Polls)
-            {
-                Poll = CONTAINING_RECORD(CurrentEntry, AFD_ACTIVE_POLL, ListEntry);
-
-                if (Irp == Poll->Irp)
-                {
-                    CleanupPendingIrp(FCB, Irp, IrpSp, Poll);
-                    KeReleaseSpinLock(&DeviceExt->Lock, OldIrql);
-                    SocketStateUnlock(FCB);
-                    return;
-                }
-                else
-                {
-                    CurrentEntry = CurrentEntry->Flink;
-                }
-            }
-
-            KeReleaseSpinLock(&DeviceExt->Lock, OldIrql);
-
-            SocketStateUnlock(FCB);
-
-            DbgPrint("WARNING!!! IRP cancellation race could lead to a process hang! (IOCTL_AFD_SELECT)\n");
-            return;
-
         case IOCTL_AFD_DISCONNECT:
             Function = FUNCTION_DISCONNECT;
             break;
@@ -1322,7 +1286,7 @@ AfdCancelHandler(PDEVICE_OBJECT DeviceObject,
         if (CurrentIrp == Irp)
         {
             RemoveEntryList(CurrentEntry);
-            CleanupPendingIrp(FCB, Irp, IrpSp, NULL);
+            CleanupPendingIrp(FCB, Irp, IrpSp);
             if (Function == FUNCTION_PREACCEPT)
             {
                 /* Unlock the acceptor socket so that it can be reused */

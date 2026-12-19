@@ -106,12 +106,6 @@ typedef struct IPADDR_ENTRY {
  * control buffer, control length and message flags */
 #define AFD_MSG_LOCK_BUFFERS            5
 
-/* XXX This is a hack we should clean up later
- * We do this in order to get some storage for the locked handle table
- * Maybe I'll use some tail item in the irp instead */
-#define AFD_HANDLES(x) ((PAFD_HANDLE)(x)->Exclusive)
-#define SET_AFD_HANDLES(x,y) (((x)->Exclusive) = (ULONG_PTR)(y))
-
 typedef struct _AFD_MAPBUF {
     PVOID BufferAddress;
     PMDL  Mdl;
@@ -122,16 +116,6 @@ typedef struct _AFD_DEVICE_EXTENSION {
     LIST_ENTRY Polls;
     KSPIN_LOCK Lock;
 } AFD_DEVICE_EXTENSION, *PAFD_DEVICE_EXTENSION;
-
-typedef struct _AFD_ACTIVE_POLL {
-    LIST_ENTRY ListEntry;
-    PIRP Irp;
-    PAFD_DEVICE_EXTENSION DeviceExt;
-    KDPC TimeoutDpc;
-    KTIMER Timer;
-    PKEVENT EventObject;
-    BOOLEAN Exclusive;
-} AFD_ACTIVE_POLL, *PAFD_ACTIVE_POLL;
 
 typedef struct _IRP_LIST {
     LIST_ENTRY ListEntry;
@@ -327,8 +311,7 @@ NTSTATUS NTAPI UnlockAndMaybeComplete
   UINT Information );
 VOID SocketStateUnlock( PAFD_FCB FCB );
 NTSTATUS LostSocket( PIRP Irp );
-PAFD_HANDLE LockHandles( PAFD_HANDLE HandleArray, UINT HandleCount );
-VOID UnlockHandles( PAFD_HANDLE HandleArray, UINT HandleCount );
+
 PVOID LockRequest( PIRP Irp, PIO_STACK_LOCATION IrpSp, BOOLEAN Output, KPROCESSOR_MODE *LockMode );
 VOID UnlockRequest( PIRP Irp, PIO_STACK_LOCATION IrpSp );
 PVOID GetLockedData( PIRP Irp, PIO_STACK_LOCATION IrpSp );
@@ -407,11 +390,6 @@ AfdEnumEvents( PDEVICE_OBJECT DeviceObject, PIRP Irp,
 VOID PollReeval( PAFD_DEVICE_EXTENSION DeviceObject, PFILE_OBJECT FileObject );
 VOID KillSelectsForFCB( PAFD_DEVICE_EXTENSION DeviceExt,
                         PFILE_OBJECT FileObject, BOOLEAN ExclusiveOnly );
-VOID ZeroEvents( PAFD_HANDLE HandleArray,
-		 UINT HandleCount );
-VOID SignalSocket(
-   PAFD_ACTIVE_POLL Poll OPTIONAL, PIRP _Irp OPTIONAL,
-   PAFD_POLL_INFO PollReq, NTSTATUS Status);
 
 /* write.c */
 
