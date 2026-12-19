@@ -1125,8 +1125,9 @@ CsrServerInitialization(IN ULONG ArgumentCount,
     }
 #endif
 
-    /* Have us handle Hard Errors */
-    Status = NtSetDefaultHardErrorPort(CsrApiPort);
+    /* Only the services session handles system hard errors */
+    if (SessionId == 0)
+        Status = NtSetDefaultHardErrorPort(CsrApiPort);
     if (!NT_SUCCESS(Status))
     {
         DPRINT1("CSRSRV:%s: NtSetDefaultHardErrorPort failed (Status=0x%08lx)\n",
