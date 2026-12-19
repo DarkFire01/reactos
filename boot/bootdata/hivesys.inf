@@ -2145,6 +2145,9 @@ HKLM,"SYSTEM\CurrentControlSet\Control\Print\Environments\Windows x64\Print Proc
 ; No cellular radio on amd64 machines, so the phone service stays off
 HKLM,"SYSTEM\CurrentControlSet\Services\PhoneSvc","Start",0x00010001,0x00000004
 
+; PowerShell 7 MSI tags its telemetry with the product name it reads from the registry
+HKLM,"SYSTEM\CurrentControlSet\Control\Session Manager\Environment","POWERSHELL_DISTRIBUTION_CHANNEL",0x00000000,"MSI:ReactOS"
+
 [AddReg]
 
 HKLM,"SYSTEM\CurrentControlSet\Control\Print\Monitors",,0x00000010
@@ -2279,7 +2282,7 @@ HKLM,"SYSTEM\CurrentControlSet\Control\Session Manager\DOS Devices","PRN",0x0000
 
 ; System environment settings
 HKLM,"SYSTEM\CurrentControlSet\Control\Session Manager\Environment","ComSpec",0x00020002,"%SystemRoot%\system32\cmd.exe"
-HKLM,"SYSTEM\CurrentControlSet\Control\Session Manager\Environment","Path",0x00020002,"%SystemRoot%\bin;%SystemRoot%\System32;%SystemRoot%;%SystemRoot%\System32\Wbem"
+HKLM,"SYSTEM\CurrentControlSet\Control\Session Manager\Environment","Path",0x00020002,"%SystemRoot%\bin;%SystemRoot%\System32;%SystemRoot%;%SystemRoot%\System32\Wbem;%SystemRoot%\System32\OpenSSH\;%SystemDrive%\Program Files\dotnet\;%SystemDrive%\Program Files\PowerShell\7\"
 HKLM,"SYSTEM\CurrentControlSet\Control\Session Manager\Environment","PATHEXT",0x00000002,".COM;.EXE;.BAT;.CMD"
 HKLM,"SYSTEM\CurrentControlSet\Control\Session Manager\Environment","TEMP",0x00020002,"%SystemRoot%\TEMP"
 HKLM,"SYSTEM\CurrentControlSet\Control\Session Manager\Environment","TMP",0x00020002,"%SystemRoot%\TEMP"

@@ -13,6 +13,7 @@ EntertainmentShortcuts=2, %ACCESSORIES%\%ENTERTAINMENT%
 CommunicationsShortcuts=2, %ACCESSORIES%\%COMMUNICATIONS%
 GamesShortcuts=2, %GAMES%
 QuickLaunchShortcuts=26, Microsoft\Internet Explorer\Quick Launch
+PowerShellShortcuts=23, PowerShell
 
 [DesktopShortcuts]
 %SystemRoot%\readme.txt, %README_TITLE%, %README_DESC%
@@ -68,6 +69,10 @@ QuickLaunchShortcuts=26, Microsoft\Internet Explorer\Quick Launch
 %SystemRoot%\explorer.exe, %EXPLORER_TITLE%, %EXPLORER_DESC%, 1, %HOMEDRIVE%%HOMEPATH%
 %SystemRoot%\system32\cmd.exe, %CMD_TITLE%, %CMD_DESC%, 0, %HOMEDRIVE%%HOMEPATH%
 %SystemRoot%\system32\rapps.exe, %RAPPS_TITLE_SHORT%, %RAPPS_DESC%, 0
+
+; All users Start menu entry the PowerShell 7 MSI makes, without an icon of its own
+[PowerShellShortcuts]
+%16422%\PowerShell\7\pwsh.exe, PowerShell 7 (x64), PowerShell 7 (x64), , , -WorkingDirectory ~
 
 ;-------------------------------- STRINGS -------------------------------
 

@@ -2229,6 +2229,41 @@ HKLM,"SOFTWARE\Microsoft\Windows Media Foundation\ByteStreamHandlers\video/webm"
 HKLM,"SOFTWARE\Microsoft\Windows Media Foundation\ByteStreamHandlers\video/x-m4v","{271c3902-6095-4c45-a22f-20091816ee9e}",0x00000000,"MPEG4 Byte Stream Handler"
 HKLM,"SOFTWARE\Microsoft\Windows Media Foundation\ByteStreamHandlers\video/x-matroska","{1f9a2c18-d89e-463e-b4f4-bb90152acc64}",0x00000000,"MKV Byte Stream Handler"
 
+[AddReg.NTamd64]
+
+; .NET 10 runtimes setup copies from modules/x64/programfiles, keyed as the host, hostfxr and runtime MSIs write them.
+; sharedhost lives in the 64 bit view and the rest in the 32 bit view; the kernel ignores KEY_WOW64_32KEY, so both views get those.
+HKLM,"SOFTWARE\dotnet\Setup\InstalledVersions\x64\sharedhost","Version",0x00000000,"10.0.16"
+HKLM,"SOFTWARE\dotnet\Setup\InstalledVersions\x64\sharedhost","Path",0x00000000,"C:\Program Files\dotnet\"
+HKLM,"SOFTWARE\WOW6432Node\dotnet\Setup\InstalledVersions\x64","InstallLocation",0x00000000,"C:\Program Files\dotnet\"
+HKLM,"SOFTWARE\WOW6432Node\dotnet\Setup\InstalledVersions\x64\hostfxr","Version",0x00000000,"10.0.16"
+HKLM,"SOFTWARE\WOW6432Node\dotnet\Setup\InstalledVersions\x64\sharedfx\Microsoft.AspNetCore.App","10.0.16",0x00010001,0x00000001
+HKLM,"SOFTWARE\WOW6432Node\dotnet\Setup\InstalledVersions\x64\sharedfx\Microsoft.NETCore.App","10.0.16",0x00010001,0x00000001
+HKLM,"SOFTWARE\WOW6432Node\dotnet\Setup\InstalledVersions\x64\sharedfx\Microsoft.WindowsDesktop.App","10.0.16",0x00010001,0x00000001
+HKLM,"SOFTWARE\dotnet\Setup\InstalledVersions\x64","InstallLocation",0x00000000,"C:\Program Files\dotnet\"
+HKLM,"SOFTWARE\dotnet\Setup\InstalledVersions\x64\hostfxr","Version",0x00000000,"10.0.16"
+HKLM,"SOFTWARE\dotnet\Setup\InstalledVersions\x64\sharedfx\Microsoft.AspNetCore.App","10.0.16",0x00010001,0x00000001
+HKLM,"SOFTWARE\dotnet\Setup\InstalledVersions\x64\sharedfx\Microsoft.NETCore.App","10.0.16",0x00010001,0x00000001
+HKLM,"SOFTWARE\dotnet\Setup\InstalledVersions\x64\sharedfx\Microsoft.WindowsDesktop.App","10.0.16",0x00010001,0x00000001
+HKLM,"SOFTWARE\Microsoft\Windows NT\CurrentVersion\MiniDumpAuxiliaryDlls","C:\Program Files\dotnet\shared\Microsoft.NETCore.App\10.0.16\coreclr.dll",0x00000000,"C:\Program Files\dotnet\shared\Microsoft.NETCore.App\10.0.16\mscordaccore.dll"
+HKLM,"SOFTWARE\Microsoft\Windows NT\CurrentVersion\KnownManagedDebuggingDlls","C:\Program Files\dotnet\shared\Microsoft.NETCore.App\10.0.16\mscordaccore.dll",0x00010001,0x00000000
+HKLM,"SOFTWARE\Microsoft\Windows NT\CurrentVersion\KnownFunctionTableDlls","C:\Program Files\dotnet\shared\Microsoft.NETCore.App\10.0.16\mscordaccore.dll",0x00010001,0x00000000
+HKLM,"SOFTWARE\Microsoft\Windows\Windows Error Reporting\RuntimeExceptionHelperModules","C:\Program Files\dotnet\shared\Microsoft.NETCore.App\10.0.16\mscordaccore.dll",0x00010001,0x00000000
+
+; PowerShell 7 from modules/x64/programfiles, keyed as its MSI writes them with the default options
+HKLM,"SOFTWARE\Microsoft\PowerShellCore","UseMU",0x00010001,0x00000001
+HKLM,"SOFTWARE\Microsoft\PowerShellCore\InstalledVersions\31ab5147-9a97-4452-8443-d9709f0516e1","SemanticVersion",0x00000000,"7.6.11"
+HKLM,"SOFTWARE\Microsoft\PowerShellCore\InstalledVersions\31ab5147-9a97-4452-8443-d9709f0516e1","InstallLocation",0x00000000,"C:\Program Files\PowerShell\7\"
+HKLM,"SOFTWARE\Microsoft\PowerShellCore\InstalledVersions\31ab5147-9a97-4452-8443-d9709f0516e1","InstallDir",0x00000000,"C:\Program Files\PowerShell\7\"
+HKLM,"SOFTWARE\Microsoft\PowerShellCore\InstalledVersions\31ab5147-9a97-4452-8443-d9709f0516e1","ProductCode",0x00000000,"{4459916E-F97B-437A-B808-69E4B3AC70AA}"
+HKLM,"SOFTWARE\Microsoft\PowerShellCore\InstallerProperties","InstallFolder",0x00000000,"C:\Program Files\PowerShell\"
+HKLM,"SOFTWARE\Microsoft\PowerShellCore\InstallerProperties","AddToPath",0x00000000,"1"
+HKLM,"SOFTWARE\Microsoft\PowerShellCore\InstallerProperties","RegisterManifest",0x00000000,"1"
+HKLM,"SOFTWARE\Microsoft\PowerShellCore\InstallerProperties","UseMU",0x00000000,"1"
+HKLM,"SOFTWARE\Microsoft\PowerShellCore\InstallerProperties","EnableMU",0x00000000,"1"
+HKLM,"SOFTWARE\Microsoft\PowerShellCore\ProgramsMenuShortcut\7","installed",0x00010001,0x00000001
+HKLM,"SOFTWARE\Microsoft\Windows\CurrentVersion\App Paths\pwsh.exe",,0x00000000,"C:\Program Files\PowerShell\7\pwsh.exe"
+
 ;-------------------------------- STRINGS -------------------------------
 
 [Strings]
