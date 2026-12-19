@@ -387,6 +387,79 @@ KmLpcRequest::ReadData(
     RtlCopyMemory(Data, (PUCHAR)View->ViewBase + Offset, DataCb);
 }
 
+/* A reply landed in this buffer last time; the header must look new again */
+VOID
+KmLpcRequest::PrepareHeader(VOID)
+{
+    m_Header->u2.ZeroInit = 0;
+    m_Header->u2.s2.Type = LPC_REQUEST | LPC_KERNELMODE_MESSAGE;
+    m_Header->ClientId.UniqueProcess = NULL;
+    m_Header->ClientId.UniqueThread = NULL;
+    m_Header->MessageId = (ULONG)(ULONG_PTR)m_Reserve;
+    m_Header->ClientViewSize = 0;
+    m_Header->u1.s1.DataLength = (CSHORT)m_BodyCb;
+    m_Header->u1.s1.TotalLength = (CSHORT)(m_BodyCb + sizeof(PORT_MESSAGE));
+}
+
+/**
+ * @brief Sends without waiting. The reply lands on the client port and its callback
+ * finds this request through the message context.
+ */
+NTSTATUS
+KmLpcRequest::Send(VOID)
+{
+    PrepareHeader();
+
+    return ZwAlpcSendWaitReceivePort(m_Client->PortHandle(),
+                                     0,
+                                     m_Header,
+                                     m_Attributes,
+                                     NULL,
+                                     NULL,
+                                     NULL,
+                                     NULL);
+}
+
+/* Lets the host impersonate the client a security context was captured for */
+VOID
+KmLpcRequest::SetSecurity(
+    _In_opt_ ALPC_HANDLE Context)
+{
+    PALPC_SECURITY_ATTR Security;
+
+    Security = (PALPC_SECURITY_ATTR)AlpcGetMessageAttribute(m_Attributes, ALPC_MESSAGE_SECURITY_ATTRIBUTE);
+    if (Context == NULL)
+    {
+        m_Attributes->ValidAttributes &= ~ALPC_MESSAGE_SECURITY_ATTRIBUTE;
+        return;
+    }
+
+    Security->Flags = 0;
+    Security->QoS = NULL;
+    Security->ContextHandle = Context;
+    m_Attributes->ValidAttributes |= ALPC_MESSAGE_SECURITY_ATTRIBUTE;
+}
+
+VOID
+KmLpcRequest::SetMessageContext(
+    _In_opt_ PVOID Context)
+{
+    PALPC_CONTEXT_ATTR Attribute;
+
+    Attribute = (PALPC_CONTEXT_ATTR)AlpcGetMessageAttribute(m_Attributes, ALPC_MESSAGE_CONTEXT_ATTRIBUTE);
+    Attribute->MessageContext = Context;
+}
+
+/* ALPC writes the id of the sent message back into the context attribute */
+ULONG
+KmLpcRequest::SentMessageId(VOID) const
+{
+    PALPC_CONTEXT_ATTR Attribute;
+
+    Attribute = (PALPC_CONTEXT_ATTR)AlpcGetMessageAttribute(m_Attributes, ALPC_MESSAGE_CONTEXT_ATTRIBUTE);
+    return Attribute->MessageId;
+}
+
 PWUDFMESSAGE_REPLY_HEADER
 KmLpcRequest::SendWait(
     _In_ LONGLONG Timeout,
@@ -406,15 +479,7 @@ KmLpcRequest::SendWait(
         goto Exit;
     }
 
-    /* A reply landed in this buffer last time; the header must look new again */
-    m_Header->u2.ZeroInit = 0;
-    m_Header->u2.s2.Type = LPC_REQUEST | LPC_KERNELMODE_MESSAGE;
-    m_Header->ClientId.UniqueProcess = NULL;
-    m_Header->ClientId.UniqueThread = NULL;
-    m_Header->MessageId = (ULONG)(ULONG_PTR)m_Reserve;
-    m_Header->ClientViewSize = 0;
-    m_Header->u1.s1.DataLength = (CSHORT)m_BodyCb;
-    m_Header->u1.s1.TotalLength = (CSHORT)(m_BodyCb + sizeof(PORT_MESSAGE));
+    PrepareHeader();
 
     ExpectedCb = m_ReplyCb + sizeof(PORT_MESSAGE);
     ReceivedCb = ExpectedCb;

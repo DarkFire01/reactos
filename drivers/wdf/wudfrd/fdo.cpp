@@ -71,6 +71,9 @@ ReflectorFdo::ReflectorFdo(
     RtlZeroMemory(&m_WudfxPdb, sizeof(m_WudfxPdb));
     RtlZeroMemory(&m_WppPdb, sizeof(m_WppPdb));
     m_IsCompanion = Driver->IsCompanion();
+    m_AllowImpersonation = FALSE;
+    m_ImpersonationLevel = SecurityAnonymous;
+    m_OpenFiles = 0;
 
     if (!NT_SUCCESS(Status))
         return;
@@ -226,6 +229,13 @@ ReflectorFdo::LoadDeviceSettings(VOID)
 
     if (RdReadDword(WudfKey, L"HidMarshalling", &Value) && Value < RD_HID_MARSHALLING_DEFAULT)
         m_HidMarshalling = Value;
+
+    /* Without a level the host may not impersonate the clients of this device */
+    if (RdReadDword(WudfKey, L"ImpersonationLevel", &Value) && Value <= SecurityDelegation)
+    {
+        m_AllowImpersonation = TRUE;
+        m_ImpersonationLevel = (SECURITY_IMPERSONATION_LEVEL)Value;
+    }
 
     ZwClose(WudfKey);
     return STATUS_SUCCESS;

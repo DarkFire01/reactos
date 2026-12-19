@@ -2,11 +2,15 @@
 list(APPEND SOURCE
     ctrl.cpp
     device.cpp
+    directory.cpp
     driver.cpp
     fdo.cpp
+    io.cpp
     lpc.cpp
     pnp.cpp
     process.cpp
+    property.cpp
+    registry.cpp
     stack.cpp
     wudfrd.h)
 
@@ -21,5 +25,5 @@ target_include_directories(wudfrd PRIVATE ${REACTOS_SOURCE_DIR}/sdk/include/reac
 
 target_link_libraries(wudfrd ntoskrnl_vista libcntpr ${PSEH_LIB})
 add_importlibs(wudfrd wdfldr ntoskrnl hal)
-add_cd_file(TARGET wudfrd DESTINATION reactos/system32/drivers NO_CAB FOR all)
+add_cd_file(TARGET wudfrd DESTINATION reactos/system32/drivers FOR all)
 add_registry_inf(wudfrd_reg.inf)

@@ -487,6 +487,7 @@ ReflectorFdo::PrepareToSendAddDevice(VOID)
         return STATUS_INSUFFICIENT_RESOURCES;
     }
 
+    m_Ctrl->SetFdo(this);
     return STATUS_SUCCESS;
 }
 

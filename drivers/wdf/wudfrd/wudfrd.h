@@ -102,6 +102,8 @@ class ReflectorDevice;
 class ReflectorFdo;
 class RdProcess;
 class RdPnpTracker;
+class RdIoRequest;
+class RdFileContext;
 
 /* Device extension shared by the FDOs and the control devices */
 typedef struct _RD_DEVICE_EXTENSION
@@ -129,6 +131,38 @@ typedef enum _RD_HOST_PORT
     RdHostPortNonStateChanging,
     RdHostPortCount
 } RD_HOST_PORT;
+
+/* I/O replies come back on the first two ports: IoEvent and IoCancel */
+#define RD_REPLY_PORTS 2
+
+/* What the port callback needs to drain one port */
+typedef struct _RD_REPLY_SINK
+{
+    RdProcess *Owner;
+    RD_HOST_PORT Which;
+    PCALLBACK_OBJECT Object;
+    PVOID Registration;
+} RD_REPLY_SINK, *PRD_REPLY_SINK;
+
+/* How one buffer of an I/O request reaches the host */
+#define RD_XFER_TO_HOST     0x01
+#define RD_XFER_FROM_HOST   0x02
+#define RD_XFER_MAP         0x04
+#define RD_XFER_LOCKED_MDL  0x08
+#define RD_XFER_POOL_COPY   0x10
+#define RD_XFER_DONE        0x20
+
+typedef struct _RD_XFER
+{
+    ULONG Flags;
+    ULONG Length;
+    PVOID Address;
+    PMDL Mdl;
+    PVOID Pool;
+    PMDL MapMdl;
+    PVOID MapPool;
+    PVOID HostAddress;
+} RD_XFER, *PRD_XFER;
 
 /* One driver or class extension of the device stack */
 typedef struct _RD_MODULE
@@ -237,6 +271,21 @@ public:
         _In_ LONGLONG Timeout,
         _Out_opt_ NTSTATUS *Status);
 
+    /* io.cpp: requests whose reply arrives through the port callback */
+    NTSTATUS Send(VOID);
+
+    VOID
+    SetSecurity(
+        _In_opt_ ALPC_HANDLE Context);
+
+    VOID
+    SetMessageContext(
+        _In_opt_ PVOID Context);
+
+    ULONG SentMessageId(VOID) const;
+
+    KmLpcClient *Client(VOID) const { return m_Client; }
+
 private:
     KmLpcRequest(
         _In_ KmLpcClient *Client,
@@ -251,6 +300,7 @@ private:
         _In_ BOOLEAN Reserve);
 
     VOID ReleaseView(VOID);
+    VOID PrepareHeader(VOID);
 
     KmLpcClient *m_Client;
     PALPC_MESSAGE_ATTRIBUTES m_Attributes;
@@ -297,6 +347,30 @@ public:
     ULONG TimeoutSeconds(VOID) const { return m_TimeoutSeconds; }
     HANDLE ProcessId(VOID) const { return PsGetProcessId(m_Process); }
 
+    /* io.cpp: requests waiting for a host reply on the I/O ports */
+    NTSTATUS WatchReplies(VOID);
+    VOID StopWatchingReplies(VOID);
+
+    VOID
+    TrackIo(
+        _In_ RdIoRequest *Request);
+
+    BOOLEAN
+    UntrackIo(
+        _In_ RdIoRequest *Request);
+
+    VOID
+    MarkSent(
+        _In_ RdIoRequest *Request,
+        _In_ ULONG MessageId);
+
+    RdIoRequest *
+    ReferenceIo(
+        _In_ ULONG MessageId,
+        _In_ ReflectorFdo *Fdo);
+
+    VOID FailOutstandingIo(VOID);
+
     LIST_ENTRY m_Link;
     LONG m_References;
     PEPROCESS m_Process;
@@ -315,6 +389,16 @@ private:
     LONG m_NoTimeoutDevices;
     KEVENT m_ConnectLock;
     KmLpcClient *m_Ports[RdHostPortCount];
+
+    VOID
+    DrainReplies(
+        _In_ RD_HOST_PORT Which);
+
+    static CALLBACK_FUNCTION ReplyArrived;
+
+    KSPIN_LOCK m_IoLock;
+    LIST_ENTRY m_IoList;
+    RD_REPLY_SINK m_Sinks[RD_REPLY_PORTS];
 };
 
 /* WDM device object owned by the reflector */
@@ -401,6 +485,16 @@ private:
     HANDLE m_ServiceProcessId;
 };
 
+/* A device interface the host registered for the framework, keyed by GUID and reference string */
+typedef struct _RD_DEVICE_INTERFACE
+{
+    LIST_ENTRY Link;
+    GUID InterfaceGuid;
+    UNICODE_STRING Reference;
+    UNICODE_STRING SymbolicLink;
+    BOOLEAN Enabled;
+} RD_DEVICE_INTERFACE, *PRD_DEVICE_INTERFACE;
+
 /* Per device control object the host opens through one of two reference strings */
 class RdCtrlDevice : public ReflectorDevice
 {
@@ -424,6 +518,13 @@ public:
         _In_ PDEVICE_OBJECT Source);
 
     LONGLONG OpenHandles(VOID) const { return m_ControlOpens + m_LowerOpens; }
+
+    VOID
+    SetFdo(
+        _In_ ReflectorFdo *Fdo)
+    {
+        m_Fdo = Fdo;
+    }
 
     PCWSTR
     ReferenceString(
@@ -449,13 +550,80 @@ private:
     IsControlFile(
         _In_ PIRP Irp) const;
 
+    NTSTATUS
+    OnDeviceInterfaceRequest(
+        _In_ PIRP Irp);
+
+    NTSTATUS
+    OnGetStackCapabilities(
+        _In_ PIRP Irp);
+
+    PRD_DEVICE_INTERFACE
+    FindInterfaceLocked(
+        _In_ const GUID *InterfaceGuid,
+        _In_ PCUNICODE_STRING Reference);
+
+    NTSTATUS
+    RegisterInterface(
+        _In_ const GUID *InterfaceGuid,
+        _In_ PCUNICODE_STRING Reference);
+
+    VOID
+    FreeInterfaces(VOID);
+
+    /* directory.cpp */
+    NTSTATUS
+    OnGetDirectoryPath(
+        _In_ PIRP Irp);
+
+    /* property.cpp */
+    NTSTATUS
+    OnGetUnifiedProperty(
+        _In_ PIRP Irp);
+
+    NTSTATUS
+    OnSetUnifiedProperty(
+        _In_ PIRP Irp);
+
+    /* registry.cpp */
+    NTSTATUS
+    OnOpenRegistryKey(
+        _In_ PIRP Irp);
+
+    NTSTATUS
+    CopyInterfaceLink(
+        _In_ PWUDF_INTERFACE_STORE_PARAMETERS HostParameters,
+        _In_ ULONG HostParametersCb,
+        _Out_ PUNICODE_STRING Link);
+
+    NTSTATUS
+    OpenInterfaceKey(
+        _In_ PWUDF_INTERFACE_STORE_PARAMETERS HostParameters,
+        _In_ ULONG HostParametersCb,
+        _In_opt_ PCUNICODE_STRING SubPath,
+        _In_ BOOLEAN Create,
+        _In_ BOOLEAN Volatile,
+        _In_ ACCESS_MASK DesiredAccess,
+        _Out_ PHANDLE Key,
+        _Out_ PULONG Disposition);
+
     static IO_COMPLETION_ROUTINE LowerCreateCompletion;
     static IO_COMPLETION_ROUTINE LowerCloseCompletion;
 
+    /* io.cpp */
+    NTSTATUS
+    OnTransferRequest(
+        _In_ PIRP Irp);
+
+    ReflectorFdo *m_Fdo;
     HANDLE m_HostProcessId;
+    PDEVICE_OBJECT m_Pdo;
     UNICODE_STRING m_ReferenceStrings[2];
     volatile LONG64 m_ControlOpens;
     volatile LONG64 m_LowerOpens;
+    LIST_ENTRY m_Interfaces;
+    ERESOURCE m_InterfaceLock;
+    BOOLEAN m_InterfaceLockReady;
 };
 
 /* Stages of a PnP or power request on its way through the reflector */
@@ -607,6 +775,11 @@ public:
 
     BOOLEAN IsDisabled(VOID) const { return m_Disabled != 0; }
     NTSTATUS HostReadyStatus(VOID) const { return m_CreateDeviceStackStatus; }
+    BOOLEAN IsLegacyStack(VOID) const { return m_IsLegacyStack; }
+
+    BOOLEAN
+    IsStackService(
+        _In_ PCUNICODE_STRING ServiceName);
 
     ULONG
     HostTimeoutSeconds(
@@ -615,9 +788,88 @@ public:
     LIST_ENTRY m_Link;
     ULONG m_DebugModeFlags;
 
+    /* io.cpp */
+    RdProcess *Process(VOID) const { return m_Process; }
+
+    VOID
+    FinishIo(
+        _In_ RdIoRequest *Request,
+        _In_reads_bytes_opt_(ReplyCb) const WUDFMESSAGE_REPLY_HEADER *Reply,
+        _In_ SIZE_T ReplyCb);
+
+    NTSTATUS
+    CopyIrpBuffer(
+        _In_ PIRP HostIrp);
+
+    NTSTATUS
+    MapIrpBuffer(
+        _In_ PIRP HostIrp);
+
+    VOID
+    SendCancel(
+        _In_ RdIoRequest *Request);
+
 protected:
     NTSTATUS OnPnp(_In_ PIRP Irp) override;
     NTSTATUS OnPower(_In_ PIRP Irp) override;
+
+    /* io.cpp */
+    NTSTATUS OnCreate(_In_ PIRP Irp) override;
+    NTSTATUS OnClose(_In_ PIRP Irp) override;
+    NTSTATUS OnDeviceControl(_In_ PIRP Irp) override;
+    NTSTATUS OnOther(_In_ PIRP Irp) override;
+
+private:
+    /* io.cpp */
+    NTSTATUS OnCleanup(_In_ PIRP Irp);
+    NTSTATUS OnReadWrite(_In_ PIRP Irp);
+
+    NTSTATUS
+    FindFileContext(
+        _In_ PIRP Irp,
+        _Outptr_result_maybenull_ class RdFileContext **File);
+
+    NTSTATUS
+    PrepareXfer(
+        _In_ PIRP Irp,
+        _Inout_ RdIoRequest *Request,
+        _In_ ULONG Index,
+        _In_ ULONG Flags,
+        _In_ ULONG Length,
+        _In_opt_ PVOID Address,
+        _In_opt_ PMDL Mdl,
+        _In_ BOOLEAN UserBuffer);
+
+    NTSTATUS
+    StartIo(
+        _In_ RdIoRequest *Request);
+
+    VOID
+    AbortIo(
+        _In_ RdIoRequest *Request,
+        _In_ NTSTATUS Status);
+
+    VOID
+    EndIo(
+        _In_ RdIoRequest *Request,
+        _In_ NTSTATUS Status,
+        _In_ ULONG_PTR Information);
+
+    VOID
+    FillIoHeader(
+        _In_ PIRP Irp,
+        _In_ RdIoRequest *Request,
+        _Out_ PWUDFMESSAGE_IO_HEADER Header,
+        _In_ UCHAR Message);
+
+    BOOLEAN
+    WantsMapping(
+        _In_ PMDL Mdl,
+        _In_ ULONG Length);
+
+    BOOLEAN m_AllowImpersonation;
+    SECURITY_IMPERSONATION_LEVEL m_ImpersonationLevel;
+    volatile LONG m_OpenFiles;
 
 private:
     NTSTATUS LoadDeviceSettings(VOID);
@@ -728,6 +980,82 @@ private:
     RdPnpTracker *m_CancelTracker;
     RdPnpTracker *m_SystemPowerTracker;
     RdPnpTracker *m_DevicePowerTracker;
+};
+
+#define RD_FILE_SIGNATURE 'eFdR'
+
+/* What the reflector keeps in FsContext of a file opened on its FDO */
+class RdFileContext : public RdPoolObject
+{
+public:
+    ULONG m_Signature;
+
+    RdFileContext(
+        _In_ ReflectorFdo *Fdo,
+        _In_ KPROCESSOR_MODE OpenMode);
+
+    ~RdFileContext();
+
+    NTSTATUS
+    CaptureSecurity(
+        _In_ PETHREAD Thread,
+        _In_ const SECURITY_QUALITY_OF_SERVICE *Qos);
+
+    ALPC_HANDLE
+    Security(
+        _In_ RD_HOST_PORT Which) const
+    {
+        return (Which < RD_REPLY_PORTS) ? m_Security[Which] : NULL;
+    }
+
+    ReflectorFdo *m_Fdo;
+    WUDF_CREATE_CONTEXT m_HostContext;
+    KmLpcRequest *m_Close;
+    BOOLEAN m_UserOpened;
+    BOOLEAN m_CleanupSent;
+
+private:
+    ALPC_HANDLE m_Security[RD_REPLY_PORTS];
+};
+
+/* One IRP the host works on; it lives until the host replied and the IRP completed */
+class RdIoRequest : public RdPoolObject
+{
+public:
+    RdIoRequest(
+        _In_ ReflectorFdo *Fdo,
+        _In_ PIRP Irp,
+        _In_ UCHAR Message,
+        _In_ RD_HOST_PORT Which);
+
+    ~RdIoRequest();
+
+    VOID Reference(VOID) { InterlockedIncrement(&m_References); }
+    VOID Release(VOID);
+
+    LIST_ENTRY m_Link;
+    ReflectorFdo *m_Fdo;
+    PIRP m_Irp;
+    UCHAR m_MajorFunction;
+    UCHAR m_Message;
+    RD_HOST_PORT m_Which;
+    KmLpcRequest *m_Lpc;
+    BOOLEAN m_OwnsLpc;
+    RdFileContext *m_File;
+    ULONG64 m_RequestId;
+    ULONG m_MessageId;
+    BOOLEAN m_Sent;
+    BOOLEAN m_Finished;
+    RD_XFER m_Xfer[IrpBufferIndexMax];
+    ULONG_PTR m_BytesCopied;
+    BOOLEAN m_CopiedIntoIrp;
+    PIO_WORKITEM m_CancelItem;
+
+    /* Serializes host copies and maps against the completion */
+    KEVENT m_XferLock;
+
+private:
+    volatile LONG m_References;
 };
 
 /* Driver wide state, reachable through the driver object extension */

@@ -682,6 +682,65 @@ typedef struct _WUDFMESSAGE_GET_DEVICE_INTERFACE_SYMBOLIC_LINK2_REPLY
     UCHAR SymbolicLink[];
 } WUDFMESSAGE_GET_DEVICE_INTERFACE_SYMBOLIC_LINK2_REPLY, *PWUDFMESSAGE_GET_DEVICE_INTERFACE_SYMBOLIC_LINK2_REPLY;
 
+/* IOCTL_WUDF_OPEN_REGISTRY_KEY; the reflector opens the key and returns a handle in the host */
+typedef struct _WUDF_INTERFACE_STORE_PARAMETERS
+{
+    GUID InterfaceGuid;
+    ULONG ReferenceCch;
+    WCHAR Reference[];
+} WUDF_INTERFACE_STORE_PARAMETERS, *PWUDF_INTERFACE_STORE_PARAMETERS;
+
+typedef struct _WUDF_OPEN_REGISTRY_KEY_REQUEST
+{
+    ULONG RootClass;
+    BOOLEAN CreateIfMissing;
+    BOOLEAN CreateVolatile;
+    ULONG DesiredAccess;
+    ULONG InterfaceParametersCb;
+    PWUDF_INTERFACE_STORE_PARAMETERS InterfaceParameters;
+    ULONG NameCch;
+    ULONG SubPathCch;
+    WCHAR Strings[];
+} WUDF_OPEN_REGISTRY_KEY_REQUEST, *PWUDF_OPEN_REGISTRY_KEY_REQUEST;
+
+typedef struct _WUDF_OPEN_REGISTRY_KEY_REPLY
+{
+    HANDLE Key;
+    ULONG Disposition;
+} WUDF_OPEN_REGISTRY_KEY_REPLY, *PWUDF_OPEN_REGISTRY_KEY_REPLY;
+
+/* IOCTL_WUDF_UNIFIED_PROPERTY_GET/SET on the device (root 0) or one of its interfaces (root 2) */
+typedef struct _WUDF_UNIFIED_PROPERTY_REQUEST
+{
+    ULONG RootClass;
+    ULONG InterfaceParametersCb;
+    PWUDF_INTERFACE_STORE_PARAMETERS InterfaceParameters;
+    GUID PropertySet;
+    ULONG PropertyId;
+    ULONG Lcid;
+    ULONG Flags;
+    union
+    {
+        ULONG PropertyType;     /* set */
+        ULONG BufferCb;         /* get */
+    };
+} WUDF_UNIFIED_PROPERTY_REQUEST, *PWUDF_UNIFIED_PROPERTY_REQUEST;
+
+/* A set request carries the value right behind the size; use FIELD_OFFSET, not sizeof */
+typedef struct _WUDF_SET_UNIFIED_PROPERTY_REQUEST
+{
+    WUDF_UNIFIED_PROPERTY_REQUEST Header;
+    ULONG DataCb;
+    UCHAR Data[];
+} WUDF_SET_UNIFIED_PROPERTY_REQUEST, *PWUDF_SET_UNIFIED_PROPERTY_REQUEST;
+
+typedef struct _WUDF_GET_UNIFIED_PROPERTY_REPLY
+{
+    ULONG RequiredCb;
+    ULONG PropertyType;
+    UCHAR Data[];
+} WUDF_GET_UNIFIED_PROPERTY_REPLY, *PWUDF_GET_UNIFIED_PROPERTY_REPLY;
+
 typedef struct _WUDFMESSAGE_GET_DIRECTORY_PATH
 {
     UCHAR Type;

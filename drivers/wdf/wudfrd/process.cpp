@@ -79,6 +79,9 @@ RdProcess::RdProcess(
     InitializeListHead(&m_Link);
     KeInitializeEvent(&m_ConnectLock, SynchronizationEvent, TRUE);
     RtlZeroMemory(m_Ports, sizeof(m_Ports));
+    KeInitializeSpinLock(&m_IoLock);
+    InitializeListHead(&m_IoList);
+    RtlZeroMemory(m_Sinks, sizeof(m_Sinks));
     ObReferenceObject(Process);
 
     m_IoEventPortName = RdCopyField(Request->IoEventPortName, RTL_NUMBER_OF(Request->IoEventPortName), &Status);
@@ -100,6 +103,9 @@ RdProcess::RdProcess(
 RdProcess::~RdProcess()
 {
     ULONG Index;
+
+    StopWatchingReplies();
+    FailOutstandingIo();
 
     for (Index = 0; Index < RdHostPortCount; Index++)
     {
@@ -240,6 +246,17 @@ RdProcess::ConnectToProcess(VOID)
         m_Ports[Index] = Client;
     }
 
+    /* I/O replies arrive through the port callback instead of a waiting thread */
+    if (NT_SUCCESS(Status))
+    {
+        Status = WatchReplies();
+        if (!NT_SUCCESS(Status))
+        {
+            DPRINT1("WUDFRd: Reply callbacks for host %lu failed (0x%lx)\n", HandleToUlong(ProcessId()), Status);
+            StopWatchingReplies();
+        }
+    }
+
     if (!NT_SUCCESS(Status))
     {
         for (Index = 0; Index < RdHostPortCount; Index++)
@@ -272,6 +289,9 @@ RdProcess::DisableProcess(VOID)
         if (m_Ports[Index] != NULL)
             m_Ports[Index]->Sever();
     }
+
+    /* Nothing the host held can be answered any more */
+    FailOutstandingIo();
 }
 
 /* Driver side bookkeeping */
