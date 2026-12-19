@@ -178,86 +178,156 @@ NdisDot11ReceiveToEthernet(
     }
 }
 
-/**
- * @brief
- * Turns one 802.3 frame into an 802.11 data frame addressed to the AP.
- */
-static
-BOOLEAN
-NdisDot11SendNetBuffer(
-    _In_ PMINIPORT_CORE Core,
-    _In_ PNET_BUFFER NetBuffer)
+typedef struct _DOT11_SEND_BUFFER
 {
-    DOT11_ETHERNET_HEADER Ethernet;
+    NET_BUFFER Buffer;
+    PNET_BUFFER Original;
+    UCHAR Data[ANYSIZE_ARRAY];
+} DOT11_SEND_BUFFER, *PDOT11_SEND_BUFFER;
+
+static
+VOID
+NTAPI
+NdisDot11FreeSendBuffers(
+    _In_opt_ PNET_BUFFER Buffer)
+{
+    PDOT11_SEND_BUFFER Frame;
+    PNET_BUFFER Next;
+
+    while (Buffer)
+    {
+        Next = NET_BUFFER_NEXT_NB(Buffer);
+        Frame = CONTAINING_RECORD(Buffer, DOT11_SEND_BUFFER, Buffer);
+        NdisFreeMdl(NET_BUFFER_FIRST_MDL(Buffer));
+        ExFreePoolWithTag(Frame, NDIS_TAG);
+        Buffer = Next;
+    }
+}
+
+static
+NDIS_STATUS
+NTAPI
+NdisDot11SendNetBuffer(
+    _In_ PLOGICAL_ADAPTER Adapter,
+    _In_ PNET_BUFFER Original,
+    _Out_ PNET_BUFFER *Result)
+{
+    const ULONG Grow = DOT11_DATA_HEADER_LENGTH + DOT11_SNAP_LENGTH - DOT11_ETHERNET_LENGTH;
+    ULONG Length = NET_BUFFER_DATA_LENGTH(Original);
+    ULONG Offset = Adapter->Core.DataBackFillSize;
+    PDOT11_SEND_BUFFER Frame;
+    PDOT11_ETHERNET_HEADER Ethernet;
     PDOT11_DATA_HEADER Dot11;
     PDOT11_LLC_SNAP Snap;
-    PVOID Data;
-    NDIS_STATUS Status;
-    ULONG Grow;
+    PUCHAR Data;
+    PMDL Mdl;
+    ULONG Size;
 
-    Data = NdisGetDataBuffer(NetBuffer, DOT11_ETHERNET_LENGTH, &Ethernet, 1, 0);
-    if (Data == NULL)
-        return FALSE;
-    if (Data != &Ethernet)
-        RtlCopyMemory(&Ethernet, Data, DOT11_ETHERNET_LENGTH);
-
-    Grow = DOT11_DATA_HEADER_LENGTH + DOT11_SNAP_LENGTH - DOT11_ETHERNET_LENGTH;
-    Status = NdisRetreatNetBufferDataStart(NetBuffer, Grow, 0, NULL);
-    if (Status != NDIS_STATUS_SUCCESS)
-        return FALSE;
-
-    Dot11 = NdisGetDataBuffer(NetBuffer, DOT11_DATA_HEADER_LENGTH + DOT11_SNAP_LENGTH, NULL, 1, 0);
-    if (Dot11 == NULL)
+    if (Length < DOT11_ETHERNET_LENGTH || Length > MAXULONG - Grow ||
+        Offset > MAXULONG - Grow - Length)
     {
-        NdisAdvanceNetBufferDataStart(NetBuffer, Grow, FALSE, NULL);
-        return FALSE;
+        return NDIS_STATUS_INVALID_LENGTH;
     }
 
-    RtlZeroMemory(Dot11, DOT11_DATA_HEADER_LENGTH);
-    Dot11->FrameControl = DOT11_FC_TYPE_DATA | DOT11_FC_TO_DS;
-    RtlCopyMemory(Dot11->Address1, Core->Dot11Bssid, DOT11_ADDRESS_LENGTH);
-    RtlCopyMemory(Dot11->Address2, Ethernet.Source, DOT11_ADDRESS_LENGTH);
-    RtlCopyMemory(Dot11->Address3, Ethernet.Destination, DOT11_ADDRESS_LENGTH);
+    /* Legacy packets have no headroom and can span multiple MDLs. */
+    Size = Offset + Grow + Length;
+    if (Size > MAXULONG - FIELD_OFFSET(DOT11_SEND_BUFFER, Data))
+        return NDIS_STATUS_INVALID_LENGTH;
 
-    Snap = (PDOT11_LLC_SNAP)((PUCHAR)Dot11 + DOT11_DATA_HEADER_LENGTH);
+    Frame = ExAllocatePoolWithTag(NonPagedPool, FIELD_OFFSET(DOT11_SEND_BUFFER, Data) + Size, NDIS_TAG);
+    if (Frame == NULL)
+        return NDIS_STATUS_RESOURCES;
+
+    Data = Frame->Data + Offset;
+    Ethernet = NdisGetDataBuffer(Original, Length, Data + Grow, 1, 0);
+    if (Ethernet == NULL)
+    {
+        ExFreePoolWithTag(Frame, NDIS_TAG);
+        return NDIS_STATUS_RESOURCES;
+    }
+
+    if ((PUCHAR)Ethernet != Data + Grow)
+        RtlCopyMemory(Data + Grow, Ethernet, Length);
+
+    Dot11 = (PDOT11_DATA_HEADER)Data;
+    Snap = (PDOT11_LLC_SNAP)(Data + sizeof(*Dot11));
+    RtlMoveMemory(Dot11->Address3, Data + Grow, DOT11_ADDRESS_LENGTH);
+    RtlMoveMemory(Dot11->Address2, Data + Grow + DOT11_ADDRESS_LENGTH, DOT11_ADDRESS_LENGTH);
+    RtlCopyMemory(Dot11->Address1, Adapter->Core.Dot11Bssid, DOT11_ADDRESS_LENGTH);
+    Dot11->FrameControl = DOT11_FC_TYPE_DATA | DOT11_FC_TO_DS;
+    Dot11->DurationId = 0;
+    Dot11->SequenceControl = 0;
+
+    /* The Ethernet type is already at the end of the SNAP header. */
     Snap->Dsap = 0xAA;
     Snap->Ssap = 0xAA;
     Snap->Control = 0x03;
-    Snap->Oui[0] = 0;
-    Snap->Oui[1] = 0;
-    Snap->Oui[2] = 0;
-    Snap->Type = Ethernet.Type;
-    return TRUE;
+    RtlZeroMemory(Snap->Oui, sizeof(Snap->Oui));
+
+    Mdl = NdisAllocateMdl(Adapter, Frame->Data, Size);
+    if (Mdl == NULL)
+    {
+        ExFreePoolWithTag(Frame, NDIS_TAG);
+        return NDIS_STATUS_RESOURCES;
+    }
+
+    RtlZeroMemory(&Frame->Buffer, sizeof(Frame->Buffer));
+    Frame->Original = Original;
+    NET_BUFFER_FIRST_MDL(&Frame->Buffer) = Mdl;
+    NET_BUFFER_CURRENT_MDL(&Frame->Buffer) = Mdl;
+    NET_BUFFER_CURRENT_MDL_OFFSET(&Frame->Buffer) = Offset;
+    NET_BUFFER_DATA_OFFSET(&Frame->Buffer) = Offset;
+    NET_BUFFER_DATA_LENGTH(&Frame->Buffer) = Length + Grow;
+    *Result = &Frame->Buffer;
+    return NDIS_STATUS_SUCCESS;
 }
 
-/**
- * @brief
- * Rewrites 802.3 sends as 802.11 before the miniport is given them. Frames go
- * nowhere until the adapter has an association to address them to.
- */
-VOID
+_Use_decl_annotations_
+NDIS_STATUS
 NTAPI
 NdisDot11SendToNative(
-    _In_ PLOGICAL_ADAPTER Adapter,
-    _In_ PNET_BUFFER_LIST NetBufferLists)
+    PLOGICAL_ADAPTER Adapter,
+    PNET_BUFFER_LIST NetBufferList)
 {
-    PMINIPORT_CORE Core = &Adapter->Core;
-    PNET_BUFFER_LIST NetBufferList;
-    PNET_BUFFER NetBuffer;
+    PNET_BUFFER Original = NET_BUFFER_LIST_FIRST_NB(NetBufferList);
+    PNET_BUFFER Head = NULL;
+    PNET_BUFFER *Tail = &Head;
+    NDIS_STATUS Status;
 
-    if (!Core->Dot11Associated)
-        return;
+    if (!Adapter->Core.Dot11Associated)
+        return NDIS_STATUS_MEDIA_DISCONNECTED;
+    if (!Original)
+        return NDIS_STATUS_INVALID_LENGTH;
 
-    for (NetBufferList = NetBufferLists;
-         NetBufferList != NULL;
-         NetBufferList = NET_BUFFER_LIST_NEXT_NBL(NetBufferList))
+    for (; Original; Original = NET_BUFFER_NEXT_NB(Original))
     {
-        for (NetBuffer = NET_BUFFER_LIST_FIRST_NB(NetBufferList);
-             NetBuffer != NULL;
-             NetBuffer = NET_BUFFER_NEXT_NB(NetBuffer))
+        Status = NdisDot11SendNetBuffer(Adapter, Original, Tail);
+        if (Status != NDIS_STATUS_SUCCESS)
         {
-            NdisDot11SendNetBuffer(Core, NetBuffer);
+            NdisDot11FreeSendBuffers(Head);
+            return Status;
         }
+        Tail = &NET_BUFFER_NEXT_NB(*Tail);
+    }
+
+    NET_BUFFER_LIST_FIRST_NB(NetBufferList) = Head;
+    return NDIS_STATUS_SUCCESS;
+}
+
+_Use_decl_annotations_
+VOID
+NTAPI
+NdisDot11RestoreSends(
+    PNET_BUFFER_LIST NetBufferLists)
+{
+    PNET_BUFFER_LIST List;
+    PNET_BUFFER Head;
+
+    for (List = NetBufferLists; List; List = NET_BUFFER_LIST_NEXT_NBL(List))
+    {
+        Head = NET_BUFFER_LIST_FIRST_NB(List);
+        NET_BUFFER_LIST_FIRST_NB(List) = CONTAINING_RECORD(Head, DOT11_SEND_BUFFER, Buffer)->Original;
+        NdisDot11FreeSendBuffers(Head);
     }
 }
 

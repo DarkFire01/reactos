@@ -377,6 +377,16 @@ CoreSendNetBufferLists(
         if (CoreLoopback(Adapter, NetBufferList, PortNumber, SendFlags))
             continue;
 
+        if (NdisDot11Active(Adapter))
+        {
+            NDIS_STATUS Status = NdisDot11SendToNative(Adapter, NetBufferList);
+            if (Status != NDIS_STATUS_SUCCESS)
+            {
+                CoreCompleteSendsNow(Adapter, NetBufferList, Status);
+                continue;
+            }
+        }
+
         if (Tail == NULL)
             Head = NetBufferList;
         else
@@ -393,6 +403,8 @@ CoreSendNetBufferLists(
     if (Core->State != CoreMiniportRunning)
     {
         KeReleaseSpinLock(&Core->Lock, OldIrql);
+        if (NdisDot11Active(Adapter))
+            NdisDot11RestoreSends(Head);
         CoreCompleteSendsNow(Adapter, Head, NDIS_STATUS_PAUSED);
         return;
     }
@@ -408,21 +420,10 @@ CoreSendNetBufferLists(
     else
         SendFlags &= ~NDIS_SEND_FLAGS_DISPATCH_LEVEL;
 
-    /* Ethernet sends become 802.11 before a native 802.11 miniport sees them */
-    if (NdisDot11Active(Adapter))
-    {
-        NDIS_DbgPrint(MIN_TRACE, ("DOT11TRACE: TX convert start\n"));
-        NdisDot11SendToNative(Adapter, Head);
-        NDIS_DbgPrint(MIN_TRACE, ("DOT11TRACE: TX convert done, into miniport\n"));
-    }
-
     Core->Dispatch->SendNetBufferListsHandler(CORE_DISPATCH_CONTEXT(Adapter),
                                               Head,
                                               PortNumber,
                                               SendFlags);
-
-    if (NdisDot11Active(Adapter))
-        NDIS_DbgPrint(MIN_TRACE, ("DOT11TRACE: TX miniport returned\n"));
 }
 
 /**
@@ -459,10 +460,8 @@ NdisMSendNetBufferListsComplete(
         KeRaiseIrql(DISPATCH_LEVEL, &OldIrql);
 
     if (NdisDot11Active(Adapter))
-        NDIS_DbgPrint(MIN_TRACE, ("DOT11TRACE: send complete start\n"));
+        NdisDot11RestoreSends(NetBufferList);
     CoreSendsDone(Adapter, NetBufferList, NDIS_SEND_COMPLETE_FLAGS_DISPATCH_LEVEL);
-    if (NdisDot11Active(Adapter))
-        NDIS_DbgPrint(MIN_TRACE, ("DOT11TRACE: send complete done\n"));
 
     KeAcquireSpinLockAtDpcLevel(&Core->Lock);
     Core->OutstandingSends -= Count;
@@ -699,11 +698,7 @@ NdisMIndicateReceiveNetBufferLists(
     {
         /* Native 802.11 frames become Ethernet before a protocol sees them */
         if (NdisDot11Active(Adapter))
-        {
-            NDIS_DbgPrint(MIN_TRACE, ("DOT11TRACE: RX convert start\n"));
             NdisDot11ReceiveToEthernet(Adapter, NetBufferList);
-            NDIS_DbgPrint(MIN_TRACE, ("DOT11TRACE: RX convert done, into protocols\n"));
-        }
 
         CoreIndicateReceive(Adapter, NetBufferList, PortNumber, ReceiveFlags, NULL, FALSE, &Unheld);
     }

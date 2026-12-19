@@ -655,11 +655,16 @@ NdisDot11ReceiveToEthernet(
     _In_ PLOGICAL_ADAPTER Adapter,
     _In_ PNET_BUFFER_LIST NetBufferLists);
 
-VOID
+NDIS_STATUS
 NTAPI
 NdisDot11SendToNative(
     _In_ PLOGICAL_ADAPTER Adapter,
-    _In_ PNET_BUFFER_LIST NetBufferLists);
+    _Inout_ PNET_BUFFER_LIST NetBufferList);
+
+VOID
+NTAPI
+NdisDot11RestoreSends(
+    _Inout_ PNET_BUFFER_LIST NetBufferLists);
 
 VOID
 NTAPI
