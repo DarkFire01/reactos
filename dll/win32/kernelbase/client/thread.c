@@ -389,7 +389,16 @@ ExitThread(IN DWORD uExitCode)
     /* Tell the Kernel to free the Stack */
     NtCurrentTeb()->FreeStackOnTermination = TRUE;
 #endif
-    NtTerminateThread(NULL, uExitCode);
+    /* A peer can exit while the loader runs thread detach callbacks. */
+    Status = NtTerminateThread(NULL, uExitCode);
+    if (Status == STATUS_CANT_TERMINATE_SELF)
+    {
+        /* Process detach needs the activation stack that thread detach released. */
+        Status = RtlAllocateActivationContextStack(&NtCurrentTeb()->ActivationContextStackPointer);
+        if (NT_SUCCESS(Status))
+            ExitProcess(uExitCode);
+        NtTerminateProcess(NtCurrentProcess(), uExitCode);
+    }
 
     /* We should never reach this place */
     ERROR_FATAL("It should not happen\n");
