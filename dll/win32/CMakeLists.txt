@@ -314,6 +314,7 @@ add_subdirectory(wsock32)
 add_subdirectory(wtsapi32)
 add_subdirectory(wuapi)
 add_subdirectory(wudfplatform)
+add_subdirectory(wpprecorderum)
 add_subdirectory(xmllite)
 add_subdirectory(xolehlp)
 

@@ -1,0 +1,5 @@
+1 stdcall WppAutoLogGetDefaultHandle(ptr)
+2 stdcall WppAutoLogStart(ptr ptr ptr)
+3 stdcall WppAutoLogStop(ptr)
+4 varargs WppAutoLogTrace(ptr long long ptr long)
+5 stdcall imp_WppRecorderLogDumpLiveData(ptr ptr ptr ptr ptr)
