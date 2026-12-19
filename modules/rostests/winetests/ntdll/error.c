@@ -126,6 +126,13 @@ static void cmp_call4(NTSTATUS win_nt, ULONG win32_1, ULONG win32_2, const char*
 
 static void run_error_tests(void)
 {
+    cmp(0xc0070005,                              ERROR_ACCESS_DENIED);
+    cmp(0x80070005,                              ERROR_ACCESS_DENIED);
+    cmp(0xd0070005,                              ERROR_MR_MID_NOT_FOUND);
+    cmp(STATUS_GRAPHICS_WINDOWLESS_PRESENT_DISABLED, ERROR_GRAPHICS_WINDOWLESS_PRESENT_DISABLED);
+    cmp(STATUS_GRAPHICS_INDIRECT_DISPLAY_DEVICE_STOPPED, ERROR_GRAPHICS_INDIRECT_DISPLAY_DEVICE_STOPPED);
+    cmp(0xd01e0013,                              ERROR_GRAPHICS_INDIRECT_DISPLAY_DEVICE_STOPPED);
+    cmp(0xc01e0014,                              ERROR_MR_MID_NOT_FOUND);
     cmp(STATUS_DATATYPE_MISALIGNMENT,            ERROR_NOACCESS);
     cmp(STATUS_ACCESS_VIOLATION,                 ERROR_NOACCESS);
     cmp2(STATUS_DATATYPE_MISALIGNMENT_ERROR,     ERROR_NOACCESS);

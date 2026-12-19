@@ -32,7 +32,7 @@ struct error_table
     const DWORD *table;
 };
 
-static const struct error_table error_table[23];
+static const struct error_table error_table[24];
 
 /**************************************************************************
  *           RtlNtStatusToDosErrorNoTeb (NTDLL.@)
@@ -54,6 +54,9 @@ RtlNtStatusToDosErrorNoTeb(IN NTSTATUS Status)
 
     if (!Status || (Status & 0x20000000)) return Status;
 
+    if (HIWORD(Status) == 0xc007 || HIWORD(Status) == 0x8007)
+        return LOWORD(Status);
+
     /* 0xd... is equivalent to 0xc... */
     if ((Status & 0xf0000000) == 0xd0000000) Status &= ~0x10000000;
 
@@ -72,7 +75,6 @@ RtlNtStatusToDosErrorNoTeb(IN NTSTATUS Status)
 
     /* now some special cases */
     if (HIWORD(Status) == 0xc001) return LOWORD(Status);
-    if (HIWORD(Status) == 0x8007) return LOWORD(Status);
 
 no_mapping:
     DPRINT1( "no mapping for %08x\n", Status );
@@ -1549,6 +1551,33 @@ static const DWORD table_c0150001[39] =
    ERROR_SXS_FILE_HASH_MISSING             /* c0150027 (STATUS_SXS_FILE_HASH_MISSING) */
 };
 
+static const DWORD table_c01e0000[] =
+{
+   ERROR_GRAPHICS_NOT_EXCLUSIVE_MODE_OWNER,
+   ERROR_GRAPHICS_INSUFFICIENT_DMA_BUFFER,
+   ERROR_GRAPHICS_INVALID_DISPLAY_ADAPTER,
+   ERROR_GRAPHICS_ADAPTER_WAS_RESET,
+   ERROR_GRAPHICS_INVALID_DRIVER_MODEL,
+   ERROR_GRAPHICS_PRESENT_MODE_CHANGED,
+   ERROR_GRAPHICS_PRESENT_OCCLUDED,
+   ERROR_GRAPHICS_PRESENT_DENIED,
+   ERROR_GRAPHICS_CANNOTCOLORCONVERT,
+   ERROR_GRAPHICS_DRIVER_MISMATCH,
+   0,
+   ERROR_GRAPHICS_PRESENT_REDIRECTION_DISABLED,
+   ERROR_GRAPHICS_PRESENT_UNOCCLUDED,
+   ERROR_GRAPHICS_WINDOWDC_NOT_AVAILABLE,
+   ERROR_GRAPHICS_WINDOWLESS_PRESENT_DISABLED,
+   ERROR_GRAPHICS_PRESENT_INVALID_WINDOW,
+   ERROR_GRAPHICS_PRESENT_BUFFER_NOT_BOUND,
+   ERROR_GRAPHICS_VAIL_STATE_CHANGED,
+   ERROR_GRAPHICS_INDIRECT_DISPLAY_ABANDON_SWAPCHAIN,
+   ERROR_GRAPHICS_INDIRECT_DISPLAY_DEVICE_STOPPED,
+   0, 0, 0, 0,
+   ERROR_GRAPHICS_MPO_ALLOCATION_UNPINNED,
+   0xc0262019 /* STATUS_GRAPHICS_SETDISPLAYMODE_REQUIRED */
+};
+
 static const struct error_table error_table[] =
 {
     { 0x00000102, 0x00000122, table_00000102 },
@@ -1573,5 +1602,6 @@ static const struct error_table error_table[] =
     { 0xc00a0001, 0xc00a0037, table_c00a0001 },
     { 0xc0130001, 0xc0130017, table_c0130001 },
     { 0xc0150001, 0xc0150028, table_c0150001 },
+    { 0xc01e0000, 0xc01e0000 + RTL_NUMBER_OF(table_c01e0000), table_c01e0000 },
     { 0, 0, NULL }  /* last entry */
 };
