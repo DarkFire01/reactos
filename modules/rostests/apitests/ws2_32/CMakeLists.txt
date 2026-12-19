@@ -16,6 +16,7 @@ list(APPEND SOURCE
     recv.c
     send.c
     WSAAsync.c
+    WSAConnect.c
     WSAIoctl.c
     WSARecv.c
     WSAStartup.c)

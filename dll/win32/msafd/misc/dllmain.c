@@ -564,6 +564,9 @@ TranslateNtStatusError(NTSTATUS Status)
        case STATUS_INSUFFICIENT_RESOURCES:
           return WSAENOBUFS;
 
+       case STATUS_CONNECTION_ACTIVE:
+          return WSAEISCONN;
+
        case STATUS_INVALID_CONNECTION:
           return WSAENOTCONN;
 
@@ -2072,6 +2075,14 @@ WSPConnect(SOCKET Handle,
     if (!Socket)
     {
         if (lpErrno) *lpErrno = WSAENOTSOCK;
+        return SOCKET_ERROR;
+    }
+
+    if (Socket->SharedData->State == SocketConnected &&
+        !(Socket->SharedData->ServiceFlags1 & XP1_CONNECTIONLESS))
+    {
+        if (lpErrno)
+            *lpErrno = WSAEISCONN;
         return SOCKET_ERROR;
     }
 
