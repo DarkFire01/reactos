@@ -188,6 +188,13 @@ PinWaveRTIsPcm(
            IsEqualGUIDAligned(Wave->SubFormat, KSDATAFORMAT_SUBTYPE_IEEE_FLOAT);
 }
 
+/* Some x64 miniports use pointer-sized stores for both ULONG outputs. */
+union WAVERT_BUFFER_VALUE
+{
+    ULONG Value;
+    ULONG_PTR Storage;
+};
+
 /* Whether the miniport's buffer lies in its MDL and starts in the first page */
 static
 BOOL
@@ -278,7 +285,9 @@ PinWaveRTAudioGetAudioBuffer(
     PKSRTAUDIO_BUFFER_PROPERTY Property = (PKSRTAUDIO_BUFFER_PROPERTY)Request;
     CPortPinWaveRT *Pin = PinWaveRTFromIrp(Irp);
     MEMORY_CACHING_TYPE CacheType = MmCached;
-    ULONG Requested, Align, Size = 0, Offset = 0, Attempt;
+    WAVERT_BUFFER_VALUE BufferSize = {}, BufferOffset = {};
+    ULONG &Size = BufferSize.Value, &Offset = BufferOffset.Value;
+    ULONG Requested, Align, Attempt;
     BOOL Growing = TRUE;
     NTSTATUS Status;
 
@@ -534,7 +543,9 @@ PinWaveRTAudioGetBufferWithNotification(
     PKSRTAUDIO_BUFFER_PROPERTY_WITH_NOTIFICATION Property = (PKSRTAUDIO_BUFFER_PROPERTY_WITH_NOTIFICATION)Request;
     CPortPinWaveRT *Pin = PinWaveRTFromIrp(Irp);
     MEMORY_CACHING_TYPE CacheType = MmCached;
-    ULONG Requested, Align, Size = 0, Offset = 0;
+    WAVERT_BUFFER_VALUE BufferSize = {}, BufferOffset = {};
+    ULONG &Size = BufferSize.Value, &Offset = BufferOffset.Value;
+    ULONG Requested, Align;
     NTSTATUS Status;
 
     UNREFERENCED_PARAMETER(Data);
