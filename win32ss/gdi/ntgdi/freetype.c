@@ -7630,8 +7630,9 @@ GreGetCharWidthW(
 
         FT_Load_Glyph(face, glyph_index, FT_LOAD_DEFAULT);
 
+        /* Windows reports float widths in sixteenths of a unit */
         if (!fl)
-            SafeBuffF[i - FirstChar] = (FLOAT) ((face->glyph->advance.x + 32) >> 6);
+            SafeBuffF[i - FirstChar] = (FLOAT)((face->glyph->advance.x + 32) >> 6) / 16.0f;
         else
             SafeBuffI[i - FirstChar] = (face->glyph->advance.x + 32) >> 6;
     }
