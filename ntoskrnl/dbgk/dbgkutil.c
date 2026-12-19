@@ -485,10 +485,6 @@ DbgkWerCaptureLiveKernelDump(
     _In_opt_ PDBGK_LIVEDUMP_CALLBACK_ROUTINE CallbackRoutine,
     _In_ DBGK_LIVEDUMP_FLAGS Flags)
 {
-    UNREFERENCED_PARAMETER(P1);
-    UNREFERENCED_PARAMETER(P2);
-    UNREFERENCED_PARAMETER(P3);
-    UNREFERENCED_PARAMETER(P4);
     UNREFERENCED_PARAMETER(CallbackContext);
     UNREFERENCED_PARAMETER(CallbackRoutine);
     UNREFERENCED_PARAMETER(Flags);
@@ -499,7 +495,7 @@ DbgkWerCaptureLiveKernelDump(
         return STATUS_INVALID_LEVEL;
     }
 
-    DPRINT1("Live kernel dump for %S (bug check 0x%lx) refused, live dumps are off\n",
-            ComponentName, BugCheckCode);
+    DPRINT1("Live kernel dump for %S (bug check 0x%lx, %p %p %p %p) refused, live dumps are off\n",
+            ComponentName, BugCheckCode, (PVOID)P1, (PVOID)P2, (PVOID)P3, (PVOID)P4);
     return STATUS_CONTENT_BLOCKED;
 }
