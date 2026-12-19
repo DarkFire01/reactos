@@ -293,6 +293,8 @@ macro(dir_to_num dir var)
         set(${var} 98)
     elseif(${dir} STREQUAL reactos/SystemApps/ShellExperienceHost_cw5n1h2txyewy)
         set(${var} 99)
+    elseif(${dir} STREQUAL reactos/system32/drivers/UMDF)
+        set(${var} 100)
 
     else()
         message(FATAL_ERROR "Wrong destination: ${dir}")

@@ -120,6 +120,7 @@ Signature = "$Windows NT$"
 97 = MobileShell\skins\W10M\themes
 98 = SystemApps
 99 = SystemApps\ShellExperienceHost_cw5n1h2txyewy
+100 = system32\drivers\UMDF
 
 .InfEnd
 
