@@ -21,6 +21,7 @@
 
 #include "setuplib.h"
 extern BOOLEAN IsUnattendedSetup; // HACK
+extern BOOLEAN SetupBootDebugNet;
 
 #include "bootsup.h"
 
@@ -85,13 +86,14 @@ CreateFreeLoaderReactOSEntries(
     Options->OsLoadOptions  = L"/DEBUG /DEBUGPORT=COM1 /BAUDRATE=115200 /SOS";
     AddBootStoreEntry(BootStoreHandle, BootEntry, MAKESTRKEY(L"ReactOS_Debug"));
 
-    /* ReactOS_Debug_Net */
-    // BootEntry->BootEntryKey = MAKESTRKEY(L"ReactOS_Debug_Net");
-    BootEntry->FriendlyName = L"\"ReactOS (Debug) Network\"";
-    Options->OsLoadOptions  = L"/DEBUG /DEBUGPORT=NET /HOST_IP=10.0.0.124 /HOST_PORT=50000 /ENCRYPTION_KEY=make.reactos.great.again /SOS";
-    AddBootStoreEntry(BootStoreHandle, BootEntry, MAKESTRKEY(L"ReactOS_Debug_Net"));
+    if (SetupBootDebugNet && IsUefiBoot())
+    {
+        BootEntry->FriendlyName = L"\"ReactOS (Debug) Network\"";
+        Options->OsLoadOptions  = L"/DEBUG /DEBUGPORT=NET /HOST_IP=10.0.0.124 /HOST_PORT=50000 /ENCRYPTION_KEY=make.reactos.great.again /SOS";
+        AddBootStoreEntry(BootStoreHandle, BootEntry, MAKESTRKEY(L"ReactOS_Debug_Net"));
+    }
 
-        /* ReactOS_Debug_USB */
+    /* ReactOS_Debug_USB */
     // BootEntry->BootEntryKey = MAKESTRKEY(L"ReactOS_Debug_USB");
     BootEntry->FriendlyName = L"\"ReactOS (Debug) USB\"";
     Options->OsLoadOptions  = L"/DEBUG /DEBUGPORT=USB /TARGETNAME=ReactOSDebugDev /FRLDRSCREENLOG /SOS";
@@ -143,6 +145,11 @@ CreateFreeLoaderReactOSEntries(
 
 
     /* DefaultOS=ReactOS */
+    if (SetupBootDebugNet && IsUefiBoot())
+        BootOptions.NextBootEntryKey = MAKESTRKEY(L"ReactOS_Debug_Net");
+    else if (IsUnattendedSetup && IsUefiBoot())
+        BootOptions.NextBootEntryKey = MAKESTRKEY(L"ReactOS");
+    else
 #if DBG && !defined(_WINKD_)
     if (IsUnattendedSetup)
     {
@@ -172,6 +179,9 @@ CreateFreeLoaderReactOSEntries(
         BootOptions.Timeout = 10;
     }
 #endif
+
+    if (SetupBootDebugNet && IsUefiBoot())
+        BootOptions.Timeout = 5;
 
     SetBootStoreOptions(BootStoreHandle, &BootOptions,
                         BOOT_OPTIONS_TIMEOUT | BOOT_OPTIONS_NEXT_BOOTENTRY_KEY);
@@ -1011,9 +1021,14 @@ InstallEfiBootLoader(
         return Status;
     }
 
-    /* Copy the loader under the name the firmware starts by default */
+    /* The removable boot path on a BsdNet stick starts the network client. */
     CombinePaths(SrcPath, ARRAYSIZE(SrcPath), 2,
-                 SourceRootPath->Buffer, L"\\efi\\boot\\" EFI_BOOT_FILE_NAME);
+                 SourceRootPath->Buffer, L"\\EFI\\BsdNet\\uefildr.efi");
+    if (!DoesFileExist(NULL, SrcPath))
+    {
+        CombinePaths(SrcPath, ARRAYSIZE(SrcPath), 2,
+                     SourceRootPath->Buffer, L"\\efi\\boot\\" EFI_BOOT_FILE_NAME);
+    }
     CombinePaths(DstPath, ARRAYSIZE(DstPath), 2,
                  SystemRootPath->Buffer, L"EFI\\BOOT\\" EFI_BOOT_FILE_NAME);
 

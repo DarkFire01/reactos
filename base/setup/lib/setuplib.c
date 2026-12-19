@@ -26,6 +26,7 @@
 
 HANDLE ProcessHeap;
 BOOLEAN IsUnattendedSetup = FALSE;
+BOOLEAN SetupBootDebugNet = FALSE;
 static PCWSTR InfUnattendSignature = L"$ReactOS$";
 
 /* FUNCTIONS ****************************************************************/
@@ -399,6 +400,9 @@ CheckUnattendedSetup(
         if (SpInfGetIntField(&Context, 1, &IntValue))
             pSetupData->FsType = IntValue;
     }
+
+    SetupBootDebugNet = !CompareInfFirstLineString(UnattendInf, L"Unattend",
+                                                   L"BootDebugTransport", L"NET");
 
 Quit:
     SpInfCloseInfFile(UnattendInf);
