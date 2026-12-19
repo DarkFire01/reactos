@@ -1220,6 +1220,15 @@ KiFindIdealProcessor(
  * the copy that used to stand in for them went with the routines when they
  * moved out of the ntoskrnl_vista library and into the kernel proper.
  */
+_IRQL_requires_max_(DISPATCH_LEVEL)
+NTSTATUS
+NTAPI
+KeQueryLogicalProcessorRelationship(
+    _In_opt_ PPROCESSOR_NUMBER ProcessorNumber,
+    _In_ LOGICAL_PROCESSOR_RELATIONSHIP RelationshipType,
+    _Out_writes_bytes_opt_(*Length) PSYSTEM_LOGICAL_PROCESSOR_INFORMATION_EX Information,
+    _Inout_ PULONG Length);
+
 KAFFINITY
 NTAPI
 KeProcessorGroupAffinity(

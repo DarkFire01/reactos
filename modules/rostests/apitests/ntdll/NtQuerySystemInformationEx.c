@@ -1350,6 +1350,47 @@ static void Test_SystemLogicalProcessorAndGroupInformation(void) // 107
         winetest_pop_context();
     }
 
+    Relationship = RelationAll;
+    Status = pNtQuerySystemInformationEx(SystemLogicalProcessorAndGroupInformation,
+                                        &Relationship, sizeof(Relationship), NULL, 0, &ExpectedInfoLength);
+    ok_ntstatus(Status, STATUS_INFO_LENGTH_MISMATCH);
+    ok(ExpectedInfoLength != 0, "RelationAll returned an empty size\n");
+    if (Status == STATUS_INFO_LENGTH_MISMATCH && ExpectedInfoLength)
+    {
+        ULONG Offset = 0;
+        BOOLEAN Core = FALSE, Group = FALSE;
+
+        LogProcInfo = malloc(ExpectedInfoLength);
+        if (!LogProcInfo)
+        {
+            skip("Could not allocate %lu bytes for RelationAll\n", ExpectedInfoLength);
+            return;
+        }
+
+        Status = pNtQuerySystemInformationEx(SystemLogicalProcessorAndGroupInformation,
+                                            &Relationship, sizeof(Relationship), LogProcInfo,
+                                            ExpectedInfoLength, &ReturnLength);
+        ok_ntstatus(Status, STATUS_SUCCESS);
+        ok_eq_hex(ReturnLength, ExpectedInfoLength);
+        while (NT_SUCCESS(Status) && Offset < ExpectedInfoLength)
+        {
+            PSYSTEM_LOGICAL_PROCESSOR_INFORMATION_EX Info = (PVOID)((PBYTE)LogProcInfo + Offset);
+            ULONG Remaining = ExpectedInfoLength - Offset;
+
+            if (Remaining < 2 * sizeof(ULONG) || Info->Size < 2 * sizeof(ULONG) || Info->Size > Remaining)
+                break;
+
+            if (Info->Relationship == RelationProcessorCore)
+                Core = TRUE;
+            if (Info->Relationship == RelationGroup)
+                Group = TRUE;
+            Offset += Info->Size;
+        }
+        ok_eq_hex(Offset, ExpectedInfoLength);
+        ok(Core && Group, "Missing core or group record in RelationAll\n");
+        free(LogProcInfo);
+    }
+
     /* Properly test all valid relationship types */
     for (Relationship = RelationProcessorCore; Relationship <= RelationGroup; Relationship++)
     {

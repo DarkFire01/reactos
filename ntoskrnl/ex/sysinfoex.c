@@ -929,16 +929,7 @@ ExpQueryExtendedSystemLogicalProcessorAndGroupInformation( // 107
     _Out_opt_ PULONG ReturnLength)
 {
     LOGICAL_PROCESSOR_RELATIONSHIP RelationshipType;
-    PKPRCB Prcb0, Prcb;
-    ULONG ProcessorCount;
-    ULONG PhysicalCoreCount;
-    ULONG PackageCount;
-    ULONG Last;
-    ULONG ValidCacheCount;
-    ULONG_PTR AllProcessorsMask;
-    ULONG RequiredLength;
-    ULONG WrittenLength;
-    ULONG i;
+    ULONG Length = SystemInformationLength;
     NTSTATUS Status;
 
     /* Get the logical processor relationship type from the input buffer */
@@ -958,272 +949,25 @@ ExpQueryExtendedSystemLogicalProcessorAndGroupInformation( // 107
         return Status;
     }
 
-    /*
-     * Entry sizes for each relationship type (header + struct body with 1 group).
-     * SYSTEM_LOGICAL_PROCESSOR_INFORMATION_EX header: Relationship(4) + Size(4) = 8 bytes.
-     * The union members all start at offset 8, so entry size = 8 + body_size.
-     *
-     * PROCESSOR_RELATIONSHIP body with 1 GROUP_AFFINITY:
-     *   Flags(1)+EfficiencyClass(1)+Reserved(20)+GroupCount(2) = 24 bytes + sizeof(GROUP_AFFINITY)
-     * CACHE_RELATIONSHIP body with 1 GROUP_AFFINITY:
-     *   Level(1)+Assoc(1)+LineSize(2)+CacheSize(4)+Type(4)+Reserved(18)+GroupCount(2) = 32 bytes
-     *   + sizeof(GROUP_AFFINITY)
-     * NUMA_NODE_RELATIONSHIP body with 1 GROUP_AFFINITY:
-     *   NodeNumber(4)+Reserved(18)+GroupCount(2) = 24 bytes + sizeof(GROUP_AFFINITY)
-     * GROUP_RELATIONSHIP body with 1 PROCESSOR_GROUP_INFO:
-     *   MaxGroupCount(2)+ActiveGroupCount(2)+Reserved(20) = 24 bytes + sizeof(PROCESSOR_GROUP_INFO)
-     */
-    const ULONG GroupCount = 1;
-    const ULONG HeaderSize        = sizeof(LOGICAL_PROCESSOR_RELATIONSHIP) + sizeof(ULONG);
-    const ULONG ProcessorBodySize = FIELD_OFFSET(PROCESSOR_RELATIONSHIP, GroupMask)
-                                  + GroupCount * sizeof(GROUP_AFFINITY);
-    const ULONG CacheBodySize     = FIELD_OFFSET(CACHE_RELATIONSHIP, GroupMask)
-                                  + GroupCount * sizeof(GROUP_AFFINITY);
-    const ULONG NumaBodySize      = FIELD_OFFSET(NUMA_NODE_RELATIONSHIP, GroupMask)
-                                  + GroupCount * sizeof(GROUP_AFFINITY);
-    const ULONG GroupBodySize     = FIELD_OFFSET(GROUP_RELATIONSHIP, GroupInfo)
-                                  + GroupCount * sizeof(PROCESSOR_GROUP_INFO);
-
-    const ULONG ProcessorEntrySize = HeaderSize + ProcessorBodySize;
-    const ULONG CacheEntrySize     = HeaderSize + CacheBodySize;
-    const ULONG NumaEntrySize      = HeaderSize + NumaBodySize;
-    const ULONG GroupEntrySize     = HeaderSize + GroupBodySize;
-
-
-    /*
-     * Only RelationProcessorCore..RelationGroup (0-4) are valid.
-     * All other values return STATUS_UNSUCCESSFUL with ReturnLength = 0.
-     */
-    if ((ULONG)RelationshipType > (ULONG)RelationGroup)
-    {
-        _SEH2_TRY
-        {
-            if (ReturnLength != NULL)
-            {
-                if (ExGetPreviousMode() != KernelMode)
-                    ProbeForWrite(ReturnLength, sizeof(*ReturnLength), 1);
-                *ReturnLength = 0;
-            }
-        }
-        _SEH2_EXCEPT(EXCEPTION_EXECUTE_HANDLER)
-        {
-            return _SEH2_GetExceptionCode();
-        }
-        _SEH2_END;
-
-        return STATUS_UNSUCCESSFUL;
-    }
-
-    /* Get topology information from the first PRCB */
-    Prcb0 = KiProcessorBlock[0];
-    ProcessorCount = KeNumberProcessors;
-
-    /* The highest numbered processor of a core or package stands for it */
-    PhysicalCoreCount = 0;
-    PackageCount = 0;
-    for (i = 0; i < ProcessorCount; i++)
-    {
-        Prcb = KiProcessorBlock[i];
-        if (BitScanReverseAffinity(&Last, Prcb->MultiThreadProcessorSet) && Last == i)
-            PhysicalCoreCount++;
-        if (BitScanReverseAffinity(&Last, ExpProcessorPackageSet(Prcb)) && Last == i)
-            PackageCount++;
-    }
-
-    /* Count valid cache levels */
-    ValidCacheCount = 0;
-    for (i = 0; i < min(Prcb0->CacheCount, ARRAYSIZE(Prcb0->Cache)); i++)
-    {
-        if (Prcb0->Cache[i].Level != 0)
-            ValidCacheCount++;
-    }
-
-    /* Build the mask of all processors in group 0 */
-    AllProcessorsMask = (ProcessorCount < (sizeof(ULONG_PTR) * 8))
-        ? (((ULONG_PTR)1 << ProcessorCount) - 1)
-        : ~(ULONG_PTR)0;
-
-    /* Compute the total required length for the requested relationship type */
-    switch (RelationshipType)
-    {
-        case RelationProcessorCore:    RequiredLength = ProcessorEntrySize * PhysicalCoreCount; break;
-        case RelationNumaNode:         RequiredLength = NumaEntrySize * 1;                      break;
-        case RelationCache:            RequiredLength = CacheEntrySize * ValidCacheCount;        break;
-        case RelationProcessorPackage: RequiredLength = ProcessorEntrySize * PackageCount;      break;
-        case RelationGroup:            RequiredLength = GroupEntrySize * 1;                     break;
-        default: ASSERT(FALSE);        RequiredLength = 0;                                      break;
-    }
-
-    WrittenLength = 0;
-
     _SEH2_TRY
     {
-        PSYSTEM_LOGICAL_PROCESSOR_INFORMATION_EX Info;
+        if (ReturnLength && ExGetPreviousMode() != KernelMode)
+            ProbeForWrite(ReturnLength, sizeof(*ReturnLength), 1);
 
-        /* Probe the output buffer */
-        if (SystemInformationLength > 0 && ExGetPreviousMode() != KernelMode)
-        {
-            ProbeForWrite(SystemInformation, SystemInformationLength, sizeof(ULONG));
-        }
-
-        Info = (PSYSTEM_LOGICAL_PROCESSOR_INFORMATION_EX)SystemInformation;
-
-        switch (RelationshipType)
-        {
-            case RelationProcessorCore:
-            {
-                /* One entry per physical core with its logical processor affinity mask */
-                for (i = 0; i < ProcessorCount; i++)
-                {
-                    ULONG_PTR CoreMask = KiProcessorBlock[i]->MultiThreadProcessorSet;
-
-                    if (!BitScanReverseAffinity(&Last, CoreMask) || Last != i)
-                        continue;
-
-                    if (WrittenLength + ProcessorEntrySize > SystemInformationLength)
-                        break;
-
-                    RtlZeroMemory(Info, ProcessorEntrySize);
-                    Info->Relationship = RelationProcessorCore;
-                    Info->Size = ProcessorEntrySize;
-                    /* Bit 0 (LTP_PC_SMT) set when multiple logical processors share the core */
-                    Info->Processor.Flags = (CoreMask != KiProcessorBlock[i]->SetMember) ? LTP_PC_SMT : 0;
-                    Info->Processor.EfficiencyClass = 0;
-                    Info->Processor.GroupCount = 1;
-                    Info->Processor.GroupMask[0].Group = 0;
-                    Info->Processor.GroupMask[0].Mask = CoreMask;
-
-                    Info = (PSYSTEM_LOGICAL_PROCESSOR_INFORMATION_EX)
-                           ((PUCHAR)Info + ProcessorEntrySize);
-                    WrittenLength += ProcessorEntrySize;
-                }
-                break;
-            }
-
-            case RelationNumaNode:
-            {
-                /* Single NUMA node 0 containing all processors */
-                if (WrittenLength + NumaEntrySize <= SystemInformationLength)
-                {
-                    RtlZeroMemory(Info, NumaEntrySize);
-                    Info->Relationship = RelationNumaNode;
-                    Info->Size = NumaEntrySize;
-                    Info->NumaNode.NodeNumber = 0;
-                    Info->NumaNode.GroupMask.Group = 0;
-                    Info->NumaNode.GroupMask.Mask = AllProcessorsMask;
-
-                    Info = (PSYSTEM_LOGICAL_PROCESSOR_INFORMATION_EX)
-                           ((PUCHAR)Info + NumaEntrySize);
-                    WrittenLength += NumaEntrySize;
-                }
-                break;
-            }
-
-            case RelationCache:
-            {
-                /* One entry per valid cache level from the PRCB cache descriptors */
-                for (i = 0; i < min(Prcb0->CacheCount, ARRAYSIZE(Prcb0->Cache)); i++)
-                {
-                    PCACHE_DESCRIPTOR CacheDesc = &Prcb0->Cache[i];
-
-                    if (CacheDesc->Level == 0)
-                        continue;
-
-                    if (WrittenLength + CacheEntrySize > SystemInformationLength)
-                        break;
-
-                    RtlZeroMemory(Info, CacheEntrySize);
-                    Info->Relationship = RelationCache;
-                    Info->Size = CacheEntrySize;
-                    Info->Cache.Level        = CacheDesc->Level;
-                    Info->Cache.Associativity = CacheDesc->Associativity;
-                    Info->Cache.LineSize     = CacheDesc->LineSize;
-                    Info->Cache.CacheSize    = CacheDesc->Size;
-                    Info->Cache.Type         = CacheDesc->Type;
-                    Info->Cache.GroupMask.Group = 0;
-                    Info->Cache.GroupMask.Mask  = AllProcessorsMask;
-
-                    Info = (PSYSTEM_LOGICAL_PROCESSOR_INFORMATION_EX)
-                           ((PUCHAR)Info + CacheEntrySize);
-                    WrittenLength += CacheEntrySize;
-                }
-                break;
-            }
-
-            case RelationProcessorPackage:
-            {
-                /* One entry per physical package */
-                for (i = 0; i < ProcessorCount; i++)
-                {
-                    ULONG_PTR PackageMask = ExpProcessorPackageSet(KiProcessorBlock[i]);
-
-                    if (!BitScanReverseAffinity(&Last, PackageMask) || Last != i)
-                        continue;
-
-                    if (WrittenLength + ProcessorEntrySize > SystemInformationLength)
-                        break;
-
-                    RtlZeroMemory(Info, ProcessorEntrySize);
-                    Info->Relationship = RelationProcessorPackage;
-                    Info->Size = ProcessorEntrySize;
-                    Info->Processor.Flags = 0;
-                    Info->Processor.EfficiencyClass = 0;
-                    Info->Processor.GroupCount = 1;
-                    Info->Processor.GroupMask[0].Group = 0;
-                    Info->Processor.GroupMask[0].Mask = PackageMask;
-
-                    Info = (PSYSTEM_LOGICAL_PROCESSOR_INFORMATION_EX)
-                           ((PUCHAR)Info + ProcessorEntrySize);
-                    WrittenLength += ProcessorEntrySize;
-                }
-                break;
-            }
-
-            case RelationGroup:
-            {
-                /* Single entry describing the one processor group (group 0) */
-                if (WrittenLength + GroupEntrySize <= SystemInformationLength)
-                {
-                    RtlZeroMemory(Info, GroupEntrySize);
-                    Info->Relationship = RelationGroup;
-                    Info->Size = GroupEntrySize;
-                    /* Report 1 active and 1 maximum group */
-                    Info->Group.MaximumGroupCount = 1;
-                    Info->Group.ActiveGroupCount  = 1;
-                    /* Fill the single PROCESSOR_GROUP_INFO for group 0 */
-                    Info->Group.GroupInfo[0].MaximumProcessorCount = (UCHAR)ProcessorCount;
-                    Info->Group.GroupInfo[0].ActiveProcessorCount  = (UCHAR)ProcessorCount;
-                    Info->Group.GroupInfo[0].ActiveProcessorMask   = AllProcessorsMask;
-
-                    Info = (PSYSTEM_LOGICAL_PROCESSOR_INFORMATION_EX)
-                           ((PUCHAR)Info + GroupEntrySize);
-                    WrittenLength += GroupEntrySize;
-                }
-                break;
-            }
-
-            case RelationProcessorDie:
-            case RelationNumaNodeEx:
-            case RelationProcessorModule:
-            case RelationAll:
-                return STATUS_INVALID_PARAMETER;
-        }
-
-        /* Write the return length (always, even on STATUS_INFO_LENGTH_MISMATCH) */
-        if (ReturnLength != NULL)
-        {
-            if (ExGetPreviousMode() != KernelMode)
-                ProbeForWrite(ReturnLength, sizeof(*ReturnLength), 1);
-            *ReturnLength = RequiredLength;
-        }
+        Status = KeQueryLogicalProcessorRelationship(NULL,
+                                                     RelationshipType,
+                                                     SystemInformation,
+                                                     &Length);
+        if (ReturnLength)
+            *ReturnLength = Length;
     }
     _SEH2_EXCEPT(EXCEPTION_EXECUTE_HANDLER)
     {
-        return _SEH2_GetExceptionCode();
+        Status = _SEH2_GetExceptionCode();
     }
     _SEH2_END;
 
-    return (SystemInformationLength >= RequiredLength) ? STATUS_SUCCESS : STATUS_INFO_LENGTH_MISMATCH;
+    return Status;
 }
 
 static
