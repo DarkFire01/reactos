@@ -674,6 +674,58 @@ HRESULT rpc_get_local_class_object(REFCLSID rclsid, REFIID riid, void **obj)
 
     TRACE("clsid %s, riid %s\n", debugstr_guid(rclsid), debugstr_guid(riid));
 
+#ifdef __REACTOS__
+    {
+        HANDLE process = NULL;
+        HANDLE wait_handle = NULL;
+
+        while (tries++ < MAXTRIES)
+        {
+            DWORD index;
+
+            if (SUCCEEDED(hr = rpcss_get_class_object(rclsid, &objref)))
+                break;
+
+            if (tries == 1)
+            {
+                if ((hr = create_local_service(rclsid)) && (hr = create_server(rclsid, &process)) &&
+                    (hr = create_surrogate_server(rclsid, &process)) )
+                    return hr;
+
+                /* A service has no process to watch, so wait on an event nobody sets */
+                wait_handle = process ? process : CreateEventW(NULL, TRUE, FALSE, NULL);
+            }
+
+            /* Wait one second for the server to register, even if messages arrive */
+            if (!wait_handle)
+            {
+                Sleep(1000);
+            }
+            else if (SUCCEEDED(CoWaitForMultipleHandles(0, 1000, 1, &wait_handle, &index)) && process)
+            {
+                /* It may have registered just before it went away */
+                if (SUCCEEDED(hr = rpcss_get_class_object(rclsid, &objref)))
+                    break;
+
+                ERR("Server for %s exited before it registered its class\n", debugstr_guid(rclsid));
+                hr = CO_E_SERVER_EXEC_FAILURE;
+                break;
+            }
+        }
+
+        if (wait_handle)
+            CloseHandle(wait_handle);
+
+        if (hr == CO_E_SERVER_EXEC_FAILURE)
+            return hr;
+
+        if (!objref || tries > MAXTRIES)
+        {
+            ERR("Server for %s did not register its class in time\n", debugstr_guid(rclsid));
+            return CO_E_SERVER_EXEC_FAILURE;
+        }
+    }
+#else
     while (tries++ < MAXTRIES)
     {
         DWORD index, start_ticks;
@@ -706,6 +758,7 @@ HRESULT rpc_get_local_class_object(REFCLSID rclsid, REFIID riid, void **obj)
 
     if (!objref || tries >= MAXTRIES)
         return E_NOINTERFACE;
+#endif
 
     if (SUCCEEDED(hr = CreateStreamOnHGlobal(0, TRUE, &stream)))
         hr = IStream_Write(stream, objref->abData, objref->ulCntData, &length);
