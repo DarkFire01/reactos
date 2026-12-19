@@ -136,6 +136,7 @@ typedef struct _ICD_COMPOSED_PRESENT
     DWORD Flags;                /* 1: wait for the compositor's frame */
     LUID AdapterLuid;
     ULONG_PTR Resource;         /* the ICD's own back buffer, given back to it */
+    RECT UpdateRect;
 } ICD_COMPOSED_PRESENT;
 
 /* What DrvPresentBuffers is called with: the surface to draw into, or none to present itself */
@@ -150,36 +151,41 @@ typedef struct _ICD_PRESENT_TARGET
 typedef HRESULT (WINAPI *PFN_GET_WINDOW_SHARED_SURFACE)(HWND, LUID, HMONITOR, DWORD, UINT*, HANDLE*, ULONG64*);
 typedef HRESULT (WINAPI *PFN_UPDATE_WINDOW_SHARED_SURFACE)(HWND, ULONG64, DWORD, HMONITOR, const RECT*);
 
-/* dwmapi's success code for a window GDI has to draw */
-#define DWM_SURFACE_BLT_VIA_GDI ((HRESULT)0x00263008L)
-
 static PFN_GET_WINDOW_SHARED_SURFACE pfnGetWindowSharedSurface;
 static PFN_UPDATE_WINDOW_SHARED_SURFACE pfnUpdateWindowSharedSurface;
+static INIT_ONCE SharedSurfaceInit = INIT_ONCE_STATIC_INIT;
 
-/**
- * @brief Finds dwmapi's shared surface entry points, which it exports only by ordinal.
- *
- * @return TRUE when a surface can be asked for.
- */
 static
 BOOL
-IntLoadSharedSurfaceRoutines(VOID)
+CALLBACK
+IntLoadSharedSurfaceRoutines(
+    _Inout_ PINIT_ONCE InitOnce,
+    _In_opt_ PVOID Parameter,
+    _Out_opt_ PVOID *Context)
 {
-    static LONG Loaded = 0;
     HMODULE hDwm;
+    PFN_GET_WINDOW_SHARED_SURFACE GetSurface;
+    PFN_UPDATE_WINDOW_SHARED_SURFACE UpdateSurface;
 
-    if (InterlockedCompareExchange(&Loaded, 1, 0) == 0)
+    UNREFERENCED_PARAMETER(InitOnce);
+    UNREFERENCED_PARAMETER(Parameter);
+    UNREFERENCED_PARAMETER(Context);
+
+    hDwm = LoadLibraryW(L"dwmapi.dll");
+    if (!hDwm)
+        return FALSE;
+
+    GetSurface = (PFN_GET_WINDOW_SHARED_SURFACE)GetProcAddress(hDwm, MAKEINTRESOURCEA(100));
+    UpdateSurface = (PFN_UPDATE_WINDOW_SHARED_SURFACE)GetProcAddress(hDwm, MAKEINTRESOURCEA(101));
+    if (!GetSurface || !UpdateSurface)
     {
-        hDwm = LoadLibraryW(L"dwmapi.dll");
-        if (hDwm)
-        {
-            pfnUpdateWindowSharedSurface = (PFN_UPDATE_WINDOW_SHARED_SURFACE)GetProcAddress(hDwm, MAKEINTRESOURCEA(101));
-            InterlockedExchangePointer((PVOID*)&pfnGetWindowSharedSurface,
-                                       (PVOID)GetProcAddress(hDwm, MAKEINTRESOURCEA(100)));
-        }
+        FreeLibrary(hDwm);
+        return FALSE;
     }
 
-    return pfnGetWindowSharedSurface != NULL;
+    pfnGetWindowSharedSurface = GetSurface;
+    pfnUpdateWindowSharedSurface = UpdateSurface;
+    return TRUE;
 }
 
 /**
@@ -210,7 +216,8 @@ wglPresentBuffers(
 
     data = IntGetIcdData(hdc);
     hwnd = WindowFromDC(hdc);
-    if (!data || !data->DrvPresentBuffers || !hwnd || !IntLoadSharedSurfaceRoutines())
+    if (!data || !data->DrvPresentBuffers || !hwnd ||
+        !InitOnceExecuteOnce(&SharedSurfaceInit, IntLoadSharedSurfaceRoutines, NULL, NULL))
         return FALSE;
 
     Flags = Present->Flags;
@@ -224,7 +231,7 @@ wglPresentBuffers(
                                    &Target.Surface, &Target.UpdateId);
 
     /* Not composed, or composed through GDI: the ICD presents to the window as it would alone */
-    if (FAILED(hr) || hr == DWM_SURFACE_BLT_VIA_GDI)
+    if (FAILED(hr) || hr == DWM_S_GDI_REDIRECTION_SURFACE_BLT_VIA_GDI)
     {
         Target.Surface = NULL;
         if (FAILED(hr))
@@ -238,8 +245,11 @@ wglPresentBuffers(
     if (!data->DrvPresentBuffers(hdc, &Target))
         return FALSE;
 
-    if (Target.Surface && pfnUpdateWindowSharedSurface)
-        pfnUpdateWindowSharedSurface(hwnd, Target.UpdateId, 0, NULL, NULL);
+    if (Target.Surface)
+    {
+        const RECT *Update = Present->Type == 2 ? &Present->UpdateRect : NULL;
+        pfnUpdateWindowSharedSurface(hwnd, Target.UpdateId, Present->Flags, NULL, Update);
+    }
     return TRUE;
 }
 
