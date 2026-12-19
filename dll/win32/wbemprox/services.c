@@ -255,7 +255,6 @@ static ULONG WINAPI wbem_services_Release(
             WaitForSingleObject( ws->async->wait, INFINITE );
             free_async( ws->async );
         }
-        ws->cs.DebugInfo->Spare[0] = 0;
         DeleteCriticalSection( &ws->cs );
         heap_free( ws->namespace );
         heap_free( ws );
@@ -1122,7 +1121,6 @@ HRESULT WbemServices_create( const WCHAR *namespace, LPVOID *ppObj )
     }
     if (ws->ns == WBEMPROX_NAMESPACE_WMI) WmiProvRefresh();
     InitializeCriticalSection( &ws->cs );
-    ws->cs.DebugInfo->Spare[0] = (DWORD_PTR)(__FILE__ ": wbemprox_services.cs");
 
     *ppObj = &ws->IWbemServices_iface;
 
