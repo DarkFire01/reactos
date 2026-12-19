@@ -415,6 +415,9 @@ WdiStateWorker(
 
     if (Adapter->Pausing)
     {
+        if (!WdiPauseDataPath(Adapter, WdiStateWorker))
+            return;
+
         if (Miniport->Wdi.PostPauseHandler != NULL)
         {
             Status = Miniport->Wdi.PostPauseHandler(Adapter->MiniportAdapterContext, Adapter->PauseParameters);
@@ -427,6 +430,7 @@ WdiStateWorker(
         return;
     }
 
+    WdiRestartDataPath(Adapter);
     if (Miniport->Wdi.PostRestartHandler != NULL)
     {
         Status = Miniport->Wdi.PostRestartHandler(Adapter->MiniportAdapterContext, Adapter->RestartParameters);
@@ -690,8 +694,10 @@ WdiMpCancelSend(
     _In_ NDIS_HANDLE MiniportAdapterContext,
     _In_ PVOID CancelId)
 {
-    UNREFERENCED_PARAMETER(MiniportAdapterContext);
-    UNREFERENCED_PARAMETER(CancelId);
+    PWDI_ADAPTER Adapter = WdiFindAdapterByContext(MiniportAdapterContext);
+
+    if (Adapter)
+        WdiCancelSends(Adapter, CancelId);
 }
 
 /* PnP, shutdown and reset go to the IHV */

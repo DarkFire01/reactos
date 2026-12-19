@@ -33,10 +33,6 @@
 #define WDI_SCAN_PASSIVE_DWELL_MS           110
 #define WDI_SCAN_MAX_TIME_MS                4000
 
-/* How much of each TLV value the debug dump shows, and how many bytes a line */
-#define WDI_LOG_BYTES_PER_TLV               64
-#define WDI_LOG_BYTES_PER_LINE              32
-
 /* The 802.11 element id of the SSID, first in a beacon or probe response body */
 #define WDI_IE_SSID                         0
 
@@ -208,6 +204,123 @@ WdiInterfaceCapsLength(
     return WDI_INTERFACE_CAPS_V1_0;
 }
 
+static
+NDIS_STATUS
+NTAPI
+WdiReadNativeCapabilities(
+    _In_reads_bytes_(Length) const UCHAR *Tlvs,
+    _In_ ULONG Length,
+    _Inout_ PWDI_CAPABILITIES Caps)
+{
+    const UCHAR *Attributes;
+    const UCHAR *Entry;
+    const UCHAR *Value;
+    const UCHAR *Unicast;
+    const UCHAR *Multicast;
+    USHORT AttributesLength;
+    USHORT EntryLength;
+    USHORT Size;
+    USHORT UnicastSize;
+    USHORT MulticastSize;
+    USHORT Type;
+    ULONG Offset = 0;
+    ULONG Count = 0;
+    ULONG Index = 0;
+    SIZE_T Bytes;
+    PUCHAR Lists;
+    PDOT11_PHY_ATTRIBUTES Phy;
+    PDOT11_EXTSTA_ATTRIBUTES Station = &Caps->Station;
+
+    if (!WdiTlvFind(Tlvs, Length, WDI_TLV_STATION_ATTRIBUTES, &Attributes, &AttributesLength))
+        return NDIS_STATUS_INVALID_DATA;
+
+    WdiTlvFind(Attributes, AttributesLength, WDI_TLV_UNICAST_ALGORITHM_LIST, &Unicast, &UnicastSize);
+    WdiTlvFind(Attributes, AttributesLength, WDI_TLV_MULTICAST_DATA_ALGORITHM_LIST, &Multicast, &MulticastSize);
+    if (UnicastSize % sizeof(DOT11_AUTH_CIPHER_PAIR) || MulticastSize % sizeof(DOT11_AUTH_CIPHER_PAIR))
+        return NDIS_STATUS_INVALID_DATA;
+
+    while (WdiTlvNext(Tlvs, Length, &Offset, &Type, &Entry, &EntryLength))
+    {
+        if (Type == WDI_TLV_PHY_INFO &&
+            WdiTlvFind(Entry, EntryLength, WDI_TLV_PHY_CAPABILITIES, &Value, &Size) && Size >= sizeof(ULONG))
+        {
+            Count++;
+        }
+    }
+
+    if (Offset != Length || Count > (MAXLONG - UnicastSize - MulticastSize) / sizeof(*Phy))
+        return NDIS_STATUS_INVALID_DATA;
+
+    Bytes = Count * sizeof(*Phy) + UnicastSize + MulticastSize;
+    if (!Bytes)
+        return NDIS_STATUS_SUCCESS;
+
+    Caps->NativeStorage = ExAllocatePoolWithTag(NonPagedPool, Bytes, WDI_TAG);
+    if (!Caps->NativeStorage)
+        return NDIS_STATUS_RESOURCES;
+
+    RtlZeroMemory(Caps->NativeStorage, Bytes);
+    Caps->PhyCount = Count;
+    Caps->Phys = Count ? Caps->NativeStorage : NULL;
+    Lists = (PUCHAR)Caps->NativeStorage + Count * sizeof(*Phy);
+    Station->Header.Type = NDIS_OBJECT_TYPE_DEFAULT;
+    Station->Header.Revision = DOT11_EXTSTA_ATTRIBUTES_REVISION_4;
+    Station->Header.Size = sizeof(*Station);
+    if (UnicastSize)
+    {
+        Station->pInfraSupportedUcastAlgoPairs = (PDOT11_AUTH_CIPHER_PAIR)Lists;
+        Station->uInfraNumSupportedUcastAlgoPairs = UnicastSize / sizeof(DOT11_AUTH_CIPHER_PAIR);
+        RtlCopyMemory(Lists, Unicast, UnicastSize);
+        Lists += UnicastSize;
+    }
+    if (MulticastSize)
+    {
+        Station->pInfraSupportedMcastAlgoPairs = (PDOT11_AUTH_CIPHER_PAIR)Lists;
+        Station->uInfraNumSupportedMcastAlgoPairs = MulticastSize / sizeof(DOT11_AUTH_CIPHER_PAIR);
+        RtlCopyMemory(Lists, Multicast, MulticastSize);
+    }
+
+    Offset = 0;
+    while (WdiTlvNext(Tlvs, Length, &Offset, &Type, &Entry, &EntryLength))
+    {
+        if (Type != WDI_TLV_PHY_INFO ||
+            !WdiTlvFind(Entry, EntryLength, WDI_TLV_PHY_CAPABILITIES, &Value, &Size) || Size < sizeof(ULONG))
+        {
+            continue;
+        }
+
+        Phy = &Caps->Phys[Index++];
+        Phy->Header.Type = NDIS_OBJECT_TYPE_DEFAULT;
+        Phy->Header.Revision = DOT11_PHY_ATTRIBUTES_REVISION_1;
+        Phy->Header.Size = sizeof(*Phy);
+        Phy->PhyType = (DOT11_PHY_TYPE)WdiRead32(Value);
+        Phy->bHardwarePhyState = Caps->HardwareRadioOn;
+        Phy->bSoftwarePhyState = Caps->SoftwareRadioOn;
+        if (Size >= 17)
+        {
+            Phy->bCFPollable = Value[4];
+            Phy->uMPDUMaxLength = WdiRead32(Value + 5);
+            Phy->TempType = WdiRead32(Value + 9);
+            Phy->DiversitySupport = WdiRead32(Value + 13);
+        }
+        if (WdiTlvFind(Entry, EntryLength, WDI_TLV_PHY_DATA_RATE_LIST, &Value, &Size))
+        {
+            while (Size >= 3 && Phy->uNumDataRateMappingEntries < RTL_NUMBER_OF(Phy->DataRateMappingEntries))
+            {
+                ULONG Rate = Phy->uNumDataRateMappingEntries++;
+                PDOT11_DATA_RATE_MAPPING_ENTRY Map = &Phy->DataRateMappingEntries[Rate];
+
+                Map->ucDataRateIndex = (UCHAR)(Rate + 1);
+                Map->ucDataRateFlag = Value[0];
+                Map->usDataRateValue = WdiRead16(Value + 1);
+                Value += 3;
+                Size -= 3;
+            }
+        }
+    }
+    return NDIS_STATUS_SUCCESS;
+}
+
 /**
  * @brief
  * Pulls what bring-up needs out of a WDI_GET_ADAPTER_CAPABILITIES response.
@@ -285,12 +398,6 @@ WdiParseCapabilities(
             Caps->HardwareRadioOn ? "on" : "off",
             Caps->SoftwareRadioOn ? "on" : "off");
 
-    if (!WdiTlvFind(Tlvs, Length, WDI_TLV_STATION_ATTRIBUTES, &Value, &ValueLength))
-    {
-        DPRINT1("No station attributes\n");
-        return NDIS_STATUS_INVALID_DATA;
-    }
-
     /* The data path description is optional */
     if (WdiTlvFind(Tlvs, Length, WDI_TLV_DATAPATH_ATTRIBUTES, &Attributes, &AttributesLength) &&
         WdiTlvFind(Attributes, AttributesLength, WDI_TLV_DATAPATH_CAPABILITIES, &Value, &ValueLength))
@@ -313,7 +420,7 @@ WdiParseCapabilities(
         Caps->RxMaxThroughput = WdiRead32(Value + 14);
     }
 
-    return NDIS_STATUS_SUCCESS;
+    return WdiReadNativeCapabilities(Tlvs, Length, Caps);
 }
 
 /**
@@ -514,8 +621,7 @@ WdiParseRadioStatus(
 
 /**
  * @brief
- * Writes a run of TLVs to the debug log, each with the head of its value
- * in hex.
+ * Logs TLV type and size. Values can contain key material.
  *
  * @param[in] What
  * What the TLVs belong to, for the first line.
@@ -538,37 +644,14 @@ WdiLogTlvs(
     const UCHAR *Tlvs,
     ULONG Length)
 {
-    static const CHAR Digits[] = "0123456789abcdef";
-    CHAR Line[3 * WDI_LOG_BYTES_PER_LINE + 1];
     const UCHAR *Value;
     USHORT ValueLength;
     USHORT Type;
     ULONG Offset = 0;
-    ULONG Shown;
-    ULONG Count;
-    ULONG i;
-    ULONG j;
 
     DPRINT1("%s %u, %lu TLV bytes\n", What, MessageId, Length);
-
     while (WdiTlvNext(Tlvs, Length, &Offset, &Type, &Value, &ValueLength))
-    {
-        Shown = min(ValueLength, WDI_LOG_BYTES_PER_TLV);
-        DPRINT1("  TLV 0x%x, %u bytes%s\n", Type, ValueLength, Shown < ValueLength ? ", head:" : "");
-
-        for (i = 0; i < Shown; i += Count)
-        {
-            Count = min(Shown - i, WDI_LOG_BYTES_PER_LINE);
-            for (j = 0; j < Count; j++)
-            {
-                Line[3 * j] = Digits[Value[i + j] >> 4];
-                Line[3 * j + 1] = Digits[Value[i + j] & 0xF];
-                Line[3 * j + 2] = ' ';
-            }
-            Line[3 * Count] = ANSI_NULL;
-            DPRINT1("    %s\n", Line);
-        }
-    }
+        DPRINT1("  TLV 0x%x, %u bytes\n", Type, ValueLength);
 
     if (Offset != Length)
         DPRINT1("  %lu bytes at %lu do not parse as a TLV\n", Length - Offset, Offset);

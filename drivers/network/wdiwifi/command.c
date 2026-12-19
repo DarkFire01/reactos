@@ -6,6 +6,7 @@
  */
 
 #include "wdiwifi.h"
+#include <wditypes.h>
 
 #define NDEBUG
 #include <debug.h>
@@ -29,6 +30,7 @@ WdiInitializeCommands(
     KeInitializeEvent(&Adapter->CommandLock, SynchronizationEvent, TRUE);
     KeInitializeEvent(&Adapter->TaskLockout, SynchronizationEvent, TRUE);
     KeInitializeSpinLock(&Adapter->TaskLock);
+    KeInitializeSpinLock(&Adapter->StationLock);
     KeInitializeEvent(&Adapter->TaskDone, NotificationEvent, FALSE);
     Adapter->NextTransactionId = 0;
     Adapter->HungCommands = 0;
@@ -76,7 +78,10 @@ WdiBuildRequest(
     PWDI_MESSAGE_HEADER Header;
     PWDI_REQUEST Request;
 
-    Request = ExAllocatePoolWithTag(NonPagedPool, FIELD_OFFSET(WDI_REQUEST, Buffer[OutputLength]), WDI_TAG);
+    if (OutputLength > MAXLONG - FIELD_OFFSET(WDI_REQUEST, Buffer))
+        return NULL;
+
+    Request = ExAllocatePoolWithTag(NonPagedPool, FIELD_OFFSET(WDI_REQUEST, Buffer) + OutputLength, WDI_TAG);
     if (Request == NULL)
         return NULL;
 
@@ -135,21 +140,6 @@ WdiCompleteRequest(
     KeSetEvent(&Request->Done, IO_NO_INCREMENT, FALSE);
 }
 
-/**
- * @brief
- * Gives up on a request the transport will never finish. Its sender is not
- * woken; it times the request out and frees it then.
- */
-_Use_decl_annotations_
-VOID
-NTAPI
-WdiDropRequest(
-    PWDI_REQUEST Request)
-{
-    if (InterlockedCompareExchange(&Request->State, WDI_REQUEST_DROPPED, WDI_REQUEST_PENDING) == WDI_REQUEST_ABANDONED)
-        ExFreePoolWithTag(Request, WDI_TAG);
-}
-
 /* Logs a command or task that never came back. The count stays up until the adapter goes */
 static
 VOID
@@ -183,24 +173,60 @@ WdiRefusedAfterHang(
 }
 
 static
+UINT16
+NTAPI
+WdiTaskCompletion(
+    _In_ UINT16 Task)
+{
+    switch (Task)
+    {
+        case WDI_TASK_OPEN: return WDI_INDICATION_OPEN_COMPLETE;
+        case WDI_TASK_CLOSE: return WDI_INDICATION_CLOSE_COMPLETE;
+        case WDI_TASK_SCAN: return WDI_INDICATION_SCAN_COMPLETE;
+        case WDI_TASK_CONNECT: return WDI_INDICATION_CONNECT_COMPLETE;
+        case WDI_TASK_DOT11_RESET: return WDI_INDICATION_DOT11_RESET_COMPLETE;
+        case WDI_TASK_DISCONNECT: return WDI_INDICATION_DISCONNECT_COMPLETE;
+        case WDI_TASK_SET_RADIO_STATE: return WDI_INDICATION_SET_RADIO_STATE_COMPLETE;
+        case WDI_TASK_CREATE_PORT: return WDI_INDICATION_CREATE_PORT_COMPLETE;
+        case WDI_TASK_DELETE_PORT: return WDI_INDICATION_DELETE_PORT_COMPLETE;
+        case WDI_TASK_SET_READY_TO_RECEIVE_INDICATIONS: return WDI_INDICATION_SET_READY_TO_RECEIVE_INDICATIONS_COMPLETE;
+        case WDI_TASK_CHANGE_OPERATION_MODE: return WDI_INDICATION_CHANGE_OPERATION_MODE_COMPLETE;
+        case WDI_TASK_ROAM: return WDI_INDICATION_ROAM_COMPLETE;
+        case WDI_TASK_P2P_DISCOVER: return WDI_INDICATION_P2P_DISCOVERY_COMPLETE;
+        case WDI_TASK_P2P_SEND_REQUEST_ACTION_FRAME: return WDI_INDICATION_P2P_SEND_REQUEST_ACTION_FRAME_COMPLETE;
+        case WDI_TASK_P2P_SEND_RESPONSE_ACTION_FRAME: return WDI_INDICATION_P2P_SEND_RESPONSE_ACTION_FRAME_COMPLETE;
+        case WDI_TASK_START_AP: return WDI_INDICATION_START_AP_COMPLETE;
+        case WDI_TASK_STOP_AP: return WDI_INDICATION_STOP_AP_COMPLETE;
+        case WDI_TASK_SEND_AP_ASSOCIATION_RESPONSE: return WDI_INDICATION_SEND_AP_ASSOCIATION_RESPONSE_COMPLETE;
+        case WDI_TASK_SEND_REQUEST_ACTION_FRAME: return WDI_INDICATION_SEND_REQUEST_ACTION_FRAME_COMPLETE;
+        case WDI_TASK_SEND_RESPONSE_ACTION_FRAME: return WDI_INDICATION_SEND_RESPONSE_ACTION_FRAME_COMPLETE;
+        case WDI_TASK_REQUEST_FTM: return WDI_INDICATION_REQUEST_FTM_COMPLETE;
+        case WDI_TASK_IHV: return WDI_INDICATION_IHV_TASK_COMPLETE;
+        default: return 0;
+    }
+}
+
+static
 VOID
+NTAPI
 WdiArmTask(
     _In_ PWDI_ADAPTER Adapter,
-    _In_ BOOLEAN Arm,
+    _In_ UINT16 Completion,
     _In_ UINT32 TransactionId,
     _In_ WDI_PORT_ID PortId)
 {
     KIRQL OldIrql;
 
     KeAcquireSpinLock(&Adapter->TaskLock, &OldIrql);
-    Adapter->TaskArmed = Arm;
+    Adapter->TaskArmed = Completion != 0;
+    Adapter->TaskCompletion = Completion;
     Adapter->TaskTransactionId = TransactionId;
     Adapter->TaskPortId = PortId;
-    if (Arm)
+    if (Completion)
         KeClearEvent(&Adapter->TaskDone);
     KeReleaseSpinLock(&Adapter->TaskLock, OldIrql);
 
-    if (!Arm)
+    if (!Completion)
         WdiFreeMessage(&Adapter->TaskResult);
 }
 
@@ -285,6 +311,7 @@ WdiSendCommand(
     ULONG OutputLength;
     ULONG Written;
     ULONG Resizes = 0;
+    UINT16 Completion = Task ? WdiTaskCompletion(MessageId) : 0;
     BOOLEAN HoldingDevice;
     LONG Prior;
 
@@ -293,7 +320,13 @@ WdiSendCommand(
     if (Result != NULL)
         RtlZeroMemory(Result, sizeof(*Result));
 
-    if (Adapter->ShutDown != 0)
+    if (Task && !Completion)
+        return NDIS_STATUS_NOT_SUPPORTED;
+
+    if (TlvLength > MAXULONG - sizeof(WDI_MESSAGE_HEADER) || (TlvLength && !Tlvs))
+        return NDIS_STATUS_INVALID_LENGTH;
+
+    if (Adapter->ShutDown || Adapter->SurpriseRemoved)
         return STATUS_UNSUCCESSFUL;
 
     if (Adapter->HungCommands != 0 && WdiRefusedAfterHang(MessageId))
@@ -307,6 +340,11 @@ WdiSendCommand(
 
     KeWaitForSingleObject(&Adapter->CommandLock, Executive, KernelMode, FALSE, NULL);
     HoldingDevice = TRUE;
+    if (Adapter->ShutDown || Adapter->SurpriseRemoved)
+    {
+        Status = NDIS_STATUS_DEVICE_FAILED;
+        goto Done;
+    }
 
     OutputLength = max((ULONG)sizeof(WDI_MESSAGE_HEADER) + TlvLength, WDI_MIN_RESPONSE_LENGTH);
 
@@ -325,7 +363,7 @@ WdiSendCommand(
 
         /* The ending indication can come before the OID completes */
         if (Task)
-            WdiArmTask(Adapter, TRUE, TransactionId, PortId);
+            WdiArmTask(Adapter, Completion, TransactionId, PortId);
 
         DPRINT1("Sending WDI %s %u, port %u, transaction %lu, %lu TLV bytes, %lu output bytes\n",
                 Task ? "task" : "message", MessageId, PortId, TransactionId, TlvLength, OutputLength);
@@ -334,18 +372,19 @@ WdiSendCommand(
 
         if (!WdiWait(&Request->Done, Adapter->CommandTimeout))
         {
-            /* A dropped request is the sender's to free; an abandoned one, the transport's */
             Prior = InterlockedCompareExchange(&Request->State, WDI_REQUEST_ABANDONED, WDI_REQUEST_PENDING);
-            if (Prior == WDI_REQUEST_PENDING || Prior == WDI_REQUEST_DROPPED)
+            if (Prior == WDI_REQUEST_PENDING)
             {
                 DPRINT1("WDI message %u timed out after %lu ms\n", MessageId, Adapter->CommandTimeout);
                 WdiNoteHang(Adapter, WDI_HANG_COMMAND, MessageId);
-                if (Prior == WDI_REQUEST_DROPPED)
-                    ExFreePoolWithTag(Request, WDI_TAG);
-                WdiArmTask(Adapter, FALSE, 0, 0);
+                if (Task)
+                    WdiArmTask(Adapter, 0, 0, 0);
                 Status = NDIS_STATUS_DEVICE_FAILED;
                 goto Done;
             }
+
+            /* Wait for the completion that has already claimed the request. */
+            KeWaitForSingleObject(&Request->Done, Executive, KernelMode, FALSE, NULL);
         }
 
         Status = Request->Status;
@@ -359,7 +398,8 @@ WdiSendCommand(
         {
             OutputLength = Request->BytesNeeded;
             ExFreePoolWithTag(Request, WDI_TAG);
-            WdiArmTask(Adapter, FALSE, 0, 0);
+            if (Task)
+                WdiArmTask(Adapter, 0, 0, 0);
             continue;
         }
 
@@ -375,8 +415,13 @@ WdiSendCommand(
     }
     else
     {
-        Written = min(Request->BytesWritten, Request->BufferLength);
-        if (Written < sizeof(*Header))
+        Written = Request->BytesWritten;
+        if (Written > Request->BufferLength)
+        {
+            Written = 0;
+            Status = NDIS_STATUS_INVALID_LENGTH;
+        }
+        else if (Written < sizeof(*Header))
         {
             DPRINT1("WDI message %u answered with %lu bytes\n", MessageId, Written);
             Status = NDIS_STATUS_INVALID_LENGTH;
@@ -395,7 +440,7 @@ WdiSendCommand(
     if (Status != NDIS_STATUS_SUCCESS || !Task)
     {
         if (Task)
-            WdiArmTask(Adapter, FALSE, 0, 0);
+            WdiArmTask(Adapter, 0, 0, 0);
 
         if (Result != NULL && Written >= sizeof(*Header))
         {
@@ -418,7 +463,7 @@ WdiSendCommand(
     {
         DPRINT1("WDI task %u did not finish in %lu ms\n", MessageId, Adapter->TaskTimeout);
         WdiNoteHang(Adapter, WDI_HANG_TASK, MessageId);
-        WdiArmTask(Adapter, FALSE, 0, 0);
+        WdiArmTask(Adapter, 0, 0, 0);
         Status = NDIS_STATUS_DEVICE_FAILED;
         goto Done;
     }
@@ -451,15 +496,32 @@ Done:
 
 /* Tells the protocols the 802.11 link came up or went down, the way the
    Native WiFi side turns a connection into an Ethernet-style link state */
-static
+_Use_decl_annotations_
 VOID
 NTAPI
 WdiIndicateLinkState(
-    _In_ PWDI_ADAPTER Adapter,
-    _In_ BOOLEAN Connected)
+    PWDI_ADAPTER Adapter,
+    BOOLEAN Connected)
 {
     NDIS_LINK_STATE LinkState;
     NDIS_STATUS_INDICATION Indication;
+    KIRQL OldIrql;
+    ULONG TxRate;
+    ULONG RxRate;
+
+    KeAcquireSpinLock(&Adapter->StationLock, &OldIrql);
+    Connected = Connected && Adapter->Connected &&
+                (Adapter->DesiredAuth == DOT11_AUTH_ALGO_80211_OPEN || Adapter->PortAuthorized);
+    if (!Connected && !Adapter->LinkUp)
+    {
+        KeReleaseSpinLock(&Adapter->StationLock, OldIrql);
+        return;
+    }
+
+    Adapter->LinkUp = Connected;
+    TxRate = Adapter->TxRate ? Adapter->TxRate : Adapter->Caps.MaxTxRate;
+    RxRate = Adapter->RxRate ? Adapter->RxRate : Adapter->Caps.MaxRxRate;
+    KeReleaseSpinLock(&Adapter->StationLock, OldIrql);
 
     /* No adapter yet to report the link on */
     if (Adapter->MiniportAdapterHandle == NULL)
@@ -471,8 +533,8 @@ WdiIndicateLinkState(
     LinkState.Header.Size = NDIS_SIZEOF_LINK_STATE_REVISION_1;
     LinkState.MediaConnectState = Connected ? MediaConnectStateConnected : MediaConnectStateDisconnected;
     LinkState.MediaDuplexState = MediaDuplexStateFull;
-    LinkState.XmitLinkSpeed = Connected ? 1000ULL * Adapter->Caps.MaxTxRate : NDIS_LINK_SPEED_UNKNOWN;
-    LinkState.RcvLinkSpeed = Connected ? 1000ULL * Adapter->Caps.MaxRxRate : NDIS_LINK_SPEED_UNKNOWN;
+    LinkState.XmitLinkSpeed = Connected && TxRate ? 1000ULL * TxRate : NDIS_LINK_SPEED_UNKNOWN;
+    LinkState.RcvLinkSpeed = Connected && RxRate ? 1000ULL * RxRate : NDIS_LINK_SPEED_UNKNOWN;
 
     RtlZeroMemory(&Indication, sizeof(Indication));
     Indication.Header.Type = NDIS_OBJECT_TYPE_STATUS_INDICATION;
@@ -486,23 +548,103 @@ WdiIndicateLinkState(
     NdisMIndicateStatusEx(Adapter->MiniportAdapterHandle, &Indication);
 }
 
-/**
- * @brief
- * Takes a WDI indication from the device. The one ending the pending
- * task is copied for its sender; the rest are not acted on yet.
- *
- * @param[in] Adapter
- * The adapter.
- *
- * @param[in] MessageId
- * The indication.
- *
- * @param[in] Buffer
- * A WDI header and the TLVs after it.
- *
- * @param[in] Length
- * The buffer length.
- */
+static
+VOID
+NTAPI
+WdiStationIndication(
+    _In_ PWDI_ADAPTER Adapter,
+    _In_ UINT16 MessageId,
+    _In_reads_bytes_(Length) const UCHAR *Tlvs,
+    _In_ ULONG Length)
+{
+    const UCHAR *Entry;
+    const UCHAR *Value;
+    WDI_MAC_ADDRESS Bssid;
+    ULONG Offset = 0;
+    USHORT Type;
+    USHORT EntryLength;
+    USHORT Size;
+    ULONG Status;
+    KIRQL OldIrql;
+    BOOLEAN Update = FALSE;
+
+    switch (MessageId)
+    {
+        case WDI_INDICATION_ASSOCIATION_RESULT:
+            while (WdiTlvNext(Tlvs, Length, &Offset, &Type, &Entry, &EntryLength))
+            {
+                if (Type != WDI_TLV_ASSOCIATION_RESULT ||
+                    !WdiTlvFind(Entry, EntryLength, WDI_TLV_BSSID, &Value, &Size) ||
+                    Size != sizeof(Bssid))
+                {
+                    continue;
+                }
+
+                RtlCopyMemory(&Bssid, Value, sizeof(Bssid));
+                if (!WdiTlvFind(Entry, EntryLength, WDI_TLV_ASSOCIATION_RESULT_PARAMETERS, &Value, &Size) ||
+                    Size < 28)
+                {
+                    continue;
+                }
+
+                /* Port authorization follows the four-address flag in the packed result. */
+                RtlCopyMemory(&Status, Value, sizeof(Status));
+                if (Status == WDI_ASSOC_STATUS_SUCCESS)
+                {
+                    BOOLEAN Reassociation = Value[8] != 0;
+
+                    WdiSetAssociation(Adapter, &Bssid, Value[26] != 0);
+                    if (WdiTlvFind(Entry, EntryLength, WDI_TLV_ASSOCIATION_REQUEST_FRAME, &Value, &Size) &&
+                        Size <= sizeof(Adapter->AssociationRequest))
+                    {
+                        KeAcquireSpinLock(&Adapter->StationLock, &OldIrql);
+                        if (Adapter->Connected && RtlEqualMemory(&Bssid, &Adapter->ConnectedBssid, sizeof(Bssid)))
+                        {
+                            Adapter->Reassociation = Reassociation;
+                            Adapter->RequestLength = Size;
+                            RtlCopyMemory(Adapter->AssociationRequest, Value, Size);
+                        }
+                        KeReleaseSpinLock(&Adapter->StationLock, OldIrql);
+                    }
+                    return;
+                }
+            }
+            break;
+
+        case WDI_INDICATION_DISASSOCIATION:
+            if (WdiTlvFind(Tlvs, Length, WDI_TLV_DISASSOCIATION_INDICATION_PARAMETERS, &Value, &Size) &&
+                Size >= sizeof(Bssid) + sizeof(Status))
+            {
+                RtlCopyMemory(&Bssid, Value, sizeof(Bssid));
+                RtlCopyMemory(&Status, Value + sizeof(Bssid), sizeof(Status));
+                WdiClearAssociation(Adapter, &Bssid, Status);
+            }
+            break;
+
+        case WDI_INDICATION_LINK_STATE_CHANGE:
+            if (!WdiTlvFind(Tlvs, Length, WDI_TLV_LINK_STATE_CHANGE_PARAMETERS, &Value, &Size) ||
+                Size < sizeof(Bssid) + 2 * sizeof(ULONG) + sizeof(UCHAR))
+            {
+                break;
+            }
+
+            KeAcquireSpinLock(&Adapter->StationLock, &OldIrql);
+            if (Adapter->Connected && RtlEqualMemory(Value, &Adapter->ConnectedBssid, sizeof(Bssid)))
+            {
+                Value += sizeof(Bssid);
+                RtlCopyMemory(&Adapter->TxRate, Value, sizeof(ULONG));
+                RtlCopyMemory(&Adapter->RxRate, Value + sizeof(ULONG), sizeof(ULONG));
+                Adapter->LinkQuality = min(Value[2 * sizeof(ULONG)], 100);
+                Update = Adapter->LinkUp;
+            }
+            KeReleaseSpinLock(&Adapter->StationLock, OldIrql);
+
+            if (Update)
+                WdiIndicateLinkState(Adapter, TRUE);
+            break;
+    }
+}
+
 _Use_decl_annotations_
 VOID
 NTAPI
@@ -524,26 +666,30 @@ WdiReceiveIndication(
         return;
     }
 
-    if (MessageId == WDI_INDICATION_BSS_ENTRY_LIST)
+    if (Header->Status == NDIS_STATUS_SUCCESS && MessageId == WDI_INDICATION_BSS_ENTRY_LIST &&
+        Adapter->Ports[0].InUse && Header->PortId == Adapter->Ports[0].PortId)
         WdiRecordBssList(Adapter, (const UCHAR *)(Header + 1), Length - sizeof(*Header));
 
     /* Scans are not asked of a radio that is off */
-    if (MessageId == WDI_INDICATION_RADIO_STATUS &&
+    if (Header->Status == NDIS_STATUS_SUCCESS && MessageId == WDI_INDICATION_RADIO_STATUS &&
         WdiParseRadioStatus((const UCHAR *)(Header + 1), Length - sizeof(*Header), &HardwareOn, &SoftwareOn))
     {
         DPRINT1("WLAN radio hardware %s software %s\n", HardwareOn ? "on" : "off", SoftwareOn ? "on" : "off");
         Adapter->Caps.HardwareRadioOn = HardwareOn;
         Adapter->Caps.SoftwareRadioOn = SoftwareOn;
+        if (!HardwareOn || !SoftwareOn)
+            WdiClearAssociation(Adapter, NULL, DOT11_ASSOC_STATUS_DISASSOCIATED_BY_OS);
     }
 
-    /* A finished connection or a disconnection moves the reported link state */
-    if (MessageId == WDI_INDICATION_CONNECT_COMPLETE)
-        WdiIndicateLinkState(Adapter, TRUE);
-    else if (MessageId == WDI_INDICATION_DISASSOCIATION)
-        WdiIndicateLinkState(Adapter, FALSE);
+    if (Header->Status == NDIS_STATUS_SUCCESS && Adapter->Ports[0].InUse &&
+        Header->PortId == Adapter->Ports[0].PortId)
+    {
+        WdiStationIndication(Adapter, MessageId, (const UCHAR *)(Header + 1), Length - sizeof(*Header));
+    }
 
     KeAcquireSpinLock(&Adapter->TaskLock, &OldIrql);
     if (Adapter->TaskArmed &&
+        MessageId == Adapter->TaskCompletion &&
         Header->TransactionId == Adapter->TaskTransactionId &&
         Header->PortId == Adapter->TaskPortId)
     {

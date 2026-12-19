@@ -34,32 +34,44 @@ WxPortTypeFromAdapterType(
     }
 }
 
-/* The station is port 0 and a secondary station port 2; role ports follow, one per existing role */
 static
 WDI_PORT_ID
+NTAPI
 WxAllocatePortId(
     _In_ PWX_DEVICE WxDevice,
     _In_ ULONG PortType)
 {
-    ULONG Roles = 0;
+    WDI_PORT_ID Id;
+    WDI_PORT_ID Last;
     ULONG i;
 
     switch (PortType)
     {
         case WX_PORT_STATION:
-            return 0;
+            Id = Last = 0;
+            break;
         case WX_PORT_SECONDARY_STATION:
-            return 2;
+            Id = Last = 2;
+            break;
         case WX_PORT_WIFI_DIRECT_ROLE:
-            for (i = 0; i < WX_MAX_ADAPTERS; i++)
-            {
-                if (WxDevice->Adapters[i] && WxDevice->Adapters[i]->PortType == WX_PORT_WIFI_DIRECT_ROLE)
-                    Roles++;
-            }
-            return (WDI_PORT_ID)(3 + Roles);
+            Id = 3;
+            Last = Id + WX_MAX_ADAPTERS - 1;
+            break;
         default:
             return WDI_PORT_ID_ADAPTER;
     }
+
+    for (; Id <= Last; Id++)
+    {
+        for (i = 0; i < WX_MAX_ADAPTERS; i++)
+        {
+            if (WxDevice->Adapters[i] && WxDevice->Adapters[i]->PortId == Id)
+                break;
+        }
+        if (i == WX_MAX_ADAPTERS)
+            return Id;
+    }
+    return WDI_PORT_ID_ADAPTER;
 }
 
 /* The station adapter is where the upper edge sends its NDIS indications and takes its settings */
@@ -71,15 +83,28 @@ WxBindStation(
 {
     PWDI_ADAPTER Ue = &WxDevice->Ue;
     PWDI_PORT Port = &Ue->Ports[0];
+    NDIS_HANDLE Scan;
+    NDIS_HANDLE Connect;
 
-    Ue->MiniportAdapterHandle = WxAdapter->NdisHandle;
-    WdiReadKnobs(Ue);
+    if (!WxAdapter->NdisHandle)
+        return STATUS_INVALID_DEVICE_STATE;
 
-    Ue->ScanWorkItem = NdisAllocateIoWorkItem(WxAdapter->NdisHandle);
-    Ue->ConnectWorkItem = NdisAllocateIoWorkItem(WxAdapter->NdisHandle);
-    if (!Ue->ScanWorkItem || !Ue->ConnectWorkItem)
+    Scan = NdisAllocateIoWorkItem(WxAdapter->NdisHandle);
+    if (!Scan)
         return STATUS_INSUFFICIENT_RESOURCES;
 
+    Connect = NdisAllocateIoWorkItem(WxAdapter->NdisHandle);
+    if (!Connect)
+    {
+        NdisFreeIoWorkItem(Scan);
+        return STATUS_INSUFFICIENT_RESOURCES;
+    }
+
+    Ue->ScanWorkItem = Scan;
+    Ue->ConnectWorkItem = Connect;
+    Ue->MiniportAdapterHandle = WxAdapter->NdisHandle;
+    WdiReadKnobs(Ue);
+    InterlockedExchange(&Ue->ShutDown, 0);
     Port->InUse = TRUE;
     Port->PortId = WxAdapter->PortId;
     Port->NdisPortNumber = NDIS_DEFAULT_PORT_NUMBER;
@@ -158,6 +183,11 @@ WxAdapterInitialize(
 
     ExAcquireFastMutex(&WxDevice->AdapterLock);
     WxAdapter->PortId = WxAllocatePortId(WxDevice, WxAdapter->PortType);
+    if (WxAdapter->PortId == WDI_PORT_ID_ADAPTER)
+    {
+        ExReleaseFastMutex(&WxDevice->AdapterLock);
+        return STATUS_OBJECT_NAME_COLLISION;
+    }
     for (Slot = 0; Slot < WX_MAX_ADAPTERS; Slot++)
     {
         if (!WxDevice->Adapters[Slot])
@@ -211,8 +241,21 @@ WxEvtAdapterCleanup(
     if (WxDevice->StationAdapter == WxAdapter->Adapter)
         WxDevice->StationAdapter = NULL;
 
-    if (WxAdapter->PortType == WX_PORT_STATION && WxDevice->Ue.MiniportAdapterHandle == WxAdapter->NdisHandle)
+    if (WxAdapter->PortType == WX_PORT_STATION && WxAdapter->PortId == 0 &&
+        WxDevice->Ue.MiniportAdapterHandle == WxAdapter->NdisHandle)
+    {
+        WxDevice->Ue.Ports[0].InUse = FALSE;
         WxDevice->Ue.MiniportAdapterHandle = NULL;
+        if (!WxAdapter->Initialized)
+        {
+            if (WxDevice->Ue.ScanWorkItem)
+                NdisFreeIoWorkItem(WxDevice->Ue.ScanWorkItem);
+            if (WxDevice->Ue.ConnectWorkItem)
+                NdisFreeIoWorkItem(WxDevice->Ue.ConnectWorkItem);
+            WxDevice->Ue.ScanWorkItem = NULL;
+            WxDevice->Ue.ConnectWorkItem = NULL;
+        }
+    }
     ExReleaseFastMutex(&WxDevice->AdapterLock);
 
     WxAdapter->Initialized = FALSE;
@@ -260,7 +303,17 @@ WxEvtPreprocessOid(
         if (WxAdapter->PortType == WX_PORT_STATION && WxAdapter->Device->UeReady)
         {
             Request->PortNumber = NDIS_DEFAULT_PORT_NUMBER;
-            Status = WdiHandleOidRequest(&WxAdapter->Device->Ue, Request);
+            if (Request->RequestType == NdisRequestQueryInformation ||
+                Request->RequestType == NdisRequestQueryStatistics)
+            {
+                ExAcquireFastMutex(&WxAdapter->Device->AdapterLock);
+                Status = WdiHandleOidRequest(&WxAdapter->Device->Ue, Request);
+                ExReleaseFastMutex(&WxAdapter->Device->AdapterLock);
+            }
+            else
+            {
+                Status = WdiHandleOidRequest(&WxAdapter->Device->Ue, Request);
+            }
             if (Status != NDIS_STATUS_NOT_SUPPORTED)
             {
                 if (Status != NDIS_STATUS_PENDING)

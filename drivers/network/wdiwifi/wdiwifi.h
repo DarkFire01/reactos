@@ -100,6 +100,11 @@ typedef struct _WDI_CAPABILITIES
     BOOLEAN ActionFramesSupported;
     BOOLEAN NonWdiOidsSupported;
 
+    PVOID NativeStorage;
+    ULONG PhyCount;
+    PDOT11_PHY_ATTRIBUTES Phys;
+    DOT11_EXTSTA_ATTRIBUTES Station;
+
     BOOLEAN HasDataPath;
     UINT32 InterconnectType;
     UINT8 MaxNumPeers;
@@ -149,7 +154,6 @@ typedef WDI_SEND_REQUEST *PWDI_SEND_REQUEST;
 #define WDI_REQUEST_PENDING                 0
 #define WDI_REQUEST_COMPLETED               1
 #define WDI_REQUEST_ABANDONED               2
-#define WDI_REQUEST_DROPPED                 3
 
 /* The beacon or probe response body a scan keeps for a network. A connect
    hands it back whole, so the miniport can build the association from it */
@@ -212,6 +216,15 @@ typedef struct _WDI_MESSAGE
     PUCHAR Buffer;
 } WDI_MESSAGE, *PWDI_MESSAGE;
 
+typedef enum _WDI_PAUSE_STEP
+{
+    WdiPauseIdle,
+    WdiPauseAbort,
+    WdiPauseStop,
+    WdiPauseFlush,
+    WdiPauseDrain
+} WDI_PAUSE_STEP;
+
 typedef struct _WDI_ADAPTER
 {
     LIST_ENTRY Link;
@@ -244,6 +257,7 @@ typedef struct _WDI_ADAPTER
     LONG HungCommands;
     KSPIN_LOCK TaskLock;
     BOOLEAN TaskArmed;
+    UINT16 TaskCompletion;
     UINT32 TaskTransactionId;
     WDI_PORT_ID TaskPortId;
     KEVENT TaskDone;
@@ -264,6 +278,17 @@ typedef struct _WDI_ADAPTER
     KSPIN_LOCK TxLock;
     LIST_ENTRY TxQueue;
     ULONG TxQueued;
+    ULONG TxTransfers;
+    ULONG TxOwned;
+    ULONG TxPause[32];
+    ULONG TxPeerPause[32];
+    ULONG TxProgress;
+    ULONG TxOrder;
+    BOOLEAN TxScheduling;
+    BOOLEAN TxStopping;
+    WDI_PEER_ID TxPeer;
+    WDI_EXTENDED_TID TxTid;
+    KEVENT TxIdle;
     PWDI_FRAME_METADATA TxOutstanding[WDI_MAX_TX_FRAMES];
     ULONG TxNextId;
 
@@ -273,6 +298,12 @@ typedef struct _WDI_ADAPTER
     /* Pause and restart finish on a work item */
     NDIS_HANDLE StateWorkItem;
     BOOLEAN Pausing;
+    BOOLEAN RxStopped;
+    LONG RxIndications;
+    LONG RxFrameCount;
+    BOOLEAN PauseWaiting;
+    WDI_PAUSE_STEP PauseStep;
+    NDIS_IO_WORKITEM_ROUTINE ResumePause;
     PNDIS_MINIPORT_PAUSE_PARAMETERS PauseParameters;
     PNDIS_MINIPORT_RESTART_PARAMETERS RestartParameters;
 
@@ -305,9 +336,25 @@ typedef struct _WDI_ADAPTER
     KEVENT ConnectIdle;
     BOOLEAN Connecting;
 
-    /* The AP once a peer for it exists */
+    KSPIN_LOCK StationLock;
     BOOLEAN Connected;
+    BOOLEAN LinkUp;
+    BOOLEAN PortAuthorized;
+    BOOLEAN PairwiseKeyInstalled;
+    BOOLEAN GroupKeyInstalled;
+    ULONG AssociationId;
+    USHORT RequestLength;
+    BOOLEAN Reassociation;
+    UCHAR AssociationRequest[2304];
+    BOOLEAN StationPeerValid;
+    BOOLEAN PeerDeletePending;
+    WDI_PEER_ID DeletingPeerId;
+    WDI_MAC_ADDRESS StationPeerAddress;
+    ULONG TxRate;
+    ULONG RxRate;
+    UCHAR LinkQuality;
     WDI_MAC_ADDRESS ConnectedBssid;
+    WDI_PEER_ID StationPeerId;
 
     /* What the station wakes on in the next sleep, valid when the OS armed any */
     BOOLEAN PmParametersValid;
@@ -320,13 +367,24 @@ typedef struct _WDI_ADAPTER
     BOOLEAN ClientPowersDevice;
 } WDI_ADAPTER, *PWDI_ADAPTER;
 
+#define WDI_EAPOL_ETHERTYPE 0x888E
+
 /* Frames the IHV allocates metadata for, the metadata sits after this header */
 typedef struct _WDI_FRAME
 {
     ULONG Size;
-    ULONG Reserved[3];
+    ULONG Order;
+    WDI_TX_FRAME_STATUS Result;
+    UCHAR Dequeued : 1;
+    UCHAR Transferred : 1;
+    UCHAR Sent : 1;
+    UCHAR SendFailed : 1;
+    UCHAR Injected : 1;
+    UCHAR Postponed : 1;
     WDI_FRAME_METADATA Metadata;
 } WDI_FRAME, *PWDI_FRAME;
+
+C_ASSERT(FIELD_OFFSET(WDI_FRAME, Metadata) == 16);
 
 /* driver.c */
 
@@ -389,11 +447,6 @@ WdiCompleteRequest(
     _In_ NDIS_STATUS Status,
     _In_ ULONG BytesWritten,
     _In_ ULONG BytesNeeded);
-
-VOID
-NTAPI
-WdiDropRequest(
-    _In_ PWDI_REQUEST Request);
 
 VOID
 NTAPI
@@ -534,6 +587,32 @@ WdiIndicateScanConfirm(
 
 VOID
 NTAPI
+WdiSetAssociation(
+    _In_ PWDI_ADAPTER Adapter,
+    _In_ PCWDI_MAC_ADDRESS Bssid,
+    _In_ BOOLEAN Authorized);
+
+VOID
+NTAPI
+WdiClearAssociation(
+    _In_ PWDI_ADAPTER Adapter,
+    _In_opt_ PCWDI_MAC_ADDRESS Bssid,
+    _In_ ULONG Reason);
+
+VOID
+NTAPI
+WdiIndicateLinkState(
+    _In_ PWDI_ADAPTER Adapter,
+    _In_ BOOLEAN Connected);
+
+NDIS_STATUS
+NTAPI
+WdiDisconnectStation(
+    _In_ PWDI_ADAPTER Adapter,
+    _In_ PWDI_PORT Port);
+
+VOID
+NTAPI
 WdiIndicateAssociation(
     _In_ PWDI_ADAPTER Adapter,
     _In_ PCWDI_MAC_ADDRESS Bssid,
@@ -612,6 +691,28 @@ WdiQueueSend(
     _In_ PWDI_ADAPTER Adapter,
     _In_ PNET_BUFFER_LIST NetBufferLists,
     _In_ ULONG SendFlags);
+
+VOID
+NTAPI
+WdiCancelSends(
+    _In_ PWDI_ADAPTER Adapter,
+    _In_ PVOID CancelId);
+
+BOOLEAN
+NTAPI
+WdiPauseDataPath(
+    _In_ PWDI_ADAPTER Adapter,
+    _In_ NDIS_IO_WORKITEM_ROUTINE Resume);
+
+VOID
+NTAPI
+WdiRestartDataPath(
+    _In_ PWDI_ADAPTER Adapter);
+
+VOID
+NTAPI
+WdiStopSends(
+    _In_ PWDI_ADAPTER Adapter);
 
 VOID
 NTAPI

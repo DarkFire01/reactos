@@ -78,13 +78,11 @@ WxCompleteRequest(
     DPRINT1("WDI message %u completed by the client 0x%lx, %lu written, %lu needed\n",
             Context->MessageId, Status, BytesWritten, Context->BytesNeeded);
 
-    /* A success without even a WDI header is never handed on; the sender times it out */
-    if (NT_SUCCESS(Status) && BytesWritten < sizeof(WDI_MESSAGE_HEADER))
+    if (NT_SUCCESS(Status) &&
+        (BytesWritten < sizeof(WDI_MESSAGE_HEADER) || BytesWritten > Context->OutputLength))
     {
-        DPRINT1("WDI message %u answered with %lu bytes, dropped\n", Context->MessageId, BytesWritten);
-        WdiDropRequest(Context->Request);
-        WdfObjectDelete(Request);
-        return;
+        NdisStatus = NDIS_STATUS_INVALID_LENGTH;
+        BytesWritten = 0;
     }
 
     /* Only a short buffer says how much it needed, and both kinds read as an overflow */

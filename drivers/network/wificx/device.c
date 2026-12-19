@@ -141,24 +141,14 @@ WxEvtDeviceCleanup(
 {
     PWX_DEVICE WxDevice = WxGetDevice(Object);
 
-    if (WxDevice->UnicastPairs)
-        ExFreePoolWithTag(WxDevice->UnicastPairs, WX_TAG);
-    if (WxDevice->MulticastPairs)
-        ExFreePoolWithTag(WxDevice->MulticastPairs, WX_TAG);
-    if (WxDevice->MulticastMgmtPairs)
-        ExFreePoolWithTag(WxDevice->MulticastMgmtPairs, WX_TAG);
-    if (WxDevice->SecondaryStaBands)
-        ExFreePoolWithTag(WxDevice->SecondaryStaBands, WX_TAG);
-    if (WxDevice->MloAddresses)
-        ExFreePoolWithTag(WxDevice->MloAddresses, WX_TAG);
-    if (WxDevice->Akms)
-        ExFreePoolWithTag(WxDevice->Akms, WX_TAG);
-    if (WxDevice->FipsCiphers)
-        ExFreePoolWithTag(WxDevice->FipsCiphers, WX_TAG);
+    if (WxDevice->StationLists)
+        ExFreePoolWithTag(WxDevice->StationLists, WX_TAG);
+    if (WxDevice->WfdLists)
+        ExFreePoolWithTag(WxDevice->WfdLists, WX_TAG);
     if (WxDevice->BandIds)
         ExFreePoolWithTag(WxDevice->BandIds, WX_TAG);
-    if (WxDevice->PhyTypes)
-        ExFreePoolWithTag(WxDevice->PhyTypes, WX_TAG);
+    if (WxDevice->Ue.Caps.Phys)
+        ExFreePoolWithTag(WxDevice->Ue.Caps.Phys, WX_TAG);
 }
 
 /* Settings the IHV needs before anything else: configuration, then the radio */
@@ -459,29 +449,62 @@ WxEvtPostDisarmWakeFromSx(
 
 /* Capabilities */
 
+typedef struct _WX_CAPABILITY_LIST
+{
+    PVOID *List;
+    PULONG Count;
+    SIZE_T ElementSize;
+} WX_CAPABILITY_LIST, *PWX_CAPABILITY_LIST;
+
 static
 NTSTATUS
-WxCopyList(
-    _In_reads_bytes_opt_(Count * ElementSize) const VOID *Source,
+NTAPI
+WxCopyCapabilityLists(
+    _In_reads_bytes_(Length) const VOID *Capabilities,
+    _In_ SIZE_T Length,
+    _Inout_updates_(Count) PWX_CAPABILITY_LIST Fields,
     _In_ ULONG Count,
-    _In_ SIZE_T ElementSize,
-    _Inout_ PVOID *Copy)
+    _Outptr_result_maybenull_ PVOID *Storage)
 {
-    PVOID Buffer = NULL;
+    PUCHAR Lists = NULL;
+    SIZE_T Size = 0;
+    SIZE_T Bytes;
+    ULONG i;
 
-    if (Count != 0 && Source != NULL)
+    for (i = 0; i < Count; i++)
     {
-        Buffer = ExAllocatePoolWithTag(NonPagedPool, Count * ElementSize, WX_TAG);
-        if (!Buffer)
-            return STATUS_INSUFFICIENT_RESOURCES;
+        if ((PUCHAR)(Fields[i].List + 1) > (PUCHAR)Capabilities + Length)
+            *Fields[i].Count = 0;
 
-        RtlCopyMemory(Buffer, Source, Count * ElementSize);
+        if (Size > MAXLONG - sizeof(ULONG) || (*Fields[i].Count && !*Fields[i].List) ||
+            *Fields[i].Count > (MAXLONG - Size - sizeof(ULONG)) / Fields[i].ElementSize)
+        {
+            return STATUS_INVALID_PARAMETER;
+        }
+
+        Size += ALIGN_UP_BY(*Fields[i].Count * Fields[i].ElementSize, sizeof(ULONG));
     }
 
-    if (*Copy)
-        ExFreePoolWithTag(*Copy, WX_TAG);
+    /* Commit all lists together so a failed replacement leaves the prior capabilities intact. */
+    if (Size)
+    {
+        Lists = ExAllocatePoolWithTag(NonPagedPool, Size, WX_TAG);
+        if (!Lists)
+            return STATUS_INSUFFICIENT_RESOURCES;
+    }
 
-    *Copy = Buffer;
+    Size = 0;
+    for (i = 0; i < Count; i++)
+    {
+        Bytes = *Fields[i].Count * Fields[i].ElementSize;
+        if (Bytes)
+            RtlCopyMemory(Lists + Size, *Fields[i].List, Bytes);
+
+        *Fields[i].List = Bytes ? Lists + Size : NULL;
+        Size += ALIGN_UP_BY(Bytes, sizeof(ULONG));
+    }
+
+    *Storage = Lists;
     return STATUS_SUCCESS;
 }
 
@@ -500,6 +523,8 @@ WxSetDeviceCapabilities(
                   min(Capabilities->Size ? Capabilities->Size : (ULONG)sizeof(*Capabilities),
                       (ULONG)sizeof(*Capabilities)));
     WxDevice->HaveDeviceCapabilities = TRUE;
+    Capabilities = &WxDevice->DeviceCapabilities;
+    Caps->Station.bActionFramesSupported = Capabilities->ActionFramesSupported;
 
     Caps->HardwareRadioOn = Capabilities->HardwareRadioState;
     Caps->SoftwareRadioOn = Capabilities->SoftwareRadioState;
@@ -520,89 +545,62 @@ WxSetStationCapabilities(
     PWX_DEVICE WxDevice,
     const WIFI_STATION_CAPABILITIES *Capabilities)
 {
-    WIFI_STATION_CAPABILITIES *Copy = &WxDevice->StationCapabilities;
+    WIFI_STATION_CAPABILITIES Copy = {0};
+    DOT11_EXTSTA_ATTRIBUTES Station = {0};
+    PWDI_CAPABILITIES Caps = &WxDevice->Ue.Caps;
+    PVOID Lists;
     NTSTATUS Status;
+    WX_CAPABILITY_LIST Fields[] =
+    {
+        {(PVOID *)&Copy.UnicastAlgorithmsList, &Copy.NumSupportedUnicastAlgorithms, sizeof(DOT11_AUTH_CIPHER_PAIR)},
+        {(PVOID *)&Copy.MulticastDataAlgorithmsList, &Copy.NumSupportedMulticastDataAlgorithms, sizeof(DOT11_AUTH_CIPHER_PAIR)},
+        {(PVOID *)&Copy.MulticastMgmtAlgorithmsList, &Copy.NumSupportedMulticastMgmtAlgorithms, sizeof(DOT11_AUTH_CIPHER_PAIR)},
+        {(PVOID *)&Copy.SecondaryStaBandsCombinations, &Copy.NumSecondaryStaBandCombinations, sizeof(WIFI_STA_BANDS_COMBINATION)},
+        {(PVOID *)&Copy.MLOAddressesList, &Copy.MaxMLOLinksSupported, sizeof(WDI_MAC_ADDRESS)},
+        {(PVOID *)&Copy.AkmsList, &Copy.NumAkmsSupported, sizeof(RSNA_AKM_SUITE)},
+        {(PVOID *)&Copy.FIPSCertifiedCipherAlgorithmsList, &Copy.NumFIPSCertifiedCipherAlgorithms, sizeof(WDI_CIPHER_ALGORITHM)}
+    };
 
-    RtlZeroMemory(Copy, sizeof(*Copy));
-    RtlCopyMemory(Copy, Capabilities, min(Capabilities->Size, (ULONG)sizeof(*Copy)));
+    if (Capabilities->Size < RTL_SIZEOF_THROUGH_FIELD(WIFI_STATION_CAPABILITIES, MulticastDataAlgorithmsList))
+        return STATUS_INVALID_PARAMETER;
 
-    Status = WxCopyList(Capabilities->UnicastAlgorithmsList,
-                        Capabilities->NumSupportedUnicastAlgorithms,
-                        sizeof(DOT11_AUTH_CIPHER_PAIR),
-                        (PVOID *)&WxDevice->UnicastPairs);
+    RtlCopyMemory(&Copy, Capabilities, min(Capabilities->Size, (ULONG)sizeof(Copy)));
+    Status = WxCopyCapabilityLists(&Copy, min(sizeof(Copy), Copy.Size), Fields, RTL_NUMBER_OF(Fields), &Lists);
     if (!NT_SUCCESS(Status))
         return Status;
 
-    Status = WxCopyList(Capabilities->MulticastDataAlgorithmsList,
-                        Capabilities->NumSupportedMulticastDataAlgorithms,
-                        sizeof(DOT11_AUTH_CIPHER_PAIR),
-                        (PVOID *)&WxDevice->MulticastPairs);
-    if (!NT_SUCCESS(Status))
-        return Status;
+    Station.Header.Type = NDIS_OBJECT_TYPE_DEFAULT;
+    Station.Header.Revision = DOT11_EXTSTA_ATTRIBUTES_REVISION_4;
+    Station.Header.Size = sizeof(Station);
+    Station.uScanSSIDListSize = Copy.ScanSSIDListSize;
+    Station.uDesiredSSIDListSize = Copy.DesiredSSIDListSize;
+    Station.uDesiredBSSIDListSize = 1;
+    Station.uPrivacyExemptionListSize = Copy.PrivacyExemptionListSize;
+    Station.uKeyMappingTableSize = Copy.KeyMappingTableSize;
+    Station.uDefaultKeyTableSize = Copy.DefaultKeyTableSize;
+    Station.uWEPKeyValueMaxLength = Copy.WEPKeyValueMaxLength;
+    Station.uMaxNumPerSTADefaultKeyTables = Copy.MaxNumPerSTA;
+    Station.ucSupportedQoSProtocolFlags = Copy.SupportedQOSFlags;
+    Station.bAutoPowerSaveMode = Copy.AutoPowerSaveMode;
+    Station.uMaxNetworkOffloadListSize = Copy.MaxNetworkOffloadListSize;
+    Station.bMFPCapable = Copy.MFPCapable;
+    Station.bHESSIDConnectionSupported = Copy.HESSIDConnectionSupported;
+    Station.bActionFramesSupported = Caps->ActionFramesSupported;
+    Station.uInfraNumSupportedUcastAlgoPairs = Copy.NumSupportedUnicastAlgorithms;
+    Station.pInfraSupportedUcastAlgoPairs = Copy.UnicastAlgorithmsList;
+    Station.uInfraNumSupportedMcastAlgoPairs = Copy.NumSupportedMulticastDataAlgorithms;
+    Station.pInfraSupportedMcastAlgoPairs = Copy.MulticastDataAlgorithmsList;
+    Station.uInfraNumSupportedMcastMgmtAlgoPairs = Copy.NumSupportedMulticastMgmtAlgorithms;
+    Station.pInfraSupportedMcastMgmtAlgoPairs = Copy.MulticastMgmtAlgorithmsList;
 
-    /* The fields after 1.1 only count when the client's structure has them */
-    if (Copy->Size >= RTL_SIZEOF_THROUGH_FIELD(WIFI_STATION_CAPABILITIES, MulticastMgmtAlgorithmsList))
-    {
-        Status = WxCopyList(Capabilities->MulticastMgmtAlgorithmsList,
-                            Capabilities->NumSupportedMulticastMgmtAlgorithms,
-                            sizeof(DOT11_AUTH_CIPHER_PAIR),
-                            (PVOID *)&WxDevice->MulticastMgmtPairs);
-        if (!NT_SUCCESS(Status))
-            return Status;
-    }
-
-    if (Copy->Size >= RTL_SIZEOF_THROUGH_FIELD(WIFI_STATION_CAPABILITIES, SecondaryStaBandsCombinations))
-    {
-        Status = WxCopyList(Capabilities->SecondaryStaBandsCombinations,
-                            Capabilities->NumSecondaryStaBandCombinations,
-                            sizeof(WIFI_STA_BANDS_COMBINATION),
-                            (PVOID *)&WxDevice->SecondaryStaBands);
-        if (!NT_SUCCESS(Status))
-            return Status;
-    }
-
-    if (Copy->Size >= RTL_SIZEOF_THROUGH_FIELD(WIFI_STATION_CAPABILITIES, MLOAddressesList))
-    {
-        Status = WxCopyList(Capabilities->MLOAddressesList,
-                            Capabilities->MaxMLOLinksSupported,
-                            sizeof(WDI_MAC_ADDRESS),
-                            (PVOID *)&WxDevice->MloAddresses);
-        if (!NT_SUCCESS(Status))
-            return Status;
-    }
-
-    if (Copy->Size >= RTL_SIZEOF_THROUGH_FIELD(WIFI_STATION_CAPABILITIES, AkmsList))
-    {
-        Status = WxCopyList(Capabilities->AkmsList,
-                            Capabilities->NumAkmsSupported,
-                            sizeof(RSNA_AKM_SUITE),
-                            (PVOID *)&WxDevice->Akms);
-        if (!NT_SUCCESS(Status))
-            return Status;
-    }
-
-    if (Copy->Size >= RTL_SIZEOF_THROUGH_FIELD(WIFI_STATION_CAPABILITIES, FIPSCertifiedCipherAlgorithmsList))
-    {
-        Status = WxCopyList(Capabilities->FIPSCertifiedCipherAlgorithmsList,
-                            Capabilities->NumFIPSCertifiedCipherAlgorithms,
-                            sizeof(WDI_CIPHER_ALGORITHM),
-                            (PVOID *)&WxDevice->FipsCiphers);
-        if (!NT_SUCCESS(Status))
-            return Status;
-    }
-
-    /* What the copy points at has to outlive the client's structure */
-    Copy->UnicastAlgorithmsList = WxDevice->UnicastPairs;
-    Copy->MulticastDataAlgorithmsList = WxDevice->MulticastPairs;
-    Copy->MulticastMgmtAlgorithmsList = WxDevice->MulticastMgmtPairs;
-    Copy->SecondaryStaBandsCombinations = WxDevice->SecondaryStaBands;
-    Copy->MLOAddressesList = WxDevice->MloAddresses;
-    Copy->AkmsList = WxDevice->Akms;
-    Copy->FIPSCertifiedCipherAlgorithmsList = WxDevice->FipsCiphers;
+    ExAcquireFastMutex(&WxDevice->AdapterLock);
+    if (WxDevice->StationLists)
+        ExFreePoolWithTag(WxDevice->StationLists, WX_TAG);
+    WxDevice->StationLists = Lists;
+    WxDevice->StationCapabilities = Copy;
     WxDevice->HaveStationCapabilities = TRUE;
-
-    DPRINT1("Station capabilities: %lu unicast and %lu multicast pairs\n",
-            Copy->NumSupportedUnicastAlgorithms, Copy->NumSupportedMulticastDataAlgorithms);
+    Caps->Station = Station;
+    ExReleaseFastMutex(&WxDevice->AdapterLock);
     return STATUS_SUCCESS;
 }
 
@@ -613,21 +611,29 @@ WxSetWfdCapabilities(
     PWX_DEVICE WxDevice,
     const WIFI_WIFIDIRECT_CAPABILITIES *Capabilities)
 {
-    WIFI_WIFIDIRECT_CAPABILITIES *Copy = &WxDevice->WfdCapabilities;
+    WIFI_WIFIDIRECT_CAPABILITIES Copy = {0};
+    SIZE_T Length = min(Capabilities->Size ? Capabilities->Size : sizeof(Copy), sizeof(Copy));
+    PVOID Lists;
+    NTSTATUS Status;
+    WX_CAPABILITY_LIST Fields[] =
+    {
+        {(PVOID *)&Copy.UnicastAlgorithms, (PULONG)&Copy.NumSupportedUnicastAlgorithms, sizeof(DOT11_AUTH_CIPHER_PAIR)},
+        {(PVOID *)&Copy.MulticastDataAlgorithms, (PULONG)&Copy.NumSupportedMulticastDataAlgorithms, sizeof(DOT11_AUTH_CIPHER_PAIR)},
+        {(PVOID *)&Copy.InterfaceAddressList, (PULONG)&Copy.NumInterfaceAddresses, sizeof(WDI_MAC_ADDRESS)}
+    };
 
-    RtlZeroMemory(Copy, sizeof(*Copy));
-    RtlCopyMemory(Copy,
-                  Capabilities,
-                  min(Capabilities->Size ? Capabilities->Size : (ULONG)sizeof(*Copy), (ULONG)sizeof(*Copy)));
+    RtlCopyMemory(&Copy, Capabilities, Length);
+    Status = WxCopyCapabilityLists(&Copy, Length, Fields, RTL_NUMBER_OF(Fields), &Lists);
+    if (!NT_SUCCESS(Status))
+        return Status;
 
-    /* Nothing here creates WiFi Direct ports, so the lists are not kept */
-    Copy->NumSupportedUnicastAlgorithms = 0;
-    Copy->UnicastAlgorithms = NULL;
-    Copy->NumSupportedMulticastDataAlgorithms = 0;
-    Copy->MulticastDataAlgorithms = NULL;
-    Copy->NumInterfaceAddresses = 0;
-    Copy->InterfaceAddressList = NULL;
+    ExAcquireFastMutex(&WxDevice->AdapterLock);
+    if (WxDevice->WfdLists)
+        ExFreePoolWithTag(WxDevice->WfdLists, WX_TAG);
+    WxDevice->WfdLists = Lists;
+    WxDevice->WfdCapabilities = Copy;
     WxDevice->HaveWfdCapabilities = TRUE;
+    ExReleaseFastMutex(&WxDevice->AdapterLock);
     return STATUS_SUCCESS;
 }
 
@@ -642,15 +648,14 @@ WxSetBandCapabilities(
     ULONG Count = Capabilities->NumBands;
     ULONG i;
 
-    if (Count != 0 && Capabilities->BandInfoList == NULL)
-        return STATUS_UNSUCCESSFUL;
+    if (Count > MAXLONG / sizeof(*Bands) || (Count && !Capabilities->BandInfoList))
+        return STATUS_INVALID_PARAMETER;
 
-    /* Bands that cannot be kept leave the device with none, which is not the client's failure */
-    if (Count != 0)
+    if (Count)
     {
         Bands = ExAllocatePoolWithTag(NonPagedPool, Count * sizeof(*Bands), WX_TAG);
         if (!Bands)
-            Count = 0;
+            return STATUS_INSUFFICIENT_RESOURCES;
 
         for (i = 0; i < Count; i++)
             Bands[i] = Capabilities->BandInfoList[i].BandID;
@@ -672,13 +677,14 @@ WxSetPhyCapabilities(
     const WIFI_PHY_CAPABILITIES *Capabilities)
 {
     const WIFI_PHY_INFO *Info;
-    WDI_PHY_TYPE *Phys = NULL;
+    PWDI_CAPABILITIES Caps = &WxDevice->Ue.Caps;
+    PDOT11_PHY_ATTRIBUTES Phys = NULL;
     ULONG Count = Capabilities->NumPhyTypes;
     ULONG MaxRate = 0;
     SIZE_T Rate;
     ULONG i;
 
-    if (Count != 0 && Capabilities->PhyInfoList == NULL)
+    if (Count > MAXLONG / sizeof(*Phys) || (Count && !Capabilities->PhyInfoList))
         return STATUS_INVALID_PARAMETER;
 
     if (Count != 0)
@@ -691,22 +697,41 @@ WxSetPhyCapabilities(
     for (i = 0; i < Count; i++)
     {
         Info = &Capabilities->PhyInfoList[i];
-        Phys[i] = Info->PhyType;
+        if (Info->NumberDataRateEntries > RTL_NUMBER_OF(Info->DataRateList))
+        {
+            ExFreePoolWithTag(Phys, WX_TAG);
+            return STATUS_INVALID_PARAMETER;
+        }
 
-        for (Rate = 0; Rate < min(Info->NumberDataRateEntries, (SIZE_T)WDI_MAX_DATA_RATE_ENTRIES); Rate++)
-            MaxRate = max(MaxRate, (ULONG)Info->DataRateList[Rate].DataRateValue);
+        RtlZeroMemory(&Phys[i], sizeof(*Phys));
+        Phys[i].Header.Type = NDIS_OBJECT_TYPE_DEFAULT;
+        Phys[i].Header.Revision = DOT11_PHY_ATTRIBUTES_REVISION_1;
+        Phys[i].Header.Size = sizeof(*Phys);
+        Phys[i].PhyType = (DOT11_PHY_TYPE)Info->PhyType;
+        Phys[i].bHardwarePhyState = Caps->HardwareRadioOn;
+        Phys[i].bSoftwarePhyState = Caps->SoftwareRadioOn;
+        Phys[i].uNumDataRateMappingEntries = (ULONG)Info->NumberDataRateEntries;
+        for (Rate = 0; Rate < Info->NumberDataRateEntries; Rate++)
+        {
+            PDOT11_DATA_RATE_MAPPING_ENTRY Map = &Phys[i].DataRateMappingEntries[Rate];
+
+            Map->ucDataRateIndex = (UCHAR)(Rate + 1);
+            Map->ucDataRateFlag = Info->DataRateList[Rate].DataRateFlag;
+            Map->usDataRateValue = Info->DataRateList[Rate].DataRateValue;
+            Phys[i].SupportedDataRatesValue.ucSupportedTxDataRatesValue[Rate] = Map->ucDataRateIndex;
+            Phys[i].SupportedDataRatesValue.ucSupportedRxDataRatesValue[Rate] = Map->ucDataRateIndex;
+            MaxRate = max(MaxRate, (ULONG)Map->usDataRateValue);
+        }
     }
 
-    if (WxDevice->PhyTypes)
-        ExFreePoolWithTag(WxDevice->PhyTypes, WX_TAG);
-
-    WxDevice->PhyTypes = Phys;
-    WxDevice->PhyCount = Count;
-
-    /* Data rates are in 500 kbps steps; the link state wants kbps */
-    WxDevice->MaxDataRate = MaxRate;
-    WxDevice->Ue.Caps.MaxTxRate = MaxRate * 500;
-    WxDevice->Ue.Caps.MaxRxRate = MaxRate * 500;
+    ExAcquireFastMutex(&WxDevice->AdapterLock);
+    if (Caps->Phys)
+        ExFreePoolWithTag(Caps->Phys, WX_TAG);
+    Caps->Phys = Phys;
+    Caps->PhyCount = Count;
+    Caps->MaxTxRate = MaxRate * 500;
+    Caps->MaxRxRate = MaxRate * 500;
+    ExReleaseFastMutex(&WxDevice->AdapterLock);
     return STATUS_SUCCESS;
 }
 

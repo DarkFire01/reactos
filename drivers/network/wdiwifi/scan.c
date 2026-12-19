@@ -148,7 +148,7 @@ WdiParseScanRequest(
 
     *Scan = NULL;
 
-    if (Length < FIELD_OFFSET(DOT11_SCAN_REQUEST_V2, ucBuffer))
+    if (Length < (ULONG)FIELD_OFFSET(DOT11_SCAN_REQUEST_V2, ucBuffer))
         return NDIS_STATUS_INVALID_LENGTH;
     Room = Length - FIELD_OFFSET(DOT11_SCAN_REQUEST_V2, ucBuffer);
 
@@ -276,9 +276,16 @@ WdiRunScan(
     /* A miniport that keeps its own BSS cache hands it over when asked */
     if (Adapter->BssCount == 0)
     {
+        WDI_MESSAGE Response;
+
         Length = WdiTlvPut(Tlv, WDI_TLV_SSID, NULL, 0);
-        if (WdiSendCommand(Adapter, WDI_GET_BSS_ENTRY_LIST, Port->PortId, Tlv, Length, FALSE, NULL) != NDIS_STATUS_SUCCESS)
-            DPRINT1("Reading the BSS list failed\n");
+        Status = WdiSendCommand(Adapter, WDI_GET_BSS_ENTRY_LIST, Port->PortId, Tlv, Length, FALSE, &Response);
+        if (Status == NDIS_STATUS_SUCCESS && Response.Length > sizeof(WDI_MESSAGE_HEADER))
+        {
+            WdiRecordBssList(Adapter, Response.Buffer + sizeof(WDI_MESSAGE_HEADER),
+                             Response.Length - sizeof(WDI_MESSAGE_HEADER));
+        }
+        WdiFreeMessage(&Response);
     }
 
     WdiLogBssTable(Adapter);

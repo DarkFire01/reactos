@@ -205,20 +205,12 @@ typedef struct _WX_DEVICE
     WIFI_DEVICE_CAPABILITIES DeviceCapabilities;
     BOOLEAN HaveStationCapabilities;
     WIFI_STATION_CAPABILITIES StationCapabilities;
-    PDOT11_AUTH_CIPHER_PAIR UnicastPairs;
-    PDOT11_AUTH_CIPHER_PAIR MulticastPairs;
-    PDOT11_AUTH_CIPHER_PAIR MulticastMgmtPairs;
-    WIFI_STA_BANDS_COMBINATION *SecondaryStaBands;
-    WDI_MAC_ADDRESS *MloAddresses;
-    RSNA_AKM_SUITE *Akms;
-    WDI_CIPHER_ALGORITHM *FipsCiphers;
+    PVOID StationLists;
     BOOLEAN HaveWfdCapabilities;
     WIFI_WIFIDIRECT_CAPABILITIES WfdCapabilities;
+    PVOID WfdLists;
     ULONG BandCount;
     WDI_BAND_ID *BandIds;
-    ULONG PhyCount;
-    WDI_PHY_TYPE *PhyTypes;
-    ULONG MaxDataRate;
 
     /* Adapters by creation, the station one first */
     FAST_MUTEX AdapterLock;

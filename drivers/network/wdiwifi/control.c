@@ -28,6 +28,9 @@ WdiIndicateDot11(
 {
     NDIS_STATUS_INDICATION Indication;
 
+    if (!Adapter->MiniportAdapterHandle)
+        return;
+
     RtlZeroMemory(&Indication, sizeof(Indication));
     Indication.Header.Type = NDIS_OBJECT_TYPE_STATUS_INDICATION;
     Indication.Header.Revision = NDIS_STATUS_INDICATION_REVISION_1;
@@ -51,6 +54,9 @@ WdiIndicateScanConfirm(
 {
     NDIS_STATUS_INDICATION Indication;
     ULONG Status = ScanStatus;
+
+    if (!Adapter->MiniportAdapterHandle)
+        return;
 
     RtlZeroMemory(&Indication, sizeof(Indication));
     Indication.Header.Type = NDIS_OBJECT_TYPE_STATUS_INDICATION;
@@ -82,7 +88,10 @@ WdiIndicateAssociation(
     Params.Header.Size = sizeof(Params);
     RtlCopyMemory(Params.MacAddr, Bssid->Address, sizeof(Params.MacAddr));
     Params.uStatus = AssocStatus;
-    Params.bPortAuthorized = (AssocStatus == DOT11_ASSOC_STATUS_SUCCESS);
+    Params.AuthAlgo = Adapter->DesiredAuth;
+    Params.UnicastCipher = Adapter->DesiredUnicastCipher;
+    Params.MulticastCipher = Adapter->DesiredMulticastCipher;
+    Params.bPortAuthorized = AssocStatus == DOT11_ASSOC_STATUS_SUCCESS && Adapter->PortAuthorized;
 
     WdiIndicateDot11(Adapter, NDIS_STATUS_DOT11_ASSOCIATION_COMPLETION, &Params, sizeof(Params));
 }
@@ -176,7 +185,7 @@ WdiQueryBssList(
         Total += WdiBssEntrySize(&Adapter->Bss[i]);
 
     /* Without room for the header the caller only learns the size */
-    if (BufferLength < FIELD_OFFSET(DOT11_BYTE_ARRAY, ucBuffer))
+    if (BufferLength < (ULONG)FIELD_OFFSET(DOT11_BYTE_ARRAY, ucBuffer))
     {
         KeReleaseSpinLock(&Adapter->BssLock, OldIrql);
         *Needed = Total;
@@ -232,6 +241,76 @@ WdiQueryBssList(
 static
 NDIS_STATUS
 NTAPI
+WdiQueryNativeCapabilities(
+    _In_ PWDI_CAPABILITIES Caps,
+    _In_ NDIS_OID Oid,
+    _Out_writes_bytes_opt_(Length) PVOID Buffer,
+    _In_ ULONG Length,
+    _Out_ PULONG Written,
+    _Out_ PULONG Needed)
+{
+    PDOT11_SUPPORTED_PHY_TYPES Phys = Buffer;
+    PDOT11_AUTH_CIPHER_PAIR_LIST Pairs = Buffer;
+    PDOT11_AUTH_CIPHER_PAIR Source;
+    ULONG Count;
+    ULONG Header;
+    ULONG i;
+
+    *Written = 0;
+    *Needed = 0;
+    if (Oid == OID_DOT11_SUPPORTED_PHY_TYPES)
+    {
+        Header = FIELD_OFFSET(DOT11_SUPPORTED_PHY_TYPES, dot11PHYType);
+        *Needed = Header + Caps->PhyCount * sizeof(DOT11_PHY_TYPE);
+        if (Length < Header)
+            return NDIS_STATUS_BUFFER_OVERFLOW;
+
+        Count = min(Caps->PhyCount, (Length - Header) / sizeof(DOT11_PHY_TYPE));
+        Phys->uNumOfEntries = Count;
+        Phys->uTotalNumOfEntries = Caps->PhyCount;
+        for (i = 0; i < Count; i++)
+            Phys->dot11PHYType[i] = Caps->Phys[i].PhyType;
+        *Written = Header + Count * sizeof(DOT11_PHY_TYPE);
+    }
+    else
+    {
+        if (Oid == OID_DOT11_SUPPORTED_UNICAST_ALGORITHM_PAIR)
+        {
+            Source = Caps->Station.pInfraSupportedUcastAlgoPairs;
+            Count = Caps->Station.uInfraNumSupportedUcastAlgoPairs;
+        }
+        else
+        {
+            Source = Caps->Station.pInfraSupportedMcastAlgoPairs;
+            Count = Caps->Station.uInfraNumSupportedMcastAlgoPairs;
+        }
+
+        Header = FIELD_OFFSET(DOT11_AUTH_CIPHER_PAIR_LIST, AuthCipherPairs);
+        *Needed = Header + Count * sizeof(*Source);
+        if (Length < Header)
+            return NDIS_STATUS_BUFFER_OVERFLOW;
+
+        Pairs->Header.Type = NDIS_OBJECT_TYPE_DEFAULT;
+        Pairs->Header.Revision = DOT11_AUTH_CIPHER_PAIR_LIST_REVISION_1;
+        Pairs->Header.Size = sizeof(*Pairs);
+        Pairs->uTotalNumOfEntries = Count;
+        Count = min(Count, (Length - Header) / sizeof(*Source));
+        Pairs->uNumOfEntries = Count;
+        if (Count)
+            RtlCopyMemory(Pairs->AuthCipherPairs, Source, Count * sizeof(*Source));
+        *Written = Header + Count * sizeof(*Source);
+    }
+
+    if (*Written < *Needed)
+        return NDIS_STATUS_BUFFER_OVERFLOW;
+
+    *Needed = 0;
+    return NDIS_STATUS_SUCCESS;
+}
+
+static
+NDIS_STATUS
+NTAPI
 WdiQuery(
     _In_ PWDI_ADAPTER Adapter,
     _In_ PNDIS_OID_REQUEST OidRequest)
@@ -239,10 +318,95 @@ WdiQuery(
     NDIS_OID Oid = OidRequest->DATA.QUERY_INFORMATION.Oid;
     PVOID Buffer = OidRequest->DATA.QUERY_INFORMATION.InformationBuffer;
     ULONG BufferLength = OidRequest->DATA.QUERY_INFORMATION.InformationBufferLength;
-    ULONG Value;
+    BOOLEAN Value;
+
+    OidRequest->DATA.QUERY_INFORMATION.BytesWritten = 0;
+    OidRequest->DATA.QUERY_INFORMATION.BytesNeeded = 0;
+    if (BufferLength && !Buffer)
+        return NDIS_STATUS_INVALID_DATA;
 
     switch (Oid)
     {
+        case OID_DOT11_SUPPORTED_PHY_TYPES:
+        case OID_DOT11_SUPPORTED_UNICAST_ALGORITHM_PAIR:
+        case OID_DOT11_SUPPORTED_MULTICAST_ALGORITHM_PAIR:
+            return WdiQueryNativeCapabilities(&Adapter->Caps, Oid, Buffer, BufferLength,
+                                              &OidRequest->DATA.QUERY_INFORMATION.BytesWritten,
+                                              &OidRequest->DATA.QUERY_INFORMATION.BytesNeeded);
+
+        case OID_802_11_ASSOCIATION_INFORMATION:
+        {
+            NDIS_802_11_ASSOCIATION_INFORMATION Info = {0};
+            KIRQL OldIrql;
+            ULONG Fixed;
+            ULONG Length;
+
+            KeAcquireSpinLock(&Adapter->StationLock, &OldIrql);
+            Fixed = Adapter->Reassociation ? sizeof(Info.RequestFixedIEs) :
+                    FIELD_OFFSET(NDIS_802_11_AI_REQFI, CurrentAPAddress);
+            if (!Adapter->Connected || Adapter->RequestLength < Fixed)
+            {
+                KeReleaseSpinLock(&Adapter->StationLock, OldIrql);
+                return NDIS_STATUS_INVALID_STATE;
+            }
+            Info.Length = sizeof(Info);
+            Info.AvailableRequestFixedIEs = NDIS_802_11_AI_REQFI_CAPABILITIES |
+                                            NDIS_802_11_AI_REQFI_LISTENINTERVAL;
+            if (Adapter->Reassociation)
+                Info.AvailableRequestFixedIEs |= NDIS_802_11_AI_REQFI_CURRENTAPADDRESS;
+            Info.RequestIELength = Adapter->RequestLength - Fixed;
+            Info.OffsetRequestIEs = sizeof(Info);
+            Length = sizeof(Info) + Info.RequestIELength;
+            if (BufferLength < Length)
+            {
+                KeReleaseSpinLock(&Adapter->StationLock, OldIrql);
+                OidRequest->DATA.QUERY_INFORMATION.BytesNeeded = Length;
+                return NDIS_STATUS_BUFFER_TOO_SHORT;
+            }
+
+            RtlCopyMemory(&Info.RequestFixedIEs, Adapter->AssociationRequest, Fixed);
+            RtlCopyMemory(Buffer, &Info, sizeof(Info));
+            RtlCopyMemory((PUCHAR)Buffer + sizeof(Info), Adapter->AssociationRequest + Fixed, Info.RequestIELength);
+            KeReleaseSpinLock(&Adapter->StationLock, OldIrql);
+            OidRequest->DATA.QUERY_INFORMATION.BytesWritten = Length;
+            return NDIS_STATUS_SUCCESS;
+        }
+
+        case OID_DOT11_ENUM_ASSOCIATION_INFO:
+        {
+            DOT11_ASSOCIATION_INFO_LIST List = {0};
+            KIRQL OldIrql;
+            ULONG Length = FIELD_OFFSET(DOT11_ASSOCIATION_INFO_LIST, dot11AssocInfo);
+
+            List.Header.Type = NDIS_OBJECT_TYPE_DEFAULT;
+            List.Header.Revision = DOT11_ASSOCIATION_INFO_LIST_REVISION_1;
+            List.Header.Size = sizeof(List);
+
+            KeAcquireSpinLock(&Adapter->StationLock, &OldIrql);
+            if (Adapter->Connected && !Adapter->Connecting)
+            {
+                PDOT11_ASSOCIATION_INFO_EX Info = List.dot11AssocInfo;
+
+                RtlCopyMemory(Info->PeerMacAddress, &Adapter->ConnectedBssid, sizeof(Info->PeerMacAddress));
+                RtlCopyMemory(Info->BSSID, &Adapter->ConnectedBssid, sizeof(Info->BSSID));
+                Info->dot11AssociationState = dot11_assoc_state_auth_assoc;
+                List.uTotalNumOfEntries = 1;
+                Length = sizeof(List);
+            }
+            KeReleaseSpinLock(&Adapter->StationLock, OldIrql);
+
+            if (BufferLength < Length)
+            {
+                OidRequest->DATA.QUERY_INFORMATION.BytesNeeded = Length;
+                return NDIS_STATUS_BUFFER_OVERFLOW;
+            }
+
+            List.uNumOfEntries = List.uTotalNumOfEntries;
+            RtlCopyMemory(Buffer, &List, Length);
+            OidRequest->DATA.QUERY_INFORMATION.BytesWritten = Length;
+            return NDIS_STATUS_SUCCESS;
+        }
+
         case OID_DOT11_ENUM_BSS_LIST:
             return WdiQueryBssList(Adapter,
                                    Buffer,
@@ -268,7 +432,8 @@ WdiQuery(
 
         case OID_DOT11_HARDWARE_PHY_STATE:
         case OID_DOT11_NIC_POWER_STATE:
-            Value = TRUE;
+            Value = Oid == OID_DOT11_HARDWARE_PHY_STATE ? Adapter->Caps.HardwareRadioOn :
+                                                         Adapter->Caps.SoftwareRadioOn;
             if (BufferLength < sizeof(Value))
             {
                 OidRequest->DATA.QUERY_INFORMATION.BytesNeeded = sizeof(Value);
@@ -281,6 +446,78 @@ WdiQuery(
         default:
             return NDIS_STATUS_NOT_SUPPORTED;
     }
+}
+
+_Use_decl_annotations_
+VOID
+NTAPI
+WdiSetAssociation(
+    PWDI_ADAPTER Adapter,
+    PCWDI_MAC_ADDRESS Bssid,
+    BOOLEAN Authorized)
+{
+    KIRQL OldIrql;
+    BOOLEAN Changed;
+
+    static const WDI_MAC_ADDRESS Empty = {0};
+
+    if ((Bssid->Address[0] & 1) || RtlEqualMemory(Bssid, &Empty, sizeof(Empty)))
+        return;
+
+    KeAcquireSpinLock(&Adapter->StationLock, &OldIrql);
+    Changed = !Adapter->Connected ||
+              !RtlEqualMemory(&Adapter->ConnectedBssid, Bssid, sizeof(*Bssid));
+    if (Changed)
+    {
+        Adapter->ConnectedBssid = *Bssid;
+        Adapter->Connected = TRUE;
+        Adapter->AssociationId++;
+        Adapter->RequestLength = 0;
+        Adapter->PairwiseKeyInstalled = FALSE;
+        Adapter->GroupKeyInstalled = FALSE;
+        Adapter->PortAuthorized = Authorized;
+        Adapter->TxRate = 0;
+        Adapter->RxRate = 0;
+        Adapter->LinkQuality = 0;
+    }
+    else if (Authorized)
+        Adapter->PortAuthorized = TRUE;
+    KeReleaseSpinLock(&Adapter->StationLock, OldIrql);
+
+    if (Changed)
+        WdiIndicateAssociation(Adapter, Bssid, DOT11_ASSOC_STATUS_SUCCESS);
+}
+
+_Use_decl_annotations_
+VOID
+NTAPI
+WdiClearAssociation(
+    PWDI_ADAPTER Adapter,
+    PCWDI_MAC_ADDRESS Bssid,
+    ULONG Reason)
+{
+    WDI_MAC_ADDRESS OldBssid;
+    KIRQL OldIrql;
+
+    KeAcquireSpinLock(&Adapter->StationLock, &OldIrql);
+    if (!Adapter->Connected ||
+        (Bssid && !RtlEqualMemory(Bssid, &Adapter->ConnectedBssid, sizeof(*Bssid))))
+    {
+        KeReleaseSpinLock(&Adapter->StationLock, OldIrql);
+        return;
+    }
+
+    OldBssid = Adapter->ConnectedBssid;
+    Adapter->Connected = FALSE;
+    Adapter->RequestLength = 0;
+    Adapter->PortAuthorized = FALSE;
+    Adapter->PairwiseKeyInstalled = FALSE;
+    Adapter->GroupKeyInstalled = FALSE;
+    RtlZeroMemory(&Adapter->ConnectedBssid, sizeof(Adapter->ConnectedBssid));
+    KeReleaseSpinLock(&Adapter->StationLock, OldIrql);
+
+    WdiIndicateDisassociation(Adapter, &OldBssid, Reason);
+    WdiIndicateLinkState(Adapter, FALSE);
 }
 
 /* Set OIDs */
@@ -342,6 +579,26 @@ WdiFindConnectBss(
 #define WDI_CONNECT_BUFFER_LENGTH           (WDI_MAX_BEACON_LENGTH + WDI_MAX_BSS_CONTEXT_LENGTH + 256)
 
 static
+NDIS_STATUS
+NTAPI
+WdiConfigureEapol(
+    _In_ PWDI_ADAPTER Adapter,
+    _In_ WDI_PORT_ID PortId)
+{
+    UCHAR Entry[10];
+    UCHAR Tlv[4 + sizeof(Entry)];
+
+    /* Only 802.1X may arrive before the station has a pairwise key. */
+    Entry[0] = WDI_EAPOL_ETHERTYPE >> 8;
+    Entry[1] = WDI_EAPOL_ETHERTYPE & 0xff;
+    WdiPutLe32(Entry + 2, WDI_EXEMPT_ON_KEY_MAPPING_KEY_UNAVAILABLE);
+    WdiPutLe32(Entry + 6, WDI_EXEMPT_PACKET_TYPE_BOTH);
+    WdiTlvPut(Tlv, WDI_TLV_PRIVACY_EXEMPTION_ENTRY, Entry, sizeof(Entry));
+    return WdiSendCommand(Adapter, WDI_SET_PRIVACY_EXEMPTION_LIST, PortId,
+                          Tlv, sizeof(Tlv), FALSE, NULL);
+}
+
+static
 VOID
 NTAPI
 WdiConnectWorker(
@@ -390,10 +647,7 @@ WdiConnectWorker(
     }
     Entry = Message + WDI_CONNECT_BUFFER_LENGTH;
 
-    /* WDI_TLV_CONNECT_PARAMETERS holds the connection settings, the SSID and
-       the auth and cipher lists. A fresh connect to an open network for now,
-       so the settings are all left clear. The packed settings grew with the
-       WDI version */
+    /* The connection settings grew with the WDI version. */
     if (Adapter->PeerVersion >= WDI_VERSION_1_1_13)
         SettingsLength = 15;
     else if (Adapter->PeerVersion >= WDI_VERSION_1_0_1)
@@ -402,11 +656,18 @@ WdiConnectWorker(
         SettingsLength = 13;
 
     RtlZeroMemory(Settings, sizeof(Settings));
-    /* Byte 1 is ExcludeUnencrypted: on for a secured network, so plaintext data
-       is dropped until the host handshake installs the keys. The dot11 and WDI
-       auth and cipher values are the same, so they carry across unchanged */
     if (Adapter->DesiredAuth != DOT11_AUTH_ALGO_80211_OPEN)
-        Settings[1] = 1;
+    {
+        Status = WdiConfigureEapol(Adapter, Port->PortId);
+        if (Status != NDIS_STATUS_SUCCESS)
+        {
+            WdiIndicateConnectionComplete(Adapter, DOT11_CONNECTION_STATUS_FAILURE);
+            goto Done;
+        }
+
+        /* Exclude unencrypted data. */
+        Settings[2] = TRUE;
+    }
     ParametersLength += WdiTlvPut(Parameters + ParametersLength, WDI_TLV_CONNECTION_SETTINGS,
                                   Settings, (UINT16)SettingsLength);
 
@@ -479,8 +740,17 @@ WdiConnectWorker(
 
     Status = WdiSendCommand(Adapter, WDI_TASK_CONNECT, Port->PortId, Message, MessageLength, TRUE, NULL);
 
-    /* The association indication carries the BSSID from the peer creation, so
-       this only needs to report whether the task itself finished */
+    if (Status == NDIS_STATUS_SUCCESS && Adapter->Connected)
+    {
+        WdiIndicateLinkState(Adapter, TRUE);
+    }
+    else
+    {
+        WdiClearAssociation(Adapter, NULL, DOT11_ASSOC_STATUS_FAILURE);
+        if (Status == NDIS_STATUS_SUCCESS)
+            Status = NDIS_STATUS_FAILURE;
+    }
+
     WdiIndicateConnectionComplete(Adapter,
                                   Status == NDIS_STATUS_SUCCESS ?
                                   DOT11_CONNECTION_STATUS_SUCCESS : DOT11_CONNECTION_STATUS_FAILURE);
@@ -556,9 +826,22 @@ WdiInstallCipherKey(
     UINT32 KeyIdValue = KeyId;
     ULONG ContainerLength = 0;
     ULONG MessageLength = 0;
+    ULONG AssociationId;
+    KIRQL OldIrql;
+    NDIS_STATUS Status;
 
     if (KeyLength == 0 || KeyLength > 32)
         return NDIS_STATUS_INVALID_LENGTH;
+
+    KeAcquireSpinLock(&Adapter->StationLock, &OldIrql);
+    if (!Adapter->Connected ||
+        (PeerMac && !RtlEqualMemory(PeerMac, &Adapter->ConnectedBssid, sizeof(Adapter->ConnectedBssid))))
+    {
+        KeReleaseSpinLock(&Adapter->StationLock, OldIrql);
+        return NDIS_STATUS_INVALID_STATE;
+    }
+    AssociationId = Adapter->AssociationId;
+    KeReleaseSpinLock(&Adapter->StationLock, OldIrql);
 
     if (PeerMac != NULL)
         ContainerLength += WdiTlvPut(Container + ContainerLength, WDI_TLV_PEER_MAC_ADDRESS, PeerMac, 6);
@@ -566,11 +849,11 @@ WdiInstallCipherKey(
         ContainerLength += WdiTlvPut(Container + ContainerLength, WDI_TLV_CIPHER_KEY_ID,
                                      &KeyIdValue, sizeof(KeyIdValue));
 
-    /* Cipher (u32), direction (u32), key type (u8) and the static flag (u32) */
+    /* The packed key type follows a one byte static flag. */
     WdiPutLe32(TypeInfo + 0, Cipher);
     WdiPutLe32(TypeInfo + 4, WDI_CIPHER_KEY_DIRECTION_BOTH);
-    TypeInfo[8] = (UCHAR)KeyType;
-    WdiPutLe32(TypeInfo + 9, 0);
+    TypeInfo[8] = FALSE;
+    WdiPutLe32(TypeInfo + 9, KeyType);
     ContainerLength += WdiTlvPut(Container + ContainerLength, WDI_TLV_CIPHER_KEY_TYPE_INFO,
                                  TypeInfo, sizeof(TypeInfo));
 
@@ -597,7 +880,69 @@ WdiInstallCipherKey(
 
     MessageLength += WdiTlvPut(Message, WDI_TLV_SET_CIPHER_KEY_INFO, Container, (UINT16)ContainerLength);
 
-    return WdiSendCommand(Adapter, WDI_SET_ADD_CIPHER_KEYS, PortId, Message, MessageLength, FALSE, NULL);
+    Status = WdiSendCommand(Adapter, WDI_SET_ADD_CIPHER_KEYS, PortId, Message, MessageLength, FALSE, NULL);
+    if (Status != NDIS_STATUS_SUCCESS)
+        return Status;
+
+    KeAcquireSpinLock(&Adapter->StationLock, &OldIrql);
+    if (!Adapter->Connected || AssociationId != Adapter->AssociationId)
+        Status = NDIS_STATUS_INVALID_STATE;
+    else if (KeyType == WDI_CIPHER_KEY_TYPE_PAIRWISE_KEY)
+        Adapter->PairwiseKeyInstalled = TRUE;
+    else if (KeyType == WDI_CIPHER_KEY_TYPE_GROUP_KEY)
+        Adapter->GroupKeyInstalled = TRUE;
+    KeReleaseSpinLock(&Adapter->StationLock, OldIrql);
+    return Status;
+}
+
+static
+NDIS_STATUS
+NTAPI
+WdiResetStation(
+    _In_ PWDI_ADAPTER Adapter,
+    _In_ const DOT11_RESET_REQUEST *Reset)
+{
+    PWDI_PORT Port = WdiDefaultPort(Adapter);
+    static const DOT11_MAC_ADDRESS Empty = {0};
+    UCHAR Tlvs[16];
+    UCHAR Defaults = !!Reset->bSetDefaultMIB;
+    ULONG Length;
+    NDIS_STATUS Status;
+
+    if (!Port || Adapter->Connecting)
+        return NDIS_STATUS_INVALID_STATE;
+
+    if (Reset->dot11ResetType < dot11_reset_type_phy || Reset->dot11ResetType > dot11_reset_type_phy_and_mac)
+        return NDIS_STATUS_INVALID_DATA;
+
+    Length = WdiTlvPut(Tlvs, WDI_TLV_DOT11_RESET_PARAMETERS, &Defaults, sizeof(Defaults));
+    if (Reset->dot11ResetType != dot11_reset_type_phy &&
+        !RtlEqualMemory(Reset->dot11MacAddress, Empty, sizeof(Empty)))
+    {
+        if (Reset->dot11MacAddress[0] & 1)
+            return NDIS_STATUS_INVALID_DATA;
+        Length += WdiTlvPut(Tlvs + Length, WDI_TLV_CONFIGURED_MAC_ADDRESS,
+                            Reset->dot11MacAddress, sizeof(Reset->dot11MacAddress));
+    }
+
+    Status = WdiSendCommand(Adapter, WDI_TASK_DOT11_RESET, Port->PortId, Tlvs, Length, TRUE, NULL);
+    if (Status != NDIS_STATUS_SUCCESS)
+        return Status;
+
+    WdiClearAssociation(Adapter, NULL, DOT11_ASSOC_STATUS_DISASSOCIATED_BY_OS);
+    Adapter->ReconnectAtResume = FALSE;
+    if (Defaults && Reset->dot11ResetType != dot11_reset_type_phy)
+    {
+        Adapter->HasDesiredSsid = FALSE;
+        Adapter->HasDesiredBssid = FALSE;
+        Adapter->DesiredAuth = DOT11_AUTH_ALGO_80211_OPEN;
+        Adapter->DesiredUnicastCipher = DOT11_CIPHER_ALGO_NONE;
+        Adapter->DesiredMulticastCipher = DOT11_CIPHER_ALGO_NONE;
+    }
+    if (Adapter->DataHandlers.TalTxRxResetPortHandler)
+        Adapter->DataHandlers.TalTxRxResetPortHandler(Adapter->TalTxRx, Port->PortId);
+
+    return NDIS_STATUS_SUCCESS;
 }
 
 static
@@ -611,8 +956,92 @@ WdiSet(
     PVOID Buffer = OidRequest->DATA.SET_INFORMATION.InformationBuffer;
     ULONG BufferLength = OidRequest->DATA.SET_INFORMATION.InformationBufferLength;
 
+    OidRequest->DATA.SET_INFORMATION.BytesRead = 0;
+    OidRequest->DATA.SET_INFORMATION.BytesNeeded = 0;
+    if (BufferLength && !Buffer)
+        return NDIS_STATUS_INVALID_DATA;
+
     switch (Oid)
     {
+        case OID_DOT11_RESET_REQUEST:
+        {
+            NDIS_STATUS Status;
+
+            if (BufferLength < sizeof(DOT11_RESET_REQUEST))
+            {
+                OidRequest->DATA.SET_INFORMATION.BytesNeeded = sizeof(DOT11_RESET_REQUEST);
+                return NDIS_STATUS_INVALID_LENGTH;
+            }
+
+            Status = WdiResetStation(Adapter, Buffer);
+            if (Status == NDIS_STATUS_SUCCESS)
+                OidRequest->DATA.SET_INFORMATION.BytesRead = sizeof(DOT11_RESET_REQUEST);
+            return Status;
+        }
+
+        case OID_DOT11_NIC_POWER_STATE:
+        {
+            BOOLEAN On;
+            UCHAR Tlvs[8];
+            ULONG Length;
+            NDIS_STATUS Status;
+
+            if (BufferLength < sizeof(On))
+            {
+                OidRequest->DATA.SET_INFORMATION.BytesNeeded = sizeof(On);
+                return NDIS_STATUS_INVALID_LENGTH;
+            }
+
+            On = *(PBOOLEAN)Buffer != FALSE;
+            if (On != Adapter->Caps.SoftwareRadioOn)
+            {
+                Length = WdiTlvPut(Tlvs, WDI_TLV_RADIO_STATE_PARAMETERS, &On, sizeof(On));
+                Status = WdiSendCommand(Adapter, WDI_TASK_SET_RADIO_STATE, WDI_PORT_ID_ADAPTER,
+                                        Tlvs, Length, TRUE, NULL);
+                if (Status != NDIS_STATUS_SUCCESS)
+                    return Status;
+
+                Adapter->Caps.SoftwareRadioOn = On;
+                if (!On)
+                    WdiClearAssociation(Adapter, NULL, DOT11_ASSOC_STATUS_DISASSOCIATED_BY_OS);
+            }
+
+            Adapter->SoftwareRadioOff = !On;
+            OidRequest->DATA.SET_INFORMATION.BytesRead = sizeof(On);
+            return NDIS_STATUS_SUCCESS;
+        }
+
+        case OID_GEN_CURRENT_PACKET_FILTER:
+        {
+            PWDI_PORT Port = WdiDefaultPort(Adapter);
+            UINT32 Filter;
+            UCHAR Tlv[4 + sizeof(Filter)];
+            NDIS_STATUS Status;
+
+            if (BufferLength < sizeof(Filter))
+            {
+                OidRequest->DATA.SET_INFORMATION.BytesNeeded = sizeof(Filter);
+                return NDIS_STATUS_INVALID_LENGTH;
+            }
+            if (Port == NULL || Port->NdisPortNumber != OidRequest->PortNumber)
+                return NDIS_STATUS_INVALID_PORT;
+
+            /* The four Ethernet receive flags have the same values in WDI. */
+            RtlCopyMemory(&Filter, Buffer, sizeof(Filter));
+            if (Filter & ~(WDI_PACKET_FILTER_DIRECTED | WDI_PACKET_FILTER_MULTICAST |
+                           WDI_PACKET_FILTER_ALL_MULTICAST | WDI_PACKET_FILTER_BROADCAST))
+            {
+                return NDIS_STATUS_NOT_SUPPORTED;
+            }
+
+            WdiTlvPut(Tlv, WDI_TLV_PACKET_FILTER_PARAMETERS, &Filter, sizeof(Filter));
+            Status = WdiSendCommand(Adapter, WDI_SET_RECEIVE_PACKET_FILTER, Port->PortId,
+                                    Tlv, sizeof(Tlv), FALSE, NULL);
+            if (Status == NDIS_STATUS_SUCCESS)
+                OidRequest->DATA.SET_INFORMATION.BytesRead = sizeof(Filter);
+            return Status;
+        }
+
         case OID_DOT11_CURRENT_OPERATION_MODE:
         {
             PDOT11_CURRENT_OPERATION_MODE Mode = Buffer;
@@ -628,7 +1057,7 @@ WdiSet(
         {
             PDOT11_SSID_LIST List = Buffer;
 
-            if (BufferLength < FIELD_OFFSET(DOT11_SSID_LIST, SSIDs) + sizeof(DOT11_SSID))
+            if (BufferLength < (ULONG)FIELD_OFFSET(DOT11_SSID_LIST, SSIDs) + sizeof(DOT11_SSID))
                 return NDIS_STATUS_INVALID_LENGTH;
             if (List->uNumOfEntries == 0 || List->SSIDs[0].uSSIDLength > sizeof(Adapter->DesiredSsid))
                 return NDIS_STATUS_INVALID_DATA;
@@ -644,7 +1073,7 @@ WdiSet(
         {
             PDOT11_BSSID_LIST List = Buffer;
 
-            if (BufferLength < FIELD_OFFSET(DOT11_BSSID_LIST, BSSIDs) + sizeof(DOT11_MAC_ADDRESS))
+            if (BufferLength < (ULONG)FIELD_OFFSET(DOT11_BSSID_LIST, BSSIDs) + sizeof(DOT11_MAC_ADDRESS))
             {
                 Adapter->HasDesiredBssid = FALSE;
                 OidRequest->DATA.SET_INFORMATION.BytesRead = BufferLength;
@@ -660,7 +1089,7 @@ WdiSet(
         {
             PDOT11_AUTH_ALGORITHM_LIST List = Buffer;
 
-            if (BufferLength < FIELD_OFFSET(DOT11_AUTH_ALGORITHM_LIST, AlgorithmIds) + sizeof(DOT11_AUTH_ALGORITHM))
+            if (BufferLength < (ULONG)FIELD_OFFSET(DOT11_AUTH_ALGORITHM_LIST, AlgorithmIds) + sizeof(DOT11_AUTH_ALGORITHM))
                 return NDIS_STATUS_INVALID_LENGTH;
             if (List->uNumOfEntries != 0)
                 Adapter->DesiredAuth = List->AlgorithmIds[0];
@@ -672,7 +1101,7 @@ WdiSet(
         {
             PDOT11_CIPHER_ALGORITHM_LIST List = Buffer;
 
-            if (BufferLength < FIELD_OFFSET(DOT11_CIPHER_ALGORITHM_LIST, AlgorithmIds) + sizeof(DOT11_CIPHER_ALGORITHM))
+            if (BufferLength < (ULONG)FIELD_OFFSET(DOT11_CIPHER_ALGORITHM_LIST, AlgorithmIds) + sizeof(DOT11_CIPHER_ALGORITHM))
                 return NDIS_STATUS_INVALID_LENGTH;
             if (List->uNumOfEntries != 0)
                 Adapter->DesiredUnicastCipher = List->AlgorithmIds[0];
@@ -684,11 +1113,41 @@ WdiSet(
         {
             PDOT11_CIPHER_ALGORITHM_LIST List = Buffer;
 
-            if (BufferLength < FIELD_OFFSET(DOT11_CIPHER_ALGORITHM_LIST, AlgorithmIds) + sizeof(DOT11_CIPHER_ALGORITHM))
+            if (BufferLength < (ULONG)FIELD_OFFSET(DOT11_CIPHER_ALGORITHM_LIST, AlgorithmIds) + sizeof(DOT11_CIPHER_ALGORITHM))
                 return NDIS_STATUS_INVALID_LENGTH;
             if (List->uNumOfEntries != 0)
                 Adapter->DesiredMulticastCipher = List->AlgorithmIds[0];
             OidRequest->DATA.SET_INFORMATION.BytesRead = BufferLength;
+            return NDIS_STATUS_SUCCESS;
+        }
+
+        case OID_DOT11_PORT_STATE_NOTIFICATION:
+        {
+            const DOT11_PORT_STATE_NOTIFICATION *State = Buffer;
+            KIRQL OldIrql;
+
+            if (BufferLength < sizeof(*State))
+                return NDIS_STATUS_INVALID_LENGTH;
+            if (State->Header.Type != NDIS_OBJECT_TYPE_DEFAULT ||
+                State->Header.Revision != DOT11_PORT_STATE_NOTIFICATION_REVISION_1 ||
+                State->Header.Size != sizeof(*State))
+            {
+                return NDIS_STATUS_INVALID_DATA;
+            }
+
+            KeAcquireSpinLock(&Adapter->StationLock, &OldIrql);
+            if (!Adapter->Connected ||
+                !RtlEqualMemory(State->PeerMac, &Adapter->ConnectedBssid, sizeof(State->PeerMac)) ||
+                (State->bOpen && (!Adapter->PairwiseKeyInstalled || !Adapter->GroupKeyInstalled)))
+            {
+                KeReleaseSpinLock(&Adapter->StationLock, OldIrql);
+                return NDIS_STATUS_INVALID_STATE;
+            }
+            Adapter->PortAuthorized = !!State->bOpen;
+            KeReleaseSpinLock(&Adapter->StationLock, OldIrql);
+
+            OidRequest->DATA.SET_INFORMATION.BytesRead = sizeof(*State);
+            WdiIndicateLinkState(Adapter, State->bOpen);
             return NDIS_STATUS_SUCCESS;
         }
 
@@ -697,12 +1156,14 @@ WdiSet(
             PDOT11_CIPHER_KEY_MAPPING_KEY_VALUE Key = Buffer;
             PWDI_PORT Port = WdiDefaultPort(Adapter);
 
-            if (BufferLength < FIELD_OFFSET(DOT11_CIPHER_KEY_MAPPING_KEY_VALUE, ucKey))
+            if (BufferLength < (ULONG)FIELD_OFFSET(DOT11_CIPHER_KEY_MAPPING_KEY_VALUE, ucKey))
                 return NDIS_STATUS_INVALID_LENGTH;
             if (Port == NULL)
                 return NDIS_STATUS_INVALID_STATE;
-            if (FIELD_OFFSET(DOT11_CIPHER_KEY_MAPPING_KEY_VALUE, ucKey) + Key->usKeyLength > BufferLength)
+            if ((ULONG)FIELD_OFFSET(DOT11_CIPHER_KEY_MAPPING_KEY_VALUE, ucKey) + Key->usKeyLength > BufferLength)
                 return NDIS_STATUS_INVALID_LENGTH;
+            if (Key->bDelete)
+                return NDIS_STATUS_NOT_SUPPORTED;
 
             OidRequest->DATA.SET_INFORMATION.BytesRead = BufferLength;
             return WdiInstallCipherKey(Adapter, Port->PortId, WDI_CIPHER_KEY_TYPE_PAIRWISE_KEY,
@@ -715,12 +1176,14 @@ WdiSet(
             PDOT11_CIPHER_DEFAULT_KEY_VALUE Key = Buffer;
             PWDI_PORT Port = WdiDefaultPort(Adapter);
 
-            if (BufferLength < FIELD_OFFSET(DOT11_CIPHER_DEFAULT_KEY_VALUE, ucKey))
+            if (BufferLength < (ULONG)FIELD_OFFSET(DOT11_CIPHER_DEFAULT_KEY_VALUE, ucKey))
                 return NDIS_STATUS_INVALID_LENGTH;
             if (Port == NULL)
                 return NDIS_STATUS_INVALID_STATE;
-            if (FIELD_OFFSET(DOT11_CIPHER_DEFAULT_KEY_VALUE, ucKey) + Key->usKeyLength > BufferLength)
+            if ((ULONG)FIELD_OFFSET(DOT11_CIPHER_DEFAULT_KEY_VALUE, ucKey) + Key->usKeyLength > BufferLength)
                 return NDIS_STATUS_INVALID_LENGTH;
+            if (Key->bDelete)
+                return NDIS_STATUS_NOT_SUPPORTED;
 
             OidRequest->DATA.SET_INFORMATION.BytesRead = BufferLength;
             return WdiInstallCipherKey(Adapter, Port->PortId, WDI_CIPHER_KEY_TYPE_GROUP_KEY,
@@ -770,31 +1233,32 @@ WdiSet(
 
         case OID_DOT11_DISCONNECT_REQUEST:
         {
-            PWDI_PORT Port = NULL;
-            ULONG i;
+            PWDI_PORT Port = WdiDefaultPort(Adapter);
+            NDIS_STATUS Status;
 
-            OidRequest->DATA.SET_INFORMATION.BytesRead = BufferLength;
-            for (i = 0; i < RTL_NUMBER_OF(Adapter->Ports); i++)
-            {
-                if (Adapter->Ports[i].InUse &&
-                    Adapter->Ports[i].NdisPortNumber == NDIS_DEFAULT_PORT_NUMBER)
-                {
-                    Port = &Adapter->Ports[i];
-                    break;
-                }
-            }
-            if (Port == NULL)
+            if (!Port || Adapter->Connecting)
                 return NDIS_STATUS_INVALID_STATE;
 
-            Adapter->HasDesiredSsid = FALSE;
-            WdiSendCommand(Adapter, WDI_TASK_DISCONNECT, Port->PortId, NULL, 0, TRUE, NULL);
-            return NDIS_STATUS_SUCCESS;
+            Status = WdiDisconnectStation(Adapter, Port);
+            if (Status == NDIS_STATUS_SUCCESS)
+            {
+                Adapter->HasDesiredSsid = FALSE;
+                Adapter->ReconnectAtResume = FALSE;
+                OidRequest->DATA.SET_INFORMATION.BytesRead = BufferLength;
+            }
+            return Status;
         }
 
-        case OID_DOT11_RESET_REQUEST:
         case OID_DOT11_FLUSH_BSS_LIST:
+        {
+            KIRQL OldIrql;
+
+            KeAcquireSpinLock(&Adapter->BssLock, &OldIrql);
+            Adapter->BssCount = 0;
+            KeReleaseSpinLock(&Adapter->BssLock, OldIrql);
             OidRequest->DATA.SET_INFORMATION.BytesRead = BufferLength;
             return NDIS_STATUS_SUCCESS;
+        }
 
         default:
             return NDIS_STATUS_NOT_SUPPORTED;
@@ -822,11 +1286,34 @@ WdiHandleOidRequest(
             return WdiSet(Adapter, OidRequest);
 
         case NdisRequestMethod:
-            /* The method OIDs here read from and write to the same buffer */
-            OidRequest->DATA.SET_INFORMATION.Oid = OidRequest->DATA.METHOD_INFORMATION.Oid;
-            OidRequest->DATA.SET_INFORMATION.InformationBuffer = OidRequest->DATA.METHOD_INFORMATION.InformationBuffer;
-            OidRequest->DATA.SET_INFORMATION.InformationBufferLength = OidRequest->DATA.METHOD_INFORMATION.InputBufferLength;
-            return WdiSet(Adapter, OidRequest);
+        {
+            PDOT11_STATUS_INDICATION Result = OidRequest->DATA.METHOD_INFORMATION.InformationBuffer;
+            NDIS_STATUS Status;
+
+            if (OidRequest->DATA.METHOD_INFORMATION.Oid != OID_DOT11_RESET_REQUEST)
+                return NDIS_STATUS_NOT_SUPPORTED;
+
+            OidRequest->DATA.METHOD_INFORMATION.BytesRead = 0;
+            OidRequest->DATA.METHOD_INFORMATION.BytesWritten = 0;
+            OidRequest->DATA.METHOD_INFORMATION.BytesNeeded = 0;
+            if (OidRequest->DATA.METHOD_INFORMATION.InputBufferLength < sizeof(DOT11_RESET_REQUEST) || !Result)
+            {
+                OidRequest->DATA.METHOD_INFORMATION.BytesNeeded = sizeof(DOT11_RESET_REQUEST);
+                return NDIS_STATUS_INVALID_LENGTH;
+            }
+            if (OidRequest->DATA.METHOD_INFORMATION.OutputBufferLength < sizeof(*Result))
+            {
+                OidRequest->DATA.METHOD_INFORMATION.BytesNeeded = sizeof(*Result);
+                return NDIS_STATUS_BUFFER_OVERFLOW;
+            }
+
+            Status = WdiResetStation(Adapter, (PDOT11_RESET_REQUEST)Result);
+            Result->uStatusType = DOT11_STATUS_RESET_CONFIRM;
+            Result->ndisStatus = Status;
+            OidRequest->DATA.METHOD_INFORMATION.BytesRead = sizeof(DOT11_RESET_REQUEST);
+            OidRequest->DATA.METHOD_INFORMATION.BytesWritten = sizeof(*Result);
+            return Status;
+        }
 
         default:
             return NDIS_STATUS_NOT_SUPPORTED;

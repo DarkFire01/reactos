@@ -10,11 +10,6 @@
 #define NDEBUG
 #include <debug.h>
 
-/**
- * @brief
- * Reports a port as a Native 802.11 miniport. The PHY and ExtSTA blocks
- * are left out; the NDIS here frames the port as Ethernet and reads none of them.
- */
 _Use_decl_annotations_
 NTSTATUS
 NTAPI
@@ -31,11 +26,15 @@ WxSetNative80211Attributes(
     Attributes.Header.Size = NDIS_SIZEOF_MINIPORT_ADAPTER_NATIVE_802_11_ATTRIBUTES_REVISION_1;
     Attributes.OpModeCapability = DOT11_OPERATION_MODE_EXTENSIBLE_STATION;
     Attributes.MultiDomainCapabilityImplemented = FALSE;
+    Attributes.NumSupportedPhys = WxDevice->Ue.Caps.PhyCount;
+    Attributes.SupportedPhyAttributes = WxDevice->Ue.Caps.Phys;
+    if (WxDevice->HaveStationCapabilities)
+        Attributes.ExtSTAAttributes = &WxDevice->Ue.Caps.Station;
 
     Status = WX_NETCX(PFN_WX_NET_ADAPTER_SET_NATIVE_80211_ATTRIBUTES, NetAdapterSetNative80211Attributes)(
         NetDriverGlobals, Adapter, &Attributes);
     if (!NT_SUCCESS(Status))
-        DPRINT1("Native 802.11 attributes refused 0x%lx, %lu PHYs known\n", Status, WxDevice->PhyCount);
+        DPRINT1("Native 802.11 attributes refused 0x%lx, %lu PHYs known\n", Status, Attributes.NumSupportedPhys);
 
     return Status;
 }

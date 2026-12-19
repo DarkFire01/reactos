@@ -16,7 +16,7 @@
 
 typedef V1_ENUM enum _DOT11_PHY_TYPE {
     dot11_phy_type_unknown,
-    dot11_phy_type_any,
+    dot11_phy_type_any = dot11_phy_type_unknown,
     dot11_phy_type_fhss,
     dot11_phy_type_dsss,
     dot11_phy_type_irbaseband,
@@ -24,8 +24,12 @@ typedef V1_ENUM enum _DOT11_PHY_TYPE {
     dot11_phy_type_hrdsss,
     dot11_phy_type_erp,
     dot11_phy_type_ht,
-    dot11_phy_type_IHV_start,
-    dot11_phy_type_IHV_end
+    dot11_phy_type_vht,
+    dot11_phy_type_dmg,
+    dot11_phy_type_he,
+    dot11_phy_type_eht,
+    dot11_phy_type_IHV_start = 0x80000000,
+    dot11_phy_type_IHV_end = 0xffffffff
 } DOT11_PHY_TYPE /* HACK: WIDL is broken, *PDOT11_PHY_TYPE */;
 
 typedef V1_ENUM enum _DOT11_AUTH_ALGORITHM {
@@ -183,9 +187,138 @@ typedef struct DOT11_EXTSTA_RECV_CONTEXT {
     ULONGLONG ullTimestamp;
 } DOT11_EXTSTA_RECV_CONTEXT, *PDOT11_EXTSTA_RECV_CONTEXT;
 
-/* Operating mode attributes a native 802.11 miniport reports. Bodies are added as they are needed. */
-typedef struct DOT11_PHY_ATTRIBUTES DOT11_PHY_ATTRIBUTES, *PDOT11_PHY_ATTRIBUTES;
-typedef struct DOT11_EXTSTA_ATTRIBUTES DOT11_EXTSTA_ATTRIBUTES, *PDOT11_EXTSTA_ATTRIBUTES;
+#define DOT11_PHY_ATTRIBUTES_REVISION_1             1
+#define DOT11_EXTSTA_ATTRIBUTES_REVISION_1          1
+#define DOT11_EXTSTA_ATTRIBUTES_REVISION_2          2
+#define DOT11_EXTSTA_ATTRIBUTES_REVISION_3          3
+#define DOT11_EXTSTA_ATTRIBUTES_REVISION_4          4
+#define DOT11_AUTH_CIPHER_PAIR_LIST_REVISION_1      1
+#define MAX_NUM_SUPPORTED_RATES_V2                  255
+
+typedef UCHAR DOT11_COUNTRY_OR_REGION_STRING[3];
+typedef DOT11_COUNTRY_OR_REGION_STRING *PDOT11_COUNTRY_OR_REGION_STRING;
+
+typedef enum _DOT11_TEMP_TYPE {
+    dot11_temp_type_unknown,
+    dot11_temp_type_1,
+    dot11_temp_type_2
+} DOT11_TEMP_TYPE, *PDOT11_TEMP_TYPE;
+
+typedef enum _DOT11_DIVERSITY_SUPPORT {
+    dot11_diversity_support_unknown,
+    dot11_diversity_support_fixedlist,
+    dot11_diversity_support_notsupported,
+    dot11_diversity_support_dynamic
+} DOT11_DIVERSITY_SUPPORT, *PDOT11_DIVERSITY_SUPPORT;
+
+typedef struct _DOT11_SUPPORTED_PHY_TYPES {
+    ULONG uNumOfEntries;
+    ULONG uTotalNumOfEntries;
+    DOT11_PHY_TYPE dot11PHYType[1];
+} DOT11_SUPPORTED_PHY_TYPES, *PDOT11_SUPPORTED_PHY_TYPES;
+
+typedef struct DOT11_AUTH_CIPHER_PAIR_LIST {
+    NDIS_OBJECT_HEADER Header;
+    ULONG uNumOfEntries;
+    ULONG uTotalNumOfEntries;
+    DOT11_AUTH_CIPHER_PAIR AuthCipherPairs[1];
+} DOT11_AUTH_CIPHER_PAIR_LIST, *PDOT11_AUTH_CIPHER_PAIR_LIST;
+
+typedef struct DOT11_DATA_RATE_MAPPING_ENTRY {
+    UCHAR ucDataRateIndex;
+    UCHAR ucDataRateFlag;
+    USHORT usDataRateValue;
+} DOT11_DATA_RATE_MAPPING_ENTRY, *PDOT11_DATA_RATE_MAPPING_ENTRY;
+
+typedef struct _DOT11_SUPPORTED_DATA_RATES_VALUE_V2 {
+    UCHAR ucSupportedTxDataRatesValue[MAX_NUM_SUPPORTED_RATES_V2];
+    UCHAR ucSupportedRxDataRatesValue[MAX_NUM_SUPPORTED_RATES_V2];
+} DOT11_SUPPORTED_DATA_RATES_VALUE_V2, *PDOT11_SUPPORTED_DATA_RATES_VALUE_V2;
+
+typedef struct DOT11_HRDSSS_PHY_ATTRIBUTES {
+    BOOLEAN bShortPreambleOptionImplemented;
+    BOOLEAN bPBCCOptionImplemented;
+    BOOLEAN bChannelAgilityPresent;
+    ULONG uHRCCAModeSupported;
+} DOT11_HRDSSS_PHY_ATTRIBUTES, *PDOT11_HRDSSS_PHY_ATTRIBUTES;
+
+typedef struct DOT11_OFDM_PHY_ATTRIBUTES {
+    ULONG uFrequencyBandsSupported;
+} DOT11_OFDM_PHY_ATTRIBUTES, *PDOT11_OFDM_PHY_ATTRIBUTES;
+
+typedef struct DOT11_ERP_PHY_ATTRIBUTES {
+#if defined(__cplusplus) || defined(__midl) || defined(__WIDL__)
+    DOT11_HRDSSS_PHY_ATTRIBUTES HRDSSSAttributes;
+#else
+    DOT11_HRDSSS_PHY_ATTRIBUTES;
+#endif
+    BOOLEAN bERPPBCCOptionImplemented;
+    BOOLEAN bDSSSOFDMOptionImplemented;
+    BOOLEAN bShortSlotTimeOptionImplemented;
+} DOT11_ERP_PHY_ATTRIBUTES, *PDOT11_ERP_PHY_ATTRIBUTES;
+
+typedef struct DOT11_PHY_ATTRIBUTES {
+    NDIS_OBJECT_HEADER Header;
+    DOT11_PHY_TYPE PhyType;
+    BOOLEAN bHardwarePhyState;
+    BOOLEAN bSoftwarePhyState;
+    BOOLEAN bCFPollable;
+    ULONG uMPDUMaxLength;
+    DOT11_TEMP_TYPE TempType;
+    DOT11_DIVERSITY_SUPPORT DiversitySupport;
+    union {
+        DOT11_HRDSSS_PHY_ATTRIBUTES HRDSSSAttributes;
+        DOT11_OFDM_PHY_ATTRIBUTES OFDMAttributes;
+        DOT11_ERP_PHY_ATTRIBUTES ERPAttributes;
+#if defined(__cplusplus) || defined(__midl) || defined(__WIDL__)
+    } PhySpecificAttributes;
+#else
+    };
+#endif
+    ULONG uNumberSupportedPowerLevels;
+    ULONG TxPowerLevels[8];
+    ULONG uNumDataRateMappingEntries;
+    DOT11_DATA_RATE_MAPPING_ENTRY DataRateMappingEntries[DOT11_RATE_SET_MAX_LENGTH];
+    DOT11_SUPPORTED_DATA_RATES_VALUE_V2 SupportedDataRatesValue;
+} DOT11_PHY_ATTRIBUTES, *PDOT11_PHY_ATTRIBUTES;
+
+typedef struct DOT11_EXTSTA_ATTRIBUTES {
+    NDIS_OBJECT_HEADER Header;
+    ULONG uScanSSIDListSize;
+    ULONG uDesiredBSSIDListSize;
+    ULONG uDesiredSSIDListSize;
+    ULONG uExcludedMacAddressListSize;
+    ULONG uPrivacyExemptionListSize;
+    ULONG uKeyMappingTableSize;
+    ULONG uDefaultKeyTableSize;
+    ULONG uWEPKeyValueMaxLength;
+    ULONG uPMKIDCacheSize;
+    ULONG uMaxNumPerSTADefaultKeyTables;
+    BOOLEAN bStrictlyOrderedServiceClassImplemented;
+    UCHAR ucSupportedQoSProtocolFlags;
+    BOOLEAN bSafeModeImplemented;
+    ULONG uNumSupportedCountryOrRegionStrings;
+    PDOT11_COUNTRY_OR_REGION_STRING pSupportedCountryOrRegionStrings;
+    ULONG uInfraNumSupportedUcastAlgoPairs;
+    PDOT11_AUTH_CIPHER_PAIR pInfraSupportedUcastAlgoPairs;
+    ULONG uInfraNumSupportedMcastAlgoPairs;
+    PDOT11_AUTH_CIPHER_PAIR pInfraSupportedMcastAlgoPairs;
+    ULONG uAdhocNumSupportedUcastAlgoPairs;
+    PDOT11_AUTH_CIPHER_PAIR pAdhocSupportedUcastAlgoPairs;
+    ULONG uAdhocNumSupportedMcastAlgoPairs;
+    PDOT11_AUTH_CIPHER_PAIR pAdhocSupportedMcastAlgoPairs;
+    BOOLEAN bAutoPowerSaveMode;
+    ULONG uMaxNetworkOffloadListSize;
+    BOOLEAN bMFPCapable;
+    ULONG uInfraNumSupportedMcastMgmtAlgoPairs;
+    PDOT11_AUTH_CIPHER_PAIR pInfraSupportedMcastMgmtAlgoPairs;
+    BOOLEAN bNeighborReportSupported;
+    BOOLEAN bAPChannelReportSupported;
+    BOOLEAN bActionFramesSupported;
+    BOOLEAN bANQPQueryOffloadSupported;
+    BOOLEAN bHESSIDConnectionSupported;
+} DOT11_EXTSTA_ATTRIBUTES, *PDOT11_EXTSTA_ATTRIBUTES;
+
 typedef struct DOT11_VWIFI_ATTRIBUTES DOT11_VWIFI_ATTRIBUTES, *PDOT11_VWIFI_ATTRIBUTES;
 typedef struct _DOT11_EXTAP_ATTRIBUTES DOT11_EXTAP_ATTRIBUTES, *PDOT11_EXTAP_ATTRIBUTES;
 typedef struct _DOT11_WFD_ATTRIBUTES DOT11_WFD_ATTRIBUTES, *PDOT11_WFD_ATTRIBUTES;
@@ -194,6 +327,7 @@ typedef struct _DOT11_WFD_ATTRIBUTES DOT11_WFD_ATTRIBUTES, *PDOT11_WFD_ATTRIBUTE
 
 #define OID_DOT11_NDIS_START                        0x0D010300
 #define NWF_MANDATORY_OID                           0x01U
+#define NWF_OPTIONAL_OID                            0x02U
 #define NWF_OPERATIONAL_OID                         0x01U
 #define NWF_DEFINE_OID(Seq, o, m) \
     ((0x0E000000U) | ((o) << 16) | ((m) << 8) | (Seq))
@@ -203,6 +337,9 @@ typedef struct _DOT11_WFD_ATTRIBUTES DOT11_WFD_ATTRIBUTES, *PDOT11_WFD_ATTRIBUTE
 #define OID_DOT11_SCAN_REQUEST                      (OID_DOT11_NDIS_START + 11)
 #define OID_DOT11_RESET_REQUEST                     (OID_DOT11_NDIS_START + 16)
 #define OID_DOT11_NIC_POWER_STATE                   (OID_DOT11_NDIS_START + 17)
+#define OID_DOT11_SUPPORTED_PHY_TYPES               (OID_DOT11_NDIS_START + 38)
+#define OID_DOT11_SUPPORTED_UNICAST_ALGORITHM_PAIR  NWF_DEFINE_OID(134, NWF_OPERATIONAL_OID, NWF_MANDATORY_OID)
+#define OID_DOT11_SUPPORTED_MULTICAST_ALGORITHM_PAIR NWF_DEFINE_OID(136, NWF_OPERATIONAL_OID, NWF_MANDATORY_OID)
 #define OID_DOT11_ENUM_BSS_LIST                     NWF_DEFINE_OID(0x79, NWF_OPERATIONAL_OID, NWF_MANDATORY_OID)
 #define OID_DOT11_FLUSH_BSS_LIST                    NWF_DEFINE_OID(0x7A, NWF_OPERATIONAL_OID, NWF_MANDATORY_OID)
 #define OID_DOT11_DESIRED_SSID_LIST                 NWF_DEFINE_OID(0x7C, NWF_OPERATIONAL_OID, NWF_MANDATORY_OID)
@@ -217,6 +354,27 @@ typedef struct _DOT11_WFD_ATTRIBUTES DOT11_WFD_ATTRIBUTES, *PDOT11_WFD_ATTRIBUTE
 #define OID_DOT11_CIPHER_DEFAULT_KEY_ID             NWF_DEFINE_OID(138, NWF_OPERATIONAL_OID, NWF_MANDATORY_OID)
 #define OID_DOT11_CIPHER_DEFAULT_KEY                NWF_DEFINE_OID(139, NWF_OPERATIONAL_OID, NWF_MANDATORY_OID)
 #define OID_DOT11_CIPHER_KEY_MAPPING_KEY            NWF_DEFINE_OID(140, NWF_OPERATIONAL_OID, NWF_MANDATORY_OID)
+#define OID_DOT11_ENUM_ASSOCIATION_INFO             NWF_DEFINE_OID(141, NWF_OPERATIONAL_OID, NWF_MANDATORY_OID)
+#define OID_DOT11_PORT_STATE_NOTIFICATION           NWF_DEFINE_OID(154, NWF_OPERATIONAL_OID, NWF_OPTIONAL_OID)
+
+typedef enum _DOT11_RESET_TYPE {
+    dot11_reset_type_phy = 1,
+    dot11_reset_type_mac,
+    dot11_reset_type_phy_and_mac
+} DOT11_RESET_TYPE, *PDOT11_RESET_TYPE;
+
+typedef struct _DOT11_RESET_REQUEST {
+    DOT11_RESET_TYPE dot11ResetType;
+    DOT11_MAC_ADDRESS dot11MacAddress;
+    BOOLEAN bSetDefaultMIB;
+} DOT11_RESET_REQUEST, *PDOT11_RESET_REQUEST;
+
+#define DOT11_STATUS_RESET_CONFIRM 4
+
+typedef struct _DOT11_STATUS_INDICATION {
+    ULONG uStatusType;
+    LONG ndisStatus;
+} DOT11_STATUS_INDICATION, *PDOT11_STATUS_INDICATION;
 
 typedef enum _DOT11_DIRECTION
 {
@@ -263,6 +421,55 @@ typedef struct _DOT11_CIPHER_KEY_MAPPING_KEY_VALUE
     USHORT usKeyLength;
     UCHAR ucKey[1];
 } DOT11_CIPHER_KEY_MAPPING_KEY_VALUE, *PDOT11_CIPHER_KEY_MAPPING_KEY_VALUE;
+
+typedef enum _DOT11_POWER_MODE
+{
+    dot11_power_mode_unknown,
+    dot11_power_mode_active,
+    dot11_power_mode_powersave
+} DOT11_POWER_MODE, *PDOT11_POWER_MODE;
+
+typedef enum _DOT11_ASSOCIATION_STATE
+{
+    dot11_assoc_state_zero,
+    dot11_assoc_state_unauth_unassoc,
+    dot11_assoc_state_auth_unassoc,
+    dot11_assoc_state_auth_assoc
+} DOT11_ASSOCIATION_STATE, *PDOT11_ASSOCIATION_STATE;
+
+typedef struct _DOT11_ASSOCIATION_INFO_EX
+{
+    DOT11_MAC_ADDRESS PeerMacAddress;
+    DOT11_MAC_ADDRESS BSSID;
+    USHORT usCapabilityInformation;
+    USHORT usListenInterval;
+    UCHAR ucPeerSupportedRates[MAX_NUM_SUPPORTED_RATES_V2];
+    USHORT usAssociationID;
+    DOT11_ASSOCIATION_STATE dot11AssociationState;
+    DOT11_POWER_MODE dot11PowerMode;
+    LARGE_INTEGER liAssociationUpTime;
+    ULONGLONG ullNumOfTxPacketSuccesses;
+    ULONGLONG ullNumOfTxPacketFailures;
+    ULONGLONG ullNumOfRxPacketSuccesses;
+    ULONGLONG ullNumOfRxPacketFailures;
+} DOT11_ASSOCIATION_INFO_EX, *PDOT11_ASSOCIATION_INFO_EX;
+
+#define DOT11_ASSOCIATION_INFO_LIST_REVISION_1      1
+typedef struct DOT11_ASSOCIATION_INFO_LIST
+{
+    NDIS_OBJECT_HEADER Header;
+    ULONG uNumOfEntries;
+    ULONG uTotalNumOfEntries;
+    DOT11_ASSOCIATION_INFO_EX dot11AssocInfo[1];
+} DOT11_ASSOCIATION_INFO_LIST, *PDOT11_ASSOCIATION_INFO_LIST;
+
+#define DOT11_PORT_STATE_NOTIFICATION_REVISION_1    1
+typedef struct DOT11_PORT_STATE_NOTIFICATION
+{
+    NDIS_OBJECT_HEADER Header;
+    DOT11_MAC_ADDRESS PeerMac;
+    BOOLEAN bOpen;
+} DOT11_PORT_STATE_NOTIFICATION, *PDOT11_PORT_STATE_NOTIFICATION;
 
 /* Operation modes reported and set through the operation mode OIDs */
 #define DOT11_OPERATION_MODE_UNKNOWN                0x00000000

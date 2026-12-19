@@ -115,6 +115,7 @@ WdiInitializeDataPath(
         return Status;
     }
 
+    Adapter->Progress |= WDI_PROGRESS_DATAPATH_READY;
     if (Handlers->Header.Type != NDIS_OBJECT_TYPE_MINIPORT_WDI_DATA_HANDLERS ||
         Handlers->Header.Revision == 0 ||
         Handlers->Header.Size < NDIS_SIZEOF_MINIPORT_WDI_DATA_HANDLERS_REVISION_1)
@@ -131,7 +132,6 @@ WdiInitializeDataPath(
                 Handlers->Header.Revision, Adapter->PeerVersion);
     }
 
-    Adapter->Progress |= WDI_PROGRESS_DATAPATH_READY;
     return NDIS_STATUS_SUCCESS;
 }
 
@@ -640,6 +640,9 @@ WdiHaltAdapter(
         Adapter->Progress &= ~WDI_PROGRESS_OPERATING;
     }
 
+    if (Adapter->Progress & WDI_PROGRESS_DATAPATH_STARTED)
+        WdiStopSends(Adapter);
+
     for (i = RTL_NUMBER_OF(Adapter->Ports) - 1; i >= 0; i--)
     {
         if (Adapter->Ports[i].InUse)
@@ -702,6 +705,12 @@ WdiHaltAdapter(
     {
         NdisFreeIoWorkItem(Adapter->ConnectWorkItem);
         Adapter->ConnectWorkItem = NULL;
+    }
+
+    if (Adapter->Caps.NativeStorage)
+    {
+        ExFreePoolWithTag(Adapter->Caps.NativeStorage, WDI_TAG);
+        RtlZeroMemory(&Adapter->Caps, sizeof(Adapter->Caps));
     }
 
     Adapter->Progress = 0;

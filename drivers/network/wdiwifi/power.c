@@ -93,30 +93,39 @@ WdiSendPowerState(
     return LostState;
 }
 
-/* An unarmed sleep drops the association, and the station comes back to it on resume */
-static
-VOID
-WdiLeaveBssForSleep(
-    _In_ PWDI_ADAPTER Adapter,
-    _In_ PWDI_PORT Port)
+_Use_decl_annotations_
+NDIS_STATUS
+NTAPI
+WdiDisconnectStation(
+    PWDI_ADAPTER Adapter,
+    PWDI_PORT Port)
 {
+    WDI_MAC_ADDRESS Bssid;
+    KIRQL OldIrql;
+    NDIS_STATUS Status;
     UCHAR Parameters[8];
     UCHAR Tlvs[16];
     UINT16 Reason = WDI_LEAVING_BSS_REASON;
     ULONG Length;
 
+    KeAcquireSpinLock(&Adapter->StationLock, &OldIrql);
     if (!Adapter->Connected)
-        return;
+    {
+        KeReleaseSpinLock(&Adapter->StationLock, OldIrql);
+        return NDIS_STATUS_SUCCESS;
+    }
 
-    Adapter->ReconnectAtResume = TRUE;
-
-    /* The BSSID, then the 16-bit 802.11 reason */
-    RtlCopyMemory(Parameters, Adapter->ConnectedBssid.Address, sizeof(Adapter->ConnectedBssid.Address));
+    Bssid = Adapter->ConnectedBssid;
+    KeReleaseSpinLock(&Adapter->StationLock, OldIrql);
+    RtlCopyMemory(Parameters, Bssid.Address, sizeof(Bssid.Address));
     RtlCopyMemory(Parameters + sizeof(Adapter->ConnectedBssid.Address), &Reason, sizeof(Reason));
     Length = WdiTlvPut(Tlvs, WDI_TLV_DISCONNECT_PARAMETERS, Parameters, sizeof(Parameters));
 
-    if (WdiSendCommand(Adapter, WDI_TASK_DISCONNECT, Port->PortId, Tlvs, Length, TRUE, NULL) != NDIS_STATUS_SUCCESS)
-        DPRINT1("Leaving the BSS on port %u for sleep failed, going on\n", Port->PortId);
+    Status = WdiSendCommand(Adapter, WDI_TASK_DISCONNECT, Port->PortId, Tlvs, Length, TRUE, NULL);
+    if (Status == NDIS_STATUS_SUCCESS)
+        WdiClearAssociation(Adapter, &Bssid, DOT11_ASSOC_STATUS_DISASSOCIATED_BY_OS);
+
+    return Status;
 }
 
 /**
@@ -184,8 +193,11 @@ WdiSetPower(
             break;
 
         case NdisDeviceStateD3:
-            if (!ArmedForWake && Port != NULL)
-                WdiLeaveBssForSleep(Adapter, Port);
+            if (!ArmedForWake && Port && Adapter->Connected)
+            {
+                Adapter->ReconnectAtResume = TRUE;
+                WdiDisconnectStation(Adapter, Port);
+            }
 
             WdiSendPowerState(Adapter, State, ArmedForWake, FALSE);
             break;
