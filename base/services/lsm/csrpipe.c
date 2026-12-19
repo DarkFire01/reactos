@@ -723,8 +723,7 @@ LsmCsrIsConnected(
 /**
  * @brief
  * Queues a command for the subsystem of a session. With a Timeout of zero
- * the command is not waited on, otherwise the status csrss returned for it
- * comes back, or STATUS_TIMEOUT.
+ * the caller returns immediately. A missing reply fails with STATUS_IO_TIMEOUT.
  */
 NTSTATUS
 LsmCsrSendCommand(
@@ -801,7 +800,7 @@ LsmCsrSendCommand(
     {
         RemoveEntryList(&Command->Entry);
         Command->Linked = FALSE;
-        Status = STATUS_TIMEOUT;
+        Status = STATUS_IO_TIMEOUT;
     }
     else
     {
