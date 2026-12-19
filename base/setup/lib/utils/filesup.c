@@ -21,7 +21,8 @@
 static
 NTSTATUS
 SetupCreateSingleDirectory(
-    _In_ PCUNICODE_STRING DirectoryName)
+    _In_ PCUNICODE_STRING DirectoryName,
+    _In_opt_ PSECURITY_DESCRIPTOR SecurityDescriptor)
 {
     NTSTATUS Status;
     UNICODE_STRING PathName = *DirectoryName;
@@ -40,7 +41,7 @@ SetupCreateSingleDirectory(
                                &PathName,
                                OBJ_CASE_INSENSITIVE,
                                NULL,
-                               NULL);
+                               SecurityDescriptor);
 
     Status = NtCreateFile(&DirectoryHandle,
                           FILE_LIST_DIRECTORY | SYNCHRONIZE,
@@ -72,6 +73,14 @@ SetupCreateSingleDirectory(
 NTSTATUS
 SetupCreateDirectory(
     _In_ PCWSTR PathName)
+{
+    return SetupCreateDirectoryEx(PathName, NULL);
+}
+
+NTSTATUS
+SetupCreateDirectoryEx(
+    _In_ PCWSTR PathName,
+    _In_opt_ PSECURITY_DESCRIPTOR SecurityDescriptor)
 {
     NTSTATUS Status = STATUS_SUCCESS;
     UNICODE_STRING PathNameU;
@@ -122,7 +131,7 @@ SetupCreateDirectory(
         PathNameU.Length = (ULONG_PTR)Ptr - (ULONG_PTR)Buffer;
 
         DPRINT("Create: %wZ\n", &PathNameU);
-        Status = SetupCreateSingleDirectory(&PathNameU);
+        Status = SetupCreateSingleDirectory(&PathNameU, Ptr == End ? SecurityDescriptor : NULL);
         if (!NT_SUCCESS(Status))
             break;
     }

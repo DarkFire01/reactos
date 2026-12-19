@@ -516,6 +516,124 @@ AddSectionToCopyQueue(
     return TRUE;
 }
 
+static
+NTSTATUS
+SetupAddDirectoryAce(
+    _Inout_ PACL Acl,
+    _In_ ULONG Flags,
+    _In_ ACCESS_MASK Access,
+    _In_ ULONG Rid)
+{
+    SID_IDENTIFIER_AUTHORITY Authority = SECURITY_NT_AUTHORITY;
+    SID_IDENTIFIER_AUTHORITY Creator = SECURITY_CREATOR_SID_AUTHORITY;
+    ULONG Buffer[SECURITY_MAX_SID_SIZE / sizeof(ULONG)];
+    PSID Sid = (PSID)Buffer;
+    BOOLEAN Builtin = (Rid == DOMAIN_ALIAS_RID_ADMINS || Rid == DOMAIN_ALIAS_RID_USERS);
+    NTSTATUS Status;
+
+    Status = RtlInitializeSid(Sid, Rid == SECURITY_CREATOR_OWNER_RID ? &Creator : &Authority,
+                              Builtin ? 2 : 1);
+    if (!NT_SUCCESS(Status))
+        return Status;
+
+    if (Builtin)
+        *RtlSubAuthoritySid(Sid, 0) = SECURITY_BUILTIN_DOMAIN_RID;
+    *RtlSubAuthoritySid(Sid, Builtin ? 1 : 0) = Rid;
+    return RtlAddAccessAllowedAceEx(Acl, ACL_REVISION, Flags, Access, Sid);
+}
+
+static
+NTSTATUS
+SetupCreateSystemDirectory(
+    _In_ PCWSTR Path,
+    _In_ PCWSTR Policy)
+{
+    ULONG Buffer[(sizeof(ACL) + 4 * (sizeof(ACCESS_ALLOWED_ACE) + SECURITY_MAX_SID_SIZE)) / sizeof(ULONG)];
+    PACL Acl = (PACL)Buffer;
+    SECURITY_DESCRIPTOR Descriptor;
+    ULONG Inherit = OBJECT_INHERIT_ACE | CONTAINER_INHERIT_ACE;
+    NTSTATUS Status;
+
+    Status = RtlCreateAcl(Acl, sizeof(Buffer), ACL_REVISION);
+    if (NT_SUCCESS(Status))
+        Status = SetupAddDirectoryAce(Acl, Inherit, FILE_ALL_ACCESS, SECURITY_LOCAL_SYSTEM_RID);
+    if (NT_SUCCESS(Status))
+        Status = SetupAddDirectoryAce(Acl, Inherit, FILE_ALL_ACCESS, DOMAIN_ALIAS_RID_ADMINS);
+    if (!NT_SUCCESS(Status))
+        return Status;
+
+    if (!_wcsicmp(Policy, L"System"))
+    {
+        Status = SetupAddDirectoryAce(Acl, Inherit, FILE_GENERIC_READ | FILE_GENERIC_EXECUTE,
+                                      DOMAIN_ALIAS_RID_USERS);
+    }
+    else if (!_wcsicmp(Policy, L"Temp"))
+    {
+        Status = SetupAddDirectoryAce(Acl, Inherit | INHERIT_ONLY_ACE, FILE_ALL_ACCESS,
+                                      SECURITY_CREATOR_OWNER_RID);
+        if (NT_SUCCESS(Status))
+        {
+            Status = SetupAddDirectoryAce(Acl, 0, FILE_ADD_FILE | FILE_ADD_SUBDIRECTORY |
+                                          FILE_TRAVERSE | FILE_READ_ATTRIBUTES | SYNCHRONIZE,
+                                          DOMAIN_ALIAS_RID_USERS);
+        }
+    }
+    else if (_wcsicmp(Policy, L"Administrators"))
+        return STATUS_INVALID_PARAMETER;
+
+    if (!NT_SUCCESS(Status))
+        return Status;
+
+    Status = RtlCreateSecurityDescriptor(&Descriptor, SECURITY_DESCRIPTOR_REVISION);
+    if (!NT_SUCCESS(Status))
+        return Status;
+
+    Status = RtlSetDaclSecurityDescriptor(&Descriptor, TRUE, Acl, FALSE);
+    if (!NT_SUCCESS(Status))
+        return Status;
+
+    Descriptor.Control |= SE_DACL_PROTECTED;
+    return SetupCreateDirectoryEx(Path, &Descriptor);
+}
+
+static
+NTSTATUS
+SetupCreateProtectedDirectories(
+    _In_ PUSETUP_DATA SetupData,
+    _In_ HINF InfFile)
+{
+    INFCONTEXT Context, Directory;
+    PCWSTR Id, Policy, Relative;
+    WCHAR Path[MAX_PATH];
+    NTSTATUS Status;
+
+    if (!SpInfFindFirstLine(InfFile, L"DirectorySecurity", NULL, &Context))
+        return STATUS_SUCCESS;
+
+    do
+    {
+        if (!INF_GetData(&Context, &Id, &Policy))
+            return STATUS_INVALID_PARAMETER;
+
+        Status = STATUS_INVALID_PARAMETER;
+        if (Id && Policy && LookupDirectoryById(InfFile, &Directory, Id, &Relative))
+        {
+            Status = BuildFullDirectoryPath(SetupData->DestinationRootPath.Buffer,
+                                            SetupData->InstallPath.Buffer,
+                                            Relative, Path, ARRAYSIZE(Path));
+            if (NT_SUCCESS(Status))
+                Status = SetupCreateSystemDirectory(Path, Policy);
+            INF_FreeData(Relative);
+        }
+        INF_FreeData(Id);
+        INF_FreeData(Policy);
+        if (!NT_SUCCESS(Status))
+            return Status;
+    } while (SpInfFindNextLine(&Context, &Context));
+
+    return STATUS_SUCCESS;
+}
+
 BOOLEAN // ERROR_NUMBER
 PrepareCopyInfFile(
     IN OUT PUSETUP_DATA pSetupData,
@@ -616,7 +734,9 @@ PrepareCopyInfFile(
     DPRINT("FullPath(1): '%S'\n", PathBuffer);
 
     /* Create the install directory */
-    Status = SetupCreateDirectory(PathBuffer);
+    Status = SetupCreateSystemDirectory(PathBuffer, L"System");
+    if (NT_SUCCESS(Status) && !SourceCabinet)
+        Status = SetupCreateProtectedDirectories(pSetupData, InfFile);
     if (!NT_SUCCESS(Status) && Status != STATUS_OBJECT_NAME_COLLISION)
     {
         DPRINT1("Creating directory '%S' failed: Status = 0x%08lx\n", PathBuffer, Status);

@@ -61,6 +61,15 @@ _1 = %cdname%,%cdtagfile%,,""
 25 = "\Program Files\WindowsTerminal\Microsoft.UI.Xaml\Assets"
 ; Service and driver state, see IoGetDriverDirectory
 26 = ServiceState
+; Win32-OpenSSH
+40 = system32\OpenSSH
+
+41 = Temp
+
+[DirectorySecurity]
+2 = System
+3 = Administrators
+41 = Temp
 
 [DiskSpaceRequirements]
 ; Required free system partition disk space in MB

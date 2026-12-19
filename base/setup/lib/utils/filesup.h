@@ -9,6 +9,11 @@
 #pragma once
 
 NTSTATUS
+SetupCreateDirectoryEx(
+    _In_ PCWSTR PathName,
+    _In_opt_ PSECURITY_DESCRIPTOR SecurityDescriptor);
+
+NTSTATUS
 SetupCreateDirectory(
     _In_ PCWSTR PathName);
 
