@@ -41,10 +41,11 @@ FdcPdoQueryCapabilities(
 
 static
 NTSTATUS
+NTAPI
 FdcPdoQueryId(
-    IN PDEVICE_OBJECT DeviceObject,
-    IN PIO_STACK_LOCATION IrpSp,
-    OUT ULONG_PTR *Information)
+    _In_ PDEVICE_OBJECT DeviceObject,
+    _In_ PIO_STACK_LOCATION IrpSp,
+    _Inout_ PULONG_PTR Information)
 {
     PPDO_DEVICE_EXTENSION DeviceExtension;
     PUNICODE_STRING SourceString;
@@ -77,9 +78,6 @@ FdcPdoQueryId(
             break;
 
         default:
-            DPRINT1("IRP_MJ_PNP / IRP_MN_QUERY_ID / unknown query id type 0x%lx\n",
-                    IrpSp->Parameters.QueryId.IdType);
-            ASSERT(FALSE);
             return STATUS_NOT_SUPPORTED;
     }
 
