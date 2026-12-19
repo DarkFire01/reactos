@@ -93,15 +93,13 @@ test_GrantAccess(void)
         CloseHandle(hJob);
     }
 
-    /* Any restriction is enough to get one, though. It is having a list at
-       all that decides, not whether the job restricts handles in particular. */
     hJob = CreateRestrictedJob(JOB_OBJECT_UILIMIT_EXITWINDOWS);
     if (hJob != NULL)
     {
         SetLastError(0xDEADBEEF);
         Success = GrantAccess(hWnd, hJob);
-        ok(Success != FALSE, "Granting to a restricted job failed with %lu\n",
-           GetLastError());
+        ok(!Success, "Granted a handle without the handle restriction\n");
+        ok_err(ERROR_INVALID_PARAMETER);
         CloseHandle(hJob);
     }
 

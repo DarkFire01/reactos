@@ -208,6 +208,9 @@ UserInitiateShutdown(IN PETHREAD Thread,
         return STATUS_INVALID_HANDLE;
     }
 
+    if (ppi->pW32Job && (ppi->pW32Job->UIRestrictions & JOB_OBJECT_UILIMIT_EXITWINDOWS))
+        return STATUS_ACCESS_DENIED;
+
     /* If the caller is not Winlogon, do some security checks */
     if (PsGetThreadProcessId(Thread) != gpidLogon)
     {

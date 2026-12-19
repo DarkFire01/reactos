@@ -400,6 +400,63 @@ static void Test_References(void)
     ok (GetThreadDesktop(GetCurrentThreadId()) == hdesk1, "Expected GetThreadDesktop to return hdesk1\n");
 }
 
+static
+void
+Test_JobDesktop(void)
+{
+    HANDLE Job;
+    HDESK Desktop;
+    BOOL Beep;
+    JOBOBJECT_BASIC_UI_RESTRICTIONS Limits;
+    WCHAR Name[64];
+    ATOM Atom, PrivateAtom;
+
+    Job = CreateJobObjectW(NULL, NULL);
+    ok(Job != NULL, "CreateJobObject failed, error %lu\n", GetLastError());
+    if (!Job)
+        return;
+
+    wsprintfW(Name, L"JobDesktop%lu", GetCurrentProcessId());
+    Atom = GlobalAddAtomW(Name);
+    Limits.UIRestrictionsClass = JOB_OBJECT_UILIMIT_DESKTOP |
+                                 JOB_OBJECT_UILIMIT_SYSTEMPARAMETERS |
+                                 JOB_OBJECT_UILIMIT_GLOBALATOMS;
+    if (!SetInformationJobObject(Job, JobObjectBasicUIRestrictions, &Limits, sizeof(Limits)) ||
+        !AssignProcessToJobObject(Job, GetCurrentProcess()))
+    {
+        skip("Cannot join UI job, error %lu\n", GetLastError());
+        goto Cleanup;
+    }
+
+    Desktop = CreateDesktopW(Name, NULL, NULL, 0, GENERIC_ALL, NULL);
+    ok(!Desktop, "Created a desktop in a restricted job\n");
+    if (Desktop)
+        CloseDesktop(Desktop);
+    if (SystemParametersInfoW(SPI_GETBEEP, 0, &Beep, 0))
+        ok(!SystemParametersInfoW(SPI_SETBEEP, Beep, NULL, 0), "SPI_SETBEEP succeeded\n");
+    if (Atom)
+        ok(!GlobalFindAtomW(Name), "Found an atom from outside the job\n");
+    PrivateAtom = GlobalAddAtomW(Name);
+    ok(PrivateAtom != 0, "Cannot create a private atom, error %lu\n", GetLastError());
+    if (PrivateAtom)
+    {
+        ok_long(GlobalFindAtomW(Name), PrivateAtom);
+        ok(!GlobalDeleteAtom(PrivateAtom), "Cannot delete a private atom\n");
+        ok(!GlobalFindAtomW(Name), "Private atom survived deletion\n");
+    }
+
+Cleanup:
+    Limits.UIRestrictionsClass = 0;
+    ok(SetInformationJobObject(Job, JobObjectBasicUIRestrictions, &Limits, sizeof(Limits)),
+       "Cannot clear UI restrictions\n");
+    if (Atom)
+    {
+        ok_long(GlobalFindAtomW(Name), Atom);
+        GlobalDeleteAtom(Atom);
+    }
+    CloseHandle(Job);
+}
+
 START_TEST(desktop)
 {
     char **test_argv;
@@ -421,4 +478,5 @@ START_TEST(desktop)
     Test_InitialDesktop(test_argv[0]);
     Test_OpenInputDesktop();
     Test_References();
+    Test_JobDesktop();
 }

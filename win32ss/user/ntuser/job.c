@@ -23,6 +23,32 @@ DBG_DEFAULT_CHANNEL(UserProcess);
 #define JOB_PROCESS_GROWTH  8
 #define JOB_HANDLE_GROWTH   16
 
+static
+BOOLEAN
+IntJobMember(
+    _In_ PEPROCESS Process,
+    _In_ PEJOB Job)
+{
+    PEJOB Current;
+
+    for (Current = PsGetProcessJob(Process); Current; Current = Current->ParentJob)
+    {
+        if (Current == Job)
+            return TRUE;
+    }
+    return FALSE;
+}
+
+BOOL
+FASTCALL
+IntJobRestricted(
+    _In_ ULONG Restriction)
+{
+    PPROCESSINFO ppi = PsGetCurrentProcessWin32Process();
+
+    return ppi && ppi->pW32Job && (ppi->pW32Job->UIRestrictions & Restriction);
+}
+
 /* GLOBALS ********************************************************************/
 
 static PJOBINFO gJobInfoList = NULL;
@@ -53,22 +79,12 @@ PJOBINFO
 IntCreateJobInfo(_In_ PEJOB pEJob)
 {
     PJOBINFO pJobInfo;
-    NTSTATUS Status;
-
     ASSERT(UserIsEnteredExclusive());
 
     pJobInfo = ExAllocatePoolZero(PagedPool, sizeof(JOBINFO), USERTAG_W32JOB);
     if (pJobInfo == NULL)
     {
         ERR("Failed to allocate a JOBINFO for job %p\n", pEJob);
-        return NULL;
-    }
-
-    Status = RtlCreateAtomTable(37, &pJobInfo->pAtomTable);
-    if (!NT_SUCCESS(Status))
-    {
-        ERR("Failed to create the atom table of job %p: 0x%lx\n", pEJob, Status);
-        ExFreePoolWithTag(pJobInfo, USERTAG_W32JOB);
         return NULL;
     }
 
@@ -173,9 +189,6 @@ IntDestroyJobInfo(_In_ PJOBINFO pJobInfo)
 
     if (pJobInfo->pGrantedHandles != NULL)
         ExFreePoolWithTag(pJobInfo->pGrantedHandles, USERTAG_W32JOBEXTRA);
-
-    if (pJobInfo->pAtomTable != NULL)
-        RtlDestroyAtomTable(pJobInfo->pAtomTable);
 
     TRACE("Destroyed JOBINFO %p\n", pJobInfo);
     ExFreePoolWithTag(pJobInfo, USERTAG_W32JOB);
@@ -302,7 +315,7 @@ IntJobSetRestrictions(
         for (ppi = gppiList; ppi != NULL; ppi = ppi->ppiNext)
         {
             if (ppi->peProcess != NULL &&
-                PsGetProcessJob(ppi->peProcess) == pEJob)
+                IntJobMember(ppi->peProcess, pEJob))
             {
                 Status = IntAddProcessToJobInfo(pJobInfo, ppi);
                 if (!NT_SUCCESS(Status))
@@ -311,6 +324,8 @@ IntJobSetRestrictions(
         }
     }
 
+    if (!(UIRestrictions & JOB_OBJECT_UILIMIT_HANDLES))
+        pJobInfo->GrantedHandleCount = 0;
     pJobInfo->UIRestrictions = UIRestrictions;
 
 Quit:
@@ -416,6 +431,42 @@ IntIsHandleGrantedToJob(
     return FALSE;
 }
 
+BOOL
+FASTCALL
+IntJobHandleAllowed(
+    _In_ PUSER_HANDLE_ENTRY Entry,
+    _In_ HANDLE Handle)
+{
+    PPROCESSINFO Owner;
+    PJOBINFO Job;
+
+    if (!Entry->pi || !UserIsEntered() || !IntJobRestricted(JOB_OBJECT_UILIMIT_HANDLES))
+        return TRUE;
+
+    switch (Entry->type)
+    {
+        case TYPE_WINDOW:
+        case TYPE_HOOK:
+        case TYPE_WINEVENTHOOK:
+        case TYPE_INPUTCONTEXT:
+        case TYPE_TOUCHINPUTINFO:
+            Owner = ((PTHREADINFO)Entry->pi)->ppi;
+            break;
+        case TYPE_MENU:
+        case TYPE_CURSOR:
+        case TYPE_CALLPROC:
+        case TYPE_ACCELTABLE:
+            Owner = Entry->pi;
+            break;
+        default:
+            return TRUE;
+    }
+
+    Job = ((PPROCESSINFO)PsGetCurrentProcessWin32Process())->pW32Job;
+    return (Owner && Owner->pW32Job == Job) ||
+           IntIsHandleGrantedToJob(Job, Handle);
+}
+
 _Requires_exclusive_lock_held_(UserLock)
 static
 BOOL
@@ -512,22 +563,13 @@ IntJobConnectProcess(_In_ PPROCESSINFO ppi)
 
     ASSERT(UserIsEnteredExclusive());
 
-    pEJob = PsGetProcessJob(ppi->peProcess);
-    if (pEJob == NULL)
-        return STATUS_SUCCESS;
-
-    /* Unrestricted jobs have no state in win32k */
-    if (PsGetJobUIRestrictionsClass(pEJob) == 0)
-        return STATUS_SUCCESS;
-
-    pJobInfo = IntFindJobInfo(pEJob);
-    if (pJobInfo == NULL)
+    for (pEJob = PsGetProcessJob(ppi->peProcess); pEJob; pEJob = pEJob->ParentJob)
     {
-        /* The restrictions have not reached us yet, or are being torn down */
-        return STATUS_SUCCESS;
+        pJobInfo = IntFindJobInfo(pEJob);
+        if (pJobInfo)
+            return IntAddProcessToJobInfo(pJobInfo, ppi);
     }
-
-    return IntAddProcessToJobInfo(pJobInfo, ppi);
+    return STATUS_SUCCESS;
 }
 
 /* Called when a process disconnects from USER */
@@ -615,13 +657,11 @@ NtUserUserHandleGrantAccess(
     UserEnterExclusive();
 
     pJobInfo = IntFindJobInfo(pEJob);
-    if (pJobInfo == NULL)
-    {
-        /* A job with no UI restrictions at all keeps no granted list */
+    if (!pJobInfo || !(pJobInfo->UIRestrictions & JOB_OBJECT_UILIMIT_HANDLES))
         EngSetLastError(ERROR_INVALID_PARAMETER);
-    }
     else
     {
+        hUserHandle = get_user_full_handle(gHandleTable, hUserHandle);
         Ret = IntGrantHandleToJob(pJobInfo, hUserHandle, bGrant);
     }
 

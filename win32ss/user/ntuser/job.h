@@ -12,7 +12,6 @@ typedef struct _JOBINFO
 {
     struct _JOBINFO *Next;                  /* Next entry in gJobInfoList */
     PEJOB            pEJob;                 /* The kernel job object we belong to */
-    PRTL_ATOM_TABLE  pAtomTable;            /* Private table, for UILIMIT_GLOBALATOMS */
     ULONG            UIRestrictions;        /* JOB_OBJECT_UILIMIT_* */
     ULONG            ProcessCount;          /* Entries used in pProcesses */
     ULONG            ProcessCountMax;       /* Entries allocated in pProcesses */
@@ -31,3 +30,6 @@ VOID FASTCALL IntJobDisconnectProcess(_In_ PPROCESSINFO ppi);
 
 _Requires_exclusive_lock_held_(UserLock)
 VOID FASTCALL IntCleanupGrantedHandle(_In_ HANDLE hUserHandle);
+
+BOOL FASTCALL IntJobRestricted(_In_ ULONG Restriction);
+BOOL FASTCALL IntJobHandleAllowed(_In_ PUSER_HANDLE_ENTRY Entry, _In_ HANDLE Handle);

@@ -1004,6 +1004,13 @@ NtUserEmptyClipboard(VOID)
     TRACE("NtUserEmptyClipboard()\n");
 
     UserEnterExclusive();
+    if (IntJobRestricted(JOB_OBJECT_UILIMIT_WRITECLIPBOARD))
+    {
+        EngSetLastError(ERROR_ACCESS_DENIED);
+        UserLeave();
+        return FALSE;
+    }
+
     bRet = UserEmptyClipboard();
     UserLeave();
 
@@ -1182,6 +1189,13 @@ NtUserGetClipboardData(UINT fmt, PGETCLIPBDATA pgcd)
     TRACE("NtUserGetClipboardData(%x, %p)\n", fmt, pgcd);
 
     UserEnterShared();
+    if (IntJobRestricted(JOB_OBJECT_UILIMIT_READCLIPBOARD))
+    {
+        EngSetLastError(ERROR_ACCESS_DENIED);
+        UserLeave();
+        return NULL;
+    }
+
 
     pWinStaObj = IntGetWinStaForCbAccess();
     if (!pWinStaObj)
@@ -1379,6 +1393,13 @@ NtUserSetClipboardData(UINT fmt, HANDLE hData, PSETCLIPBDATA pUnsafeScd)
     _SEH2_END
 
     UserEnterExclusive();
+    if (IntJobRestricted(JOB_OBJECT_UILIMIT_WRITECLIPBOARD))
+    {
+        EngSetLastError(ERROR_ACCESS_DENIED);
+        UserLeave();
+        return NULL;
+    }
+
 
     /* Call internal function */
     hRet = UserSetClipboardData(fmt, hData, &scd);
@@ -1473,7 +1494,7 @@ NtUserGetClipboardAccessToken(
     if (pti && pti->rpdesk)
         WinSta = pti->rpdesk->rpwinstaParent;
 
-    if (!WinSta || !WinSta->ClipboardToken)
+    if (IntJobRestricted(JOB_OBJECT_UILIMIT_READCLIPBOARD) || !WinSta || !WinSta->ClipboardToken)
     {
         EngSetLastError(ERROR_ACCESS_DENIED);
         goto Leave;
@@ -1563,6 +1584,12 @@ NtUserCreateLocalMemHandle(
     NTSTATUS Status = STATUS_SUCCESS;
 
     UserEnterShared();
+
+    if (IntJobRestricted(JOB_OBJECT_UILIMIT_READCLIPBOARD))
+    {
+        Status = STATUS_ACCESS_DENIED;
+        goto cleanup;
+    }
 
     /* Get Clipboard data object */
     pMemObj = (PCLIPBOARDDATA)UserGetObject(gHandleTable, hMem, TYPE_CLIPDATA);

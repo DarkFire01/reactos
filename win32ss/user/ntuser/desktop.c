@@ -2684,6 +2684,13 @@ NtUserCreateDesktop(
 
     TRACE("Enter NtUserCreateDesktop\n");
     UserEnterExclusive();
+    if (IntJobRestricted(JOB_OBJECT_UILIMIT_DESKTOP))
+    {
+        EngSetLastError(ERROR_ACCESS_DENIED);
+        UserLeave();
+        return NULL;
+    }
+
 
     Status = IntCreateDesktop(&hDesk,
                               ObjectAttributes,
@@ -3086,6 +3093,13 @@ NtUserSwitchDesktop(HDESK hdesk)
     BOOL Ret = FALSE;
 
     UserEnterExclusive();
+    if (IntJobRestricted(JOB_OBJECT_UILIMIT_DESKTOP))
+    {
+        EngSetLastError(ERROR_ACCESS_DENIED);
+        UserLeave();
+        return FALSE;
+    }
+
     TRACE("Enter NtUserSwitchDesktop(0x%p)\n", hdesk);
 
     Status = IntValidateDesktopHandle(hdesk, UserMode, 0, &pdesk);
@@ -3612,6 +3626,13 @@ NtUserSetThreadDesktop(HDESK hDesktop)
     BOOL ret = FALSE;
 
     UserEnterExclusive();
+    if (IntJobRestricted(JOB_OBJECT_UILIMIT_DESKTOP))
+    {
+        EngSetLastError(ERROR_ACCESS_DENIED);
+        UserLeave();
+        return FALSE;
+    }
+
 
     // FIXME: IntSetThreadDesktop validates the desktop handle, it should happen
     // here too and set the NT error level. Q. Is it necessary to have the validation

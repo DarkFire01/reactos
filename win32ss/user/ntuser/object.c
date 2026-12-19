@@ -488,7 +488,8 @@ PVOID UserGetObjectNoErr(PUSER_HANDLE_TABLE ht, HANDLE handle, HANDLE_TYPE type 
 
    ASSERT(ht);
 
-   if (!(entry = handle_to_entry(ht, handle )) || entry->type != type)
+   if (!(entry = handle_to_entry(ht, handle )) || entry->type != type ||
+       !IntJobHandleAllowed(entry, entry_to_handle(ht, entry)))
    {
       return NULL;
    }
@@ -502,7 +503,8 @@ PVOID UserGetObject(PUSER_HANDLE_TABLE ht, HANDLE handle, HANDLE_TYPE type )
 
    ASSERT(ht);
 
-   if (!(entry = handle_to_entry(ht, handle )) || entry->type != type)
+   if (!(entry = handle_to_entry(ht, handle )) || entry->type != type ||
+       !IntJobHandleAllowed(entry, entry_to_handle(ht, entry)))
    {
       EngSetLastError(ERROR_INVALID_HANDLE);
       return NULL;
@@ -529,7 +531,8 @@ void *get_user_object_handle(PUSER_HANDLE_TABLE ht,  HANDLE* handle, HANDLE_TYPE
 {
    PUSER_HANDLE_ENTRY entry;
 
-   if (!(entry = handle_to_entry(ht, *handle )) || entry->type != type)
+   if (!(entry = handle_to_entry(ht, *handle )) || entry->type != type ||
+       !IntJobHandleAllowed(entry, entry_to_handle(ht, entry)))
       return NULL;
    *handle = entry_to_handle( ht, entry );
    return entry->ptr;
@@ -732,7 +735,7 @@ UserMarkHandleGranted(HANDLE h)
     PUSER_HANDLE_ENTRY entry;
 
     entry = handle_to_entry(gHandleTable, h);
-    if (entry == NULL)
+    if (!entry || !IntJobHandleAllowed(entry, entry_to_handle(gHandleTable, entry)))
         return FALSE;
 
     entry->flags |= HANDLEENTRY_GRANTED;
