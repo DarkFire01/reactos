@@ -1,0 +1,5 @@
+#define REACTOS_VERSION_DLL
+#define REACTOS_STR_FILE_DESCRIPTION  "Remote Desktop Protocol Provider"
+#define REACTOS_STR_INTERNAL_NAME     "rdpcorets"
+#define REACTOS_STR_ORIGINAL_FILENAME "rdpcorets.dll"
+#include <reactos/version.rc>
