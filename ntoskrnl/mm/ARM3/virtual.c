@@ -521,8 +521,10 @@ MiDeletePte(IN PMMPTE PointerPte,
                          (ULONG_PTR)Pfn1->PteAddress);
         }
 
-        /* Leave the working set first */
-        if (Pfn1->u1.WsIndex != 0)
+        /* During teardown MiShrinkWorkingSetList retires all user entries together. */
+        if (CurrentProcess->VmDeleted && VirtualAddress <= MM_HIGHEST_USER_ADDRESS)
+            Pfn1->u1.WsIndex = 0;
+        else if (Pfn1->u1.WsIndex != 0)
             MiRemoveFromWorkingSetList(&CurrentProcess->Vm, VirtualAddress);
 
         /* Erase the PTE */

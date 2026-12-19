@@ -202,41 +202,40 @@ static void ShrinkWsList(PMMWSL WsList)
     }
 }
 
-/**
- * @brief Tells whether an index holds the shared entry of an address.
- */
-static bool IsSharedWsle(PMMWSL WsList, ULONG Index, PVOID Address)
+static
+bool
+WsleMatches(
+    _In_ PMMWSL WsList,
+    _In_ ULONG Index,
+    _In_ PVOID Address,
+    _In_ bool Direct)
 {
     if ((Index < WsList->FirstDynamic) || (Index >= WsList->LastEntry))
         return false;
 
     const MMWSLENTRY& Entry = WsList->Wsle[Index].u1.e1;
-    return Entry.Valid && !Entry.Direct &&
+    return Entry.Valid && (Entry.Direct == Direct) &&
            (Entry.VirtualPageNumber == (reinterpret_cast<ULONG_PTR>(Address) >> PAGE_SHIFT));
 }
 
 /**
- * @brief Finds the entry of a shared page.
- *
- * @param[in] WsList
- * Working set list to look in.
- *
- * @param[in] Address
- * Address the page is mapped at.
- *
- * @param[in] Pfn
- * The page, its index is where the last working set to take it put it.
- *
- * @return The index, or ULONG_MAX if the address is not in the list.
+ * @brief Checks the PFN hint before searching the working set by address.
  */
-static ULONG FindSharedWsleIndex(PMMWSL WsList, PVOID Address, PMMPFN Pfn)
+static
+ULONG
+FindWsleIndex(
+    _In_ PMMWSL WsList,
+    _In_ PVOID Address,
+    _In_ PMMPFN Pfn,
+    _In_ bool Direct)
 {
-    if (IsSharedWsle(WsList, (ULONG)Pfn->u1.WsIndex, Address))
-        return (ULONG)Pfn->u1.WsIndex;
+    ULONG Hint = Pfn->u1.WsIndex;
+    if (WsleMatches(WsList, Hint, Address, Direct))
+        return Hint;
 
     for (ULONG Index = WsList->FirstDynamic; Index < WsList->LastEntry; Index++)
     {
-        if (IsSharedWsle(WsList, Index, Address))
+        if (WsleMatches(WsList, Index, Address, Direct))
             return Index;
     }
 
@@ -265,7 +264,9 @@ static void SetWsle(PMMSUPPORT Vm, ULONG Index, PVOID Address, ULONG Protection,
 
 static
 VOID
-RemoveFromWsList(PMMWSL WsList, PVOID Address)
+RemoveFromWsList(
+    _Inout_ PMMWSL WsList,
+    _In_ PVOID Address)
 {
     /* Make sure that we are holding the right locks. */
     ASSERT(MM_ANY_WS_LOCK_HELD_EXCLUSIVE(PsGetCurrentThread()));
@@ -277,15 +278,13 @@ RemoveFromWsList(PMMWSL WsList, PVOID Address)
     PMMPFN Pfn1 = MiGetPfnEntry(PFN_FROM_PTE(PointerPte));
     ASSERT(Pfn1->u3.e1.PageLocation == ActiveAndValid);
 
-    /* Shared pages not supported yet */
     ASSERT(Pfn1->u3.e1.PrototypePte == 0);
 
-    /* And we should have a valid index here */
-    ASSERT(Pfn1->u1.WsIndex != 0);
-    ASSERT(WsList->Wsle[Pfn1->u1.WsIndex].u1.e1.Valid == 1);
-    ASSERT(PAGE_ALIGN(WsList->Wsle[Pfn1->u1.WsIndex].u1.VirtualAddress) == PAGE_ALIGN(Address));
+    ULONG Index = FindWsleIndex(WsList, Address, Pfn1, true);
+    if (Index == ULONG_MAX)
+        KeBugCheckEx(MEMORY_MANAGEMENT, 0x41284, (ULONG_PTR)Address, Pfn1->u1.WsIndex, (ULONG_PTR)WsList);
 
-    FreeWsleIndex(WsList, Pfn1->u1.WsIndex);
+    FreeWsleIndex(WsList, Index);
     Pfn1->u1.WsIndex = 0;
 }
 
@@ -518,7 +517,7 @@ MiAddValidPageToWorkingSet(
         PMMWSL WsList = Process->Vm.VmWorkingSetList;
 
         /* Without the protection of the mapping it could not be trimmed */
-        if ((Protection == MM_ZERO_ACCESS) || IsSharedWsle(WsList, (ULONG)Pfn1->u1.WsIndex, Address))
+        if ((Protection == MM_ZERO_ACCESS) || WsleMatches(WsList, Pfn1->u1.WsIndex, Address, false))
             return;
 
         ULONG Index = GetFreeWsleIndex(WsList);
@@ -569,7 +568,7 @@ MiRemoveSharedPageFromWorkingSet(
     }
 
     PMMWSL WsList = Process->Vm.VmWorkingSetList;
-    ULONG Index = FindSharedWsleIndex(WsList, Address, Pfn);
+    ULONG Index = FindWsleIndex(WsList, Address, Pfn, false);
     if (Index == ULONG_MAX)
         return;
 
@@ -638,7 +637,7 @@ MiShrinkWorkingSetList(
     if (WsList == NULL)
         return;
 
-    /* The address space of a dying process is gone, the shared pages left in its list with it */
+    /* Teardown retires private and shared entries after the address space is gone. */
     if (MI_IS_PROCESS_WORKING_SET(WorkingSet) && CONTAINING_RECORD(WorkingSet, EPROCESS, Vm)->VmDeleted)
     {
         for (ULONG Index = WsList->FirstDynamic; Index < WsList->LastEntry; Index++)
