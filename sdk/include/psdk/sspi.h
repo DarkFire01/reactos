@@ -223,6 +223,7 @@ typedef struct _SecBuffer {
 #define SECBUFFER_MECHLIST_SIGNATURE 12
 #define SECBUFFER_TARGET             13
 #define SECBUFFER_CHANNEL_BINDINGS   14
+#define SECBUFFER_ALERT              17
 #define SECBUFFER_APPLICATION_PROTOCOLS 18
 
 #define SECBUFFER_ATTRMASK               0xf0000000
