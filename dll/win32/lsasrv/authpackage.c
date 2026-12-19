@@ -210,7 +210,7 @@ LsapAddAuthPackage(IN PWSTR ValueName,
                         &Package->ModuleHandle);
     if (!NT_SUCCESS(Status))
     {
-        TRACE("LdrLoadDll failed (Status 0x%08lx)\n", Status);
+        ERR("Loading package %wZ failed (Status 0x%08lx)\n", &PackageName, Status);
         goto done;
     }
 
@@ -304,7 +304,7 @@ LsapAddAuthPackage(IN PWSTR ValueName,
                                              &Package->Name);
     if (!NT_SUCCESS(Status))
     {
-        TRACE("Package->LsaApInitializePackage() failed (Status 0x%08lx)\n", Status);
+        ERR("Package %wZ failed to initialize (Status 0x%08lx)\n", &PackageName, Status);
         goto done;
     }
 
