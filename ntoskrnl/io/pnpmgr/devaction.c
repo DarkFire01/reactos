@@ -3207,6 +3207,44 @@ PiClearDevNodeStatus(
     return STATUS_SUCCESS;
 }
 
+static
+NTSTATUS
+PiQueryPowerRelations(
+    _In_ PDEVICE_NODE DeviceNode)
+{
+    IO_STACK_LOCATION Stack = {0};
+    PDEVICE_RELATIONS Relations;
+    PVOID Information;
+    NTSTATUS Status;
+    ULONG Index;
+
+    PAGED_CODE();
+
+    if (DeviceNode->State != DeviceNodeStarted)
+        return STATUS_DEVICE_NOT_READY;
+
+    /* Keep this result separate from the pending bus enumeration. */
+    Stack.MajorFunction = IRP_MJ_PNP;
+    Stack.MinorFunction = IRP_MN_QUERY_DEVICE_RELATIONS;
+    Stack.Parameters.QueryDeviceRelations.Type = PowerRelations;
+    Status = IopSynchronousCall(DeviceNode->PhysicalDeviceObject, &Stack, &Information);
+    if (!NT_SUCCESS(Status))
+        return Status;
+
+    /* PNP_POWER_RELATIONS queries the stack directly when a caller needs the list. */
+    Relations = Information;
+    if (Relations)
+    {
+        for (Index = 0; Index < Relations->Count; Index++)
+            ObDereferenceObject(Relations->Objects[Index]);
+        ExFreePool(Relations);
+    }
+
+    if (DeviceNode->InstancePath.Length)
+        IopQueueDevicePropertyChangeEvent(&DeviceNode->InstancePath);
+    return Status;
+}
+
 #ifdef DBG
 static
 PCSTR
@@ -3227,6 +3265,8 @@ ActionToStr(
             return "PiActionStartDevice";
         case PiActionQueryState:
             return "PiActionQueryState";
+        case PiActionQueryPowerRelations:
+            return "PiActionQueryPowerRelations";
         case PiActionAssignResources:
             return "PiActionAssignResources";
         case PiActionQueryRemoveDevice:
@@ -3365,6 +3405,10 @@ PipDeviceActionWorker(
 
             case PiActionClearDeviceStatus:
                 status = PiClearDevNodeStatus(deviceNode);
+                break;
+
+            case PiActionQueryPowerRelations:
+                status = PiQueryPowerRelations(deviceNode);
                 break;
 
             case PiActionQueryState:

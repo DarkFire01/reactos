@@ -603,6 +603,7 @@ typedef enum _DEVICE_ACTION
     PiActionQueryRemoveDevice,
     PiActionSetDeviceStatus,
     PiActionClearDeviceStatus,
+    PiActionQueryPowerRelations,
 } DEVICE_ACTION;
 
 typedef struct _PI_DEVICE_STATUS_CHANGE

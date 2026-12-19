@@ -2071,6 +2071,9 @@ IoInvalidateDeviceRelations(
             /* Enumerate the device */
             PiQueueDeviceAction(DeviceObject, PiActionEnumDeviceTree, NULL, NULL);
             break;
+        case PowerRelations:
+            PiQueueDeviceAction(DeviceObject, PiActionQueryPowerRelations, NULL, NULL);
+            break;
         default:
             /* Everything else is not implemented */
             break;
@@ -2099,8 +2102,7 @@ IoSynchronousInvalidateDeviceRelations(
             /* Enumerate the device */
             return PiPerformSyncDeviceAction(DeviceObject, PiActionEnumDeviceTree);
         case PowerRelations:
-             /* Not handled yet */
-             return STATUS_NOT_IMPLEMENTED;
+            return STATUS_NOT_SUPPORTED;
         case TargetDeviceRelation:
             /* Nothing to do */
             return STATUS_SUCCESS;
