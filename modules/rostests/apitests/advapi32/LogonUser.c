@@ -86,7 +86,7 @@ CallerHasTcb(VOID)
     Privileges.PrivilegeCount = 1;
     Privileges.Control = PRIVILEGE_SET_ALL_NECESSARY;
     Privileges.Privilege[0].Attributes = 0;
-    LookupPrivilegeValueW(NULL, SE_TCB_NAME, &Privileges.Privilege[0].Luid);
+    LookupPrivilegeValue(NULL, SE_TCB_NAME, &Privileges.Privilege[0].Luid);
     PrivilegeCheck(Token, &Privileges, &Result);
     CloseHandle(Token);
     return Result;

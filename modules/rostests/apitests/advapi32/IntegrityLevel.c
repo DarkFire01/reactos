@@ -392,7 +392,7 @@ HasEnabledTcb(
     DWORD Length, Index;
     LUID Tcb;
 
-    if (!LookupPrivilegeValueW(NULL, SE_TCB_NAME, &Tcb) ||
+    if (!LookupPrivilegeValue(NULL, SE_TCB_NAME, &Tcb) ||
         !GetTokenInformation(Token, TokenPrivileges, Buffer, sizeof(Buffer), &Length))
     {
         return FALSE;

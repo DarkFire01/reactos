@@ -99,7 +99,7 @@ HoldsTcb(
     Set.PrivilegeCount = 1;
     Set.Control = PRIVILEGE_SET_ALL_NECESSARY;
     Set.Privilege[0].Attributes = 0;
-    if (!LookupPrivilegeValueW(NULL, SE_TCB_NAME, &Set.Privilege[0].Luid))
+    if (!LookupPrivilegeValue(NULL, SE_TCB_NAME, &Set.Privilege[0].Luid))
         return FALSE;
 
     PrivilegeCheck(Token, &Set, &Result);
