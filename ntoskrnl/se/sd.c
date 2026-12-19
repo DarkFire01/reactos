@@ -11,6 +11,9 @@
 #define NDEBUG
 #include <debug.h>
 
+#define SEP_DACL_CONTROL (SE_DACL_PRESENT | SE_DACL_DEFAULTED | SE_DACL_PROTECTED | SE_DACL_AUTO_INHERITED)
+#define SEP_SACL_CONTROL (SE_SACL_PRESENT | SE_SACL_DEFAULTED | SE_SACL_PROTECTED | SE_SACL_AUTO_INHERITED)
+
 /* GLOBALS ********************************************************************/
 
 PSECURITY_DESCRIPTOR SePublicDefaultSd = NULL;
@@ -496,6 +499,7 @@ SepBuildLabeledSacl(
     _In_opt_ PACL Sacl,
     _In_ ULONG SaclLength,
     _In_ BOOLEAN SaclIsInherited,
+    _In_ BOOLEAN AutoInherit,
     _In_ PSID Owner,
     _In_ PSID Group,
     _In_ BOOLEAN IsDirectoryObject,
@@ -533,9 +537,14 @@ SepBuildLabeledSacl(
                                  Owner,
                                  Group,
                                  SaclIsInherited,
+                                 AutoInherit,
                                  IsDirectoryObject,
                                  GenericMapping);
-        ASSERT(NT_SUCCESS(Status));
+        if (!NT_SUCCESS(Status))
+        {
+            ExFreePoolWithTag(Propagated, TAG_ACL);
+            return Status;
+        }
 
         Size += SaclLength - sizeof(ACL);
         if (Propagated->AclRevision > Revision)
@@ -1257,10 +1266,7 @@ SeQuerySecurityDescriptorInfo(
     SECURITY_DESCRIPTOR_CONTROL Control = 0;
     ULONG_PTR Current;
     ULONG SdLength;
-    /* Room for an ACL holding a single mandatory label ACE. The label SID has
-       one sub-authority, but leave room for the largest one we could hand out. */
-    UCHAR LabelSaclBuffer[sizeof(ACL) + sizeof(SYSTEM_MANDATORY_LABEL_ACE) +
-                          SECURITY_MAX_SID_SIZE];
+    PSYSTEM_MANDATORY_LABEL_ACE Label = NULL;
 
     PAGED_CODE();
 
@@ -1313,7 +1319,7 @@ SeQuerySecurityDescriptorInfo(
             DaclLength = ROUND_UP((ULONG)Dacl->AclSize, 4);
         }
 
-        Control |= (ObjectSd->Control & (SE_DACL_DEFAULTED | SE_DACL_PRESENT));
+        Control |= ObjectSd->Control & SEP_DACL_CONTROL;
     }
 
     if ((*SecurityInformation & SACL_SECURITY_INFORMATION) &&
@@ -1325,66 +1331,22 @@ SeQuerySecurityDescriptorInfo(
             SaclLength = ROUND_UP(Sacl->AclSize, 4);
         }
 
-        Control |= (ObjectSd->Control & (SE_SACL_DEFAULTED | SE_SACL_PRESENT));
+        Control |= ObjectSd->Control & SEP_SACL_CONTROL;
     }
-
-    /* The mandatory label lives in the SACL, but is asked for on its own and,
-       unlike the audit ACEs, needs no privilege to read. An object that carries
-       no label ACE is at the default integrity level, so report that rather
-       than handing back a descriptor with no SACL at all: callers reasonably
-       expect a label to always be there and walk it without checking. */
-    if ((*SecurityInformation & LABEL_SECURITY_INFORMATION) && (Sacl == NULL))
+    /* An implicit medium level affects access checks, but is not an image label. */
+    else if ((*SecurityInformation & LABEL_SECURITY_INFORMATION) &&
+             (ObjectSd->Control & SE_SACL_PRESENT))
     {
-        PACL LabelSacl = (PACL)LabelSaclBuffer;
-        PACL ObjectSacl = NULL;
-        PSYSTEM_MANDATORY_LABEL_ACE LabelAce = NULL;
+        PACL ObjectSacl = SepGetSaclFromDescriptor(ObjectSd);
 
-        if (ObjectSd->Control & SE_SACL_PRESENT)
-            ObjectSacl = SepGetSaclFromDescriptor(ObjectSd);
-
-        if (ObjectSacl != NULL)
+        Control |= ObjectSd->Control & SEP_SACL_CONTROL;
+        if (ObjectSacl)
         {
-            ULONG AceIndex;
-
-            for (AceIndex = 0; AceIndex < ObjectSacl->AceCount; AceIndex++)
-            {
-                PACE_HEADER Ace;
-
-                if (!NT_SUCCESS(RtlGetAce(ObjectSacl, AceIndex, (PVOID*)&Ace)))
-                    break;
-
-                if (Ace->AceType == SYSTEM_MANDATORY_LABEL_ACE_TYPE)
-                {
-                    LabelAce = (PSYSTEM_MANDATORY_LABEL_ACE)Ace;
-                    break;
-                }
-            }
+            Label = SepFindLabelAce(ObjectSacl);
+            SaclLength = sizeof(ACL);
+            if (Label)
+                SaclLength += Label->Header.AceSize;
         }
-
-        RtlCreateAcl(LabelSacl, sizeof(LabelSaclBuffer), ACL_REVISION);
-
-        if (LabelAce != NULL)
-        {
-            RtlAddMandatoryAce(LabelSacl,
-                               ACL_REVISION,
-                               LabelAce->Header.AceFlags,
-                               (PSID)&LabelAce->SidStart,
-                               SYSTEM_MANDATORY_LABEL_ACE_TYPE,
-                               LabelAce->Mask);
-        }
-        else
-        {
-            RtlAddMandatoryAce(LabelSacl,
-                               ACL_REVISION,
-                               0,
-                               SeMediumMandatorySid,
-                               SYSTEM_MANDATORY_LABEL_ACE_TYPE,
-                               SYSTEM_MANDATORY_LABEL_NO_WRITE_UP);
-        }
-
-        Sacl = LabelSacl;
-        SaclLength = ROUND_UP(LabelSacl->AclSize, 4);
-        Control |= SE_SACL_PRESENT;
     }
 
     SdLength = OwnerLength + GroupLength + DaclLength +
@@ -1431,9 +1393,19 @@ SeQuerySecurityDescriptorInfo(
 
     if (SaclLength != 0)
     {
-        RtlCopyMemory((PVOID)Current,
-                      Sacl,
-                      SaclLength);
+        if (Sacl)
+            RtlCopyMemory((PVOID)Current, Sacl, SaclLength);
+        else
+        {
+            PACL Result = (PACL)Current;
+
+            RtlCreateAcl(Result, SaclLength, ACL_REVISION);
+            if (Label)
+            {
+                RtlCopyMemory(Result + 1, Label, Label->Header.AceSize);
+                Result->AceCount = 1;
+            }
+        }
         RelSD->Sacl = (ULONG)(Current - (ULONG_PTR)SecurityDescriptor);
         Current += SaclLength;
     }
@@ -1645,12 +1617,16 @@ SeSetSecurityDescriptorInfoEx(
     if (SecurityInformation & DACL_SECURITY_INFORMATION)
     {
         Dacl = SepGetDaclFromDescriptor(SecurityDescriptor);
-        Control |= (SecurityDescriptor->Control & (SE_DACL_DEFAULTED | SE_DACL_PRESENT));
+        Control |= SecurityDescriptor->Control & SEP_DACL_CONTROL;
+        if (SecurityInformation & PROTECTED_DACL_SECURITY_INFORMATION)
+            Control |= SE_DACL_PROTECTED;
+        else if (SecurityInformation & UNPROTECTED_DACL_SECURITY_INFORMATION)
+            Control &= ~SE_DACL_PROTECTED;
     }
     else
     {
         Dacl = SepGetDaclFromDescriptor(ObjectSd);
-        Control |= (ObjectSd->Control & (SE_DACL_DEFAULTED | SE_DACL_PRESENT));
+        Control |= ObjectSd->Control & SEP_DACL_CONTROL;
     }
     DaclLength = Dacl ? ROUND_UP((ULONG)Dacl->AclSize, 4) : 0;
 
@@ -1658,12 +1634,16 @@ SeSetSecurityDescriptorInfoEx(
     if (SecurityInformation & SACL_SECURITY_INFORMATION)
     {
         Sacl = SepGetSaclFromDescriptor(SecurityDescriptor);
-        Control |= (SecurityDescriptor->Control & (SE_SACL_DEFAULTED | SE_SACL_PRESENT));
+        Control |= SecurityDescriptor->Control & SEP_SACL_CONTROL;
+        if (SecurityInformation & PROTECTED_SACL_SECURITY_INFORMATION)
+            Control |= SE_SACL_PROTECTED;
+        else if (SecurityInformation & UNPROTECTED_SACL_SECURITY_INFORMATION)
+            Control &= ~SE_SACL_PROTECTED;
     }
     else
     {
         Sacl = SepGetSaclFromDescriptor(ObjectSd);
-        Control |= (ObjectSd->Control & (SE_SACL_DEFAULTED | SE_SACL_PRESENT));
+        Control |= ObjectSd->Control & SEP_SACL_CONTROL;
     }
 
     /* Labels above the caller's own level take SeRelabelPrivilege */
@@ -2159,11 +2139,12 @@ SepAssignSecurityWithLabel(
     {
         ExplicitAcl = SepGetDaclFromDescriptor(ExplicitDescriptor);
         ExplicitPresent = TRUE;
+        Control |= ExplicitDescriptor->Control & (SE_DACL_PROTECTED | SE_DACL_AUTO_INHERITED);
         if (ExplicitDescriptor->Control & SE_DACL_DEFAULTED)
             ExplicitDefaulted = TRUE;
     }
     ParentAcl = NULL;
-    if (ParentDescriptor != NULL &&
+    if (!(Control & SE_DACL_PROTECTED) && ParentDescriptor != NULL &&
         (ParentDescriptor->Control & SE_DACL_PRESENT))
     {
         ParentAcl = SepGetDaclFromDescriptor(ParentDescriptor);
@@ -2182,6 +2163,8 @@ SepAssignSecurityWithLabel(
                         GenericMapping);
     if (DaclPresent)
         Control |= SE_DACL_PRESENT;
+    if (DaclIsInherited && (AutoInheritFlags & SEF_DACL_AUTO_INHERIT))
+        Control |= SE_DACL_AUTO_INHERITED;
     ASSERT(DaclLength % sizeof(ULONG) == 0);
 
     /* Inherit the SACL */
@@ -2194,11 +2177,12 @@ SepAssignSecurityWithLabel(
     {
         ExplicitAcl = SepGetSaclFromDescriptor(ExplicitDescriptor);
         ExplicitPresent = TRUE;
+        Control |= ExplicitDescriptor->Control & (SE_SACL_PROTECTED | SE_SACL_AUTO_INHERITED);
         if (ExplicitDescriptor->Control & SE_SACL_DEFAULTED)
             ExplicitDefaulted = TRUE;
     }
     ParentAcl = NULL;
-    if (ParentDescriptor != NULL &&
+    if (!(Control & SE_SACL_PROTECTED) && ParentDescriptor != NULL &&
         (ParentDescriptor->Control & SE_SACL_PRESENT))
     {
         ParentAcl = SepGetSaclFromDescriptor(ParentDescriptor);
@@ -2217,6 +2201,8 @@ SepAssignSecurityWithLabel(
                         GenericMapping);
     if (SaclPresent)
         Control |= SE_SACL_PRESENT;
+    if (SaclIsInherited && (AutoInheritFlags & SEF_SACL_AUTO_INHERIT))
+        Control |= SE_SACL_AUTO_INHERITED;
     ASSERT(SaclLength % sizeof(ULONG) == 0);
 
     /* A creator without a level counts as medium */
@@ -2244,6 +2230,7 @@ SepAssignSecurityWithLabel(
         Status = SepBuildLabeledSacl(SaclLength ? Sacl : NULL,
                                      SaclLength,
                                      SaclIsInherited,
+                                     BooleanFlagOn(AutoInheritFlags, SEF_SACL_AUTO_INHERIT),
                                      Owner,
                                      Group,
                                      IsDirectoryObject,
@@ -2305,6 +2292,7 @@ SepAssignSecurityWithLabel(
                                  Owner,
                                  Group,
                                  SaclIsInherited,
+                                 BooleanFlagOn(AutoInheritFlags, SEF_SACL_AUTO_INHERIT),
                                  IsDirectoryObject,
                                  GenericMapping);
         ASSERT(Status == STATUS_SUCCESS);
@@ -2320,6 +2308,7 @@ SepAssignSecurityWithLabel(
                                  Owner,
                                  Group,
                                  DaclIsInherited,
+                                 BooleanFlagOn(AutoInheritFlags, SEF_DACL_AUTO_INHERIT),
                                  IsDirectoryObject,
                                  GenericMapping);
         ASSERT(Status == STATUS_SUCCESS);

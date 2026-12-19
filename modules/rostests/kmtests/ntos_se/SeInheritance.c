@@ -856,12 +856,155 @@ TestSeAssignSecurity(
 
     /* TODO: Test object/compound ACEs */
     /* TODO: Test duplicate ACEs */
-    /* TODO: Test INHERITED_ACE flag */
     /* TODO: Test invalid ACE flags */
     /* TODO: Test more AutoInheritFlags values */
 
     ExFreePoolWithTag(Acl2, 'ASmK');
     ExFreePoolWithTag(Acl, 'ASmK');
+}
+
+static
+VOID
+TestLabelQuery(VOID)
+{
+    SECURITY_DESCRIPTOR Descriptor;
+    PSECURITY_DESCRIPTOR Source = &Descriptor;
+    SECURITY_INFORMATION Information = LABEL_SECURITY_INFORMATION;
+    ULONG Storage[32], Output[32];
+    PACL Acl = (PACL)Storage;
+    PACL Result = NULL;
+    BOOLEAN Present = FALSE, Defaulted;
+    ULONG Size;
+    NTSTATUS Status;
+    struct
+    {
+        ACE_HEADER Header;
+        ACCESS_MASK Mask;
+        SID Sid;
+    } Label = {{SYSTEM_MANDATORY_LABEL_ACE_TYPE, 0, sizeof(Label)},
+               SYSTEM_MANDATORY_LABEL_NO_WRITE_UP,
+               {SID_REVISION, 1, SECURITY_MANDATORY_LABEL_AUTHORITY, {SECURITY_MANDATORY_LOW_RID}}};
+
+    RtlCreateSecurityDescriptor(&Descriptor, SECURITY_DESCRIPTOR_REVISION);
+    Size = sizeof(Output);
+    Status = SeQuerySecurityDescriptorInfo(&Information, Output, &Size, &Source);
+    ok_eq_hex(Status, STATUS_SUCCESS);
+    if (!NT_SUCCESS(Status))
+        return;
+    ok_eq_uint(Size, sizeof(SECURITY_DESCRIPTOR_RELATIVE));
+    Status = RtlGetSaclSecurityDescriptor(Output, &Present, &Result, &Defaulted);
+    ok_eq_hex(Status, STATUS_SUCCESS);
+    ok_eq_uint(Present, FALSE);
+
+    RtlCreateAcl(Acl, sizeof(Storage), ACL_REVISION);
+    RtlSetSaclSecurityDescriptor(&Descriptor, TRUE, Acl, FALSE);
+    Size = sizeof(Output);
+    Status = SeQuerySecurityDescriptorInfo(&Information, Output, &Size, &Source);
+    ok_eq_hex(Status, STATUS_SUCCESS);
+    if (!NT_SUCCESS(Status))
+        return;
+    ok_eq_uint(Size, sizeof(SECURITY_DESCRIPTOR_RELATIVE) + sizeof(ACL));
+    Status = RtlGetSaclSecurityDescriptor(Output, &Present, &Result, &Defaulted);
+    ok_eq_hex(Status, STATUS_SUCCESS);
+    ok(Present && Result && !Result->AceCount, "Expected an empty SACL\n");
+
+    Status = RtlAddAce(Acl, ACL_REVISION, MAXULONG, &Label, sizeof(Label));
+    ok_eq_hex(Status, STATUS_SUCCESS);
+    Size = 0;
+    Status = SeQuerySecurityDescriptorInfo(&Information, Output, &Size, &Source);
+    ok_eq_hex(Status, STATUS_BUFFER_TOO_SMALL);
+    ok_eq_uint(Size, sizeof(SECURITY_DESCRIPTOR_RELATIVE) + sizeof(ACL) + sizeof(Label));
+    if (Size > sizeof(Output))
+        return;
+
+    Status = SeQuerySecurityDescriptorInfo(&Information, Output, &Size, &Source);
+    ok_eq_hex(Status, STATUS_SUCCESS);
+    if (!NT_SUCCESS(Status))
+        return;
+    Status = RtlGetSaclSecurityDescriptor(Output, &Present, &Result, &Defaulted);
+    ok_eq_hex(Status, STATUS_SUCCESS);
+    ok(Present && Result && Result->AceCount == 1 &&
+       RtlEqualMemory(Result + 1, &Label, sizeof(Label)), "Explicit label changed\n");
+}
+
+static
+VOID
+TestAutoInheritance(
+    _In_ PSECURITY_SUBJECT_CONTEXT SubjectContext)
+{
+    ULONG Buffer[64];
+    ULONG Result[64];
+    PACL Acl = (PACL)Buffer;
+    PSECURITY_DESCRIPTOR Child = NULL;
+    PSECURITY_DESCRIPTOR Previous;
+    SECURITY_DESCRIPTOR Parent, Explicit;
+    PSECURITY_DESCRIPTOR Query = (PSECURITY_DESCRIPTOR)Result;
+    PACL Dacl = NULL;
+    BOOLEAN Present = FALSE, Defaulted;
+    SECURITY_INFORMATION Information;
+    ULONG Length;
+    NTSTATUS Status;
+
+    RtlCreateSecurityDescriptor(&Parent, SECURITY_DESCRIPTOR_REVISION);
+    RtlCreateAcl(Acl, sizeof(Buffer), ACL_REVISION);
+    Status = RtlAddAccessAllowedAceEx(Acl, ACL_REVISION,
+                                      CONTAINER_INHERIT_ACE | OBJECT_INHERIT_ACE,
+                                      GENERIC_READ, SeExports->SeLocalSystemSid);
+    ok_eq_hex(Status, STATUS_SUCCESS);
+    RtlSetDaclSecurityDescriptor(&Parent, TRUE, Acl, FALSE);
+    Parent.Control |= SE_DACL_PROTECTED;
+
+    Status = SeAssignSecurityEx(&Parent, NULL, &Child, NULL, FALSE,
+                                SEF_DACL_AUTO_INHERIT, SubjectContext,
+                                &GenericMapping, PagedPool);
+    ok_eq_hex(Status, STATUS_SUCCESS);
+    if (!NT_SUCCESS(Status))
+        return;
+
+    Information = DACL_SECURITY_INFORMATION;
+    Length = sizeof(Result);
+    Status = SeQuerySecurityDescriptorInfo(&Information, Query, &Length, &Child);
+    ok_eq_hex(Status, STATUS_SUCCESS);
+    if (NT_SUCCESS(Status))
+    {
+        ok_eq_hex(((SECURITY_DESCRIPTOR *)Query)->Control & (SE_DACL_AUTO_INHERITED | SE_DACL_PROTECTED),
+                  SE_DACL_AUTO_INHERITED);
+        Status = RtlGetDaclSecurityDescriptor(Query, &Present, &Dacl, &Defaulted);
+        ok_eq_hex(Status, STATUS_SUCCESS);
+        ok(Present && Dacl, "Expected an inherited DACL\n");
+        if (NT_SUCCESS(Status) && Present && Dacl)
+            CheckAcl(Dacl, 1, ACCESS_ALLOWED_ACE_TYPE, INHERITED_ACE,
+                     SeExports->SeLocalSystemSid, STANDARD_RIGHTS_READ | 0x0001);
+    }
+
+    RtlCreateSecurityDescriptor(&Explicit, SECURITY_DESCRIPTOR_REVISION);
+    RtlCreateAcl(Acl, sizeof(Buffer), ACL_REVISION);
+    RtlSetDaclSecurityDescriptor(&Explicit, TRUE, Acl, FALSE);
+    Explicit.Control |= SE_DACL_PROTECTED;
+    Previous = Child;
+    Information = DACL_SECURITY_INFORMATION | PROTECTED_DACL_SECURITY_INFORMATION;
+    Status = SeSetSecurityDescriptorInfo(NULL, &Information, &Explicit, &Child,
+                                         PagedPool, &GenericMapping);
+    ok_eq_hex(Status, STATUS_SUCCESS);
+    if (NT_SUCCESS(Status))
+    {
+        if (Previous != Child)
+            SeDeassignSecurity(&Previous);
+        Information = DACL_SECURITY_INFORMATION;
+        Length = sizeof(Result);
+        Status = SeQuerySecurityDescriptorInfo(&Information, Query, &Length, &Child);
+        ok_eq_hex(Status, STATUS_SUCCESS);
+        if (NT_SUCCESS(Status))
+        {
+            ok_eq_hex(((SECURITY_DESCRIPTOR *)Query)->Control & SE_DACL_PROTECTED, SE_DACL_PROTECTED);
+            Status = RtlGetDaclSecurityDescriptor(Query, &Present, &Dacl, &Defaulted);
+            ok_eq_hex(Status, STATUS_SUCCESS);
+            ok(Present && Dacl, "Expected an empty DACL\n");
+            if (NT_SUCCESS(Status) && Present && Dacl)
+                ok_eq_uint(Dacl->AceCount, 0);
+        }
+    }
+    SeDeassignSecurity(&Child);
 }
 
 static
@@ -875,7 +1018,7 @@ SystemThread(
 
     SeCaptureSubjectContext(&SubjectContext);
     TestSeAssignSecurity(&SubjectContext);
-    /* TODO: Test SeSetSecurityDescrptorInfo[Ex] */
+    TestAutoInheritance(&SubjectContext);
     SeReleaseSubjectContext(&SubjectContext);
 }
 
@@ -948,6 +1091,9 @@ TestObRootSecurity(VOID)
 START_TEST(SeInheritance)
 {
     PKTHREAD Thread;
+
+    if (GetNTVersion() >= _WIN32_WINNT_VISTA)
+        TestLabelQuery();
 
     if (skip(GetNTVersion() < _WIN32_WINNT_VISTA, "kmtest:SeInheritance is broken on Vista+.\n"))
         return;

@@ -569,6 +569,9 @@ SepShouldPropagateAce(
  * @param[in] IsInherited
  * If set to TRUE, that means the ACL is directly inherited.
  *
+ * @param[in] AutoInherit
+ * Mark propagated entries with INHERITED_ACE.
+ *
  * @param[in] IsDirectoryObject
  * If set to TRUE, that means the ACL is directly inherited because
  * of the object that inherits it.
@@ -585,12 +588,13 @@ SepShouldPropagateAce(
  */
 NTSTATUS
 SepPropagateAcl(
-    _Out_writes_bytes_opt_(AclLength) PACL AclDest,
+    _Out_writes_bytes_opt_(*AclLength) PACL AclDest,
     _Inout_ PULONG AclLength,
     _In_reads_bytes_(AclSource->AclSize) PACL AclSource,
     _In_ PSID Owner,
     _In_ PSID Group,
     _In_ BOOLEAN IsInherited,
+    _In_ BOOLEAN AutoInherit,
     _In_ BOOLEAN IsDirectoryObject,
     _In_ PGENERIC_MAPPING GenericMapping)
 {
@@ -630,6 +634,15 @@ SepPropagateAcl(
         AceDest = (PACCESS_ALLOWED_ACE)CurrentDest;
         AceSource = (PACCESS_ALLOWED_ACE)CurrentSource;
 
+        if (!SepShouldPropagateAce(AceSource->Header.AceFlags,
+                                   &AceFlags,
+                                   IsInherited,
+                                   IsDirectoryObject))
+        {
+            CurrentSource += AceSource->Header.AceSize;
+            continue;
+        }
+
         if (AceSource->Header.AceType > ACCESS_MAX_MS_V2_ACE_TYPE)
         {
             /* FIXME: handle object & compound ACEs */
@@ -638,6 +651,9 @@ SepPropagateAcl(
             if (*AclLength >= Written + AceSize)
             {
                 RtlCopyMemory(AceDest, AceSource, AceSize);
+                AceDest->Header.AceFlags = AceFlags;
+                if (IsInherited && AutoInherit)
+                    AceDest->Header.AceFlags |= INHERITED_ACE;
             }
             CurrentDest += AceSize;
             CurrentSource += AceSize;
@@ -654,15 +670,6 @@ SepPropagateAcl(
 
         ASSERT(AceSource->Header.AceSize % sizeof(ULONG) == 0);
         ASSERT(AceSource->Header.AceSize >= sizeof(*AceSource));
-        if (!SepShouldPropagateAce(AceSource->Header.AceFlags,
-                                   &AceFlags,
-                                   IsInherited,
-                                   IsDirectoryObject))
-        {
-            CurrentSource += AceSource->Header.AceSize;
-            continue;
-        }
-
         /* FIXME: filter out duplicate ACEs */
         AceSize = AceSource->Header.AceSize;
         Mask = AceSource->Mask;
@@ -705,6 +712,8 @@ SepPropagateAcl(
                 AceDest->Header.AceType = AceSource->Header.AceType;
                 AceDest->Header.AceFlags = WriteTwoAces ? AceFlags & ~VALID_INHERIT_FLAGS
                                                         : AceFlags;
+                if (IsInherited && AutoInherit)
+                    AceDest->Header.AceFlags |= INHERITED_ACE;
                 AceDest->Header.AceSize = AceSize;
                 AceDest->Mask = Mask;
                 RtlCopySid(AceSize - FIELD_OFFSET(ACCESS_ALLOWED_ACE, SidStart),
@@ -835,6 +844,7 @@ SepSelectAcl(
                                      Owner,
                                      Group,
                                      *IsInherited,
+                                     FALSE,
                                      IsDirectoryObject,
                                      GenericMapping);
             ASSERT(Status == STATUS_BUFFER_TOO_SMALL);
@@ -870,6 +880,7 @@ SepSelectAcl(
                                  Owner,
                                  Group,
                                  *IsInherited,
+                                 FALSE,
                                  IsDirectoryObject,
                                  GenericMapping);
         ASSERT(Status == STATUS_BUFFER_TOO_SMALL);
