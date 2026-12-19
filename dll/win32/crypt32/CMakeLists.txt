@@ -29,6 +29,8 @@ list(APPEND SOURCE
     object.c
     oid.c
     pfx.c
+    pfximport.c
+    pkcs12.c
     proplist.c
     protectdata.c
     provstore.c

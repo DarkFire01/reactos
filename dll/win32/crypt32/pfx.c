@@ -33,6 +33,7 @@
 
 WINE_DEFAULT_DEBUG_CHANNEL(crypt);
 
+#ifndef __REACTOS__
 static HCRYPTPROV import_key( cert_store_data_t data, DWORD flags )
 {
     HCRYPTPROV prov = 0;
@@ -228,6 +229,7 @@ BOOL WINAPI PFXVerifyPassword( CRYPT_DATA_BLOB *pfx, const WCHAR *password, DWOR
     FIXME( "(%p, %p, %08lx): stub\n", pfx, password, flags );
     return FALSE;
 }
+#endif
 
 BOOL WINAPI PFXExportCertStore( HCERTSTORE store, CRYPT_DATA_BLOB *pfx, const WCHAR *password, DWORD flags )
 {
