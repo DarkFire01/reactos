@@ -178,7 +178,7 @@
 241 stub -noname ScaleAndMapRelativeRect
 242 stub -noname RelativeRectFromPhysicalRectWithScale
 244 stdcall -noname GetScaleFactorForWindow(ptr ptr)
-245 stub -noname RegisterScaleChangeNotificationsForWindow
+245 stdcall -noname RegisterScaleChangeNotificationsForWindow(ptr ptr long ptr)
 246 stdcall -noname RevokeScaleChangeNotificationsForWindow(ptr long)
 247 stub -noname GetOverrideScaleFactorForWindow
 248 stub -noname GetSystemScaleFactorForWindow

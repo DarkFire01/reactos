@@ -50,6 +50,8 @@ typedef struct _SH_SINK_ENTRY
     struct _SH_SINK_ENTRY *Next;
     HWND Window;
     PSH_SCALE_SINK Sink;
+    HWND NotifyWindow;
+    UINT Message;
     DWORD Cookie;
     DWORD ThreadId;
     UINT LastScale;
@@ -177,12 +179,12 @@ ShWindowEventProc(
         if (Event == EVENT_OBJECT_DESTROY)
         {
             *Link = Entry->Next;
-            if (Count < ARRAYSIZE(Notify))
+            if (Entry->Sink && Count < ARRAYSIZE(Notify))
             {
                 Notify[Count] = Entry->Sink;
                 NotifyScale[Count++] = 0;
             }
-            else
+            else if (Entry->Sink)
             {
                 Entry->Sink->lpVtbl->Release(Entry->Sink);
             }
@@ -196,7 +198,13 @@ ShWindowEventProc(
             ScaleRead = TRUE;
         }
 
-        if (Scale != Entry->LastScale && Count < ARRAYSIZE(Notify))
+        /* wParam carries the change flags, bit 0 is the scale factor */
+        if (Scale != Entry->LastScale && !Entry->Sink)
+        {
+            Entry->LastScale = Scale;
+            PostMessageW(Entry->NotifyWindow, Entry->Message, 1, 0);
+        }
+        else if (Scale != Entry->LastScale && Count < ARRAYSIZE(Notify))
         {
             Entry->LastScale = Scale;
             Entry->Sink->lpVtbl->AddRef(Entry->Sink);
@@ -252,23 +260,17 @@ ShEnsureThreadHook(VOID)
     return TRUE;
 }
 
-/**
- * @brief
- * Registers a sink that is told when the scale factor of a window changes.
- */
+/* Either Sink or NotifyWindow receives the scale changes of Window */
+static
 HRESULT
-WINAPI
-RegisterScaleChangeSinkForWindow(
-    _In_ HWND Window,
-    _In_ PSH_SCALE_SINK Sink,
+ShAddScaleRegistration(
+    _In_opt_ HWND Window,
+    _In_opt_ PSH_SCALE_SINK Sink,
+    _In_opt_ HWND NotifyWindow,
+    _In_ UINT Message,
     _Out_ DWORD *Cookie)
 {
     PSH_SINK_ENTRY Entry;
-
-    *Cookie = 0;
-
-    if (!Sink || (Window && !IsWindow(Window)))
-        return E_INVALIDARG;
 
     Entry = HeapAlloc(GetProcessHeap(), HEAP_ZERO_MEMORY, sizeof(*Entry));
     if (!Entry)
@@ -276,6 +278,8 @@ RegisterScaleChangeSinkForWindow(
 
     Entry->Window = Window;
     Entry->Sink = Sink;
+    Entry->NotifyWindow = NotifyWindow;
+    Entry->Message = Message;
     Entry->ThreadId = GetCurrentThreadId();
     Entry->LastScale = ShCurrentWindowScale(Window);
 
@@ -288,7 +292,8 @@ RegisterScaleChangeSinkForWindow(
     }
 
     Entry->Cookie = (DWORD)InterlockedIncrement(&ShNextCookie);
-    Sink->lpVtbl->AddRef(Sink);
+    if (Sink)
+        Sink->lpVtbl->AddRef(Sink);
     Entry->Next = ShSinks;
     ShSinks = Entry;
     ReleaseSRWLockExclusive(&ShSinkLock);
@@ -299,8 +304,48 @@ RegisterScaleChangeSinkForWindow(
 
 /**
  * @brief
- * Removes a sink added by RegisterScaleChangeSinkForWindow. A window with no
- * registrations left is not an error.
+ * Registers a sink that is told when the scale factor of a window changes.
+ */
+HRESULT
+WINAPI
+RegisterScaleChangeSinkForWindow(
+    _In_ HWND Window,
+    _In_ PSH_SCALE_SINK Sink,
+    _Out_ DWORD *Cookie)
+{
+    *Cookie = 0;
+
+    if (!Sink || (Window && !IsWindow(Window)))
+        return E_INVALIDARG;
+
+    return ShAddScaleRegistration(Window, Sink, NULL, 0, Cookie);
+}
+
+/**
+ * @brief
+ * Posts Message to NotifyWindow whenever the scale factor of Window changes.
+ */
+HRESULT
+WINAPI
+RegisterScaleChangeNotificationsForWindow(
+    _In_opt_ HWND Window,
+    _In_ HWND NotifyWindow,
+    _In_ UINT Message,
+    _Out_ DWORD *Cookie)
+{
+    *Cookie = 0;
+
+    if (!IsWindow(NotifyWindow) || (Window && !IsWindow(Window)))
+        return E_INVALIDARG;
+
+    return ShAddScaleRegistration(Window, NULL, NotifyWindow, Message, Cookie);
+}
+
+/**
+ * @brief
+ * Removes a registration added by RegisterScaleChangeSinkForWindow or
+ * RegisterScaleChangeNotificationsForWindow. A window with no registrations
+ * left is not an error.
  */
 HRESULT
 WINAPI
@@ -312,6 +357,7 @@ RevokeScaleChangeNotificationsForWindow(
     PSH_SINK_ENTRY *Link;
     PSH_SINK_ENTRY Entry;
     BOOL WindowKnown = FALSE;
+    BOOL Found = FALSE;
 
     AcquireSRWLockExclusive(&ShSinkLock);
     for (Link = &ShSinks; (Entry = *Link) != NULL; Link = &Entry->Next)
@@ -324,6 +370,7 @@ RevokeScaleChangeNotificationsForWindow(
         {
             *Link = Entry->Next;
             Sink = Entry->Sink;
+            Found = TRUE;
             HeapFree(GetProcessHeap(), 0, Entry);
             break;
         }
@@ -331,12 +378,12 @@ RevokeScaleChangeNotificationsForWindow(
     ReleaseSRWLockExclusive(&ShSinkLock);
 
     if (Sink)
-    {
         Sink->lpVtbl->Release(Sink);
-        return S_OK;
-    }
 
-    return WindowKnown ? E_INVALIDARG : S_OK;
+    if (Found || !WindowKnown)
+        return S_OK;
+
+    return E_INVALIDARG;
 }
 
 /**
