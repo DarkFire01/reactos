@@ -3405,10 +3405,16 @@ static HRESULT _SHGetAllUsersProfilePath(DWORD dwFlags, BYTE folder,
 static HRESULT _SHOpenProfilesKey(PHKEY pKey)
 {
     LONG lRet;
+#ifdef __REACTOS__
+    /* Only read, users without write access to HKLM expand paths too */
+    lRet = RegOpenKeyExW(HKEY_LOCAL_MACHINE, L"Software\\Microsoft\\Windows NT\\CurrentVersion\\ProfileList", 0,
+     KEY_QUERY_VALUE, pKey);
+#else
     DWORD disp;
 
     lRet = RegCreateKeyExW(HKEY_LOCAL_MACHINE, L"Software\\Microsoft\\Windows NT\\CurrentVersion\\ProfileList", 0, NULL, 0,
      KEY_ALL_ACCESS, NULL, pKey, &disp);
+#endif
     return HRESULT_FROM_WIN32(lRet);
 }
 
@@ -3439,6 +3445,10 @@ static HRESULT _SHGetProfilesValue(HKEY profilesKey, LPCWSTR szValueName,
     {
         /* Missing or invalid value, set a default */
         lstrcpynW(szValue, szDefault, MAX_PATH);
+#ifdef __REACTOS__
+        /* The default is used as is, the profile list is never written */
+        hr = S_OK;
+#else
         TRACE("Setting missing value %s to %s\n", debugstr_w(szValueName),
                                                   debugstr_w(szValue));
         lRet = RegSetValueExW(profilesKey, szValueName, 0, REG_EXPAND_SZ,
@@ -3448,6 +3458,7 @@ static HRESULT _SHGetProfilesValue(HKEY profilesKey, LPCWSTR szValueName,
             hr = HRESULT_FROM_WIN32(lRet);
         else
             hr = S_OK;
+#endif
     }
     TRACE("returning 0x%08lx (output value is %s)\n", hr, debugstr_w(szValue));
     return hr;
@@ -3499,6 +3510,14 @@ static HRESULT _SHExpandEnvironmentStrings(HANDLE hToken, LPCWSTR szSrc, LPWSTR 
 
         hr = _SHGetProfilesValue(key, L"ProfilesDirectory", szProfilesPrefix, def_val );
     }
+#ifdef __REACTOS__
+    else
+    {
+        /* Every variable has a default without the profile list */
+        key = NULL;
+        hr = S_OK;
+    }
+#endif
 
     *szDest = 0;
     lstrcpyW(szTemp, szSrc);
@@ -3608,10 +3627,8 @@ fallback_expand:
         if (SUCCEEDED(hr)) lstrcpyW(szTemp, szDest);
     }
 end:
-#ifndef __REACTOS__
     if (key)
         RegCloseKey(key);
-#endif
     TRACE("returning 0x%08lx (input was %s, output is %s)\n", hr,
      debugstr_w(szSrc), debugstr_w(szDest));
     return hr;
