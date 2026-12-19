@@ -77,6 +77,7 @@ struct proxy_manager
     IClientSecurity IClientSecurity_iface;
 #ifdef __REACTOS__
     IServerProcessIdentity IServerProcessIdentity_iface;
+    IForegroundTransfer IForegroundTransfer_iface;
 #endif
     struct apartment *parent; /* owning apartment (RO) */
     struct list entry;        /* entry in apartment (CS parent->cs) */
@@ -112,6 +113,11 @@ static inline struct proxy_manager *impl_from_IClientSecurity(IClientSecurity *i
 static inline struct proxy_manager *impl_from_IServerProcessIdentity(IServerProcessIdentity *iface)
 {
     return CONTAINING_RECORD(iface, struct proxy_manager, IServerProcessIdentity_iface);
+}
+
+static inline struct proxy_manager *impl_from_IForegroundTransfer(IForegroundTransfer *iface)
+{
+    return CONTAINING_RECORD(iface, struct proxy_manager, IForegroundTransfer_iface);
 }
 #endif
 
@@ -1616,6 +1622,81 @@ static const IServerProcessIdentityVtbl ProxyIdentity_Vtbl =
     ProxyIdentity_GetServerProcessHandle,
     ProxyIdentity_IsAppSilo
 };
+
+static
+HRESULT
+STDMETHODCALLTYPE
+ProxyForeground_QueryInterface(
+    _In_ IForegroundTransfer *iface,
+    _In_ REFIID riid,
+    _Outptr_ void **ppvObject)
+{
+    struct proxy_manager *This = impl_from_IForegroundTransfer(iface);
+    return IMultiQI_QueryInterface(&This->IMultiQI_iface, riid, ppvObject);
+}
+
+static
+ULONG
+STDMETHODCALLTYPE
+ProxyForeground_AddRef(
+    _In_ IForegroundTransfer *iface)
+{
+    struct proxy_manager *This = impl_from_IForegroundTransfer(iface);
+    return IMultiQI_AddRef(&This->IMultiQI_iface);
+}
+
+static
+ULONG
+STDMETHODCALLTYPE
+ProxyForeground_Release(
+    _In_ IForegroundTransfer *iface)
+{
+    struct proxy_manager *This = impl_from_IForegroundTransfer(iface);
+    return IMultiQI_Release(&This->IMultiQI_iface);
+}
+
+/**
+ * @brief
+ * Lets the process serving the object take the foreground. The proxy must still be connected
+ * and the caller needs user32, since a process without it has no foreground to give.
+ */
+static
+HRESULT
+STDMETHODCALLTYPE
+ProxyForeground_AllowForegroundTransfer(
+    _In_ IForegroundTransfer *iface,
+    _In_opt_ void *lpvReserved)
+{
+    struct proxy_manager *This = impl_from_IForegroundTransfer(iface);
+    DWORD ProcessId;
+    DWORD Error;
+    HRESULT Status;
+
+    UNREFERENCED_PARAMETER(lpvReserved);
+
+    if (!GetModuleHandleW(L"user32.dll"))
+        return E_NOTIMPL;
+
+    Status = ProxyIdentity_GetConnectedProcess(This, &ProcessId);
+    if (FAILED(Status))
+        return Status;
+    if (!ProcessId)
+        return E_INVALIDARG;
+
+    if (AllowSetForegroundWindow(ProcessId))
+        return S_OK;
+
+    Error = GetLastError();
+    return (LONG)Error > 0 ? HRESULT_FROM_WIN32(Error) : (HRESULT)Error;
+}
+
+static const IForegroundTransferVtbl ProxyForeground_Vtbl =
+{
+    ProxyForeground_QueryInterface,
+    ProxyForeground_AddRef,
+    ProxyForeground_Release,
+    ProxyForeground_AllowForegroundTransfer
+};
 #endif
 
 static HRESULT ifproxy_get_public_ref(struct ifproxy * This)
@@ -1768,6 +1849,7 @@ static HRESULT proxy_manager_construct(
     This->IClientSecurity_iface.lpVtbl = &ProxyCliSec_Vtbl;
 #ifdef __REACTOS__
     This->IServerProcessIdentity_iface.lpVtbl = &ProxyIdentity_Vtbl;
+    This->IForegroundTransfer_iface.lpVtbl = &ProxyForeground_Vtbl;
 #endif
 
     list_init(&This->entry);
@@ -1903,6 +1985,12 @@ static HRESULT proxy_manager_query_local_interface(struct proxy_manager * This, 
     {
         *ppv = &This->IServerProcessIdentity_iface;
         IServerProcessIdentity_AddRef(&This->IServerProcessIdentity_iface);
+        return S_OK;
+    }
+    if (IsEqualIID(riid, &IID_IForegroundTransfer))
+    {
+        *ppv = &This->IForegroundTransfer_iface;
+        IForegroundTransfer_AddRef(&This->IForegroundTransfer_iface);
         return S_OK;
     }
 #endif

@@ -737,8 +737,7 @@ CoAllowSetForegroundWindow(
     _In_ IUnknown *Object,
     _In_opt_ void *Reserved)
 {
-    IServerProcessIdentity *Identity;
-    DWORD ProcessId = 0;
+    IForegroundTransfer *Transfer = NULL;
     HRESULT Status;
 
     TRACE("(%p, %p)\n", Object, Reserved);
@@ -746,16 +745,11 @@ CoAllowSetForegroundWindow(
     if (!Object || Reserved)
         return E_INVALIDARG;
 
-    Status = IUnknown_QueryInterface(Object, &IID_IServerProcessIdentity, (void **)&Identity);
-    if (FAILED(Status))
-        return E_INVALIDARG;
+    /* Proxies answer this; an object in our own process has nobody to hand the foreground to */
+    if (FAILED(IUnknown_QueryInterface(Object, &IID_IForegroundTransfer, (void **)&Transfer)))
+        return E_NOINTERFACE;
 
-    Status = IServerProcessIdentity_GetServerProcessId(Identity, &ProcessId);
-    IServerProcessIdentity_Release(Identity);
-    if (FAILED(Status))
-        return Status;
-
-    if (!AllowSetForegroundWindow(ProcessId))
-        return HRESULT_FROM_WIN32(GetLastError());
-    return S_OK;
+    Status = IForegroundTransfer_AllowForegroundTransfer(Transfer, NULL);
+    IForegroundTransfer_Release(Transfer);
+    return Status;
 }

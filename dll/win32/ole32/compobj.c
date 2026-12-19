@@ -809,10 +809,27 @@ BOOL WINAPI IsEqualGUID(
  *           CoAllowSetForegroundWindow [OLE32.@]
  *
  */
-HRESULT WINAPI CoAllowSetForegroundWindow(IUnknown *pUnk, void *pvReserved)
+HRESULT
+WINAPI
+CoAllowSetForegroundWindow(
+    _In_ IUnknown *pUnk,
+    _In_opt_ void *pvReserved)
 {
-    FIXME("(%p, %p): stub\n", pUnk, pvReserved);
-    return S_OK;
+    IForegroundTransfer *Transfer = NULL;
+    HRESULT Status;
+
+    TRACE("(%p, %p)\n", pUnk, pvReserved);
+
+    if (!IsValidInterface(pUnk) || pvReserved)
+        return E_INVALIDARG;
+
+    /* Only proxies can pass the foreground on, to the process serving the object */
+    if (FAILED(IUnknown_QueryInterface(pUnk, &IID_IForegroundTransfer, (void **)&Transfer)))
+        return E_NOINTERFACE;
+
+    Status = IForegroundTransfer_AllowForegroundTransfer(Transfer, NULL);
+    IForegroundTransfer_Release(Transfer);
+    return Status;
 }
 
 /***********************************************************************
