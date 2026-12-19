@@ -873,7 +873,8 @@ IoInitSystem(IN PLOADER_PARAMETER_BLOCK LoaderBlock)
     }
 
     /* Same as Windows, \DriverData points at System32\Drivers\DriverData */
-    IopCreateDriverDataLink();
+    if (!ExpInTextModeSetup)
+        IopCreateDriverDataLink();
 
     /* Return success */
     return TRUE;
