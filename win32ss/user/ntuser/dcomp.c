@@ -2055,7 +2055,7 @@ DcompProcessCommand(
     NTSTATUS Status = STATUS_SUCCESS;
 
     /* Every property command starts { tag, resource, property } */
-    if (Tag >= DCOMP_CMD_SET_INTEGER_PROPERTY && Tag <= DCOMP_CMD_SET_REFERENCE_ARRAY_PROPERTY)
+    if (Tag >= DCOMP_CMD_SET_INTEGER_PROPERTY && Tag <= DCOMP_CMD_SET_ANIMATION_PROPERTY)
     {
         Resource = DcompLookupResource(Channel, ((const ULONG*)Record)[1]);
         if (!Resource)
