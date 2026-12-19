@@ -210,6 +210,80 @@ RtlCreateUserProcess(IN PUNICODE_STRING ImageFileName,
     ULONG CreateFlags = 0;
     DPRINT("RtlCreateUserProcess: %wZ\n", ImageFileName);
 
+#ifdef _M_AMD64
+    /* Keep the bootstrap, session owner and subsystem reservation paths below. */
+    if (ProcessParameters->EnvironmentSize && !ExceptionPort &&
+        !(ProcessParameters->Flags & (RTL_USER_PROCESS_PARAMETERS_SESSION_OWNER |
+                                      RTL_USER_PROCESS_PARAMETERS_RESERVE_1MB)) &&
+        !(RtlGetNtGlobalFlags() & FLG_ENABLE_CSRDEBUG))
+    {
+        OBJECT_ATTRIBUTES ThreadAttributes;
+        PS_CREATE_INFO Info = {0};
+        PS_STD_HANDLE_INFO Handles = {0};
+        struct
+        {
+            SIZE_T TotalLength;
+            PS_ATTRIBUTE Attributes[6];
+        } List = {0};
+        PPS_ATTRIBUTE Entry = List.Attributes;
+        HANDLE Directory = ProcessParameters->CurrentDirectory.Handle;
+        BOOLEAN Normalized = (ProcessParameters->Flags & RTL_USER_PROCESS_PARAMETERS_NORMALIZED) != 0;
+
+        InitializeObjectAttributes(&ObjectAttributes, NULL, 0, NULL, ProcessSecurityDescriptor);
+        InitializeObjectAttributes(&ThreadAttributes, NULL, 0, NULL, ThreadSecurityDescriptor);
+        Info.Size = sizeof(Info);
+        Handles.StdHandleState = PsAlwaysDuplicate;
+        Entry->Attribute = PS_ATTRIBUTE_IMAGE_NAME;
+        Entry->Size = ImageFileName->Length;
+        Entry->ValuePtr = ImageFileName->Buffer;
+        Entry++;
+        Entry->Attribute = PS_ATTRIBUTE_CLIENT_ID;
+        Entry->Size = sizeof(ProcessInfo->ClientId);
+        Entry->ValuePtr = &ProcessInfo->ClientId;
+        Entry++;
+        Entry->Attribute = PS_ATTRIBUTE_IMAGE_INFO;
+        Entry->Size = sizeof(ProcessInfo->ImageInformation);
+        Entry->ValuePtr = &ProcessInfo->ImageInformation;
+        Entry++;
+        Entry->Attribute = PS_ATTRIBUTE_STD_HANDLE_INFO;
+        Entry->Size = sizeof(Handles);
+        Entry->ValuePtr = &Handles;
+        Entry++;
+        if (ParentProcess)
+        {
+            Entry->Attribute = PS_ATTRIBUTE_PARENT_PROCESS;
+            Entry->Size = sizeof(ParentProcess);
+            Entry->ValuePtr = ParentProcess;
+            Entry++;
+        }
+        if (DebugPort)
+        {
+            Entry->Attribute = PS_ATTRIBUTE_DEBUG_OBJECT;
+            Entry->Size = sizeof(DebugPort);
+            Entry->ValuePtr = DebugPort;
+            Entry++;
+        }
+        List.TotalLength = (PUCHAR)Entry - (PUCHAR)&List;
+        if (!InheritHandles)
+            ProcessParameters->CurrentDirectory.Handle = NULL;
+        Status = ZwCreateUserProcess(&ProcessInfo->ProcessHandle,
+                                     &ProcessInfo->ThreadHandle,
+                                     PROCESS_ALL_ACCESS,
+                                     THREAD_ALL_ACCESS,
+                                     &ObjectAttributes,
+                                     &ThreadAttributes,
+                                     InheritHandles ? PROCESS_CREATE_FLAGS_INHERIT_HANDLES : 0,
+                                     THREAD_CREATE_FLAGS_CREATE_SUSPENDED,
+                                     RtlNormalizeProcessParams(ProcessParameters),
+                                     &Info,
+                                     (PPS_ATTRIBUTE_LIST)&List);
+        ProcessParameters->CurrentDirectory.Handle = Directory;
+        if (!Normalized)
+            RtlDeNormalizeProcessParams(ProcessParameters);
+        return Status;
+    }
+#endif
+
     /* Map and Load the File */
     Status = RtlpMapFile(ImageFileName,
                          Attributes,
