@@ -2139,6 +2139,7 @@ IopSendRemoveChildDevices(PDEVICE_NODE ParentDeviceNode)
 
         /* The bus reports its children again once it is started again */
         ChildDeviceNode->Flags &= ~DNF_ENUMERATED;
+        PiSetDevNodeState(ChildDeviceNode, DeviceNodeAwaitingQueuedRemoval);
         IopSendRemoveDevice(ChildDeviceNode->PhysicalDeviceObject);
 
         ChildDeviceNode = NextDeviceNode;
@@ -2285,7 +2286,6 @@ IopQueryRemoveChildDevices(PDEVICE_NODE ParentDeviceNode, BOOLEAN Force)
     {
         NextDeviceNode = ChildDeviceNode->Sibling;
         KeReleaseSpinLock(&IopDeviceTreeLock, OldIrql);
-        PiSetDevNodeState(ChildDeviceNode, DeviceNodeAwaitingQueuedRemoval);
 
         Status = IopPrepareDeviceForRemoval(ChildDeviceNode->PhysicalDeviceObject, Force);
         if (!NT_SUCCESS(Status))
@@ -2309,13 +2309,11 @@ cleanup:
         NextDeviceNode = ChildDeviceNode->Sibling;
         KeReleaseSpinLock(&IopDeviceTreeLock, OldIrql);
 
-        IopCancelPrepareDeviceForRemoval(ChildDeviceNode->PhysicalDeviceObject);
-
-        /* IRP_MN_CANCEL_REMOVE_DEVICE is also sent to the device
-         * that failed the IRP_MN_QUERY_REMOVE_DEVICE request */
+        /* The failing subtree has already canceled its own queries. */
         if (ChildDeviceNode == FailedRemoveDevice)
             return Status;
 
+        IopCancelPrepareDeviceForRemoval(ChildDeviceNode->PhysicalDeviceObject);
         ChildDeviceNode = NextDeviceNode;
 
         KeAcquireSpinLock(&IopDeviceTreeLock, &OldIrql);
@@ -2348,9 +2346,7 @@ IopQueryRemoveDeviceRelations(PDEVICE_RELATIONS DeviceRelations, BOOLEAN Force)
     return STATUS_SUCCESS;
 
 cleanup:
-    /* IRP_MN_CANCEL_REMOVE_DEVICE is also sent to the device
-     * that failed the IRP_MN_QUERY_REMOVE_DEVICE request */
-    for (i = 0; i <= j; i++)
+    for (i = 0; i < j; i++)
     {
         IopCancelPrepareDeviceForRemoval(DeviceRelations->Objects[i]);
         ObDereferenceObject(DeviceRelations->Objects[i]);
@@ -2413,7 +2409,7 @@ IopPrepareDeviceForRemoval(IN PDEVICE_OBJECT DeviceObject, BOOLEAN Force)
     {
         Status = IopQueryRemoveDeviceRelations(DeviceRelations, Force);
         if (!NT_SUCCESS(Status))
-            return Status;
+            goto CancelQuery;
     }
 
     Status = IopQueryRemoveChildDevices(DeviceNode, Force);
@@ -2421,7 +2417,7 @@ IopPrepareDeviceForRemoval(IN PDEVICE_OBJECT DeviceObject, BOOLEAN Force)
     {
         if (DeviceRelations)
             IopCancelRemoveDeviceRelations(DeviceRelations);
-        return Status;
+        goto CancelQuery;
     }
 
     if (DeviceRelations)
@@ -2429,6 +2425,12 @@ IopPrepareDeviceForRemoval(IN PDEVICE_OBJECT DeviceObject, BOOLEAN Force)
     IopSendRemoveChildDevices(DeviceNode);
 
     return STATUS_SUCCESS;
+
+CancelQuery:
+    if (!Force)
+        IopCancelRemoveDevice(DeviceObject);
+
+    return Status;
 }
 
 /**
