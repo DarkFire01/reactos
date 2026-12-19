@@ -1,0 +1,552 @@
+/*
+ * PROJECT:     ReactOS CNG Key Isolation
+ * LICENSE:     LGPL-2.1-or-later (https://spdx.org/licenses/LGPL-2.1-or-later)
+ * PURPOSE:     Key isolation RPC interface between ncryptprov and keyiso
+ * COPYRIGHT:   Copyright 2026 ReactOS Team
+ */
+
+import "wtypes.idl";
+
+typedef [context_handle] void *KEYISO_CONTEXT_HANDLE;
+
+/* Padding structures, laid out like their BCRYPT_*_PADDING_INFO counterparts */
+typedef struct _KEYISO_PKCS1_PADDING
+{
+    [string] wchar_t *AlgId;
+} KEYISO_PKCS1_PADDING;
+
+typedef struct _KEYISO_OAEP_PADDING
+{
+    [string] wchar_t *AlgId;
+    [size_is(LabelSize)] unsigned char *Label;
+    unsigned long LabelSize;
+} KEYISO_OAEP_PADDING;
+
+typedef struct _KEYISO_PSS_PADDING
+{
+    [string] wchar_t *AlgId;
+    unsigned long SaltSize;
+} KEYISO_PSS_PADDING;
+
+typedef struct _KEYISO_PQDSA_PADDING
+{
+    [size_is(ContextSize)] unsigned char *Context;
+    unsigned long ContextSize;
+    [string] wchar_t *PrehashAlgId;
+} KEYISO_PQDSA_PADDING;
+
+/* Type 1 means no padding, 2 PKCS1, 3 OAEP, 4 PSS, 5 PQDSA */
+cpp_quote("#define KEYISO_PADDING_NONE  1")
+cpp_quote("#define KEYISO_PADDING_PKCS1 2")
+cpp_quote("#define KEYISO_PADDING_OAEP  3")
+cpp_quote("#define KEYISO_PADDING_PSS   4")
+cpp_quote("#define KEYISO_PADDING_PQDSA 5")
+cpp_quote("#define KEYISO_CIPHER_INFO_SIZE 88")
+
+typedef [switch_type(unsigned long)] union _KEYISO_PADDING_DATA
+{
+    [case(1)] ;
+    [case(2)] KEYISO_PKCS1_PADDING *Pkcs1;
+    [case(3)] KEYISO_OAEP_PADDING *Oaep;
+    [case(4)] KEYISO_PSS_PADDING *Pss;
+    [case(5)] KEYISO_PQDSA_PADDING *Pqdsa;
+} KEYISO_PADDING_DATA;
+
+typedef struct _KEYISO_PADDING_INFO
+{
+    [range(1, 5)] unsigned long Type;
+    [switch_is(Type)] KEYISO_PADDING_DATA Data;
+} KEYISO_PADDING_INFO;
+
+/* Field order of BCRYPT_AUTHENTICATED_CIPHER_MODE_INFO with each length before its buffer */
+typedef struct _KEYISO_AUTH_CIPHER_INFO
+{
+    unsigned long NonceSize;
+    [size_is(NonceSize)] unsigned char *Nonce;
+    unsigned long AuthDataSize;
+    [size_is(AuthDataSize)] unsigned char *AuthData;
+    unsigned long TagSize;
+    [size_is(TagSize)] unsigned char *Tag;
+    unsigned long MacContextSize;
+    [size_is(MacContextSize)] unsigned char *MacContext;
+    unsigned long AadSize;
+    unsigned hyper DataSize;
+    unsigned long Flags;
+} KEYISO_AUTH_CIPHER_INFO;
+
+/* NCRYPT_CIPHER_PADDING_INFO; OtherInfoSize is 0 or the size of the authenticated mode info */
+typedef struct _KEYISO_CIPHER_PADDING
+{
+    unsigned long Flags;
+    unsigned long IvSize;
+    [size_is(IvSize)] unsigned char *Iv;
+    unsigned long OtherInfoSize;
+    KEYISO_AUTH_CIPHER_INFO OtherInfo;
+} KEYISO_CIPHER_PADDING;
+
+typedef struct _KEYISO_BUFFER
+{
+    unsigned long Size;
+    unsigned long Type;
+    [size_is(Size)] byte *Data;
+} KEYISO_BUFFER;
+
+typedef struct _KEYISO_BUFFER_DESC
+{
+    unsigned long Version;
+    unsigned long Count;
+    [size_is(Count)] KEYISO_BUFFER *Buffers;
+} KEYISO_BUFFER_DESC;
+
+typedef struct _KEYISO_ALGORITHM_NAME
+{
+    [string] wchar_t *Name;
+    unsigned long Class;
+    unsigned long Operations;
+    unsigned long Flags;
+} KEYISO_ALGORITHM_NAME;
+
+typedef struct _KEYISO_KEY_NAME
+{
+    [string] wchar_t *Name;
+    [string] wchar_t *AlgId;
+    unsigned long LegacyKeySpec;
+    unsigned long Flags;
+} KEYISO_KEY_NAME;
+
+[
+    uuid(b25a52bf-e5dd-4f4a-aea6-8ca7272a0e86),
+    version(2.0),
+    pointer_default(unique)
+]
+interface KeyIso
+{
+    /* Function 0 */
+    long
+    __stdcall
+    KeyIsoSrvCreateContext(
+        [in] handle_t Binding,
+        [out] KEYISO_CONTEXT_HANDLE *Context);
+
+    /* Function 1 */
+    long
+    __stdcall
+    KeyIsoSrvReleaseContext(
+        [in] handle_t Binding,
+        [in, out] KEYISO_CONTEXT_HANDLE *Context);
+
+    /* Function 2 */
+    long
+    __stdcall
+    KeyIsoSrvOpenStorageProvider(
+        [in] handle_t Binding,
+        [in] KEYISO_CONTEXT_HANDLE Context,
+        [out] unsigned hyper *Provider,
+        [in, string] wchar_t *ProviderName,
+        [in] unsigned long Flags);
+
+    /* Function 3 */
+    long
+    __stdcall
+    KeyIsoSrvIsAlgSupported(
+        [in] handle_t Binding,
+        [in] KEYISO_CONTEXT_HANDLE Context,
+        [in] unsigned hyper Provider,
+        [in, string] wchar_t *AlgId,
+        [in] unsigned long Flags);
+
+    /* Function 4 */
+    long
+    __stdcall
+    KeyIsoSrvEnumAlgorithms(
+        [in] handle_t Binding,
+        [in] KEYISO_CONTEXT_HANDLE Context,
+        [in] unsigned hyper Provider,
+        [in] unsigned long AlgOperations,
+        [in, out] unsigned long *AlgCount,
+        [out, size_is(, *AlgCount)] KEYISO_ALGORITHM_NAME **AlgList,
+        [in] unsigned long Flags);
+
+    /* Function 5 */
+    long
+    __stdcall
+    KeyIsoSrvEnumKeys(
+        [in] handle_t Binding,
+        [in] KEYISO_CONTEXT_HANDLE Context,
+        [in] unsigned hyper Provider,
+        [in, unique, string] wchar_t *Scope,
+        [out] KEYISO_KEY_NAME **KeyName,
+        [in, out] unsigned hyper *EnumState,
+        [in] unsigned long Flags);
+
+    /* Function 6 */
+    long
+    __stdcall
+    KeyIsoSrvFreeBuffer(
+        [in] handle_t Binding,
+        [in] KEYISO_CONTEXT_HANDLE Context,
+        [in] unsigned hyper Buffer);
+
+    /* Function 7 */
+    long
+    __stdcall
+    KeyIsoSrvFreeProvider(
+        [in] handle_t Binding,
+        [in] KEYISO_CONTEXT_HANDLE Context,
+        [in] unsigned hyper Provider);
+
+    /* Function 8 */
+    long
+    __stdcall
+    KeyIsoSrvFreeKey(
+        [in] handle_t Binding,
+        [in] KEYISO_CONTEXT_HANDLE Context,
+        [in] unsigned hyper Provider,
+        [in] unsigned hyper Key);
+
+    /* Function 9 */
+    long
+    __stdcall
+    KeyIsoSrvOpenKey(
+        [in] handle_t Binding,
+        [in] KEYISO_CONTEXT_HANDLE Context,
+        [in] unsigned hyper Provider,
+        [out] unsigned hyper *Key,
+        [in, string] wchar_t *KeyName,
+        [in] unsigned long LegacyKeySpec,
+        [in] unsigned long Flags);
+
+    /* Function 10 */
+    long
+    __stdcall
+    KeyIsoSrvCreatePersistedKey(
+        [in] handle_t Binding,
+        [in] KEYISO_CONTEXT_HANDLE Context,
+        [in] unsigned hyper Provider,
+        [out] unsigned hyper *Key,
+        [in, string] wchar_t *AlgId,
+        [in, unique, string] wchar_t *KeyName,
+        [in] unsigned long LegacyKeySpec,
+        [in] unsigned long Flags);
+
+    /* Function 11 */
+    long
+    __stdcall
+    KeyIsoSrvGetProviderProperty(
+        [in] handle_t Binding,
+        [in] KEYISO_CONTEXT_HANDLE Context,
+        [in] unsigned hyper Provider,
+        [in, string] wchar_t *Property,
+        [in, out, unique, size_is(OutputSize)] byte *Output,
+        [in] unsigned long OutputSize,
+        [out] unsigned long *Result,
+        [in] unsigned long Flags);
+
+    /* Function 12 */
+    long
+    __stdcall
+    KeyIsoSrvSetProviderProperty(
+        [in] handle_t Binding,
+        [in] KEYISO_CONTEXT_HANDLE Context,
+        [in] unsigned hyper Provider,
+        [in, string] wchar_t *Property,
+        [in, ref, size_is(InputSize)] byte *Input,
+        [in] unsigned long InputSize,
+        [in] unsigned long Flags);
+
+    /* Function 13 */
+    long
+    __stdcall
+    KeyIsoSrvGetKeyProperty(
+        [in] handle_t Binding,
+        [in] KEYISO_CONTEXT_HANDLE Context,
+        [in] unsigned hyper Provider,
+        [in] unsigned hyper Key,
+        [in, string] wchar_t *Property,
+        [in, out, unique, size_is(OutputSize)] byte *Output,
+        [in] unsigned long OutputSize,
+        [out] unsigned long *Result,
+        [in] unsigned long Flags);
+
+    /* Function 14 */
+    long
+    __stdcall
+    KeyIsoSrvSetKeyProperty(
+        [in] handle_t Binding,
+        [in] KEYISO_CONTEXT_HANDLE Context,
+        [in] unsigned hyper Provider,
+        [in] unsigned hyper Key,
+        [in, string] wchar_t *Property,
+        [in, unique, size_is(InputSize)] byte *Input,
+        [in] unsigned long InputSize,
+        [in] unsigned long Flags);
+
+    /* Function 15 */
+    long
+    __stdcall
+    KeyIsoSrvFinalizeKey(
+        [in] handle_t Binding,
+        [in] KEYISO_CONTEXT_HANDLE Context,
+        [in] unsigned hyper Provider,
+        [in] unsigned hyper Key,
+        [in] unsigned long Flags);
+
+    /* Function 16 */
+    long
+    __stdcall
+    KeyIsoSrvEncrypt(
+        [in] handle_t Binding,
+        [in] KEYISO_CONTEXT_HANDLE Context,
+        [in] unsigned hyper Provider,
+        [in] unsigned hyper Key,
+        [in, ref, size_is(InputSize)] byte *Input,
+        [in] unsigned long InputSize,
+        [in, unique] KEYISO_PADDING_INFO *PaddingInfo,
+        [in, out, unique, size_is(OutputSize)] byte *Output,
+        [in] unsigned long OutputSize,
+        [out] unsigned long *Result,
+        [in] unsigned long Flags);
+
+    /* Function 17 */
+    long
+    __stdcall
+    KeyIsoSrvDecrypt(
+        [in] handle_t Binding,
+        [in] KEYISO_CONTEXT_HANDLE Context,
+        [in] unsigned hyper Provider,
+        [in] unsigned hyper Key,
+        [in, ref, size_is(InputSize)] byte *Input,
+        [in] unsigned long InputSize,
+        [in, unique] KEYISO_PADDING_INFO *PaddingInfo,
+        [in, out, unique, size_is(OutputSize)] byte *Output,
+        [in] unsigned long OutputSize,
+        [out] unsigned long *Result,
+        [in] unsigned long Flags);
+
+    /* Function 18 */
+    long
+    __stdcall
+    KeyIsoSrvImportKey(
+        [in] handle_t Binding,
+        [in] KEYISO_CONTEXT_HANDLE Context,
+        [in] unsigned hyper Provider,
+        [in] unsigned hyper ImportKey,
+        [in, string] wchar_t *BlobType,
+        [in, unique] KEYISO_BUFFER_DESC *ParameterList,
+        [out] unsigned hyper *Key,
+        [in, ref, size_is(DataSize)] byte *Data,
+        [in] unsigned long DataSize,
+        [in] unsigned long Flags);
+
+    /* Function 19 */
+    long
+    __stdcall
+    KeyIsoSrvExportKey(
+        [in] handle_t Binding,
+        [in] KEYISO_CONTEXT_HANDLE Context,
+        [in] unsigned hyper Provider,
+        [in] unsigned hyper Key,
+        [in] unsigned hyper ExportKey,
+        [in, string] wchar_t *BlobType,
+        [in, unique] KEYISO_BUFFER_DESC *ParameterList,
+        [in, out, unique, size_is(OutputSize)] byte *Output,
+        [in] unsigned long OutputSize,
+        [out] unsigned long *Result,
+        [in] unsigned long Flags);
+
+    /* Function 20 */
+    long
+    __stdcall
+    KeyIsoSrvSignHash(
+        [in] handle_t Binding,
+        [in] KEYISO_CONTEXT_HANDLE Context,
+        [in] unsigned hyper Provider,
+        [in] unsigned hyper Key,
+        [in, unique] KEYISO_PADDING_INFO *PaddingInfo,
+        [in, unique, size_is(HashSize)] byte *Hash,
+        [in] unsigned long HashSize,
+        [in, out, unique, size_is(SignatureSize)] byte *Signature,
+        [in] unsigned long SignatureSize,
+        [out] unsigned long *Result,
+        [in] unsigned long Flags);
+
+    /* Function 21 */
+    long
+    __stdcall
+    KeyIsoSrvVerifySignature(
+        [in] handle_t Binding,
+        [in] KEYISO_CONTEXT_HANDLE Context,
+        [in] unsigned hyper Provider,
+        [in] unsigned hyper Key,
+        [in, unique] KEYISO_PADDING_INFO *PaddingInfo,
+        [in, unique, size_is(HashSize)] byte *Hash,
+        [in] unsigned long HashSize,
+        [in, ref, size_is(SignatureSize)] byte *Signature,
+        [in] unsigned long SignatureSize,
+        [in] unsigned long Flags);
+
+    /* Function 22 */
+    long
+    __stdcall
+    KeyIsoSrvDeleteKey(
+        [in] handle_t Binding,
+        [in] KEYISO_CONTEXT_HANDLE Context,
+        [in] unsigned hyper Provider,
+        [in] unsigned hyper Key,
+        [in] unsigned long Flags);
+
+    /* Function 23 */
+    long
+    __stdcall
+    KeyIsoSrvNotifyChangeKey(
+        [in] handle_t Binding,
+        [in] KEYISO_CONTEXT_HANDLE Context,
+        [in] unsigned hyper Provider,
+        [in, out] unsigned hyper *Event,
+        [in] unsigned long Flags);
+
+    /* Function 24 */
+    long
+    __stdcall
+    KeyIsoSrvSecretAgreement(
+        [in] handle_t Binding,
+        [in] KEYISO_CONTEXT_HANDLE Context,
+        [in] unsigned hyper Provider,
+        [in] unsigned hyper PrivateKey,
+        [in] unsigned hyper PublicKey,
+        [out] unsigned hyper *Secret,
+        [in] unsigned long Flags);
+
+    /* Function 25 */
+    long
+    __stdcall
+    KeyIsoSrvDeriveKey(
+        [in] handle_t Binding,
+        [in] KEYISO_CONTEXT_HANDLE Context,
+        [in] unsigned hyper Provider,
+        [in] unsigned hyper Secret,
+        [in, string] wchar_t *Kdf,
+        [in, unique] KEYISO_BUFFER_DESC *ParameterList,
+        [in, out, unique, size_is(DerivedKeySize)] byte *DerivedKey,
+        [in] unsigned long DerivedKeySize,
+        [out] unsigned long *Result,
+        [in] unsigned long Flags);
+
+    /* Function 26 */
+    long
+    __stdcall
+    KeyIsoSrvFreeSecret(
+        [in] handle_t Binding,
+        [in] KEYISO_CONTEXT_HANDLE Context,
+        [in] unsigned hyper Provider,
+        [in] unsigned hyper Secret);
+
+    /* Function 27 */
+    long
+    __stdcall
+    KeyIsoSrvCipherEncrypt(
+        [in] handle_t Binding,
+        [in] KEYISO_CONTEXT_HANDLE Context,
+        [in] unsigned hyper Provider,
+        [in] unsigned hyper Key,
+        [in, ref, size_is(InputSize)] byte *Input,
+        [in] unsigned long InputSize,
+        [in, out, ptr] KEYISO_CIPHER_PADDING *PaddingInfo,
+        [in, out, unique, size_is(OutputSize)] byte *Output,
+        [in] unsigned long OutputSize,
+        [out] unsigned long *Result,
+        [in] unsigned long Flags);
+
+    /* Function 28 */
+    long
+    __stdcall
+    KeyIsoSrvCipherDecrypt(
+        [in] handle_t Binding,
+        [in] KEYISO_CONTEXT_HANDLE Context,
+        [in] unsigned hyper Provider,
+        [in] unsigned hyper Key,
+        [in, ref, size_is(InputSize)] byte *Input,
+        [in] unsigned long InputSize,
+        [in, out, ptr] KEYISO_CIPHER_PADDING *PaddingInfo,
+        [in, out, unique, size_is(OutputSize)] byte *Output,
+        [in] unsigned long OutputSize,
+        [out] unsigned long *Result,
+        [in] unsigned long Flags);
+
+    /* Function 29 */
+    long
+    __stdcall
+    KeyIsoSrvKeyDerivation(
+        [in] handle_t Binding,
+        [in] KEYISO_CONTEXT_HANDLE Context,
+        [in] unsigned hyper Provider,
+        [in] unsigned hyper Key,
+        [in, unique] KEYISO_BUFFER_DESC *ParameterList,
+        [in, out, unique, size_is(DerivedKeySize)] byte *DerivedKey,
+        [in] unsigned long DerivedKeySize,
+        [out] unsigned long *Result,
+        [in] unsigned long Flags);
+
+    /* Function 30 */
+    long
+    __stdcall
+    KeyIsoSrvCreateClaim(
+        [in] handle_t Binding,
+        [in] KEYISO_CONTEXT_HANDLE Context,
+        [in] unsigned hyper Provider,
+        [in] unsigned hyper SubjectKey,
+        [in] unsigned hyper AuthorityKey,
+        [in] unsigned long ClaimType,
+        [in, unique] KEYISO_BUFFER_DESC *ParameterList,
+        [in, out, unique, size_is(ClaimBlobSize)] byte *ClaimBlob,
+        [in] unsigned long ClaimBlobSize,
+        [out] unsigned long *Result,
+        [in] unsigned long Flags);
+
+    /* Function 31 */
+    long
+    __stdcall
+    KeyIsoSrvVerifyClaim(
+        [in] handle_t Binding,
+        [in] KEYISO_CONTEXT_HANDLE Context,
+        [in] unsigned hyper Provider,
+        [in] unsigned hyper SubjectKey,
+        [in] unsigned hyper AuthorityKey,
+        [in] unsigned long ClaimType,
+        [in, unique] KEYISO_BUFFER_DESC *ParameterList,
+        [in, ref, size_is(ClaimBlobSize)] byte *ClaimBlob,
+        [in] unsigned long ClaimBlobSize,
+        [out] KEYISO_BUFFER_DESC *Output,
+        [in] unsigned long Flags);
+
+    /* Function 32 */
+    long
+    __stdcall
+    KeyIsoSrvEncapsulate(
+        [in] handle_t Binding,
+        [in] KEYISO_CONTEXT_HANDLE Context,
+        [in] unsigned hyper Provider,
+        [in] unsigned hyper Key,
+        [in, out, unique, size_is(SecretKeySize)] byte *SecretKey,
+        [in] unsigned long SecretKeySize,
+        [out] unsigned long *SecretKeyResult,
+        [in, out, unique, size_is(CipherTextSize)] byte *CipherText,
+        [in] unsigned long CipherTextSize,
+        [out] unsigned long *CipherTextResult,
+        [in] unsigned long Flags);
+
+    /* Function 33 */
+    long
+    __stdcall
+    KeyIsoSrvDecapsulate(
+        [in] handle_t Binding,
+        [in] KEYISO_CONTEXT_HANDLE Context,
+        [in] unsigned hyper Provider,
+        [in] unsigned hyper Key,
+        [in, unique, size_is(CipherTextSize)] byte *CipherText,
+        [in] unsigned long CipherTextSize,
+        [in, out, unique, size_is(SecretKeySize)] byte *SecretKey,
+        [in] unsigned long SecretKeySize,
+        [out] unsigned long *SecretKeyResult,
+        [in] unsigned long Flags);
+}
