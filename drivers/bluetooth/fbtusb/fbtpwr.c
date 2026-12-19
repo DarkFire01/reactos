@@ -884,23 +884,28 @@ VOID NTAPI CancelQueued(IN PDEVICE_OBJECT DeviceObject, IN PIRP Irp)
 
 }
 
-NTSTATUS NTAPI IssueWaitWake(IN PDEVICE_EXTENSION DeviceExtension)
+NTSTATUS
+NTAPI
+IssueWaitWake(
+    _Inout_ PDEVICE_EXTENSION DeviceExtension)
 {
     POWER_STATE poState;
     NTSTATUS    ntStatus;
 
     FreeBT_DbgPrint(3, ("FBTUSB: IssueWaitWake: Entered\n"));
 
-    if(InterlockedExchange(&DeviceExtension->FlagWWOutstanding, 1))
+    poState.SystemState = DeviceExtension->DeviceCapabilities.SystemWake;
+    if (poState.SystemState <= PowerSystemUnspecified ||
+        poState.SystemState >= PowerSystemMaximum)
     {
-        return STATUS_DEVICE_BUSY;
-
+        return STATUS_NOT_SUPPORTED;
     }
+
+    if (InterlockedExchange(&DeviceExtension->FlagWWOutstanding, 1))
+        return STATUS_DEVICE_BUSY;
 
     InterlockedExchange(&DeviceExtension->FlagWWCancel, 0);
 
-    // lowest state from which this Irp will wake the system
-    poState.SystemState = DeviceExtension->DeviceCapabilities.SystemWake;
     ntStatus = PoRequestPowerIrp(DeviceExtension->PhysicalDeviceObject,
                                  IRP_MN_WAIT_WAKE,
                                  poState,
