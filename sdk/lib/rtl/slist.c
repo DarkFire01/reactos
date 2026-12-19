@@ -52,32 +52,19 @@ RtlFirstEntrySList(
     _In_ const SLIST_HEADER *SListHead)
 {
 #if defined(_WIN64)
-    /* Check if the header is initialized as 16 byte header */
-    if (SListHead->Header16.HeaderType)
-    {
-        return (PVOID)(SListHead->Region & ~0xFLL);
-    }
-    else
-    {
-        union {
-            ULONG64 Region;
-            struct {
-                ULONG64 Reserved:4;
-                ULONG64 NextEntry:39;
-                ULONG64 Reserved2:21;
-            } Bits;
-        } Pointer;
+    ULONG64 NextEntry;
 
-#if defined(_IA64_)
-        /* On Itanium we stored the region in the list head */
-        Pointer.Region = SListHead->Region;
-#else
-        /* On amd64 we just use the list head itself */
-        Pointer.Region = (ULONG64)SListHead;
-#endif
-        Pointer.Bits.NextEntry = SListHead->Header8.NextEntry;
-        return (PVOID)Pointer.Region;
-    }
+    /* 16 byte headers keep the entry in Region, a fresh header holds zero there */
+    if (RtlpUse16ByteSLists)
+        return (PSLIST_ENTRY)(SListHead->Region & ~(ULONG64)0xF);
+
+    /* 8 byte headers keep the entry bits shifted, an empty list has none */
+    NextEntry = SListHead->Header8.NextEntry;
+    if (NextEntry == 0)
+        return NULL;
+
+    return (PSLIST_ENTRY)((NextEntry << 4) |
+                          ((ULONG64)SListHead & 0xFFFFF80000000000ull));
 #else
     return SListHead->Next.Next;
 #endif
