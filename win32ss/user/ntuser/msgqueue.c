@@ -382,6 +382,7 @@ IntMsqSetWakeMask(DWORD WakeMask)
 
    if (Win32Thread->pcti)
    {
+      Win32Thread->pcti->fsWakeMask = LOWORD(WakeMask);
       if ( (Win32Thread->pcti->fsChangeBits & LOWORD(WakeMask)) ||
            ( (dwFlags & MWMO_INPUTAVAILABLE) && (Win32Thread->pcti->fsWakeBits & LOWORD(WakeMask)) ) )
       {
@@ -404,8 +405,8 @@ IntMsqClearWakeMask(VOID)
    Win32Thread = PsGetCurrentThreadWin32Thread();
    if (Win32Thread == NULL || Win32Thread->MessageQueue == NULL)
       return FALSE;
-   // Very hacky, but that is what they do.
-   Win32Thread->pcti->fsWakeBits = 0;
+   /* Finishing a wait does not consume any queued input. */
+   Win32Thread->pcti->fsWakeMask = 0;
 
    /* A wait that ended for the completion port reports what its drain posted */
    co_UserCmDrainThreadCompletions(Win32Thread);
