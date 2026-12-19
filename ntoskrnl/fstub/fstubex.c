@@ -184,7 +184,7 @@ FstubAdjustPartitionCount(IN ULONG SectorSize,
     /* Then, ensure that we will have a round value,
      * i.e. all sectors will be full of entries.
      * There won't be lonely entries. */
-    Count = (Count * PARTITION_ENTRY_SIZE) / SectorSize;
+    Count = (Count * PARTITION_ENTRY_SIZE + SectorSize - 1) / SectorSize;
     Count = (Count * SectorSize) / PARTITION_ENTRY_SIZE;
     ASSERT(*PartitionCount <= Count);
     /* Return result */
@@ -399,24 +399,31 @@ FstubCreateDiskEFI(IN PDEVICE_OBJECT DeviceObject,
     }
     ASSERT(Disk);
 
-    /* Write legacy MBR */
+    MaxPartitionCount = DiskInfo->MaxPartitionCount;
+    if (MaxPartitionCount > (MAXULONG - Disk->SectorSize + 1) / PARTITION_ENTRY_SIZE)
+    {
+        FstubFreeDiskInformation(Disk);
+        return STATUS_INVALID_PARAMETER;
+    }
+    FstubAdjustPartitionCount(Disk->SectorSize, &MaxPartitionCount);
+
+    /* Count number of sectors needed to store partitions */
+    SectorsForPartitions = (MaxPartitionCount * PARTITION_ENTRY_SIZE) / Disk->SectorSize;
+    /* Leave room for both tables, both headers and the protective MBR. */
+    FirstUsableLBA = SectorsForPartitions + 2;
+    if (Disk->SectorCount < 2 * FirstUsableLBA)
+    {
+        FstubFreeDiskInformation(Disk);
+        return STATUS_DISK_FULL;
+    }
+    LastUsableLBA = Disk->SectorCount - FirstUsableLBA;
+
     Status = FstubWriteBootSectorEFI(Disk);
     if (!NT_SUCCESS(Status))
     {
         FstubFreeDiskInformation(Disk);
         return Status;
     }
-
-    /* Get max entries and adjust its number */
-    MaxPartitionCount = DiskInfo->MaxPartitionCount;
-    FstubAdjustPartitionCount(Disk->SectorSize, &MaxPartitionCount);
-
-    /* Count number of sectors needed to store partitions */
-    SectorsForPartitions = (MaxPartitionCount * PARTITION_ENTRY_SIZE) / Disk->SectorSize;
-    /* Set first usable LBA: Legacy MBR + GPT header + Partitions entries */
-    FirstUsableLBA = SectorsForPartitions + 2;
-    /* Set last usable LBA: Last sector - GPT header - Partitions entries */
-    LastUsableLBA = Disk->SectorCount - SectorsForPartitions - 1;
 
     /* First, write primary table */
     Status = FstubWritePartitionTableEFI(Disk,
@@ -1033,7 +1040,7 @@ FstubReadPartitionTableEFI(IN PDISK_INFORMATION Disk,
             /* Then set first usable LBA: Legacy MBR + GPT header + Partitions entries */
             EfiHeader->FirstUsableLBA = SectorsForPartitions + 2;
             /* Then set last usable LBA: Last sector - GPT header - Partitions entries */
-            EfiHeader->LastUsableLBA = Disk->SectorCount - SectorsForPartitions - 1;
+            EfiHeader->LastUsableLBA = Disk->SectorCount - SectorsForPartitions - 2;
             /* Inform that we'll rewrite partition table */
             UpdatedPartitionTable = TRUE;
         }
@@ -1043,7 +1050,8 @@ FstubReadPartitionTableEFI(IN PDISK_INFORMATION Disk,
     DriveLayoutEx->PartitionStyle = PARTITION_STYLE_GPT;
     /* Translate LBA -> Offset */
     DriveLayoutEx->Gpt.StartingUsableOffset.QuadPart = EfiHeader->FirstUsableLBA * Disk->SectorSize;
-    DriveLayoutEx->Gpt.UsableLength.QuadPart = (EfiHeader->LastUsableLBA - EfiHeader->FirstUsableLBA) * Disk->SectorSize;
+    DriveLayoutEx->Gpt.UsableLength.QuadPart =
+        (EfiHeader->LastUsableLBA - EfiHeader->FirstUsableLBA + 1) * Disk->SectorSize;
     DriveLayoutEx->Gpt.MaxPartitionCount = EfiHeader->NumberOfEntries;
     DriveLayoutEx->Gpt.DiskId = EfiHeader->DiskGUID;
 
@@ -2515,7 +2523,7 @@ IoWritePartitionTableEx(IN PDEVICE_OBJECT DeviceObject,
                     /* Set first usable LBA: Legacy MBR + GPT header + Partitions entries */
                     FirstUsableLBA = SectorsForPartitions + 2;
                     /* Set last usable LBA: Last sector - GPT header - Partitions entries */
-                    LastUsableLBA = Disk->SectorCount - SectorsForPartitions - 1;
+                    LastUsableLBA = Disk->SectorCount - FirstUsableLBA;
                     /* Write primary table */
                     Status = FstubWritePartitionTableEFI(Disk,
                                                          DiskGuid,
