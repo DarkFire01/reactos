@@ -550,7 +550,13 @@ end:
 
 _Dispatch_type_(IRP_MJ_FLUSH_BUFFERS)
 _Function_class_(DRIVER_DISPATCH)
-static NTSTATUS __stdcall drv_flush_buffers(_In_ PDEVICE_OBJECT DeviceObject, _In_ PIRP Irp) {
+static
+NTSTATUS
+NTAPI
+drv_flush_buffers(
+    _In_ PDEVICE_OBJECT DeviceObject,
+    _In_ PIRP Irp)
+{
     NTSTATUS Status;
     PIO_STACK_LOCATION IrpSp = IoGetCurrentIrpStackLocation( Irp );
     PFILE_OBJECT FileObject = IrpSp->FileObject;
@@ -603,7 +609,25 @@ static NTSTATUS __stdcall drv_flush_buffers(_In_ PDEVICE_OBJECT DeviceObject, _I
         Status = Irp->IoStatus.Status;
     }
 
+    /* The new extents and directory entry must survive the same flush. */
+    if (NT_SUCCESS(Status) && top_level)
+    {
+        ExAcquireResourceExclusiveLite(&Vcb->tree_lock, TRUE);
+        if (Vcb->need_write)
+        {
+            if (Vcb->readonly)
+                Status = STATUS_MEDIA_WRITE_PROTECTED;
+            else
+            {
+                Status = do_write(Vcb, NULL);
+                free_trees(Vcb);
+            }
+        }
+        ExReleaseResourceLite(&Vcb->tree_lock);
+    }
+
 end:
+    Irp->IoStatus.Status = Status;
     IoCompleteRequest(Irp, IO_NO_INCREMENT);
 
     TRACE("returning %08lx\n", Status);
@@ -2578,7 +2602,13 @@ static NTSTATUS __stdcall drv_cleanup(_In_ PDEVICE_OBJECT DeviceObject, _In_ PIR
                         ExReleaseResourceLite(&fcb->Vcb->fileref_lock);
 
                         clear_rollback(&rollback);
-                    } else if (FileObject->Flags & FO_CACHE_SUPPORTED && FileObject->SectionObjectPointer->DataSectionObject) {
+                    } else if ((FileObject->Flags & FO_CACHE_SUPPORTED) &&
+                               FileObject->SectionObjectPointer->DataSectionObject &&
+                               (!FileObject->PrivateCacheMap || fcb->type != BTRFS_TYPE_FILE ||
+                                fcb->ads || fcb->deleted || fcb->inode_item.st_nlink != 1 ||
+                                FileObject->SectionObjectPointer->ImageSectionObject ||
+                                (FileObject->Flags & (FO_WRITE_THROUGH | FO_TEMPORARY_FILE |
+                                                      FO_NO_INTERMEDIATE_BUFFERING)))) {
                         IO_STATUS_BLOCK iosb;
 
                         if (locked) {
@@ -2603,6 +2633,7 @@ static NTSTATUS __stdcall drv_cleanup(_In_ PDEVICE_OBJECT DeviceObject, _In_ PIR
                     }
                 }
 
+                /* Let Cc retain dirty data across ordinary cached closes. */
                 if (fcb->Vcb && fcb != fcb->Vcb->volume_fcb)
                     CcUninitializeCacheMap(FileObject, NULL, NULL);
             }
