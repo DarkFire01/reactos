@@ -1,0 +1,76 @@
+; TERMKBD.INF
+
+; Installation file for the Remote Desktop keyboard
+
+[Version]
+Signature  = "$Windows NT$"
+;Signature  = "$ReactOS$"
+LayoutFile = layout.inf
+Class      = Keyboard
+ClassGUID  = {4D36E96B-E325-11CE-BFC1-08002BE10318}
+Provider   = %ReactOS%
+DriverVer  = 12/14/2026,1.00
+
+[DestinationDirs]
+DefaultDestDir = 12
+
+[Manufacturer]
+%ReactOSMfg% = ReactOSMfg,NTamd64,NTx86,NTarm64
+
+[ReactOSMfg]
+%TS_KBD.DeviceDesc% = TS_KBD_Inst,TS_INPT\TS_KBD
+
+[ReactOSMfg.NTamd64]
+%TS_KBD.DeviceDesc% = TS_KBD_Inst,TS_INPT\TS_KBD
+
+[ReactOSMfg.NTx86]
+%TS_KBD.DeviceDesc% = TS_KBD_Inst,TS_INPT\TS_KBD
+
+[ReactOSMfg.NTarm64]
+%TS_KBD.DeviceDesc% = TS_KBD_Inst,TS_INPT\TS_KBD
+
+[TS_KBD_Inst.NT]
+CopyFiles = TS_INPT_CopyFiles.NT, kbdclass_CopyFiles.NT
+
+[TS_KBD_Inst.NT.HW]
+AddReg = TS_KBD_Inst.HW.AddReg
+
+[TS_KBD_Inst.HW.AddReg]
+HKR, , UpperFilters, 0x00010000, "kbdclass"
+
+[TS_KBD_Inst.NT.Services]
+AddService = terminpt, 0x00000002, terminpt_Service_Inst
+AddService = kbdclass, , kbdclass_Service_Inst
+
+;---------------------------- TERMINPT DRIVER ---------------------------
+
+[TS_INPT_CopyFiles.NT]
+terminpt.sys
+
+[terminpt_Service_Inst]
+DisplayName    = %terminpt.ServiceDesc%
+ServiceType    = 1
+StartType      = 3
+ErrorControl   = 1
+ServiceBinary  = %12%\terminpt.sys
+LoadOrderGroup = Extended Base
+
+;---------------------------- KBDCLASS DRIVER ---------------------------
+
+[kbdclass_CopyFiles.NT]
+kbdclass.sys
+
+[kbdclass_Service_Inst]
+ServiceType    = 1
+StartType      = 1
+ErrorControl   = 1
+ServiceBinary  = %12%\kbdclass.sys
+LoadOrderGroup = Keyboard Class
+
+;-------------------------------- STRINGS -------------------------------
+
+[Strings]
+ReactOS = "ReactOS Team"
+ReactOSMfg = "(Standard keyboards)"
+TS_KBD.DeviceDesc = "Remote Desktop Keyboard Device"
+terminpt.ServiceDesc = "Remote Desktop Device Redirector Driver"

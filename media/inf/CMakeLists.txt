@@ -28,6 +28,9 @@ list(APPEND INF_FILES
     scsi.inf
     shortcuts.inf
     telephony.inf
+    termbus.inf
+    termkbd.inf
+    termmou.inf
     unknown.inf
     usb.inf
     usbhub3.inf

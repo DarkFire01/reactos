@@ -1,0 +1,53 @@
+; TERMBUS.INF
+
+; Installation file for the Remote Desktop input bus
+
+[Version]
+Signature  = "$Windows NT$"
+;Signature  = "$ReactOS$"
+LayoutFile = layout.inf
+Class      = System
+ClassGUID  = {4D36E97D-E325-11CE-BFC1-08002BE10318}
+Provider   = %ReactOS%
+DriverVer  = 12/14/2026,1.00
+
+[Manufacturer]
+%ReactOSMfg% = ReactOSMfg,NTamd64,NTx86,NTarm64
+
+[ReactOSMfg]
+%TS_INPT_BUS.DeviceDesc%    = TS_INPT_BUS_Inst,TS_BUS\TS_INPT
+%TS_INPT_DEVICE.DeviceDesc% = TS_INPT_DEVICE_Inst,TI_COMPAT_DEVICE
+
+[ReactOSMfg.NTamd64]
+%TS_INPT_BUS.DeviceDesc%    = TS_INPT_BUS_Inst,TS_BUS\TS_INPT
+%TS_INPT_DEVICE.DeviceDesc% = TS_INPT_DEVICE_Inst,TI_COMPAT_DEVICE
+
+[ReactOSMfg.NTx86]
+%TS_INPT_BUS.DeviceDesc%    = TS_INPT_BUS_Inst,TS_BUS\TS_INPT
+%TS_INPT_DEVICE.DeviceDesc% = TS_INPT_DEVICE_Inst,TI_COMPAT_DEVICE
+
+[ReactOSMfg.NTarm64]
+%TS_INPT_BUS.DeviceDesc%    = TS_INPT_BUS_Inst,TS_BUS\TS_INPT
+%TS_INPT_DEVICE.DeviceDesc% = TS_INPT_DEVICE_Inst,TI_COMPAT_DEVICE
+
+;---------------------------- BUS, NO DRIVER ----------------------------
+
+[TS_INPT_BUS_Inst.NT]
+
+[TS_INPT_BUS_Inst.NT.Services]
+AddService = , 0x00000002
+
+;------------------- CHILD WITHOUT A MORE SPECIFIC INF ------------------
+
+[TS_INPT_DEVICE_Inst.NT]
+
+[TS_INPT_DEVICE_Inst.NT.Services]
+AddService = , 0x00000002
+
+;-------------------------------- STRINGS -------------------------------
+
+[Strings]
+ReactOS = "ReactOS Team"
+ReactOSMfg = "(Standard system devices)"
+TS_INPT_BUS.DeviceDesc = "Remote Desktop Device Redirector Bus"
+TS_INPT_DEVICE.DeviceDesc = "Remote Desktop Input Device"
