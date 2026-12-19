@@ -866,7 +866,7 @@ NegLoadDefaultSystemCreds(
     if (!NT_SUCCESS(Status))
         return Status;
 
-    Status = LsarOpenPolicy(NULL, NULL, 0, &PolicyHandle);
+    Status = LsarOpenPolicy(NULL, NULL, POLICY_VIEW_LOCAL_INFORMATION, &PolicyHandle);
     if (NT_SUCCESS(Status))
     {
         Status = LsarQueryInformationPolicy(PolicyHandle, PolicyPrimaryDomainInformation, &PolicyInfo);
