@@ -167,7 +167,7 @@ EtwpCopyName(
     Destination[Index] = ANSI_NULL;
 }
 
-/* Level 0 means always, it is treated as informational */
+/* An event of level 0 is written at any level the provider is enabled for */
 static
 BOOLEAN
 EtwpLevelEnabled(
@@ -177,7 +177,7 @@ EtwpLevelEnabled(
     if (!Provider->Level)
         return FALSE;
 
-    return (Level ? Level : 4) <= Provider->Level;
+    return Level <= Provider->Level;
 }
 
 _IRQL_requires_max_(PASSIVE_LEVEL)
