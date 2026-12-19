@@ -382,6 +382,7 @@ StartAuthenticationPort(VOID)
     DWORD ThreadId;
     UNICODE_STRING EventName;
     HANDLE EventHandle;
+    PSECURITY_DESCRIPTOR PortSd = NULL;
     NTSTATUS Status;
 
     TRACE("StartAuthenticationPort()\n");
@@ -392,17 +393,28 @@ StartAuthenticationPort(VOID)
     RtlInitUnicodeString(&PortName,
                          L"\\LsaAuthenticationPort");
 
+    /* Anyone may connect untrusted, trusted calls are checked per connection */
+    if (!ConvertStringSecurityDescriptorToSecurityDescriptorW(L"D:(A;;GA;;;SY)(A;;0x1;;;WD)(A;;0x1;;;AC)",
+                                                              SDDL_REVISION_1,
+                                                              &PortSd,
+                                                              NULL))
+    {
+        WARN("No port security descriptor (Error %lu)\n", GetLastError());
+        return STATUS_INSUFFICIENT_RESOURCES;
+    }
+
     InitializeObjectAttributes(&ObjectAttributes,
                                &PortName,
                                0,
                                NULL,
-                               NULL);
+                               PortSd);
 
     Status = NtCreatePort(&AuthPortHandle,
                           &ObjectAttributes,
                           sizeof(LSA_CONNECTION_INFO),
                           sizeof(LSA_API_MSG),
                           sizeof(LSA_API_MSG) * 32);
+    LocalFree(PortSd);
     if (!NT_SUCCESS(Status))
     {
         WARN("NtCreatePort() failed (Status %lx)\n", Status);
