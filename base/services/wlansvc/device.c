@@ -1330,7 +1330,7 @@ WlanProfileTag(
 
     Length = (SIZE_T)(End - Start);
     if (Length >= (SIZE_T)Count)
-        Length = Count - 1;
+        return FALSE;
     RtlCopyMemory(Value, Start, Length * sizeof(WCHAR));
     Value[Length] = L'\0';
     WlanXmlUnescape(Value);
@@ -1350,9 +1350,14 @@ WlanConnectProfile(
 {
     WLAN_LINK Network;
     WCHAR Authentication[32];
+    WCHAR KeyType[32];
     WCHAR Key[128];
     BOOLEAN Wpa = FALSE;
+    BOOLEAN NetworkKey = FALSE;
     DWORD Error;
+
+    if (!Ssid->uSSIDLength || Ssid->uSSIDLength > sizeof(Ssid->ucSSID))
+        return ERROR_INVALID_PARAMETER;
 
     RtlZeroMemory(&Network, sizeof(Network));
     Network.InterfaceGuid = *InterfaceGuid;
@@ -1368,23 +1373,40 @@ WlanConnectProfile(
         WlanSsidToText(Ssid, Network.ProfileName, ARRAYSIZE(Network.ProfileName));
     }
 
-    if (Profile != NULL &&
-        WlanProfileTag(Profile, L"<authentication>", L"</authentication>",
-                       Authentication, ARRAYSIZE(Authentication)) &&
-        (_wcsicmp(Authentication, L"WPA2PSK") == 0 || _wcsicmp(Authentication, L"WPAPSK") == 0) &&
-        WlanProfileTag(Profile, L"<keyMaterial>", L"</keyMaterial>", Key, ARRAYSIZE(Key)))
+    if (Profile != NULL)
     {
-        Wpa = TRUE;
-        Network.Auth = (_wcsicmp(Authentication, L"WPAPSK") == 0) ? DOT11_AUTH_ALGO_WPA_PSK
-                                                                  : DOT11_AUTH_ALGO_RSNA_PSK;
-        Network.Cipher = DOT11_CIPHER_ALGO_CCMP;
+        if (!WlanProfileTag(Profile, L"<authentication>", L"</authentication>",
+                            Authentication, ARRAYSIZE(Authentication)))
+            return ERROR_INVALID_DATA;
+
+        if (!_wcsicmp(Authentication, L"WPA2PSK") || !_wcsicmp(Authentication, L"WPAPSK"))
+        {
+            if (!WlanProfileTag(Profile, L"<keyType>", L"</keyType>", KeyType, ARRAYSIZE(KeyType)))
+                return ERROR_INVALID_DATA;
+
+            NetworkKey = !_wcsicmp(KeyType, L"networkKey");
+            if (!NetworkKey && _wcsicmp(KeyType, L"passPhrase"))
+                return ERROR_NOT_SUPPORTED;
+
+            if (!WlanProfileTag(Profile, L"<keyMaterial>", L"</keyMaterial>", Key, ARRAYSIZE(Key)))
+                return ERROR_INVALID_DATA;
+
+            Wpa = TRUE;
+            Network.Auth = !_wcsicmp(Authentication, L"WPAPSK") ? DOT11_AUTH_ALGO_WPA_PSK
+                                                                : DOT11_AUTH_ALGO_RSNA_PSK;
+            Network.Cipher = DOT11_CIPHER_ALGO_CCMP;
+        }
+        else if (_wcsicmp(Authentication, L"open") || wcsstr(Profile, L"<sharedKey>"))
+        {
+            return ERROR_NOT_SUPPORTED;
+        }
     }
 
     EnterCriticalSection(&WlanDeviceLock);
     WlanSetLink(InterfaceGuid, wlan_interface_state_associating, &Network);
 
     if (Wpa)
-        Error = WlanConnectWpa(InterfaceGuid, Ssid, Key);
+        Error = WlanConnectWpa(InterfaceGuid, Ssid, Key, NetworkKey);
     else
         Error = WlanConnect(InterfaceGuid, Ssid);
 

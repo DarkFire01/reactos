@@ -88,6 +88,7 @@ DWORD
 WlanConnectWpa(
     _In_ const GUID *InterfaceGuid,
     _In_ struct _DOT11_SSID *Ssid,
-    _In_ PCWSTR Passphrase);
+    _In_ PCWSTR Key,
+    _In_ BOOLEAN NetworkKey);
 
 #endif /* _WLANSVC_PCH_ */

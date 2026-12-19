@@ -3,6 +3,11 @@ include_directories(
     ${REACTOS_SOURCE_DIR}/sdk/include/reactos/idl
     ${REACTOS_SOURCE_DIR}/sdk/include/reactos/drivers/ndisuio)
 add_rpc_files(server ${REACTOS_SOURCE_DIR}/sdk/include/reactos/idl/wlansvc.idl)
+add_custom_command(
+    OUTPUT ${CMAKE_CURRENT_BINARY_DIR}/wlansvc_s.c
+    APPEND DEPENDS
+        ${REACTOS_SOURCE_DIR}/sdk/include/psdk/windot11.h
+        ${REACTOS_SOURCE_DIR}/sdk/include/psdk/ntddndis.h)
 
 list(APPEND SOURCE
     device.c

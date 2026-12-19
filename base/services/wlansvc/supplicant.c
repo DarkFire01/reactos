@@ -17,6 +17,8 @@
 #include <strsafe.h>
 #include <nuiouser.h>
 #include <bcrypt.h>
+#define NDEBUG
+#include <debug.h>
 
 #ifndef BCRYPT_SUCCESS
 #define BCRYPT_SUCCESS(Status) (((NTSTATUS)(Status)) >= 0)
@@ -24,8 +26,8 @@
 
 /* dot11 and generic OIDs the handshake drives the adapter with */
 #define OID_GEN_CURRENT_PACKET_FILTER               0x0001010E
-#define OID_GEN_MEDIA_CONNECT_STATUS                0x00010114
 #define OID_802_3_CURRENT_ADDRESS                   0x01010102
+#define OID_802_11_ASSOCIATION_INFORMATION          0x0D01011F
 
 #define OID_DOT11_NDIS_START                        0x0D010300
 #define OID_DOT11_CURRENT_OPERATION_MODE            (OID_DOT11_NDIS_START + 8)
@@ -38,13 +40,16 @@
 #define OID_DOT11_CIPHER_DEFAULT_KEY_ID             OID_DOT11_OP(138)
 #define OID_DOT11_CIPHER_DEFAULT_KEY                OID_DOT11_OP(139)
 #define OID_DOT11_CIPHER_KEY_MAPPING_KEY            OID_DOT11_OP(140)
+#define OID_DOT11_ENUM_ASSOCIATION_INFO             OID_DOT11_OP(141)
+#define OID_DOT11_DISCONNECT_REQUEST                OID_DOT11_OP(142)
+#define OID_DOT11_PORT_STATE_NOTIFICATION           0x0E01029A
 
 #define DOT11_OPERATION_MODE_EXTENSIBLE_STATION     0x00000004
 #define NDIS_WLAN_OBJECT_TYPE_DEFAULT               0x80
 
 #define NDIS_PACKET_TYPE_DIRECTED                   0x0001
 #define NDIS_PACKET_TYPE_MULTICAST                  0x0002
-#define NDIS_PACKET_TYPE_BROADCAST                  0x0004
+#define NDIS_PACKET_TYPE_BROADCAST                  0x0008
 
 #define DOT11_DIR_BOTH                              3
 
@@ -95,7 +100,6 @@ typedef struct _WLAN_ALGO_LIST
     ULONG AlgorithmIds[1];
 } WLAN_ALGO_LIST;
 
-#include <pshpack1.h>
 typedef struct _WLAN_KEY_MAPPING_KEY
 {
     UCHAR PeerMacAddr[6];
@@ -118,7 +122,9 @@ typedef struct _WLAN_DEFAULT_KEY
     USHORT usKeyLength;
     UCHAR ucKey[32];
 } WLAN_DEFAULT_KEY;
-#include <poppack.h>
+
+C_ASSERT(FIELD_OFFSET(WLAN_KEY_MAPPING_KEY, ucKey) == FIELD_OFFSET(DOT11_CIPHER_KEY_MAPPING_KEY_VALUE, ucKey));
+C_ASSERT(FIELD_OFFSET(WLAN_DEFAULT_KEY, ucKey) == FIELD_OFFSET(DOT11_CIPHER_DEFAULT_KEY_VALUE, ucKey));
 
 /* Big-endian helpers, since EAPOL fields are on the wire big-endian */
 static
@@ -381,14 +387,13 @@ SupplicantWait(
 {
     *Transferred = 0;
 
-    if (GetLastError() == ERROR_IO_PENDING)
+    if (GetLastError() != ERROR_IO_PENDING)
+        return GetLastError();
+    if (WaitForSingleObject(Overlapped->hEvent, Timeout) != WAIT_OBJECT_0)
     {
-        if (WaitForSingleObject(Overlapped->hEvent, Timeout) != WAIT_OBJECT_0)
-        {
-            CancelIo(Device);
-            WaitForSingleObject(Overlapped->hEvent, INFINITE);
-            return ERROR_TIMEOUT;
-        }
+        CancelIo(Device);
+        WaitForSingleObject(Overlapped->hEvent, INFINITE);
+        return ERROR_TIMEOUT;
     }
 
     if (!GetOverlappedResult(Device, Overlapped, Transferred, FALSE))
@@ -414,9 +419,9 @@ SupplicantIoctl(
     if (Overlapped.hEvent == NULL)
         return ERROR_NOT_ENOUGH_MEMORY;
 
-    SetLastError(ERROR_SUCCESS);
-    DeviceIoControl(Device, Code, Buffer, Size, Buffer, Size, Returned, &Overlapped);
-    Error = SupplicantWait(Device, &Overlapped, INFINITE, Returned);
+    Error = ERROR_SUCCESS;
+    if (!DeviceIoControl(Device, Code, Buffer, Size, Buffer, Size, Returned, &Overlapped))
+        Error = SupplicantWait(Device, &Overlapped, INFINITE, Returned);
 
     CloseHandle(Overlapped.hEvent);
     return Error;
@@ -451,22 +456,34 @@ DWORD
 SupplicantQueryOid(
     _In_ HANDLE Device,
     _In_ NDIS_OID Oid,
-    _Out_writes_bytes_(Length) PVOID Data,
-    _In_ ULONG Length)
+    _Out_writes_bytes_to_(Length, *Written) PVOID Data,
+    _In_ ULONG Length,
+    _Out_ PULONG Written)
 {
     PNDISUIO_QUERY_OID Query;
     ULONG Size = FIELD_OFFSET(NDISUIO_QUERY_OID, Data) + Length;
     DWORD Returned;
     DWORD Error;
 
+    *Written = 0;
     Query = HeapAlloc(GetProcessHeap(), HEAP_ZERO_MEMORY, Size);
     if (Query == NULL)
         return ERROR_NOT_ENOUGH_MEMORY;
 
     Query->Oid = Oid;
     Error = SupplicantIoctl(Device, IOCTL_NDISUIO_QUERY_OID_VALUE, Query, Size, &Returned);
-    if (Error == ERROR_SUCCESS && Returned >= FIELD_OFFSET(NDISUIO_QUERY_OID, Data))
-        RtlCopyMemory(Data, Query->Data, Length);
+    if (Error == ERROR_SUCCESS)
+    {
+        ULONG Header = FIELD_OFFSET(NDISUIO_QUERY_OID, Data);
+
+        if (Returned >= Header && Returned <= Size)
+        {
+            *Written = Returned - Header;
+            RtlCopyMemory(Data, Query->Data, *Written);
+        }
+        else
+            Error = ERROR_INVALID_DATA;
+    }
 
     HeapFree(GetProcessHeap(), 0, Query);
     return Error;
@@ -488,9 +505,11 @@ SupplicantSendFrame(
     if (Overlapped.hEvent == NULL)
         return ERROR_NOT_ENOUGH_MEMORY;
 
-    SetLastError(ERROR_SUCCESS);
-    WriteFile(Device, Frame, Length, &Transferred, &Overlapped);
-    Error = SupplicantWait(Device, &Overlapped, HANDSHAKE_STEP_TIMEOUT_MS, &Transferred);
+    Error = ERROR_SUCCESS;
+    if (!WriteFile(Device, Frame, Length, &Transferred, &Overlapped))
+        Error = SupplicantWait(Device, &Overlapped, HANDSHAKE_STEP_TIMEOUT_MS, &Transferred);
+    if (Error == ERROR_SUCCESS && Transferred != Length)
+        Error = ERROR_WRITE_FAULT;
 
     CloseHandle(Overlapped.hEvent);
     return Error;
@@ -506,7 +525,8 @@ SupplicantReadEapol(
     _Out_ PULONG Length,
     _In_ DWORD Timeout)
 {
-    ULONG Deadline = GetTickCount() + Timeout;
+    ULONG Start = GetTickCount();
+    ULONG Skipped = 0;
 
     *Length = 0;
     for (;;)
@@ -515,24 +535,28 @@ SupplicantReadEapol(
         DWORD Transferred;
         DWORD Error;
         DWORD Remaining;
-        ULONG Now = GetTickCount();
+        ULONG Elapsed = GetTickCount() - Start;
 
-        Remaining = (Now >= Deadline) ? 0 : (Deadline - Now);
-        if (Remaining == 0)
+        if (Elapsed >= Timeout)
             return ERROR_TIMEOUT;
+        Remaining = Timeout - Elapsed;
 
         RtlZeroMemory(&Overlapped, sizeof(Overlapped));
         Overlapped.hEvent = CreateEventW(NULL, TRUE, FALSE, NULL);
         if (Overlapped.hEvent == NULL)
             return ERROR_NOT_ENOUGH_MEMORY;
 
-        SetLastError(ERROR_SUCCESS);
-        ReadFile(Device, Buffer, Size, &Transferred, &Overlapped);
-        Error = SupplicantWait(Device, &Overlapped, Remaining, &Transferred);
+        Error = ERROR_SUCCESS;
+        if (!ReadFile(Device, Buffer, Size, &Transferred, &Overlapped))
+            Error = SupplicantWait(Device, &Overlapped, Remaining, &Transferred);
         CloseHandle(Overlapped.hEvent);
 
         if (Error != ERROR_SUCCESS)
+        {
+            DPRINT1("WLAN read failed %lu after %lu other frames\n", Error, Skipped);
             return Error;
+        }
+        Skipped++;
 
         if (Transferred >= ETH_HEADER_LENGTH + 4 &&
             ReadBe16(Buffer + 12) == ETHERTYPE_EAPOL &&
@@ -565,34 +589,64 @@ AppendOrdered(
     *At += Length;
 }
 
-/* Fills the STA RSN element M2 carries: CCMP pairwise, PSK, the given group.
-   Its multi-byte fields are little-endian, unlike the EAPOL header */
+/* Message 2 must carry the station's original RSN element, including its capabilities. */
 static
-ULONG
-BuildRsnElement(
-    _In_ ULONG GroupCipher,
-    _Out_writes_bytes_(22) PUCHAR Element)
+DWORD
+GetAssociationRsn(
+    _In_ HANDLE Device,
+    _Out_writes_bytes_to_(Capacity, *Length) PUCHAR Element,
+    _In_ ULONG Capacity,
+    _Out_ PULONG Length)
 {
-    static const UCHAR Oui[3] = { 0x00, 0x0F, 0xAC };
-    PUCHAR At = Element;
+    static const UCHAR RsnaPskCcmp[] =
+    {
+        1, 0, 0, 0x0F, 0xAC, 4,
+        1, 0, 0, 0x0F, 0xAC, 4,
+        1, 0, 0, 0x0F, 0xAC, 2
+    };
+    struct
+    {
+        NDIS_802_11_ASSOCIATION_INFORMATION Info;
+        UCHAR Elements[2304];
+    } Response;
+    ULONG Written, Remaining, Size;
+    const UCHAR *At;
+    DWORD Error;
 
-    *At++ = 48;                             /* element id */
-    *At++ = 20;                             /* length of the rest */
-    *At++ = 1; *At++ = 0;                   /* version 1 */
+    *Length = 0;
+    Error = SupplicantQueryOid(Device, OID_802_11_ASSOCIATION_INFORMATION,
+                               &Response, sizeof(Response), &Written);
+    if (Error != ERROR_SUCCESS)
+        return Error;
+    if (Written < sizeof(Response.Info) || Response.Info.OffsetRequestIEs < sizeof(Response.Info) ||
+        Response.Info.OffsetRequestIEs > Written ||
+        Response.Info.RequestIELength > Written - Response.Info.OffsetRequestIEs)
+    {
+        return ERROR_INVALID_DATA;
+    }
 
-    RtlCopyMemory(At, Oui, 3); At += 3;     /* group cipher suite */
-    *At++ = (UCHAR)GroupCipher;
-
-    *At++ = 1; *At++ = 0;                   /* one pairwise cipher */
-    RtlCopyMemory(At, Oui, 3); At += 3;
-    *At++ = (UCHAR)WLAN_CIPHER_CCMP;
-
-    *At++ = 1; *At++ = 0;                   /* one AKM */
-    RtlCopyMemory(At, Oui, 3); At += 3;
-    *At++ = 2;                              /* PSK */
-
-    *At++ = 0; *At++ = 0;                   /* RSN capabilities */
-    return (ULONG)(At - Element);
+    At = (const UCHAR *)&Response + Response.Info.OffsetRequestIEs;
+    Remaining = Response.Info.RequestIELength;
+    while (Remaining >= 2)
+    {
+        Size = 2 + At[1];
+        if (Size > Remaining)
+            return ERROR_INVALID_DATA;
+        if (At[0] == 48)
+        {
+            if (Size > Capacity || At[1] < sizeof(RsnaPskCcmp) ||
+                !RtlEqualMemory(At + 2, RsnaPskCcmp, sizeof(RsnaPskCcmp)))
+            {
+                return ERROR_NOT_SUPPORTED;
+            }
+            RtlCopyMemory(Element, At, Size);
+            *Length = Size;
+            return ERROR_SUCCESS;
+        }
+        At += Size;
+        Remaining -= Size;
+    }
+    return ERROR_INVALID_DATA;
 }
 
 /* Finds the GTK in the unwrapped key data of message 3 */
@@ -654,6 +708,7 @@ InstallKeys(
 {
     WLAN_KEY_MAPPING_KEY Pairwise;
     WLAN_DEFAULT_KEY Group;
+    DOT11_PORT_STATE_NOTIFICATION State = {0};
     ULONG KeyId = GtkKeyId;
     DWORD Error;
 
@@ -672,7 +727,7 @@ InstallKeys(
     RtlZeroMemory(&Group, sizeof(Group));
     Group.Header.Type = NDIS_WLAN_OBJECT_TYPE_DEFAULT;
     Group.Header.Revision = 1;
-    Group.Header.Size = sizeof(Group);
+    Group.Header.Size = sizeof(DOT11_CIPHER_DEFAULT_KEY_VALUE);
     Group.uKeyIndex = GtkKeyId;
     Group.AlgorithmId = WLAN_CIPHER_CCMP;
     RtlFillMemory(Group.MacAddr, 6, 0xFF);
@@ -684,7 +739,16 @@ InstallKeys(
     if (Error != ERROR_SUCCESS)
         return Error;
 
-    return SupplicantSetOid(Device, OID_DOT11_CIPHER_DEFAULT_KEY_ID, &KeyId, sizeof(KeyId));
+    Error = SupplicantSetOid(Device, OID_DOT11_CIPHER_DEFAULT_KEY_ID, &KeyId, sizeof(KeyId));
+    if (Error != ERROR_SUCCESS)
+        return Error;
+
+    State.Header.Type = NDIS_WLAN_OBJECT_TYPE_DEFAULT;
+    State.Header.Revision = 1;
+    State.Header.Size = sizeof(State);
+    RtlCopyMemory(&State.PeerMac, Bssid, sizeof(State.PeerMac));
+    State.bOpen = TRUE;
+    return SupplicantSetOid(Device, OID_DOT11_PORT_STATE_NOTIFICATION, &State, sizeof(State));
 }
 
 /* Runs the 4-way handshake to completion and installs the derived keys */
@@ -693,12 +757,12 @@ DWORD
 FourWayHandshake(
     _In_ HANDLE Device,
     _In_reads_bytes_(WLAN_PMK_LENGTH) const UCHAR *Pmk,
-    _In_reads_bytes_(6) const UCHAR *OwnMac)
+    _In_reads_bytes_(6) const UCHAR *OwnMac,
+    _In_reads_bytes_(6) const UCHAR *Bssid)
 {
     UCHAR Frame[WLAN_MAX_FRAME];
-    UCHAR Message2[ETH_HEADER_LENGTH + EAPOL_FIXED_LENGTH + 64];
+    UCHAR Message2[ETH_HEADER_LENGTH + EAPOL_FIXED_LENGTH + 2 + MAXUCHAR];
     UCHAR Message4[ETH_HEADER_LENGTH + EAPOL_FIXED_LENGTH];
-    UCHAR Bssid[6];
     UCHAR ANonce[WLAN_NONCE_LENGTH];
     UCHAR SNonce[WLAN_NONCE_LENGTH];
     UCHAR Ptk[WLAN_PTK_LENGTH];
@@ -720,8 +784,12 @@ FourWayHandshake(
     /* Message 1: the AP sends its nonce */
     Error = SupplicantReadEapol(Device, Frame, sizeof(Frame), &Length, HANDSHAKE_STEP_TIMEOUT_MS);
     if (Error != ERROR_SUCCESS)
+    {
+        DPRINT1("WLAN initial authentication read failed %lu\n", Error);
         return Error;
-    if (Length < ETH_HEADER_LENGTH + EAPOL_FIXED_LENGTH)
+    }
+    if (Length < ETH_HEADER_LENGTH + EAPOL_FIXED_LENGTH ||
+        !RtlEqualMemory(Frame, OwnMac, 6) || !RtlEqualMemory(Frame + 6, Bssid, 6))
         return ERROR_INVALID_DATA;
 
     Eapol = Frame + ETH_HEADER_LENGTH;
@@ -729,7 +797,6 @@ FourWayHandshake(
     if (!(KeyInfo & KEY_INFO_ACK) || (KeyInfo & KEY_INFO_MIC))
         return ERROR_INVALID_DATA;
 
-    RtlCopyMemory(Bssid, Frame + 6, 6);
     RtlCopyMemory(ANonce, Eapol + 17, WLAN_NONCE_LENGTH);
 
     if (!GenerateNonce(SNonce))
@@ -750,13 +817,17 @@ FourWayHandshake(
     WriteBe16(Message2 + 12, ETHERTYPE_EAPOL);
 
     Eapol = Message2 + ETH_HEADER_LENGTH;
-    RsnLength = BuildRsnElement(WLAN_CIPHER_CCMP, Eapol + EAPOL_FIXED_LENGTH);
+    Error = GetAssociationRsn(Device, Eapol + EAPOL_FIXED_LENGTH, 2 + MAXUCHAR, &RsnLength);
+    if (Error != ERROR_SUCCESS)
+    {
+        DPRINT1("WLAN association parameters unavailable %lu\n", Error);
+        return Error;
+    }
     Eapol[0] = 2;                               /* EAPOL version */
     Eapol[1] = EAPOL_TYPE_KEY;
     WriteBe16(Eapol + 2, (USHORT)(95 + RsnLength));
     Eapol[4] = EAPOL_KEY_DESCRIPTOR_RSN;
     WriteBe16(Eapol + 5, (USHORT)(0x0002 | 0x0008 | KEY_INFO_MIC));   /* ver 2, pairwise, MIC */
-    WriteBe16(Eapol + 7, WLAN_TK_LENGTH);
     RtlCopyMemory(Eapol + 9, Frame + ETH_HEADER_LENGTH + 9, 8);       /* replay counter from M1 */
     RtlCopyMemory(Eapol + 17, SNonce, WLAN_NONCE_LENGTH);
     WriteBe16(Eapol + 97, (USHORT)RsnLength);
@@ -772,8 +843,12 @@ FourWayHandshake(
     /* Message 3: the AP's keys, signed and with the group key wrapped */
     Error = SupplicantReadEapol(Device, Frame, sizeof(Frame), &Length, HANDSHAKE_STEP_TIMEOUT_MS);
     if (Error != ERROR_SUCCESS)
+    {
+        DPRINT1("WLAN authentication reply read failed %lu\n", Error);
         return Error;
-    if (Length < ETH_HEADER_LENGTH + EAPOL_FIXED_LENGTH)
+    }
+    if (Length < ETH_HEADER_LENGTH + EAPOL_FIXED_LENGTH ||
+        !RtlEqualMemory(Frame, OwnMac, 6) || !RtlEqualMemory(Frame + 6, Bssid, 6))
         return ERROR_INVALID_DATA;
 
     Eapol = Frame + ETH_HEADER_LENGTH;
@@ -840,44 +915,86 @@ FourWayHandshake(
                        Gtk, GtkLength, GtkKeyId);
 }
 
-/**
- * @brief
- * Connects to a WPA2-PSK network: associates open, runs the host handshake and
- * installs the keys.
- */
+static
+DWORD
+WlanGetPmk(
+    _In_ PDOT11_SSID Ssid,
+    _In_ PCWSTR Key,
+    _In_ BOOLEAN NetworkKey,
+    _Out_writes_bytes_(WLAN_PMK_LENGTH) PUCHAR Pmk)
+{
+    UCHAR Bytes[64];
+    DWORD Error = ERROR_INVALID_PARAMETER;
+    ULONG Index;
+    int Size;
+
+    if (NetworkKey)
+    {
+        if (wcslen(Key) != 2 * WLAN_PMK_LENGTH)
+            return ERROR_INVALID_DATA;
+
+        for (Index = 0; Index < 2 * WLAN_PMK_LENGTH; Index++)
+        {
+            WCHAR Digit = Key[Index];
+            UCHAR Value;
+
+            if (Digit >= L'0' && Digit <= L'9')
+                Value = (UCHAR)(Digit - L'0');
+            else if (Digit >= L'A' && Digit <= L'F')
+                Value = (UCHAR)(Digit - L'A' + 10);
+            else if (Digit >= L'a' && Digit <= L'f')
+                Value = (UCHAR)(Digit - L'a' + 10);
+            else
+                return ERROR_INVALID_DATA;
+
+            if (Index & 1)
+                Pmk[Index / 2] |= Value;
+            else
+                Pmk[Index / 2] = (UCHAR)(Value << 4);
+        }
+        return ERROR_SUCCESS;
+    }
+
+    Size = WideCharToMultiByte(CP_UTF8, 0, Key, -1, (PSTR)Bytes, sizeof(Bytes), NULL, NULL);
+    if (Size >= 9)
+    {
+        Error = DerivePmk(Bytes, Size - 1, Ssid->ucSSID, Ssid->uSSIDLength, Pmk)
+                ? ERROR_SUCCESS : ERROR_GEN_FAILURE;
+    }
+    RtlSecureZeroMemory(Bytes, sizeof(Bytes));
+    return Error;
+}
+
 DWORD
 WlanConnectWpa(
     _In_ const GUID *InterfaceGuid,
     _In_ PDOT11_SSID Ssid,
-    _In_ PCWSTR Passphrase)
+    _In_ PCWSTR Key,
+    _In_ BOOLEAN NetworkKey)
 {
-    HANDLE Device;
+    HANDLE Device = NULL;
     UCHAR Pmk[WLAN_PMK_LENGTH];
     UCHAR OwnMac[6];
-    UCHAR PassphraseBytes[64];
     UCHAR ListBuffer[FIELD_OFFSET(WLAN_SSID_LIST, SSIDs) + sizeof(DOT11_SSID)];
     PWLAN_SSID_LIST List = (PWLAN_SSID_LIST)ListBuffer;
     WLAN_ALGO_LIST Algo;
-    ULONG PassphraseLength;
     ULONG Filter = NDIS_PACKET_TYPE_DIRECTED | NDIS_PACKET_TYPE_MULTICAST | NDIS_PACKET_TYPE_BROADCAST;
-    ULONG Mode = DOT11_OPERATION_MODE_EXTENSIBLE_STATION;
+    DOT11_CURRENT_OPERATION_MODE Mode = { 0, DOT11_OPERATION_MODE_EXTENSIBLE_STATION };
     ULONG Connect = 0;
     ULONG Elapsed;
-    int Converted;
+    ULONG Written;
     DWORD Error;
 
-    Converted = WideCharToMultiByte(CP_UTF8, 0, Passphrase, -1,
-                                    (char *)PassphraseBytes, sizeof(PassphraseBytes), NULL, NULL);
-    if (Converted <= 1)
-        return ERROR_INVALID_PARAMETER;
-    PassphraseLength = (ULONG)Converted - 1;
-
-    if (!DerivePmk(PassphraseBytes, PassphraseLength, Ssid->ucSSID, Ssid->uSSIDLength, Pmk))
-        return ERROR_GEN_FAILURE;
+    Error = WlanGetPmk(Ssid, Key, NetworkKey, Pmk);
+    if (Error != ERROR_SUCCESS)
+        goto Cleanup;
 
     Device = SupplicantOpen(InterfaceGuid);
     if (Device == NULL)
-        return ERROR_BAD_UNIT;
+    {
+        Error = ERROR_BAD_UNIT;
+        goto Cleanup;
+    }
 
     SupplicantSetOid(Device, OID_GEN_CURRENT_PACKET_FILTER, &Filter, sizeof(Filter));
     SupplicantSetOid(Device, OID_DOT11_CURRENT_OPERATION_MODE, &Mode, sizeof(Mode));
@@ -890,10 +1007,16 @@ WlanConnectWpa(
     Algo.uTotalNumOfEntries = 1;
 
     Algo.AlgorithmIds[0] = WLAN_AUTH_RSNA_PSK;
-    SupplicantSetOid(Device, OID_DOT11_ENABLED_AUTHENTICATION_ALGORITHM, &Algo, sizeof(Algo));
+    Error = SupplicantSetOid(Device, OID_DOT11_ENABLED_AUTHENTICATION_ALGORITHM, &Algo, sizeof(Algo));
+    if (Error != ERROR_SUCCESS)
+        goto Cleanup;
     Algo.AlgorithmIds[0] = WLAN_CIPHER_CCMP;
-    SupplicantSetOid(Device, OID_DOT11_ENABLED_UNICAST_CIPHER_ALGORITHM, &Algo, sizeof(Algo));
-    SupplicantSetOid(Device, OID_DOT11_ENABLED_MULTICAST_CIPHER_ALGORITHM, &Algo, sizeof(Algo));
+    Error = SupplicantSetOid(Device, OID_DOT11_ENABLED_UNICAST_CIPHER_ALGORITHM, &Algo, sizeof(Algo));
+    if (Error != ERROR_SUCCESS)
+        goto Cleanup;
+    Error = SupplicantSetOid(Device, OID_DOT11_ENABLED_MULTICAST_CIPHER_ALGORITHM, &Algo, sizeof(Algo));
+    if (Error != ERROR_SUCCESS)
+        goto Cleanup;
 
     RtlZeroMemory(ListBuffer, sizeof(ListBuffer));
     List->Header.Type = NDIS_WLAN_OBJECT_TYPE_DEFAULT;
@@ -902,35 +1025,57 @@ WlanConnectWpa(
     List->uNumOfEntries = 1;
     List->uTotalNumOfEntries = 1;
     List->SSIDs[0] = *Ssid;
-    SupplicantSetOid(Device, OID_DOT11_DESIRED_SSID_LIST, List, sizeof(ListBuffer));
-
-    Error = SupplicantQueryOid(Device, OID_802_3_CURRENT_ADDRESS, OwnMac, sizeof(OwnMac));
+    Error = SupplicantSetOid(Device, OID_DOT11_DESIRED_SSID_LIST, List, sizeof(ListBuffer));
     if (Error != ERROR_SUCCESS)
         goto Cleanup;
+
+    Error = SupplicantQueryOid(Device, OID_802_3_CURRENT_ADDRESS, OwnMac, sizeof(OwnMac), &Written);
+    if (Error != ERROR_SUCCESS)
+        goto Cleanup;
+    if (Written != sizeof(OwnMac))
+    {
+        Error = ERROR_INVALID_DATA;
+        goto Cleanup;
+    }
 
     Error = SupplicantSetOid(Device, OID_DOT11_CONNECT_REQUEST, &Connect, sizeof(Connect));
     if (Error != ERROR_SUCCESS)
         goto Cleanup;
 
-    /* Wait for the open association before the handshake */
-    Error = ERROR_TIMEOUT;
+    /* The IP link stays down while the associated station authenticates. */
     for (Elapsed = 0; Elapsed < CONNECT_TIMEOUT_MS; Elapsed += CONNECT_POLL_MS)
     {
-        ULONG Status = 0;
+        DOT11_ASSOCIATION_INFO_LIST Associations;
 
-        if (SupplicantQueryOid(Device, OID_GEN_MEDIA_CONNECT_STATUS, &Status, sizeof(Status)) == ERROR_SUCCESS &&
-            Status == NdisMediaStateConnected)
+        Error = SupplicantQueryOid(Device, OID_DOT11_ENUM_ASSOCIATION_INFO,
+                                   &Associations, sizeof(Associations), &Written);
+        if (Error != ERROR_SUCCESS)
+            break;
+        if (Written < FIELD_OFFSET(DOT11_ASSOCIATION_INFO_LIST, dot11AssocInfo) ||
+            (Associations.uNumOfEntries && Written != sizeof(Associations)))
         {
-            Error = ERROR_SUCCESS;
+            Error = ERROR_INVALID_DATA;
             break;
         }
+        if (Associations.uNumOfEntries == 1 &&
+            Associations.dot11AssocInfo[0].dot11AssociationState == dot11_assoc_state_auth_assoc)
+        {
+            Error = FourWayHandshake(Device, Pmk, OwnMac, (const UCHAR *)&Associations.dot11AssocInfo[0].BSSID);
+            break;
+        }
+        Error = ERROR_TIMEOUT;
         Sleep(CONNECT_POLL_MS);
     }
 
-    if (Error == ERROR_SUCCESS)
-        Error = FourWayHandshake(Device, Pmk, OwnMac);
+    if (Error != ERROR_SUCCESS)
+    {
+        DWORD Disconnect = SupplicantSetOid(Device, OID_DOT11_DISCONNECT_REQUEST, &Connect, sizeof(Connect));
+        DPRINT1("WLAN station failed %lu, disconnect returned %lu\n", Error, Disconnect);
+    }
 
 Cleanup:
-    CloseHandle(Device);
+    RtlSecureZeroMemory(Pmk, sizeof(Pmk));
+    if (Device != NULL)
+        CloseHandle(Device);
     return Error;
 }
