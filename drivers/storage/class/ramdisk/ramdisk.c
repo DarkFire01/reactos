@@ -1878,8 +1878,9 @@ RamdiskIoCompletionRoutine(IN PDEVICE_OBJECT DeviceObject,
 
 NTSTATUS
 NTAPI
-RamdiskPnp(IN PDEVICE_OBJECT DeviceObject,
-           IN PIRP Irp)
+RamdiskPnp(
+    _In_ PDEVICE_OBJECT DeviceObject,
+    _Inout_ PIRP Irp)
 {
     PIO_STACK_LOCATION IoStackLocation;
     PRAMDISK_BUS_EXTENSION DeviceExtension;
@@ -1932,6 +1933,7 @@ RamdiskPnp(IN PDEVICE_OBJECT DeviceObject,
                 if (DriveExtension->DriveDeviceName.Buffer)
                 {
                     ExFreePool(DriveExtension->DriveDeviceName.Buffer);
+                    RtlInitUnicodeString(&DriveExtension->DriveDeviceName, NULL);
                 }
 
                 /* Register our device interface */
@@ -1950,15 +1952,8 @@ RamdiskPnp(IN PDEVICE_OBJECT DeviceObject,
                                                        &DriveExtension->DriveDeviceName);
                 }
 
-                /* If we were asked not to assign a drive letter or if getting
-                 * a name failed, just return saying we're now started */
-                if (DriveExtension->DiskOptions.NoDriveLetter ||
-                    DriveExtension->DriveDeviceName.Buffer == NULL)
-                {
-                    DriveExtension->State = RamdiskStateStarted;
-                    Irp->IoStatus.Status = Status;
-                    break;
-                }
+                if (!NT_SUCCESS(Status) || DriveExtension->DiskOptions.NoDriveLetter)
+                    goto CompleteStart;
 
                 /* Now get our installation state */
                 Status = IoGetDeviceProperty(DeviceObject,
@@ -1978,10 +1973,7 @@ RamdiskPnp(IN PDEVICE_OBJECT DeviceObject,
                     Status = IoSetDeviceInterfaceState(&DriveExtension->DriveDeviceName, TRUE);
                 }
 
-                /* We're fine & up */
-                DriveExtension->State = RamdiskStateStarted;
-                Irp->IoStatus.Status = Status;
-                break;
+                goto CompleteStart;
             }
 
             /* Prepare next stack to pass it down */
@@ -2001,22 +1993,37 @@ RamdiskPnp(IN PDEVICE_OBJECT DeviceObject,
 
             /* If it succeed to start then enable ourselves and we're up! */
             if (NT_SUCCESS(Status))
-            {
                 Status = IoSetDeviceInterfaceState(&DeviceExtension->DriveDeviceName, TRUE);
-                DeviceExtension->State = RamdiskStateStarted;
-            }
 
-            Irp->IoStatus.Status = Status;
-            break;
+CompleteStart:
+            if (NT_SUCCESS(Status))
+                DeviceExtension->State = RamdiskStateStarted;
+
+            goto CompleteRequest;
         }
 
         case IRP_MN_QUERY_STOP_DEVICE:
-        case IRP_MN_CANCEL_STOP_DEVICE:
-        case IRP_MN_STOP_DEVICE:
         case IRP_MN_QUERY_REMOVE_DEVICE:
+        case IRP_MN_CANCEL_STOP_DEVICE:
         case IRP_MN_CANCEL_REMOVE_DEVICE:
+        case IRP_MN_STOP_DEVICE:
         {
-            UNIMPLEMENTED_DBGBREAK("PnP IRP: %lx\n", Minor);
+            Status = STATUS_SUCCESS;
+            if (Minor == IRP_MN_STOP_DEVICE)
+                DeviceExtension->State = RamdiskStateStopped;
+
+            if (DeviceExtension->Type == RamdiskDrive)
+            {
+                if ((Minor == IRP_MN_QUERY_STOP_DEVICE || Minor == IRP_MN_QUERY_REMOVE_DEVICE) &&
+                    ((PRAMDISK_DRIVE_EXTENSION)DeviceExtension)->DiskType == RAMDISK_BOOT_DISK)
+                {
+                    Status = STATUS_DEVICE_BUSY;
+                }
+
+                goto CompleteRequest;
+            }
+
+            Irp->IoStatus.Status = Status;
             break;
         }
 
@@ -2112,7 +2119,11 @@ RamdiskPnp(IN PDEVICE_OBJECT DeviceObject,
         }
 
         default:
-            DPRINT1("Illegal IRP: %lx\n", Minor);
+            if (DeviceExtension->Type == RamdiskDrive)
+            {
+                Status = Irp->IoStatus.Status;
+                goto CompleteRequest;
+            }
             break;
     }
 
@@ -2131,6 +2142,12 @@ RamdiskPnp(IN PDEVICE_OBJECT DeviceObject,
     /* Release the lock and return status */
 ReleaseAndReturn:
     IoReleaseRemoveLock(&DeviceExtension->RemoveLock, Irp);
+    return Status;
+
+CompleteRequest:
+    Irp->IoStatus.Status = Status;
+    IoReleaseRemoveLock(&DeviceExtension->RemoveLock, Irp);
+    IoCompleteRequest(Irp, IO_NO_INCREMENT);
     return Status;
 }
 
