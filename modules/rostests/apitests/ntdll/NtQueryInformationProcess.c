@@ -673,6 +673,55 @@ Test_ProcessWx86Information(void)
 }
 
 static
+VOID
+Test_ProcessMembershipInformation(VOID)
+{
+    const PROCESSINFOCLASS Membership = (PROCESSINFOCLASS)109;
+    ULONG SiloId = MAXULONG, Value = MAXULONG, Size = 0;
+    NTSTATUS Status;
+    HANDLE Process;
+
+    Status = NtQueryInformationProcess(NtCurrentProcess(), Membership, &SiloId, sizeof(SiloId), &Size);
+    if (Status == STATUS_INVALID_INFO_CLASS)
+    {
+        skip("ProcessMembershipInformation is unavailable\n");
+        return;
+    }
+
+    ok_hex(Status, STATUS_SUCCESS);
+    ok_hex(Size, sizeof(SiloId));
+    ok(SiloId != MAXULONG, "Missing silo ID\n");
+
+    Size = MAXULONG;
+    Status = NtQueryInformationProcess(NtCurrentProcess(), Membership, &Value, sizeof(Value) - 1, &Size);
+    ok_hex(Status, STATUS_INFO_LENGTH_MISMATCH);
+    ok_hex(Size, MAXULONG);
+    ok_hex(Value, MAXULONG);
+
+    Process = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, FALSE, GetCurrentProcessId());
+    ok(Process != NULL, "OpenProcess failed with %lu\n", GetLastError());
+    if (Process)
+    {
+        Status = NtQueryInformationProcess(Process, Membership, &Value, sizeof(Value), NULL);
+        ok_hex(Status, STATUS_SUCCESS);
+        ok_hex(Value, SiloId);
+        CloseHandle(Process);
+    }
+
+    Process = OpenProcess(SYNCHRONIZE, FALSE, GetCurrentProcessId());
+    ok(Process != NULL, "OpenProcess failed with %lu\n", GetLastError());
+    if (Process)
+    {
+        Value = MAXULONG;
+        Status = NtQueryInformationProcess(Process, Membership, &Value, sizeof(Value), &Size);
+        ok_hex(Status, STATUS_ACCESS_DENIED);
+        ok_hex(Size, MAXULONG);
+        ok_hex(Value, MAXULONG);
+        CloseHandle(Process);
+    }
+}
+
+static
 void
 Test_ProcQueryAlignmentProbe(void)
 {
@@ -720,5 +769,6 @@ START_TEST(NtQueryInformationProcess)
     Test_ProcessQuotaLimitsEx();
     Test_ProcessPriorityClassAlignment();
     Test_ProcessWx86Information();
+    Test_ProcessMembershipInformation();
     Test_ProcQueryAlignmentProbe();
 }

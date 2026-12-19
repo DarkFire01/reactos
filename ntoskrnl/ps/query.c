@@ -206,6 +206,7 @@ PspDumpThreadInfoClassName(
 #define ProcessTelemetryIdInformation   ((PROCESSINFOCLASS)64)
 #define ProcessJobMemoryInformation     ((PROCESSINFOCLASS)69)
 #define ProcessSubsystemInformation     ((PROCESSINFOCLASS)75)
+#define ProcessMembershipInformation    ((PROCESSINFOCLASS)109)
 
 /* Fixed part of the ProcessTelemetryIdInformation answer, the strings follow it */
 typedef struct _PSP_TELEMETRY_ID_HEADER
@@ -1958,14 +1959,10 @@ NtQueryInformationProcess(
             ObDereferenceObject(Process);
             break;
 
-        /* There are no pico processes, everything runs under Win32 */
+        /* All processes use the Win32 subsystem and belong to the host silo. */
         case ProcessSubsystemInformation:
-            Status = ObReferenceObjectByHandle(ProcessHandle,
-                                               PROCESS_QUERY_LIMITED_INFORMATION,
-                                               PsProcessType,
-                                               PreviousMode,
-                                               (PVOID*)&Process,
-                                               NULL);
+        case ProcessMembershipInformation:
+            Status = PspReferenceProcessForQuery(ProcessHandle, PreviousMode, &Process);
             if (!NT_SUCCESS(Status))
                 break;
 

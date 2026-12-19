@@ -453,6 +453,25 @@ static const INFORMATION_CLASS_INFO PsProcessInfoClass[] =
         ULONG,
         ICIF_QUERY
     ),
+    /* 76 to 83 */
+    IQS_NONE, IQS_NONE, IQS_NONE, IQS_NONE,
+    IQS_NONE, IQS_NONE, IQS_NONE, IQS_NONE,
+    /* 84 to 91 */
+    IQS_NONE, IQS_NONE, IQS_NONE, IQS_NONE,
+    IQS_NONE, IQS_NONE, IQS_NONE, IQS_NONE,
+    /* 92 to 99 */
+    IQS_NONE, IQS_NONE, IQS_NONE, IQS_NONE,
+    IQS_NONE, IQS_NONE, IQS_NONE, IQS_NONE,
+    /* 100 to 108 */
+    IQS_NONE, IQS_NONE, IQS_NONE, IQS_NONE,
+    IQS_NONE, IQS_NONE, IQS_NONE, IQS_NONE, IQS_NONE,
+    /* ProcessMembershipInformation */
+    IQS_SAME
+    (
+        ULONG,
+        ULONG,
+        ICIF_QUERY
+    ),
 };
 
 //
