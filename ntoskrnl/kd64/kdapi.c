@@ -20,6 +20,14 @@
 
 VOID NTAPI PspDumpThreads(BOOLEAN SystemThreads);
 
+extern ULONG KeBugCheckActive;
+
+/* Set to one by the debugger before continuing execution. */
+volatile LONG KdRestartRequested;
+static LONG KdpRestartPending;
+static KDPC KdpRestartDpc;
+static WORK_QUEUE_ITEM KdpRestartWorkItem;
+
 /* PRIVATE FUNCTIONS *********************************************************/
 
 VOID
@@ -1976,6 +1984,42 @@ KdEnterDebugger(IN PKTRAP_FRAME TrapFrame,
     return Enable;
 }
 
+static
+VOID
+NTAPI
+KdpRestartWorker(
+    _In_opt_ PVOID Context)
+{
+    NTSTATUS Status;
+
+    UNREFERENCED_PARAMETER(Context);
+
+    Status = NtShutdownSystem(ShutdownReboot);
+    if (Status != STATUS_SYSTEM_SHUTDOWN)
+    {
+        InterlockedExchange(&KdpRestartPending, 0);
+        DPRINT1("KD: Restart returned 0x%08lx\n", Status);
+    }
+}
+
+static
+VOID
+NTAPI
+KdpQueueRestart(
+    _In_ PKDPC Dpc,
+    _In_opt_ PVOID DeferredContext,
+    _In_opt_ PVOID SystemArgument1,
+    _In_opt_ PVOID SystemArgument2)
+{
+    UNREFERENCED_PARAMETER(Dpc);
+    UNREFERENCED_PARAMETER(DeferredContext);
+    UNREFERENCED_PARAMETER(SystemArgument1);
+    UNREFERENCED_PARAMETER(SystemArgument2);
+
+    ExInitializeWorkItem(&KdpRestartWorkItem, KdpRestartWorker, NULL);
+    ExQueueWorkItem(&KdpRestartWorkItem, CriticalWorkQueue);
+}
+
 VOID
 NTAPI
 KdExitDebugger(IN BOOLEAN Enable)
@@ -1989,6 +2033,15 @@ KdExitDebugger(IN BOOLEAN Enable)
 
     /* Unfreeze the CPUs, restoring also the IRQL */
     KeThawExecution(Enable);
+
+    /* The interrupted thread can be above DISPATCH_LEVEL or hold file system locks. */
+    if (KdRestartRequested && InterlockedExchange(&KdRestartRequested, 0) == 1 &&
+        ExpInitializationPhase >= 2 && !KeBugCheckActive &&
+        InterlockedCompareExchange(&KdpRestartPending, 1, 0) == 0)
+    {
+        KeInitializeDpc(&KdpRestartDpc, KdpQueueRestart, NULL);
+        KeInsertQueueDpc(&KdpRestartDpc, NULL, NULL);
+    }
 
     /* Compare time with the one from KdEnterDebugger */
     if (!KdTimerStop.QuadPart)
