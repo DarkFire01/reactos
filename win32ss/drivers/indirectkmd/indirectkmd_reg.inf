@@ -1,0 +1,8 @@
+[AddReg]
+HKLM,"SYSTEM\CurrentControlSet\Services\IndirectKmd","Description",0x00000000,"@%SystemRoot%\system32\drivers\IndirectKmd.sys,-101"
+HKLM,"SYSTEM\CurrentControlSet\Services\IndirectKmd","DisplayName",0x00000000,"@%SystemRoot%\system32\drivers\IndirectKmd.sys,-100"
+HKLM,"SYSTEM\CurrentControlSet\Services\IndirectKmd","ErrorControl",0x00010001,0x00000000
+HKLM,"SYSTEM\CurrentControlSet\Services\IndirectKmd","Group",0x00000000,"Base"
+HKLM,"SYSTEM\CurrentControlSet\Services\IndirectKmd","ImagePath",0x00020000,"\SystemRoot\System32\drivers\IndirectKmd.sys"
+HKLM,"SYSTEM\CurrentControlSet\Services\IndirectKmd","Start",0x00010001,0x00000003
+HKLM,"SYSTEM\CurrentControlSet\Services\IndirectKmd","Type",0x00010001,0x00000001
