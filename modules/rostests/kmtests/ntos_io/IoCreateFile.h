@@ -10,5 +10,6 @@
 
 #define IOCTL_CALL_CREATE     1
 #define IOCTL_DISABLE_SYMLINK 2
+#define IOCTL_QUERY_CREATE_QOS 3
 
 #endif /* !defined _KMTEST_IOCREATEFILE_H_ */

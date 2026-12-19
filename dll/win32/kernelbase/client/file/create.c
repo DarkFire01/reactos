@@ -66,6 +66,7 @@ HANDLE WINAPI CreateFileW (LPCWSTR			lpFileName,
 			    HANDLE			hTemplateFile)
 {
    OBJECT_ATTRIBUTES ObjectAttributes;
+   SECURITY_QUALITY_OF_SERVICE Qos = {0};
    IO_STATUS_BLOCK IoStatusBlock;
    UNICODE_STRING NtPathU;
    LPCWSTR pszConsoleFileName;
@@ -278,6 +279,22 @@ HANDLE WINAPI CreateFileW (LPCWSTR			lpFileName,
                               0,
                               NULL,
                               NULL);
+
+   Qos.Length = sizeof(Qos);
+   if (dwFlagsAndAttributes & SECURITY_SQOS_PRESENT)
+   {
+      Qos.ImpersonationLevel = (SECURITY_IMPERSONATION_LEVEL)
+          ((dwFlagsAndAttributes & SECURITY_DELEGATION) >> 16);
+      Qos.ContextTrackingMode = !!(dwFlagsAndAttributes & SECURITY_CONTEXT_TRACKING);
+      Qos.EffectiveOnly = !!(dwFlagsAndAttributes & SECURITY_EFFECTIVE_ONLY);
+   }
+   else
+   {
+      Qos.ImpersonationLevel = SecurityImpersonation;
+      Qos.ContextTrackingMode = SECURITY_DYNAMIC_TRACKING;
+      Qos.EffectiveOnly = TRUE;
+   }
+   ObjectAttributes.SecurityQualityOfService = &Qos;
 
    if (lpSecurityAttributes)
    {

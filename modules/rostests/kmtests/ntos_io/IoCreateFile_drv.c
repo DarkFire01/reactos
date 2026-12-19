@@ -24,6 +24,7 @@ static KMT_MESSAGE_HANDLER TestMessageHandler;
 
 static PFILE_OBJECT TestFileObject;
 static PDEVICE_OBJECT TestDeviceObject;
+static SECURITY_QUALITY_OF_SERVICE CreateQos;
 
 NTSTATUS
 TestEntry(
@@ -81,6 +82,22 @@ TestIrpHandler(
 
     if (IoStack->MajorFunction == IRP_MJ_CREATE)
     {
+        const UNICODE_STRING QosName = RTL_CONSTANT_STRING(L"\\Qos");
+
+        if (RtlEqualUnicodeString(&IoStack->FileObject->FileName, &QosName, FALSE))
+        {
+            PSECURITY_QUALITY_OF_SERVICE Qos = IoStack->Parameters.Create.SecurityContext->SecurityQos;
+
+            RtlZeroMemory(&CreateQos, sizeof(CreateQos));
+            if (Qos)
+            {
+                CreateQos.Length = Qos->Length;
+                CreateQos.ImpersonationLevel = Qos->ImpersonationLevel;
+                CreateQos.ContextTrackingMode = Qos->ContextTrackingMode;
+                CreateQos.EffectiveOnly = Qos->EffectiveOnly;
+            }
+        }
+
         ok((IoStack->Parameters.Create.Options & FILE_OPEN_REPARSE_POINT) == 0, "FILE_OPEN_REPARSE_POINT set\n");
         ok((IoStack->Flags == 0 && !gNoLinks) || (IoStack->Flags == SL_STOP_ON_SYMLINK && gNoLinks), "IoStack->Flags = %lx\n", IoStack->Flags);
 
@@ -253,6 +270,18 @@ TestMessageHandler(
 
     switch (ControlCode)
     {
+        case IOCTL_QUERY_CREATE_QOS:
+        {
+            if (*OutLength < sizeof(CreateQos))
+            {
+                *OutLength = 0;
+                return STATUS_BUFFER_TOO_SMALL;
+            }
+
+            RtlCopyMemory(Buffer, &CreateQos, sizeof(CreateQos));
+            *OutLength = sizeof(CreateQos);
+            break;
+        }
         case IOCTL_DISABLE_SYMLINK:
         {
             if (InterlockedExchange(&gNoLinks, TRUE) == TRUE)
