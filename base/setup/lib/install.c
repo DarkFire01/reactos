@@ -354,10 +354,16 @@ AddSectionToCopyQueueCab(
                                         TargetDir,
                                         FileDstPath,
                                         ARRAYSIZE(FileDstPath));
-        UNREFERENCED_PARAMETER(Status);
         DPRINT("  --> FileDstPath = '%S'\n", FileDstPath);
 
         INF_FreeData(TargetDir);
+
+        if (!NT_SUCCESS(Status))
+        {
+            INF_FreeData(TargetFileName);
+            INF_FreeData(SourceFileName);
+            return FALSE;
+        }
 
         if (!SpFileQueueCopy((HSPFILEQ)pSetupData->SetupFileQueue,
                              pSetupData->SourcePath.Buffer, // SourcePath == SourceRootPath ++ SourceRootDir
@@ -474,11 +480,17 @@ AddSectionToCopyQueue(
                                         TargetDirectory,
                                         FileDstPath,
                                         ARRAYSIZE(FileDstPath));
-        UNREFERENCED_PARAMETER(Status);
-        // DPRINT1("Could not build the full path for '%S', skipping...\n", TargetDirectory);
         DPRINT("  --> FileDstPath = '%S'\n", FileDstPath);
 
         INF_FreeData(TargetDirectory);
+
+        if (!NT_SUCCESS(Status))
+        {
+            INF_FreeData(TargetFileName);
+            INF_FreeData(SourcePath);
+            INF_FreeData(SourceFileName);
+            return FALSE;
+        }
 
         if (!SpFileQueueCopy((HSPFILEQ)pSetupData->SetupFileQueue,
                              FileSrcRootPath,
