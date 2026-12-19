@@ -24,7 +24,9 @@
 #include "wine/exception.h"
 #include "wine/debug.h"
 
-WINE_DEFAULT_DEBUG_CHANNEL(actctx);
+/* The loader queries activation contexts before it creates the process context. */
+static struct __wine_debug_channel ActCtxChannel = {0x03, "actctx"};
+static struct __wine_debug_channel * const __wine_dbch___default = &ActCtxChannel;
 
 #define GetProcessHeap() RtlGetProcessHeap()
 #define GetCurrentProcess() NtCurrentProcess()
@@ -5524,6 +5526,12 @@ RtlCreateActivationContext(IN ULONG Flags,
     if ((pActCtx->dwFlags & ACTCTX_FLAG_RESOURCE_NAME_VALID) && !pActCtx->lpResourceName)
         return STATUS_INVALID_PARAMETER;
 
+#ifdef __REACTOS__
+    /* A process default can be set once; later requests fail before any manifest is read */
+    if ((pActCtx->dwFlags & ACTCTX_FLAG_SET_PROCESS_DEFAULT) && process_actctx != &system_actctx)
+        return STATUS_SXS_PROCESS_DEFAULT_ALREADY_SET;
+#endif
+
     if (!(actctx = RtlAllocateHeap( GetProcessHeap(), HEAP_ZERO_MEMORY, sizeof(*actctx) )))
         return STATUS_NO_MEMORY;
 
@@ -5633,6 +5641,22 @@ RtlCreateActivationContext(IN ULONG Flags,
 
     if (NT_SUCCESS(status)) status = parse_depend_manifests(&acl);
     free_depend_manifests( &acl );
+
+#ifdef __REACTOS__
+    if (NT_SUCCESS(status) && (pActCtx->dwFlags & ACTCTX_FLAG_SET_PROCESS_DEFAULT))
+    {
+        /* The process keeps the reference; the caller gets no handle */
+        if (InterlockedCompareExchangePointer((PVOID *)&process_actctx, actctx, &system_actctx) != &system_actctx)
+        {
+            actctx_release( actctx );
+            return STATUS_SXS_PROCESS_DEFAULT_ALREADY_SET;
+        }
+
+        NtCurrentTeb()->ProcessEnvironmentBlock->ActivationContextData = actctx->ActivationContextData;
+        *ActCtx = NULL;
+        return status;
+    }
+#endif
 
     if (NT_SUCCESS(status))
         *ActCtx = actctx;
@@ -6446,9 +6470,6 @@ RtlpInitializeActCtx(PVOID* pOldShimData)
     HANDLE handle;
     WCHAR buffer[1024];
     NTSTATUS Status;
-
-    /* Initialize trace flags to WARN and ERR */
-    __wine_dbch_actctx.flags = 0x03;
 
     actctx_init();
 

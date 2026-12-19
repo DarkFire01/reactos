@@ -2789,8 +2789,11 @@ LdrpInitializeProcess(IN PCONTEXT Context,
     InsertHeadList(&Peb->Ldr->InInitializationOrderModuleList,
                    &LdrpNtDllDataTableEntry->InInitializationOrderLinks);
 
-    /* Initialize Wine's active context implementation for the current process */
-    RtlpInitializeActCtx(&OldShimData);
+    if (NtHeader->OptionalHeader.Subsystem != IMAGE_SUBSYSTEM_WINDOWS_GUI &&
+        NtHeader->OptionalHeader.Subsystem != IMAGE_SUBSYSTEM_WINDOWS_CUI)
+    {
+        RtlpInitializeActCtx(&OldShimData);
+    }
 
     /* Set the current directory */
     Status = RtlSetCurrentDirectory_U(&CurrentDirectory);
@@ -2867,6 +2870,9 @@ LdrpInitializeProcess(IN PCONTEXT Context,
             return Status;
         }
         Kernel32BaseQueryModuleData = FunctionAddress;
+
+        /* Resolve application assemblies only after the Win32 loader is available. */
+        RtlpInitializeActCtx(&OldShimData);
     }
 
     /* Managed executables start in the runtime instead of their entry stub */
