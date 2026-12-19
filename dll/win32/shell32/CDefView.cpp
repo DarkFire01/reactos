@@ -3508,8 +3508,10 @@ HRESULT WINAPI CDefView::DestroyViewWindow()
     if (m_hWnd)
         _DoFolderViewCB(SFVM_WINDOWCLOSING, (WPARAM)m_hWnd, 0);
 
-    if (m_ListView)
+    /* The list view is gone already when the frame destroyed the view first */
+    if (m_ListView.IsWindow())
         m_ListView.DestroyWindow();
+    m_ListView.m_hWnd = NULL;
 
     if (m_hWnd)
         DestroyWindow();
