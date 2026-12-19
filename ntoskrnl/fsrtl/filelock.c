@@ -16,1141 +16,794 @@
 
 PAGED_LOOKASIDE_LIST FsRtlFileLockLookasideList;
 
-/* Note: this aligns the two types of lock entry structs so we can access the
-   FILE_LOCK_INFO part in common.  Add elements after Shared if new stuff is needed.
-*/
-typedef union _COMBINED_LOCK_ELEMENT
+typedef struct _LOCK_RANGE
 {
-    struct
+    union
     {
-        LIST_ENTRY dummy;
-        FILE_SHARED_LOCK_ENTRY Shared;
+        RTL_SPLAY_LINKS Links;
+        LIST_ENTRY RemovedEntry;
     };
-    FILE_EXCLUSIVE_LOCK_ENTRY Exclusive;
-}
-    COMBINED_LOCK_ELEMENT, *PCOMBINED_LOCK_ELEMENT;
+    FILE_LOCK_INFO Lock;
+} LOCK_RANGE, *PLOCK_RANGE;
 
 typedef struct _LOCK_INFORMATION
 {
-    RTL_GENERIC_TABLE RangeTable;
+    FAST_MUTEX Mutex;
+    PRTL_SPLAY_LINKS Exclusive;
+    PRTL_SPLAY_LINKS Other;
     IO_CSQ Csq;
     KSPIN_LOCK CsqLock;
     LIST_ENTRY CsqList;
-    PFILE_LOCK BelongsTo;
-    LIST_ENTRY SharedLocks;
-    ULONG Generation;
-}
-    LOCK_INFORMATION, *PLOCK_INFORMATION;
+    PCOMPLETE_LOCK_IRP_ROUTINE Complete;
+    volatile LONG Generation;
+} LOCK_INFORMATION, *PLOCK_INFORMATION;
 
-typedef struct _LOCK_SHARED_RANGE
+typedef struct _LOCK_OWNER
 {
-    LIST_ENTRY Entry;
-    LARGE_INTEGER Start, End;
+    PFILE_OBJECT FileObject;
+    PEPROCESS Process;
     ULONG Key;
-    PVOID ProcessId;
-}
-    LOCK_SHARED_RANGE, *PLOCK_SHARED_RANGE;
+    BOOLEAN MatchKey;
+} LOCK_OWNER, *PLOCK_OWNER;
 
-/* PRIVATE FUNCTIONS *********************************************************/
-
-VOID
+static
+NTSTATUS
 NTAPI
-FsRtlCompleteLockIrpReal(IN PCOMPLETE_LOCK_IRP_ROUTINE CompleteRoutine,
-                         IN PVOID Context,
-                         IN PIRP Irp,
-                         IN NTSTATUS Status,
-                         OUT PNTSTATUS NewStatus,
-                         IN PFILE_OBJECT FileObject OPTIONAL);
-
-/* Generic table methods */
-
-static PVOID NTAPI LockAllocate(PRTL_GENERIC_TABLE Table, CLONG Bytes)
+LockCompleteIrp(
+    _In_opt_ PCOMPLETE_LOCK_IRP_ROUTINE Complete,
+    _In_opt_ PVOID Context,
+    _Inout_ PIRP Irp,
+    _In_ NTSTATUS Status)
 {
-    PVOID Result;
-    Result = ExAllocatePoolWithTag(NonPagedPool, Bytes, TAG_TABLE);
-    DPRINT("LockAllocate(%lu) => %p\n", Bytes, Result);
-    return Result;
+    Irp->IoStatus.Information = 0;
+    Irp->IoStatus.Status = Status;
+    if (Complete)
+        return Complete(Context, Irp);
+
+    FsRtlCompleteRequest(Irp, Status);
+    return Status;
 }
 
-static VOID NTAPI LockFree(PRTL_GENERIC_TABLE Table, PVOID Buffer)
+static
+NTSTATUS
+NTAPI
+LockInsertIrpEx(
+    _In_ PIO_CSQ Csq,
+    _Inout_ PIRP Irp,
+    _In_opt_ PVOID InsertContext)
 {
-    DPRINT("LockFree(%p)\n", Buffer);
-    ExFreePoolWithTag(Buffer, TAG_TABLE);
-}
+    PLOCK_INFORMATION Info = CONTAINING_RECORD(Csq, LOCK_INFORMATION, Csq);
 
-static RTL_GENERIC_COMPARE_RESULTS NTAPI LockCompare
-(PRTL_GENERIC_TABLE Table, PVOID PtrA, PVOID PtrB)
-{
-    PCOMBINED_LOCK_ELEMENT A = PtrA, B = PtrB;
-    RTL_GENERIC_COMPARE_RESULTS Result;
-#if 0
-    DPRINT("Starting to compare element %x to element %x\n", PtrA, PtrB);
-#endif
-    /* Match if we overlap */
-    if (((A->Exclusive.FileLock.StartingByte.QuadPart <
-          B->Exclusive.FileLock.EndingByte.QuadPart) &&
-         (A->Exclusive.FileLock.StartingByte.QuadPart >=
-          B->Exclusive.FileLock.StartingByte.QuadPart)) ||
-        ((B->Exclusive.FileLock.StartingByte.QuadPart <
-          A->Exclusive.FileLock.EndingByte.QuadPart) &&
-         (B->Exclusive.FileLock.StartingByte.QuadPart >=
-          A->Exclusive.FileLock.StartingByte.QuadPart)))
-        return GenericEqual;
-    /* Otherwise, key on the starting byte */
-    Result =
-        (A->Exclusive.FileLock.StartingByte.QuadPart <
-         B->Exclusive.FileLock.StartingByte.QuadPart) ? GenericLessThan :
-        (A->Exclusive.FileLock.StartingByte.QuadPart >
-         B->Exclusive.FileLock.StartingByte.QuadPart) ? GenericGreaterThan :
-        GenericEqual;
-#if 0
-    DPRINT("Compare(%x:%x) %x-%x to %x-%x => %d\n",
-           A,B,
-           A->Exclusive.FileLock.StartingByte.LowPart,
-           A->Exclusive.FileLock.EndingByte.LowPart,
-           B->Exclusive.FileLock.StartingByte.LowPart,
-           B->Exclusive.FileLock.EndingByte.LowPart,
-           Result);
-#endif
-    return Result;
-}
+    /* An unlock between the conflict check and insertion requires a new check. */
+    if (Irp->IoStatus.Information != (ULONG)Info->Generation)
+        return STATUS_RETRY;
 
-/* CSQ methods */
-
-static NTSTATUS NTAPI LockInsertIrpEx
-(PIO_CSQ Csq,
- PIRP Irp,
- PVOID InsertContext)
-{
-    PLOCK_INFORMATION LockInfo = CONTAINING_RECORD(Csq, LOCK_INFORMATION, Csq);
-    InsertTailList(&LockInfo->CsqList, &Irp->Tail.Overlay.ListEntry);
+    InsertTailList(&Info->CsqList, &Irp->Tail.Overlay.ListEntry);
     return STATUS_SUCCESS;
 }
 
-static VOID NTAPI LockRemoveIrp(PIO_CSQ Csq, PIRP Irp)
+static
+VOID
+NTAPI
+LockRemoveIrp(
+    _In_ PIO_CSQ Csq,
+    _Inout_ PIRP Irp)
 {
     RemoveEntryList(&Irp->Tail.Overlay.ListEntry);
 }
 
-static PIRP NTAPI LockPeekNextIrp(PIO_CSQ Csq, PIRP Irp, PVOID PeekContext)
+static
+PIRP
+NTAPI
+LockPeekNextIrp(
+    _In_ PIO_CSQ Csq,
+    _In_opt_ PIRP Irp,
+    _In_opt_ PVOID PeekContext)
 {
-    // Context will be a COMBINED_LOCK_ELEMENT.  We're looking for a
-    // lock that can be acquired, now that the lock matching PeekContext
-    // has been removed.
-    COMBINED_LOCK_ELEMENT LockElement;
-    PCOMBINED_LOCK_ELEMENT WhereUnlock = PeekContext;
-    PLOCK_INFORMATION LockInfo = CONTAINING_RECORD(Csq, LOCK_INFORMATION, Csq);
-    PLIST_ENTRY Following;
-    DPRINT("PeekNextIrp(IRP %p, Context %p)\n", Irp, PeekContext);
-    if (!Irp)
-    {
-        Following = LockInfo->CsqList.Flink;
-    }
-    else
-        Following = Irp->Tail.Overlay.ListEntry.Flink;
+    PLOCK_INFORMATION Info = CONTAINING_RECORD(Csq, LOCK_INFORMATION, Csq);
+    PLOCK_OWNER Owner = PeekContext;
+    PLIST_ENTRY Link;
+    PIO_STACK_LOCATION Stack;
 
-    DPRINT("ListEntry %p Head %p\n", Following, &LockInfo->CsqList);
-    for (;
-         Following != &LockInfo->CsqList;
-         Following = Following->Flink)
+    Link = Irp ? Irp->Tail.Overlay.ListEntry.Flink : Info->CsqList.Flink;
+    for (; Link != &Info->CsqList; Link = Link->Flink)
     {
-        PIO_STACK_LOCATION IoStack;
-        BOOLEAN Matching;
-        Irp = CONTAINING_RECORD(Following, IRP, Tail.Overlay.ListEntry);
-        DPRINT("Irp %p\n", Irp);
-        IoStack = IoGetCurrentIrpStackLocation(Irp);
-        LockElement.Exclusive.FileLock.StartingByte =
-            IoStack->Parameters.LockControl.ByteOffset;
-        LockElement.Exclusive.FileLock.EndingByte.QuadPart =
-            LockElement.Exclusive.FileLock.StartingByte.QuadPart +
-            IoStack->Parameters.LockControl.Length->QuadPart;
-        /* If a context was specified, it's a range to check to unlock */
-        if (WhereUnlock)
+        Irp = CONTAINING_RECORD(Link, IRP, Tail.Overlay.ListEntry);
+        if (!Owner)
+            return Irp;
+
+        if (!Owner->FileObject)
         {
-            Matching = LockCompare
-                (&LockInfo->RangeTable, &LockElement, WhereUnlock) != GenericEqual;
+            if (Irp->IoStatus.Information != (ULONG)Info->Generation)
+                return Irp;
+            continue;
         }
-        /* Else get any completable IRP */
-        else
+
+        Stack = IoGetCurrentIrpStackLocation(Irp);
+        if (Stack->FileObject == Owner->FileObject &&
+            IoGetRequestorProcess(Irp) == Owner->Process &&
+            (!Owner->MatchKey || Stack->Parameters.LockControl.Key == Owner->Key))
         {
-            Matching = FALSE;
-        }
-        if (!Matching)
-        {
-            // This IRP is fine...
-            DPRINT("Returning the IRP %p\n", Irp);
             return Irp;
         }
     }
-    DPRINT("Return NULL\n");
     return NULL;
 }
 
-static VOID NTAPI
-LockAcquireQueueLock(PIO_CSQ Csq, PKIRQL Irql)
-{
-    PLOCK_INFORMATION LockInfo = CONTAINING_RECORD(Csq, LOCK_INFORMATION, Csq);
-    KeAcquireSpinLock(&LockInfo->CsqLock, Irql);
-}
-
-static VOID NTAPI
-LockReleaseQueueLock(PIO_CSQ Csq, KIRQL Irql)
-{
-    PLOCK_INFORMATION LockInfo = CONTAINING_RECORD(Csq, LOCK_INFORMATION, Csq);
-    KeReleaseSpinLock(&LockInfo->CsqLock, Irql);
-}
-
-static VOID NTAPI
-LockCompleteCanceledIrp(PIO_CSQ Csq, PIRP Irp)
-{
-    NTSTATUS Status;
-    PLOCK_INFORMATION LockInfo = CONTAINING_RECORD(Csq, LOCK_INFORMATION, Csq);
-    DPRINT("Complete cancelled IRP %p Status %x\n", Irp, STATUS_CANCELLED);
-    FsRtlCompleteLockIrpReal
-        (LockInfo->BelongsTo->CompleteLockIrpRoutine,
-         NULL,
-         Irp,
-         STATUS_CANCELLED,
-         &Status,
-         NULL);
-}
-
+static
 VOID
 NTAPI
-FsRtlCompleteLockIrpReal(IN PCOMPLETE_LOCK_IRP_ROUTINE CompleteRoutine,
-                         IN PVOID Context,
-                         IN PIRP Irp,
-                         IN NTSTATUS Status,
-                         OUT PNTSTATUS NewStatus,
-                         IN PFILE_OBJECT FileObject OPTIONAL)
+LockAcquireQueueLock(
+    _In_ PIO_CSQ Csq,
+    _Out_ PKIRQL Irql)
 {
-    /* Check if we have a complete routine */
-    Irp->IoStatus.Information = 0;
-    if (CompleteRoutine)
-    {
-        /* Check if we have a file object */
-        if (FileObject) FileObject->LastLock = NULL;
-
-        /* Set the I/O Status and do completion */
-        Irp->IoStatus.Status = Status;
-        DPRINT("Calling completion routine %p Status %x\n", Irp, Status);
-        *NewStatus = CompleteRoutine(Context, Irp);
-    }
-    else
-    {
-        /* Otherwise do a normal I/O complete request */
-        DPRINT("Completing IRP %p Status %x\n", Irp, Status);
-        FsRtlCompleteRequest(Irp, Status);
-        *NewStatus = Status;
-    }
+    PLOCK_INFORMATION Info = CONTAINING_RECORD(Csq, LOCK_INFORMATION, Csq);
+    KeAcquireSpinLock(&Info->CsqLock, Irql);
 }
 
-/* PUBLIC FUNCTIONS **********************************************************/
-
-/*
- * @implemented
- */
-PFILE_LOCK_INFO
-NTAPI
-FsRtlGetNextFileLock(IN PFILE_LOCK FileLock,
-                     IN BOOLEAN Restart)
-{
-    PCOMBINED_LOCK_ELEMENT Entry;
-    if (!FileLock->LockInformation) return NULL;
-    Entry = RtlEnumerateGenericTable(FileLock->LockInformation, Restart);
-    if (!Entry) return NULL;
-    else return &Entry->Exclusive.FileLock;
-}
-
+static
 VOID
 NTAPI
-FsRtlpExpandLockElement
-(PCOMBINED_LOCK_ELEMENT ToExpand,
- PCOMBINED_LOCK_ELEMENT Conflict)
+LockReleaseQueueLock(
+    _In_ PIO_CSQ Csq,
+    _In_ KIRQL Irql)
 {
-    if (ToExpand->Exclusive.FileLock.StartingByte.QuadPart >
-        Conflict->Exclusive.FileLock.StartingByte.QuadPart)
-    {
-        ToExpand->Exclusive.FileLock.StartingByte =
-            Conflict->Exclusive.FileLock.StartingByte;
-    }
-    if (ToExpand->Exclusive.FileLock.EndingByte.QuadPart <
-        Conflict->Exclusive.FileLock.EndingByte.QuadPart)
-    {
-        ToExpand->Exclusive.FileLock.EndingByte =
-            Conflict->Exclusive.FileLock.EndingByte;
-    }
+    PLOCK_INFORMATION Info = CONTAINING_RECORD(Csq, LOCK_INFORMATION, Csq);
+    KeReleaseSpinLock(&Info->CsqLock, Irql);
 }
 
-/* This function expands the conflicting range Conflict by removing and reinserting it,
-   then adds a shared range of the same size */
-PCOMBINED_LOCK_ELEMENT
+static
+VOID
 NTAPI
-FsRtlpRebuildSharedLockRange
-(PFILE_LOCK FileLock,
- PLOCK_INFORMATION LockInfo,
- PCOMBINED_LOCK_ELEMENT Conflict)
+LockCompleteCanceledIrp(
+    _In_ PIO_CSQ Csq,
+    _Inout_ PIRP Irp)
 {
-    /* Starting at Conflict->StartingByte and going to Conflict->EndingByte
-     * capture and expand a shared range from the shared range list.
-     * Finish when we've incorporated all overlapping shared regions.
-     */
-    BOOLEAN InsertedNew = FALSE, RemovedOld;
-    COMBINED_LOCK_ELEMENT NewElement = *Conflict;
-    PCOMBINED_LOCK_ELEMENT Entry;
-    while ((Entry = RtlLookupElementGenericTable
-            (FileLock->LockInformation, &NewElement)))
-    {
-        FsRtlpExpandLockElement(&NewElement, Entry);
-        RemovedOld = RtlDeleteElementGenericTable
-            (&LockInfo->RangeTable,
-             Entry);
-        ASSERT(RemovedOld);
-    }
-    Conflict = RtlInsertElementGenericTable
-        (&LockInfo->RangeTable,
-         &NewElement,
-         sizeof(NewElement),
-         &InsertedNew);
-    ASSERT(InsertedNew);
-    return Conflict;
+    PLOCK_INFORMATION Info = CONTAINING_RECORD(Csq, LOCK_INFORMATION, Csq);
+    LockCompleteIrp(Info->Complete, Irp->Tail.Overlay.DriverContext[0], Irp, STATUS_CANCELLED);
 }
 
-/*
- * @implemented
- */
+static
+PLOCK_INFORMATION
+NTAPI
+LockInitializeTable(
+    _Inout_ PFILE_LOCK FileLock)
+{
+    PLOCK_INFORMATION Info, Existing;
+
+    Info = ExAllocatePoolWithTag(NonPagedPool, sizeof(*Info), TAG_FLOCK);
+    if (!Info)
+        return NULL;
+
+    RtlZeroMemory(Info, sizeof(*Info));
+    ExInitializeFastMutex(&Info->Mutex);
+    Info->Complete = FileLock->CompleteLockIrpRoutine;
+    KeInitializeSpinLock(&Info->CsqLock);
+    InitializeListHead(&Info->CsqList);
+    IoCsqInitializeEx(&Info->Csq,
+                      LockInsertIrpEx,
+                      LockRemoveIrp,
+                      LockPeekNextIrp,
+                      LockAcquireQueueLock,
+                      LockReleaseQueueLock,
+                      LockCompleteCanceledIrp);
+
+    Existing = InterlockedCompareExchangePointer(&FileLock->LockInformation, Info, NULL);
+    if (!Existing)
+        return Info;
+
+    ExFreePoolWithTag(Info, TAG_FLOCK);
+    return Existing;
+}
+
+static
 BOOLEAN
 NTAPI
-FsRtlPrivateLock(IN PFILE_LOCK FileLock,
-                 IN PFILE_OBJECT FileObject,
-                 IN PLARGE_INTEGER FileOffset,
-                 IN PLARGE_INTEGER Length,
-                 IN PEPROCESS Process,
-                 IN ULONG Key,
-                 IN BOOLEAN FailImmediately,
-                 IN BOOLEAN ExclusiveLock,
-                 OUT PIO_STATUS_BLOCK IoStatus,
-                 IN PIRP Irp OPTIONAL,
-                 IN PVOID Context OPTIONAL,
-                 IN BOOLEAN AlreadySynchronized)
+LockSetRange(
+    _Out_ PFILE_LOCK_INFO Lock,
+    _In_ PFILE_OBJECT FileObject,
+    _In_ PLARGE_INTEGER Offset,
+    _In_ PLARGE_INTEGER Length,
+    _In_ PVOID Process,
+    _In_ ULONG Key,
+    _In_ BOOLEAN Exclusive)
 {
-    NTSTATUS Status;
-    COMBINED_LOCK_ELEMENT ToInsert;
-    PCOMBINED_LOCK_ELEMENT Conflict;
-    PLOCK_INFORMATION LockInfo;
-    PLOCK_SHARED_RANGE NewSharedRange;
-    BOOLEAN InsertedNew;
-    ULARGE_INTEGER UnsignedStart;
-    ULARGE_INTEGER UnsignedEnd;
+    ULONGLONG Start = Offset->QuadPart;
+    ULONGLONG End = Start + Length->QuadPart - 1;
 
-    DPRINT("FsRtlPrivateLock(%wZ, Offset %08x%08x (%d), Length %08x%08x (%d), Key %x, FailImmediately %u, Exclusive %u)\n",
-           &FileObject->FileName,
-           FileOffset->HighPart,
-           FileOffset->LowPart,
-           (int)FileOffset->QuadPart,
-           Length->HighPart,
-           Length->LowPart,
-           (int)Length->QuadPart,
-           Key,
-           FailImmediately,
-           ExclusiveLock);
+    Lock->StartingByte = *Offset;
+    Lock->Length = *Length;
+    Lock->EndingByte.QuadPart = End;
+    Lock->FileObject = FileObject;
+    Lock->ProcessId = Process;
+    Lock->Key = Key;
+    Lock->ExclusiveLock = !!Exclusive;
+    return !Length->QuadPart || End >= Start;
+}
 
-    UnsignedStart.QuadPart = FileOffset->QuadPart;
-    UnsignedEnd.QuadPart = FileOffset->QuadPart + Length->QuadPart;
+static
+PRTL_SPLAY_LINKS *
+NTAPI
+LockRoot(
+    _In_ PLOCK_INFORMATION Info,
+    _In_ PFILE_LOCK_INFO Lock)
+{
+    if (Lock->ExclusiveLock && Lock->Length.QuadPart)
+        return &Info->Exclusive;
+    return &Info->Other;
+}
 
-    if (UnsignedEnd.QuadPart < UnsignedStart.QuadPart)
+static
+PLOCK_RANGE
+NTAPI
+LockNode(
+    _In_opt_ PRTL_SPLAY_LINKS Links)
+{
+    return Links ? CONTAINING_RECORD(Links, LOCK_RANGE, Links) : NULL;
+}
+
+static
+PLOCK_RANGE
+NTAPI
+LockFirst(
+    _In_opt_ PRTL_SPLAY_LINKS Root)
+{
+    if (!Root)
+        return NULL;
+
+    while (RtlLeftChild(Root))
+        Root = RtlLeftChild(Root);
+    return LockNode(Root);
+}
+
+static
+PLOCK_RANGE
+NTAPI
+LockNext(
+    _In_ PLOCK_RANGE Range)
+{
+    return LockNode(RtlRealSuccessor(&Range->Links));
+}
+
+static
+NTSTATUS
+NTAPI
+LockInsertRange(
+    _Inout_ PLOCK_INFORMATION Info,
+    _In_ PFILE_LOCK_INFO Lock)
+{
+    PRTL_SPLAY_LINKS *Root = LockRoot(Info, Lock);
+    PRTL_SPLAY_LINKS Parent = *Root;
+    PLOCK_RANGE Range;
+
+    Range = ExAllocatePoolWithTag(NonPagedPool, sizeof(*Range), TAG_RANGE);
+    if (!Range)
+        return STATUS_INSUFFICIENT_RESOURCES;
+
+    Range->Lock = *Lock;
+    RtlInitializeSplayLinks(&Range->Links);
+    while (Parent)
     {
-        DPRINT("File offset out of range\n");
-        IoStatus->Status = STATUS_INVALID_PARAMETER;
-        if (Irp)
+        if ((ULONGLONG)Lock->StartingByte.QuadPart <
+            (ULONGLONG)LockNode(Parent)->Lock.StartingByte.QuadPart)
         {
-            DPRINT("Complete lock %p Status %x\n", Irp, IoStatus->Status);
-            FsRtlCompleteLockIrpReal
-                (FileLock->CompleteLockIrpRoutine,
-                 Context,
-                 Irp,
-                 IoStatus->Status,
-                 &Status,
-                 FileObject);
-        }
-        return FALSE;
-    }
-
-    /* Initialize the lock, if necessary */
-    if (!FileLock->LockInformation)
-    {
-        LockInfo = ExAllocatePoolWithTag(NonPagedPool, sizeof(LOCK_INFORMATION), TAG_FLOCK);
-        if (!LockInfo)
-        {
-            IoStatus->Status = STATUS_NO_MEMORY;
-            return FALSE;
-        }
-        FileLock->LockInformation = LockInfo;
-
-        LockInfo->BelongsTo = FileLock;
-        InitializeListHead(&LockInfo->SharedLocks);
-
-        RtlInitializeGenericTable
-            (&LockInfo->RangeTable,
-             LockCompare,
-             LockAllocate,
-             LockFree,
-             NULL);
-
-        KeInitializeSpinLock(&LockInfo->CsqLock);
-        InitializeListHead(&LockInfo->CsqList);
-
-        IoCsqInitializeEx
-            (&LockInfo->Csq,
-             LockInsertIrpEx,
-             LockRemoveIrp,
-             LockPeekNextIrp,
-             LockAcquireQueueLock,
-             LockReleaseQueueLock,
-             LockCompleteCanceledIrp);
-    }
-
-    LockInfo = FileLock->LockInformation;
-    ToInsert.Exclusive.FileLock.FileObject = FileObject;
-    ToInsert.Exclusive.FileLock.StartingByte = *FileOffset;
-    ToInsert.Exclusive.FileLock.EndingByte.QuadPart = FileOffset->QuadPart + Length->QuadPart;
-    ToInsert.Exclusive.FileLock.ProcessId = Process;
-    ToInsert.Exclusive.FileLock.Key = Key;
-    ToInsert.Exclusive.FileLock.ExclusiveLock = ExclusiveLock;
-
-    Conflict = RtlInsertElementGenericTable
-        (FileLock->LockInformation,
-         &ToInsert,
-         sizeof(ToInsert),
-         &InsertedNew);
-
-    if (Conflict && !InsertedNew)
-    {
-        if (Conflict->Exclusive.FileLock.ExclusiveLock || ExclusiveLock)
-        {
-            DPRINT("Conflict %08x%08x:%08x%08x Exc %u (Want Exc %u)\n",
-                   Conflict->Exclusive.FileLock.StartingByte.HighPart,
-                   Conflict->Exclusive.FileLock.StartingByte.LowPart,
-                   Conflict->Exclusive.FileLock.EndingByte.HighPart,
-                   Conflict->Exclusive.FileLock.EndingByte.LowPart,
-                   Conflict->Exclusive.FileLock.ExclusiveLock,
-                   ExclusiveLock);
-            if (FailImmediately)
+            if (!RtlLeftChild(Parent))
             {
-                DPRINT("STATUS_FILE_LOCK_CONFLICT\n");
-                IoStatus->Status = STATUS_FILE_LOCK_CONFLICT;
-                if (Irp)
-                {
-                    DPRINT("STATUS_FILE_LOCK_CONFLICT: Complete\n");
-                    FsRtlCompleteLockIrpReal
-                        (FileLock->CompleteLockIrpRoutine,
-                         Context,
-                         Irp,
-                         IoStatus->Status,
-                         &Status,
-                         FileObject);
-                }
-                return FALSE;
+                RtlInsertAsLeftChild(Parent, &Range->Links);
+                break;
             }
-            else
-            {
-                IoStatus->Status = STATUS_PENDING;
-                if (Irp)
-                {
-                    Irp->IoStatus.Information = LockInfo->Generation;
-                    IoMarkIrpPending(Irp);
-                    IoCsqInsertIrpEx
-                        (&LockInfo->Csq,
-                         Irp,
-                         NULL,
-                         NULL);
-                }
-            }
-            return FALSE;
+            Parent = RtlLeftChild(Parent);
         }
         else
         {
-            ULONG i;
-            /* We know of at least one lock in range that's shared.  We need to
-             * find out if any more exist and any are exclusive. */
-            for (i = 0; i < RtlNumberGenericTableElements(&LockInfo->RangeTable); i++)
+            if (!RtlRightChild(Parent))
             {
-                Conflict = RtlGetElementGenericTable(&LockInfo->RangeTable, i);
-
-                /* The first argument will be inserted as a shared range */
-                if (Conflict && (LockCompare(&LockInfo->RangeTable, Conflict, &ToInsert) == GenericEqual))
-                {
-                    if (Conflict->Exclusive.FileLock.ExclusiveLock)
-                    {
-                        /* Found an exclusive match */
-                        if (FailImmediately)
-                        {
-                            IoStatus->Status = STATUS_FILE_LOCK_CONFLICT;
-                            DPRINT("STATUS_FILE_LOCK_CONFLICT\n");
-                            if (Irp)
-                            {
-                                DPRINT("STATUS_FILE_LOCK_CONFLICT: Complete\n");
-                                FsRtlCompleteLockIrpReal
-                                    (FileLock->CompleteLockIrpRoutine,
-                                     Context,
-                                     Irp,
-                                     IoStatus->Status,
-                                     &Status,
-                                     FileObject);
-                            }
-                        }
-                        else
-                        {
-                            IoStatus->Status = STATUS_PENDING;
-                            if (Irp)
-                            {
-                                IoMarkIrpPending(Irp);
-                                IoCsqInsertIrpEx
-                                    (&LockInfo->Csq,
-                                     Irp,
-                                     NULL,
-                                     NULL);
-                            }
-                        }
-                        return FALSE;
-                    }
-                }
+                RtlInsertAsRightChild(Parent, &Range->Links);
+                break;
             }
-
-            DPRINT("Overlapping shared lock %wZ %08x%08x %08x%08x\n",
-                   &FileObject->FileName,
-                   Conflict->Exclusive.FileLock.StartingByte.HighPart,
-                   Conflict->Exclusive.FileLock.StartingByte.LowPart,
-                   Conflict->Exclusive.FileLock.EndingByte.HighPart,
-                   Conflict->Exclusive.FileLock.EndingByte.LowPart);
-            Conflict = FsRtlpRebuildSharedLockRange(FileLock,
-                                                    LockInfo,
-                                                    &ToInsert);
-            if (!Conflict)
-            {
-                IoStatus->Status = STATUS_NO_MEMORY;
-                if (Irp)
-                {
-                    FsRtlCompleteLockIrpReal
-                        (FileLock->CompleteLockIrpRoutine,
-                         Context,
-                         Irp,
-                         IoStatus->Status,
-                         &Status,
-                         FileObject);
-                }
-            }
-
-            /* We got here because there were only overlapping shared locks */
-            /* A shared lock is both a range *and* a list entry.  Insert the
-               entry here. */
-
-            DPRINT("Adding shared lock %wZ\n", &FileObject->FileName);
-            NewSharedRange =
-                ExAllocatePoolWithTag(NonPagedPool, sizeof(*NewSharedRange), TAG_RANGE);
-            if (!NewSharedRange)
-            {
-                IoStatus->Status = STATUS_NO_MEMORY;
-                if (Irp)
-                {
-                    FsRtlCompleteLockIrpReal
-                        (FileLock->CompleteLockIrpRoutine,
-                         Context,
-                         Irp,
-                         IoStatus->Status,
-                         &Status,
-                         FileObject);
-                }
-                return FALSE;
-            }
-            DPRINT("Adding shared lock %wZ\n", &FileObject->FileName);
-            NewSharedRange->Start = *FileOffset;
-            NewSharedRange->End.QuadPart = FileOffset->QuadPart + Length->QuadPart;
-            NewSharedRange->Key = Key;
-            NewSharedRange->ProcessId = ToInsert.Exclusive.FileLock.ProcessId;
-            InsertTailList(&LockInfo->SharedLocks, &NewSharedRange->Entry);
-
-            DPRINT("Acquired shared lock %wZ %08x%08x %08x%08x\n",
-                   &FileObject->FileName,
-                   Conflict->Exclusive.FileLock.StartingByte.HighPart,
-                   Conflict->Exclusive.FileLock.StartingByte.LowPart,
-                   Conflict->Exclusive.FileLock.EndingByte.HighPart,
-                   Conflict->Exclusive.FileLock.EndingByte.LowPart);
-            IoStatus->Status = STATUS_SUCCESS;
-            if (Irp)
-            {
-                FsRtlCompleteLockIrpReal
-                    (FileLock->CompleteLockIrpRoutine,
-                     Context,
-                     Irp,
-                     IoStatus->Status,
-                     &Status,
-                     FileObject);
-            }
-            return TRUE;
+            Parent = RtlRightChild(Parent);
         }
     }
-    else if (!Conflict)
+
+    *Root = RtlSplay(&Range->Links);
+    return STATUS_SUCCESS;
+}
+
+/* Nonempty exclusive ranges cannot overlap and are also ordered by end. */
+static
+PLOCK_RANGE
+NTAPI
+LockFindExclusive(
+    _Inout_ PLOCK_INFORMATION Info,
+    _In_ ULONGLONG Offset)
+{
+    PRTL_SPLAY_LINKS Link = Info->Exclusive;
+    PRTL_SPLAY_LINKS First = NULL;
+
+    while (Link)
     {
-        /* Conflict here is (or would be) the newly inserted element, but we ran
-         * out of space probably. */
-        IoStatus->Status = STATUS_NO_MEMORY;
-        if (Irp)
+        if ((ULONGLONG)LockNode(Link)->Lock.EndingByte.QuadPart < Offset)
+            Link = RtlRightChild(Link);
+        else
         {
-            FsRtlCompleteLockIrpReal
-                (FileLock->CompleteLockIrpRoutine,
-                 Context,
-                 Irp,
-                 IoStatus->Status,
-                 &Status,
-                 FileObject);
+            First = Link;
+            Link = RtlLeftChild(Link);
         }
-        return FALSE;
     }
-    else
+
+    if (First)
+        Info->Exclusive = RtlSplay(First);
+    return LockNode(First);
+}
+
+static
+BOOLEAN
+NTAPI
+LockAllowsAccess(
+    _Inout_ PLOCK_INFORMATION Info,
+    _In_ PFILE_LOCK_INFO Request,
+    _In_ BOOLEAN Acquiring)
+{
+    ULONGLONG Start = Request->StartingByte.QuadPart;
+    ULONGLONG End = Request->EndingByte.QuadPart;
+    PLOCK_RANGE Range;
+    PFILE_LOCK_INFO Held;
+
+    for (Range = LockFindExclusive(Info, Start);
+         Range && (ULONGLONG)Range->Lock.StartingByte.QuadPart <= End;
+         Range = LockNext(Range))
     {
-        DPRINT("Inserted new lock %wZ %08x%08x %08x%08x exclusive %u\n",
-               &FileObject->FileName,
-               Conflict->Exclusive.FileLock.StartingByte.HighPart,
-               Conflict->Exclusive.FileLock.StartingByte.LowPart,
-               Conflict->Exclusive.FileLock.EndingByte.HighPart,
-               Conflict->Exclusive.FileLock.EndingByte.LowPart,
-               Conflict->Exclusive.FileLock.ExclusiveLock);
-        if (!ExclusiveLock)
+        Held = &Range->Lock;
+        if ((Acquiring && Request->ExclusiveLock) ||
+            Held->FileObject != Request->FileObject ||
+            Held->ProcessId != Request->ProcessId ||
+            Held->Key != Request->Key)
         {
-            NewSharedRange =
-                ExAllocatePoolWithTag(NonPagedPool, sizeof(*NewSharedRange), TAG_RANGE);
-            if (!NewSharedRange)
-            {
-                IoStatus->Status = STATUS_NO_MEMORY;
-                if (Irp)
-                {
-                    FsRtlCompleteLockIrpReal
-                        (FileLock->CompleteLockIrpRoutine,
-                         Context,
-                         Irp,
-                         IoStatus->Status,
-                         &Status,
-                         FileObject);
-                }
-                return FALSE;
-            }
-            DPRINT("Adding shared lock %wZ\n", &FileObject->FileName);
-            NewSharedRange->Start = *FileOffset;
-            NewSharedRange->End.QuadPart = FileOffset->QuadPart + Length->QuadPart;
-            NewSharedRange->Key = Key;
-            NewSharedRange->ProcessId = Process;
-            InsertTailList(&LockInfo->SharedLocks, &NewSharedRange->Entry);
-        }
-
-        /* Assume all is cool, and lock is set */
-        IoStatus->Status = STATUS_SUCCESS;
-
-        if (Irp)
-        {
-            /* Complete the request */
-            FsRtlCompleteLockIrpReal(FileLock->CompleteLockIrpRoutine,
-                                     Context,
-                                     Irp,
-                                     IoStatus->Status,
-                                     &Status,
-                                     FileObject);
-
-            /* Update the status */
-            IoStatus->Status = Status;
+            return FALSE;
         }
     }
 
+    for (Range = LockFirst(Info->Other);
+         Range && (ULONGLONG)Range->Lock.StartingByte.QuadPart <= End;
+         Range = LockNext(Range))
+    {
+        Held = &Range->Lock;
+        if ((ULONGLONG)Held->EndingByte.QuadPart < Start ||
+            (!Held->Length.QuadPart && !Request->Length.QuadPart))
+        {
+            continue;
+        }
+
+        if (!Held->ExclusiveLock)
+        {
+            if (Request->ExclusiveLock)
+                return FALSE;
+        }
+        else if ((Acquiring && Request->ExclusiveLock) ||
+                 Held->FileObject != Request->FileObject ||
+                 Held->ProcessId != Request->ProcessId ||
+                 Held->Key != Request->Key)
+        {
+            return FALSE;
+        }
+    }
     return TRUE;
 }
 
-/*
- * @implemented
- */
-BOOLEAN
+static
+PLOCK_RANGE
 NTAPI
-FsRtlCheckLockForReadAccess(IN PFILE_LOCK FileLock,
-                            IN PIRP Irp)
+LockEnumerate(
+    _In_ PLOCK_INFORMATION Info,
+    _In_opt_ PLOCK_RANGE Previous)
 {
-    BOOLEAN Result;
-    PIO_STACK_LOCATION IoStack = IoGetCurrentIrpStackLocation(Irp);
-    COMBINED_LOCK_ELEMENT ToFind;
-    PCOMBINED_LOCK_ELEMENT Found;
-    PEPROCESS Process = IoGetRequestorProcess(Irp);
-    DPRINT("CheckLockForReadAccess(%wZ, Offset %08x%08x, Length %x)\n",
-           &IoStack->FileObject->FileName,
-           IoStack->Parameters.Read.ByteOffset.HighPart,
-           IoStack->Parameters.Read.ByteOffset.LowPart,
-           IoStack->Parameters.Read.Length);
-    if (!FileLock->LockInformation) {
-        DPRINT("CheckLockForReadAccess(%wZ) => TRUE\n", &IoStack->FileObject->FileName);
-        return TRUE;
-    }
-    ToFind.Exclusive.FileLock.StartingByte = IoStack->Parameters.Read.ByteOffset;
-    ToFind.Exclusive.FileLock.EndingByte.QuadPart =
-        ToFind.Exclusive.FileLock.StartingByte.QuadPart +
-        IoStack->Parameters.Read.Length;
-    Found = RtlLookupElementGenericTable
-        (FileLock->LockInformation,
-         &ToFind);
-    if (!Found) {
-        DPRINT("CheckLockForReadAccess(%wZ) => TRUE\n", &IoStack->FileObject->FileName);
-        return TRUE;
-    }
-    Result = !Found->Exclusive.FileLock.ExclusiveLock ||
-        (IoStack->Parameters.Read.Key == Found->Exclusive.FileLock.Key &&
-         Process == Found->Exclusive.FileLock.ProcessId);
-    DPRINT("CheckLockForReadAccess(%wZ) => %s\n", &IoStack->FileObject->FileName, Result ? "TRUE" : "FALSE");
-    return Result;
-}
+    PLOCK_RANGE Next;
 
-/*
- * @implemented
- */
-BOOLEAN
-NTAPI
-FsRtlCheckLockForWriteAccess(IN PFILE_LOCK FileLock,
-                             IN PIRP Irp)
-{
-    BOOLEAN Result;
-    PIO_STACK_LOCATION IoStack = IoGetCurrentIrpStackLocation(Irp);
-    COMBINED_LOCK_ELEMENT ToFind;
-    PCOMBINED_LOCK_ELEMENT Found;
-    PEPROCESS Process = Irp->Tail.Overlay.Thread->ThreadsProcess;
-    DPRINT("CheckLockForWriteAccess(%wZ, Offset %08x%08x, Length %x)\n",
-           &IoStack->FileObject->FileName,
-           IoStack->Parameters.Write.ByteOffset.HighPart,
-           IoStack->Parameters.Write.ByteOffset.LowPart,
-           IoStack->Parameters.Write.Length);
-    if (!FileLock->LockInformation) {
-        DPRINT("CheckLockForWriteAccess(%wZ) => TRUE\n", &IoStack->FileObject->FileName);
-        return TRUE;
-    }
-    ToFind.Exclusive.FileLock.StartingByte = IoStack->Parameters.Write.ByteOffset;
-    ToFind.Exclusive.FileLock.EndingByte.QuadPart =
-        ToFind.Exclusive.FileLock.StartingByte.QuadPart +
-        IoStack->Parameters.Write.Length;
-    Found = RtlLookupElementGenericTable
-        (FileLock->LockInformation,
-         &ToFind);
-    if (!Found) {
-        DPRINT("CheckLockForWriteAccess(%wZ) => TRUE\n", &IoStack->FileObject->FileName);
-        return TRUE;
-    }
-    Result = Process == Found->Exclusive.FileLock.ProcessId;
-    DPRINT("CheckLockForWriteAccess(%wZ) => %s\n", &IoStack->FileObject->FileName, Result ? "TRUE" : "FALSE");
-    return Result;
-}
-
-/*
- * @implemented
- */
-BOOLEAN
-NTAPI
-FsRtlFastCheckLockForRead(IN PFILE_LOCK FileLock,
-                          IN PLARGE_INTEGER FileOffset,
-                          IN PLARGE_INTEGER Length,
-                          IN ULONG Key,
-                          IN PFILE_OBJECT FileObject,
-                          IN PVOID Process)
-{
-    PEPROCESS EProcess = Process;
-    COMBINED_LOCK_ELEMENT ToFind;
-    PCOMBINED_LOCK_ELEMENT Found;
-    DPRINT("FsRtlFastCheckLockForRead(%wZ, Offset %08x%08x, Length %08x%08x, Key %x)\n",
-           &FileObject->FileName,
-           FileOffset->HighPart,
-           FileOffset->LowPart,
-           Length->HighPart,
-           Length->LowPart,
-           Key);
-    ToFind.Exclusive.FileLock.StartingByte = *FileOffset;
-    ToFind.Exclusive.FileLock.EndingByte.QuadPart =
-        FileOffset->QuadPart + Length->QuadPart;
-    if (!FileLock->LockInformation) return TRUE;
-    Found = RtlLookupElementGenericTable
-        (FileLock->LockInformation,
-         &ToFind);
-    if (!Found || !Found->Exclusive.FileLock.ExclusiveLock) return TRUE;
-    return Found->Exclusive.FileLock.Key == Key &&
-        Found->Exclusive.FileLock.ProcessId == EProcess;
-}
-
-/*
- * @implemented
- */
-BOOLEAN
-NTAPI
-FsRtlFastCheckLockForWrite(IN PFILE_LOCK FileLock,
-                           IN PLARGE_INTEGER FileOffset,
-                           IN PLARGE_INTEGER Length,
-                           IN ULONG Key,
-                           IN PFILE_OBJECT FileObject,
-                           IN PVOID Process)
-{
-    BOOLEAN Result;
-    PEPROCESS EProcess = Process;
-    COMBINED_LOCK_ELEMENT ToFind;
-    PCOMBINED_LOCK_ELEMENT Found;
-    DPRINT("FsRtlFastCheckLockForWrite(%wZ, Offset %08x%08x, Length %08x%08x, Key %x)\n",
-           &FileObject->FileName,
-           FileOffset->HighPart,
-           FileOffset->LowPart,
-           Length->HighPart,
-           Length->LowPart,
-           Key);
-    ToFind.Exclusive.FileLock.StartingByte = *FileOffset;
-    ToFind.Exclusive.FileLock.EndingByte.QuadPart =
-        FileOffset->QuadPart + Length->QuadPart;
-    if (!FileLock->LockInformation) {
-        DPRINT("CheckForWrite(%wZ) => TRUE\n", &FileObject->FileName);
-        return TRUE;
-    }
-    Found = RtlLookupElementGenericTable
-        (FileLock->LockInformation,
-         &ToFind);
-    if (!Found) {
-        DPRINT("CheckForWrite(%wZ) => TRUE\n", &FileObject->FileName);
-        return TRUE;
-    }
-    Result = Found->Exclusive.FileLock.Key == Key &&
-        Found->Exclusive.FileLock.ProcessId == EProcess;
-    DPRINT("CheckForWrite(%wZ) => %s\n", &FileObject->FileName, Result ? "TRUE" : "FALSE");
-    return Result;
-}
-
-/*
- * @implemented
- */
-NTSTATUS
-NTAPI
-FsRtlFastUnlockSingle(IN PFILE_LOCK FileLock,
-                      IN PFILE_OBJECT FileObject,
-                      IN PLARGE_INTEGER FileOffset,
-                      IN PLARGE_INTEGER Length,
-                      IN PEPROCESS Process,
-                      IN ULONG Key,
-                      IN PVOID Context OPTIONAL,
-                      IN BOOLEAN AlreadySynchronized)
-{
-    BOOLEAN FoundShared = FALSE;
-    PLIST_ENTRY SharedEntry;
-    PLOCK_SHARED_RANGE SharedRange = NULL;
-    COMBINED_LOCK_ELEMENT Find;
-    PCOMBINED_LOCK_ELEMENT Entry;
-    PIRP NextMatchingLockIrp;
-    PLOCK_INFORMATION InternalInfo = FileLock->LockInformation;
-    DPRINT("FsRtlFastUnlockSingle(%wZ, Offset %08x%08x (%d), Length %08x%08x (%d), Key %x)\n",
-           &FileObject->FileName,
-           FileOffset->HighPart,
-           FileOffset->LowPart,
-           (int)FileOffset->QuadPart,
-           Length->HighPart,
-           Length->LowPart,
-           (int)Length->QuadPart,
-           Key);
-    // The region to unlock must correspond exactly to a previously locked region
-    // -- msdn
-    // But Windows 2003 doesn't assert on it and simply ignores that parameter
-    // ASSERT(AlreadySynchronized);
-    Find.Exclusive.FileLock.StartingByte = *FileOffset;
-    Find.Exclusive.FileLock.EndingByte.QuadPart =
-        FileOffset->QuadPart + Length->QuadPart;
-    if (!InternalInfo) {
-        DPRINT("File not previously locked (ever)\n");
-        return STATUS_RANGE_NOT_LOCKED;
-    }
-    Entry = RtlLookupElementGenericTable(&InternalInfo->RangeTable, &Find);
-    if (!Entry) {
-        DPRINT("Range not locked %wZ\n", &FileObject->FileName);
-        return STATUS_RANGE_NOT_LOCKED;
-    }
-
-    DPRINT("Found lock entry: Exclusive %u %08x%08x:%08x%08x %wZ\n",
-           Entry->Exclusive.FileLock.ExclusiveLock,
-           Entry->Exclusive.FileLock.StartingByte.HighPart,
-           Entry->Exclusive.FileLock.StartingByte.LowPart,
-           Entry->Exclusive.FileLock.EndingByte.HighPart,
-           Entry->Exclusive.FileLock.EndingByte.LowPart,
-           &FileObject->FileName);
-
-    if (Entry->Exclusive.FileLock.ExclusiveLock)
-    {
-        if (Entry->Exclusive.FileLock.Key != Key ||
-            Entry->Exclusive.FileLock.ProcessId != Process ||
-            Entry->Exclusive.FileLock.StartingByte.QuadPart != FileOffset->QuadPart ||
-            Entry->Exclusive.FileLock.EndingByte.QuadPart !=
-            FileOffset->QuadPart + Length->QuadPart)
-        {
-            DPRINT("Range not locked %wZ\n", &FileObject->FileName);
-            return STATUS_RANGE_NOT_LOCKED;
-        }
-        RtlCopyMemory(&Find, Entry, sizeof(Find));
-        // Remove the old exclusive lock region
-        RtlDeleteElementGenericTable(&InternalInfo->RangeTable, Entry);
-    }
+    if (!Previous)
+        Next = LockFirst(Info->Exclusive);
     else
     {
-        DPRINT("Shared lock %wZ Start %08x%08x End %08x%08x\n",
-               &FileObject->FileName,
-               Entry->Exclusive.FileLock.StartingByte.HighPart,
-               Entry->Exclusive.FileLock.StartingByte.LowPart,
-               Entry->Exclusive.FileLock.EndingByte.HighPart,
-               Entry->Exclusive.FileLock.EndingByte.LowPart);
-        for (SharedEntry = InternalInfo->SharedLocks.Flink;
-             SharedEntry != &InternalInfo->SharedLocks;
-             SharedEntry = SharedEntry->Flink)
-        {
-            SharedRange = CONTAINING_RECORD(SharedEntry, LOCK_SHARED_RANGE, Entry);
-            if (SharedRange->Start.QuadPart == FileOffset->QuadPart &&
-                SharedRange->End.QuadPart == FileOffset->QuadPart + Length->QuadPart &&
-                SharedRange->Key == Key &&
-                SharedRange->ProcessId == Process)
-            {
-                FoundShared = TRUE;
-                DPRINT("Found shared element to delete %wZ Start %08x%08x End %08x%08x Key %x\n",
-                       &FileObject->FileName,
-                       SharedRange->Start.HighPart,
-                       SharedRange->Start.LowPart,
-                       SharedRange->End.HighPart,
-                       SharedRange->End.LowPart,
-                       SharedRange->Key);
-                break;
-            }
-        }
-        if (FoundShared)
-        {
-            /* Remove the found range from the shared range lists */
-            RemoveEntryList(&SharedRange->Entry);
-            ExFreePoolWithTag(SharedRange, TAG_RANGE);
-            /* We need to rebuild the list of shared ranges. */
-            DPRINT("Removing the lock entry %wZ (%08x%08x:%08x%08x)\n",
-                   &FileObject->FileName,
-                   Entry->Exclusive.FileLock.StartingByte.HighPart,
-                   Entry->Exclusive.FileLock.StartingByte.LowPart,
-                   Entry->Exclusive.FileLock.EndingByte.HighPart,
-                   Entry->Exclusive.FileLock.EndingByte.LowPart);
+        Next = LockNext(Previous);
+        if (!Next && LockRoot(Info, &Previous->Lock) == &Info->Other)
+            return NULL;
+    }
+    return Next ? Next : LockFirst(Info->Other);
+}
 
-            /* Remember what was in there and remove it from the table */
-            Find = *Entry;
-            RtlDeleteElementGenericTable(&InternalInfo->RangeTable, &Find);
-            /* Put shared locks back in place */
-            for (SharedEntry = InternalInfo->SharedLocks.Flink;
-                 SharedEntry != &InternalInfo->SharedLocks;
-                 SharedEntry = SharedEntry->Flink)
-            {
-                COMBINED_LOCK_ELEMENT LockElement;
-                SharedRange = CONTAINING_RECORD(SharedEntry, LOCK_SHARED_RANGE, Entry);
-                LockElement.Exclusive.FileLock.FileObject = FileObject;
-                LockElement.Exclusive.FileLock.StartingByte = SharedRange->Start;
-                LockElement.Exclusive.FileLock.EndingByte = SharedRange->End;
-                LockElement.Exclusive.FileLock.ProcessId = SharedRange->ProcessId;
-                LockElement.Exclusive.FileLock.Key = SharedRange->Key;
-                LockElement.Exclusive.FileLock.ExclusiveLock = FALSE;
+PFILE_LOCK_INFO
+NTAPI
+FsRtlGetNextFileLock(
+    _In_ PFILE_LOCK FileLock,
+    _In_ BOOLEAN Restart)
+{
+    PLOCK_INFORMATION Info = ReadPointerAcquire(&FileLock->LockInformation);
+    PLOCK_RANGE Range;
+    PFILE_LOCK_INFO Result = NULL;
 
-                if (LockCompare(&InternalInfo->RangeTable, &Find, &LockElement) != GenericEqual)
-                {
-                    DPRINT("Skipping range %08x%08x:%08x%08x\n",
-                           LockElement.Exclusive.FileLock.StartingByte.HighPart,
-                           LockElement.Exclusive.FileLock.StartingByte.LowPart,
-                           LockElement.Exclusive.FileLock.EndingByte.HighPart,
-                           LockElement.Exclusive.FileLock.EndingByte.LowPart);
-                    continue;
-                }
-                DPRINT("Re-creating range %08x%08x:%08x%08x\n",
-                       LockElement.Exclusive.FileLock.StartingByte.HighPart,
-                       LockElement.Exclusive.FileLock.StartingByte.LowPart,
-                       LockElement.Exclusive.FileLock.EndingByte.HighPart,
-                       LockElement.Exclusive.FileLock.EndingByte.LowPart);
-                FsRtlpRebuildSharedLockRange(FileLock, InternalInfo, &LockElement);
-            }
-        }
+    if (!Info)
+        return NULL;
+
+    ExAcquireFastMutex(&Info->Mutex);
+    Range = Restart ? LockEnumerate(Info, NULL) : FileLock->LastReturnedLock;
+    if (Range)
+    {
+        FileLock->LastReturnedLockInfo = Range->Lock;
+        FileLock->LastReturnedLock = LockEnumerate(Info, Range);
+        Result = &FileLock->LastReturnedLockInfo;
+    }
+    ExReleaseFastMutex(&Info->Mutex);
+    return Result;
+}
+
+static
+VOID
+NTAPI
+LockRetryWaiters(
+    _Inout_ PFILE_LOCK FileLock,
+    _Inout_ PLOCK_INFORMATION Info)
+{
+    LOCK_OWNER Retry = {0};
+    PIRP Irp;
+
+    while ((Irp = IoCsqRemoveNextIrp(&Info->Csq, &Retry)))
+        FsRtlProcessFileLock(FileLock, Irp, Irp->Tail.Overlay.DriverContext[0]);
+}
+
+static
+VOID
+NTAPI
+LockDetach(
+    _Inout_ PFILE_LOCK FileLock,
+    _Inout_ PLOCK_INFORMATION Info,
+    _Inout_ PLOCK_RANGE Range)
+{
+    PRTL_SPLAY_LINKS *Root = LockRoot(Info, &Range->Lock);
+
+    if (FileLock->LastReturnedLock == Range)
+        FileLock->LastReturnedLock = LockEnumerate(Info, Range);
+    *Root = RtlDelete(&Range->Links);
+    FileLock->FastIoIsQuestionable = (Info->Exclusive || Info->Other);
+}
+
+static
+NTSTATUS
+NTAPI
+LockRemoveSingle(
+    _Inout_ PFILE_LOCK FileLock,
+    _Inout_ PLOCK_INFORMATION Info,
+    _In_ PFILE_LOCK_INFO Request,
+    _In_opt_ PVOID Context,
+    _In_ BOOLEAN Rollback)
+{
+    PLOCK_RANGE Range = NULL;
+    PFILE_LOCK_INFO Held;
+    ULONG Pass;
+
+    ExAcquireFastMutex(&Info->Mutex);
+    for (Pass = 0; Pass < 2; Pass++)
+    {
+        if (Pass == 0)
+            Range = LockFindExclusive(Info, Request->StartingByte.QuadPart);
         else
+            Range = LockFirst(Info->Other);
+
+        for (; Range; Range = LockNext(Range))
         {
-            return STATUS_RANGE_NOT_LOCKED;
+            Held = &Range->Lock;
+            if ((ULONGLONG)Held->StartingByte.QuadPart > (ULONGLONG)Request->StartingByte.QuadPart)
+                break;
+
+            if (Held->StartingByte.QuadPart == Request->StartingByte.QuadPart &&
+                Held->Length.QuadPart == Request->Length.QuadPart &&
+                Held->Key == Request->Key &&
+                Held->FileObject == Request->FileObject &&
+                Held->ProcessId == Request->ProcessId &&
+                (!Rollback || Held->ExclusiveLock == Request->ExclusiveLock))
+            {
+                LockDetach(FileLock, Info, Range);
+                InterlockedIncrement(&Info->Generation);
+                ExReleaseFastMutex(&Info->Mutex);
+
+                if (!Rollback && FileLock->UnlockRoutine)
+                    FileLock->UnlockRoutine(Context, Held);
+                ExFreePoolWithTag(Range, TAG_RANGE);
+                LockRetryWaiters(FileLock, Info);
+                return STATUS_SUCCESS;
+            }
         }
     }
 
-#ifndef NDEBUG
-    DPRINT("Lock still has:\n");
-    for (SharedEntry = InternalInfo->SharedLocks.Flink;
-         SharedEntry != &InternalInfo->SharedLocks;
-         SharedEntry = SharedEntry->Flink)
-    {
-        SharedRange = CONTAINING_RECORD(SharedEntry, LOCK_SHARED_RANGE, Entry);
-        DPRINT("Shared element %wZ Offset %08x%08x Length %08x%08x Key %x\n",
-               &FileObject->FileName,
-               SharedRange->Start.HighPart,
-               SharedRange->Start.LowPart,
-               SharedRange->End.HighPart,
-               SharedRange->End.LowPart,
-               SharedRange->Key);
-    }
-#endif
+    ExReleaseFastMutex(&Info->Mutex);
+    return STATUS_RANGE_NOT_LOCKED;
+}
 
-    // this is definitely the thing we want
-    InternalInfo->Generation++;
-    while ((NextMatchingLockIrp = IoCsqRemoveNextIrp(&InternalInfo->Csq, &Find)))
+BOOLEAN
+NTAPI
+FsRtlPrivateLock(
+    _In_ PFILE_LOCK FileLock,
+    _In_ PFILE_OBJECT FileObject,
+    _In_ PLARGE_INTEGER FileOffset,
+    _In_ PLARGE_INTEGER Length,
+    _In_ PEPROCESS Process,
+    _In_ ULONG Key,
+    _In_ BOOLEAN FailImmediately,
+    _In_ BOOLEAN ExclusiveLock,
+    _Out_ PIO_STATUS_BLOCK IoStatus,
+    _In_opt_ PIRP Irp,
+    _In_opt_ PVOID Context,
+    _In_ BOOLEAN AlreadySynchronized)
+{
+    PLOCK_INFORMATION Info = ReadPointerAcquire(&FileLock->LockInformation);
+    FILE_LOCK_INFO Request;
+    NTSTATUS Status;
+    ULONG Generation;
+    PIO_STACK_LOCATION Stack;
+    UCHAR Control;
+
+    IoStatus->Information = 0;
+    if (!LockSetRange(&Request, FileObject, FileOffset, Length, Process, Key, ExclusiveLock))
     {
-        NTSTATUS Status;
-        if (NextMatchingLockIrp->IoStatus.Information == InternalInfo->Generation)
+        Status = STATUS_INVALID_LOCK_RANGE;
+        goto Complete;
+    }
+
+    if (!Info)
+    {
+        Info = LockInitializeTable(FileLock);
+        if (!Info)
         {
-            // We've already looked at this one, meaning that we looped.
-            // Put it back and exit.
-            IoCsqInsertIrpEx
-                (&InternalInfo->Csq,
-                 NextMatchingLockIrp,
-                 NULL,
-                 NULL);
+            Status = STATUS_INSUFFICIENT_RESOURCES;
+            goto Complete;
+        }
+    }
+
+    for (;;)
+    {
+        ExAcquireFastMutex(&Info->Mutex);
+        if (LockAllowsAccess(Info, &Request, TRUE))
+        {
+            Status = LockInsertRange(Info, &Request);
+            if (NT_SUCCESS(Status))
+                FileLock->FastIoIsQuestionable = TRUE;
+            ExReleaseFastMutex(&Info->Mutex);
             break;
         }
-        // Got a new lock irp... try to do the new lock operation
-        // Note that we pick an operation that would succeed at the time
-        // we looked, but can't guarantee that it won't just be re-queued
-        // because somebody else snatched part of the range in a new thread.
-        DPRINT("Locking another IRP %p for %p %wZ\n",
-               NextMatchingLockIrp, FileLock, &FileObject->FileName);
-        Status = FsRtlProcessFileLock(InternalInfo->BelongsTo, NextMatchingLockIrp, NULL);
-        if (!NT_SUCCESS(Status))
-            return Status;
-    }
 
-    DPRINT("Success %wZ\n", &FileObject->FileName);
-    return STATUS_SUCCESS;
-}
-
-/*
- * @implemented
- */
-NTSTATUS
-NTAPI
-FsRtlFastUnlockAll(IN PFILE_LOCK FileLock,
-                   IN PFILE_OBJECT FileObject,
-                   IN PEPROCESS Process,
-                   IN PVOID Context OPTIONAL)
-{
-    PLIST_ENTRY ListEntry;
-    PCOMBINED_LOCK_ELEMENT Entry;
-    PLOCK_INFORMATION InternalInfo = FileLock->LockInformation;
-    DPRINT("FsRtlFastUnlockAll(%wZ)\n", &FileObject->FileName);
-    // XXX Synchronize somehow
-    if (!FileLock->LockInformation) {
-        DPRINT("Not locked %wZ\n", &FileObject->FileName);
-        return STATUS_RANGE_NOT_LOCKED; // no locks
-    }
-    for (ListEntry = InternalInfo->SharedLocks.Flink;
-         ListEntry != &InternalInfo->SharedLocks;)
-    {
-        LARGE_INTEGER Length;
-        PLOCK_SHARED_RANGE Range = CONTAINING_RECORD(ListEntry, LOCK_SHARED_RANGE, Entry);
-        Length.QuadPart = Range->End.QuadPart - Range->Start.QuadPart;
-        ListEntry = ListEntry->Flink;
-        if (Range->ProcessId != Process)
-            continue;
-        FsRtlFastUnlockSingle
-            (FileLock,
-             FileObject,
-             &Range->Start,
-             &Length,
-             Range->ProcessId,
-             Range->Key,
-             Context,
-             TRUE);
-    }
-    for (Entry = RtlEnumerateGenericTable(&InternalInfo->RangeTable, TRUE);
-         Entry;
-         Entry = RtlEnumerateGenericTable(&InternalInfo->RangeTable, FALSE))
-    {
-        LARGE_INTEGER Length;
-        if (Entry->Exclusive.FileLock.ProcessId != Process)
-            continue;
-        // We'll take the first one to be the list head, and free the others first...
-        Length.QuadPart =
-            Entry->Exclusive.FileLock.EndingByte.QuadPart -
-            Entry->Exclusive.FileLock.StartingByte.QuadPart;
-        FsRtlFastUnlockSingle
-            (FileLock,
-             Entry->Exclusive.FileLock.FileObject,
-             &Entry->Exclusive.FileLock.StartingByte,
-             &Length,
-             Entry->Exclusive.FileLock.ProcessId,
-             Entry->Exclusive.FileLock.Key,
-             Context,
-             TRUE);
-    }
-    DPRINT("Done %wZ\n", &FileObject->FileName);
-    return STATUS_SUCCESS;
-}
-
-/*
- * @implemented
- */
-NTSTATUS
-NTAPI
-FsRtlFastUnlockAllByKey(IN PFILE_LOCK FileLock,
-                        IN PFILE_OBJECT FileObject,
-                        IN PEPROCESS Process,
-                        IN ULONG Key,
-                        IN PVOID Context OPTIONAL)
-{
-    PLIST_ENTRY ListEntry;
-    PCOMBINED_LOCK_ELEMENT Entry;
-    PLOCK_INFORMATION InternalInfo = FileLock->LockInformation;
-
-    DPRINT("FsRtlFastUnlockAllByKey(%wZ,Key %x)\n", &FileObject->FileName, Key);
-
-    // XXX Synchronize somehow
-    if (!FileLock->LockInformation) return STATUS_RANGE_NOT_LOCKED; // no locks
-    for (ListEntry = InternalInfo->SharedLocks.Flink;
-         ListEntry != &InternalInfo->SharedLocks;)
-    {
-        PLOCK_SHARED_RANGE Range = CONTAINING_RECORD(ListEntry, LOCK_SHARED_RANGE, Entry);
-        LARGE_INTEGER Length;
-        Length.QuadPart = Range->End.QuadPart - Range->Start.QuadPart;
-        ListEntry = ListEntry->Flink;
-        if (Range->ProcessId != Process ||
-            Range->Key != Key)
-            continue;
-        FsRtlFastUnlockSingle
-            (FileLock,
-             FileObject,
-             &Range->Start,
-             &Length,
-             Range->ProcessId,
-             Range->Key,
-             Context,
-             TRUE);
-    }
-    for (Entry = RtlEnumerateGenericTable(&InternalInfo->RangeTable, TRUE);
-         Entry;
-         Entry = RtlEnumerateGenericTable(&InternalInfo->RangeTable, FALSE))
-    {
-        LARGE_INTEGER Length;
-        // We'll take the first one to be the list head, and free the others first...
-        Length.QuadPart =
-            Entry->Exclusive.FileLock.EndingByte.QuadPart -
-            Entry->Exclusive.FileLock.StartingByte.QuadPart;
-        if (Entry->Exclusive.FileLock.Key == Key &&
-            Entry->Exclusive.FileLock.ProcessId == Process)
+        Generation = Info->Generation;
+        ExReleaseFastMutex(&Info->Mutex);
+        if (FailImmediately)
         {
-            FsRtlFastUnlockSingle
-                (FileLock,
-                 Entry->Exclusive.FileLock.FileObject,
-                 &Entry->Exclusive.FileLock.StartingByte,
-                 &Length,
-                 Entry->Exclusive.FileLock.ProcessId,
-                 Entry->Exclusive.FileLock.Key,
-                 Context,
-                 TRUE);
+            Status = STATUS_LOCK_NOT_GRANTED;
+            break;
         }
+
+        IoStatus->Status = STATUS_PENDING;
+        if (!Irp)
+            return FALSE;
+
+        Stack = IoGetCurrentIrpStackLocation(Irp);
+        Control = Stack->Control;
+        Irp->Tail.Overlay.DriverContext[0] = Context;
+        Irp->IoStatus.Information = Generation;
+        Status = IoCsqInsertIrpEx(&Info->Csq, Irp, NULL, NULL);
+        if (NT_SUCCESS(Status))
+            return TRUE;
+
+        /* The CSQ marks the IRP pending even if its insertion is rejected. */
+        Stack->Control = Control;
+        Irp->Tail.Overlay.DriverContext[3] = NULL;
+        if (Status != STATUS_RETRY)
+            break;
     }
 
+Complete:
+    IoStatus->Status = Status;
+    if (Irp)
+    {
+        ObReferenceObject(FileObject);
+        IoStatus->Status = LockCompleteIrp(FileLock->CompleteLockIrpRoutine, Context, Irp, Status);
+        if (!NT_SUCCESS(IoStatus->Status) && NT_SUCCESS(Status))
+            LockRemoveSingle(FileLock, Info, &Request, Context, TRUE);
+        ObDereferenceObject(FileObject);
+    }
+    return TRUE;
+}
+
+static
+BOOLEAN
+NTAPI
+LockCheckAccess(
+    _In_ PFILE_LOCK FileLock,
+    _In_ PLARGE_INTEGER FileOffset,
+    _In_ PLARGE_INTEGER Length,
+    _In_ ULONG Key,
+    _In_ PFILE_OBJECT FileObject,
+    _In_ PVOID Process,
+    _In_ BOOLEAN Write)
+{
+    PLOCK_INFORMATION Info = ReadPointerAcquire(&FileLock->LockInformation);
+    FILE_LOCK_INFO Request;
+    BOOLEAN Allowed;
+
+    if (!Info || !Length->QuadPart)
+        return TRUE;
+
+    if (!LockSetRange(&Request, FileObject, FileOffset, Length, Process, Key, Write))
+        return FALSE;
+
+    ExAcquireFastMutex(&Info->Mutex);
+    Allowed = LockAllowsAccess(Info, &Request, FALSE);
+    ExReleaseFastMutex(&Info->Mutex);
+    return Allowed;
+}
+
+BOOLEAN
+NTAPI
+FsRtlFastCheckLockForRead(
+    _In_ PFILE_LOCK FileLock,
+    _In_ PLARGE_INTEGER FileOffset,
+    _In_ PLARGE_INTEGER Length,
+    _In_ ULONG Key,
+    _In_ PFILE_OBJECT FileObject,
+    _In_ PVOID Process)
+{
+    return LockCheckAccess(FileLock, FileOffset, Length, Key, FileObject, Process, FALSE);
+}
+
+BOOLEAN
+NTAPI
+FsRtlFastCheckLockForWrite(
+    _In_ PFILE_LOCK FileLock,
+    _In_ PLARGE_INTEGER FileOffset,
+    _In_ PLARGE_INTEGER Length,
+    _In_ ULONG Key,
+    _In_ PFILE_OBJECT FileObject,
+    _In_ PVOID Process)
+{
+    return LockCheckAccess(FileLock, FileOffset, Length, Key, FileObject, Process, TRUE);
+}
+
+BOOLEAN
+NTAPI
+FsRtlCheckLockForReadAccess(
+    _In_ PFILE_LOCK FileLock,
+    _In_ PIRP Irp)
+{
+    PIO_STACK_LOCATION Stack = IoGetCurrentIrpStackLocation(Irp);
+    LARGE_INTEGER Length;
+
+    Length.QuadPart = Stack->Parameters.Read.Length;
+    return FsRtlFastCheckLockForRead(FileLock,
+                                     &Stack->Parameters.Read.ByteOffset,
+                                     &Length,
+                                     Stack->Parameters.Read.Key,
+                                     Stack->FileObject,
+                                     IoGetRequestorProcess(Irp));
+}
+
+BOOLEAN
+NTAPI
+FsRtlCheckLockForWriteAccess(
+    _In_ PFILE_LOCK FileLock,
+    _In_ PIRP Irp)
+{
+    PIO_STACK_LOCATION Stack = IoGetCurrentIrpStackLocation(Irp);
+    LARGE_INTEGER Length;
+
+    Length.QuadPart = Stack->Parameters.Write.Length;
+    return FsRtlFastCheckLockForWrite(FileLock,
+                                      &Stack->Parameters.Write.ByteOffset,
+                                      &Length,
+                                      Stack->Parameters.Write.Key,
+                                      Stack->FileObject,
+                                      IoGetRequestorProcess(Irp));
+}
+
+NTSTATUS
+NTAPI
+FsRtlFastUnlockSingle(
+    _In_ PFILE_LOCK FileLock,
+    _In_ PFILE_OBJECT FileObject,
+    _In_ PLARGE_INTEGER FileOffset,
+    _In_ PLARGE_INTEGER Length,
+    _In_ PEPROCESS Process,
+    _In_ ULONG Key,
+    _In_opt_ PVOID Context,
+    _In_ BOOLEAN AlreadySynchronized)
+{
+    PLOCK_INFORMATION Info = ReadPointerAcquire(&FileLock->LockInformation);
+    FILE_LOCK_INFO Request;
+
+    if (!Info)
+        return STATUS_RANGE_NOT_LOCKED;
+
+    if (!LockSetRange(&Request, FileObject, FileOffset, Length, Process, Key, FALSE))
+        return STATUS_INVALID_LOCK_RANGE;
+
+    return LockRemoveSingle(FileLock, Info, &Request, Context, FALSE);
+}
+
+static
+NTSTATUS
+NTAPI
+LockRemoveAll(
+    _Inout_ PFILE_LOCK FileLock,
+    _In_ PLOCK_OWNER Owner,
+    _In_opt_ PVOID Context)
+{
+    PLOCK_INFORMATION Info = ReadPointerAcquire(&FileLock->LockInformation);
+    PLOCK_RANGE Range, Next;
+    LIST_ENTRY Removed;
+    PIRP Irp;
+
+    if (!Info)
+        return STATUS_RANGE_NOT_LOCKED;
+
+    InitializeListHead(&Removed);
+    ExAcquireFastMutex(&Info->Mutex);
+    for (Range = LockEnumerate(Info, NULL); Range; Range = Next)
+    {
+        Next = LockEnumerate(Info, Range);
+        if (Range->Lock.FileObject != Owner->FileObject ||
+            Range->Lock.ProcessId != Owner->Process ||
+            (Owner->MatchKey && Range->Lock.Key != Owner->Key))
+        {
+            continue;
+        }
+
+        LockDetach(FileLock, Info, Range);
+        InsertTailList(&Removed, &Range->RemovedEntry);
+    }
+
+    if (!IsListEmpty(&Removed))
+        InterlockedIncrement(&Info->Generation);
+    ExReleaseFastMutex(&Info->Mutex);
+
+    while ((Irp = IoCsqRemoveNextIrp(&Info->Csq, Owner)))
+        LockCompleteIrp(Info->Complete, Irp->Tail.Overlay.DriverContext[0], Irp, STATUS_RANGE_NOT_LOCKED);
+
+    if (!IsListEmpty(&Removed))
+    {
+        while (!IsListEmpty(&Removed))
+        {
+            PLIST_ENTRY Entry = RemoveHeadList(&Removed);
+            Range = CONTAINING_RECORD(Entry, LOCK_RANGE, RemovedEntry);
+            if (FileLock->UnlockRoutine)
+                FileLock->UnlockRoutine(Context, &Range->Lock);
+            ExFreePoolWithTag(Range, TAG_RANGE);
+        }
+        LockRetryWaiters(FileLock, Info);
+    }
     return STATUS_SUCCESS;
 }
 
-/*
- * @implemented
- */
+NTSTATUS
+NTAPI
+FsRtlFastUnlockAll(
+    _In_ PFILE_LOCK FileLock,
+    _In_ PFILE_OBJECT FileObject,
+    _In_ PEPROCESS Process,
+    _In_opt_ PVOID Context)
+{
+    LOCK_OWNER Owner = {FileObject, Process, 0, FALSE};
+
+    return LockRemoveAll(FileLock, &Owner, Context);
+}
+
+NTSTATUS
+NTAPI
+FsRtlFastUnlockAllByKey(
+    _In_ PFILE_LOCK FileLock,
+    _In_ PFILE_OBJECT FileObject,
+    _In_ PEPROCESS Process,
+    _In_ ULONG Key,
+    _In_opt_ PVOID Context)
+{
+    LOCK_OWNER Owner = {FileObject, Process, Key, TRUE};
+
+    return LockRemoveAll(FileLock, &Owner, Context);
+}
+
 NTSTATUS
 NTAPI
 FsRtlProcessFileLock(IN PFILE_LOCK FileLock,
@@ -1158,7 +811,6 @@ FsRtlProcessFileLock(IN PFILE_LOCK FileLock,
                      IN PVOID Context OPTIONAL)
 {
     PIO_STACK_LOCATION IoStackLocation;
-    NTSTATUS Status;
     IO_STATUS_BLOCK IoStatusBlock;
 
     /* Get the I/O Stack location */
@@ -1190,10 +842,7 @@ FsRtlProcessFileLock(IN PFILE_LOCK FileLock,
                                           Irp,
                                           Context,
                                           FALSE);
-        /* FsRtlPrivateLock has _Must_inspect_result_. Just check this is consistent on debug builds,
-           a lock that has to wait is queued and reported as not granted with STATUS_PENDING */
-        NT_ASSERT(Result == NT_SUCCESS(IoStatusBlock.Status) ||
-                  (!Result && IoStatusBlock.Status == STATUS_PENDING));
+        NT_ASSERT(Result);
         (void)Result;
         return IoStatusBlock.Status;
     }
@@ -1250,14 +899,7 @@ FsRtlProcessFileLock(IN PFILE_LOCK FileLock,
 
     /* Return the status */
     DPRINT("Lock IRP %p %x\n", Irp, IoStatusBlock.Status);
-    FsRtlCompleteLockIrpReal
-        (FileLock->CompleteLockIrpRoutine,
-         Context,
-         Irp,
-         IoStatusBlock.Status,
-         &Status,
-         NULL);
-    return IoStatusBlock.Status;
+    return LockCompleteIrp(FileLock->CompleteLockIrpRoutine, Context, Irp, IoStatusBlock.Status);
 }
 
 /*
@@ -1282,43 +924,29 @@ FsRtlInitializeFileLock (IN PFILE_LOCK FileLock,
  */
 VOID
 NTAPI
-FsRtlUninitializeFileLock(IN PFILE_LOCK FileLock)
+FsRtlUninitializeFileLock(
+    _Inout_ PFILE_LOCK FileLock)
 {
-    if (FileLock->LockInformation)
+    PLOCK_INFORMATION Info = ReadPointerAcquire(&FileLock->LockInformation);
+    PLOCK_RANGE Range;
+    PIRP Irp;
+
+    if (!Info)
+        return;
+
+    while ((Range = LockEnumerate(Info, NULL)))
     {
-        PIRP Irp;
-        PLOCK_INFORMATION InternalInfo = FileLock->LockInformation;
-        PCOMBINED_LOCK_ELEMENT Entry;
-        PLIST_ENTRY SharedEntry;
-        PLOCK_SHARED_RANGE SharedRange;
-        // MSDN: this completes any remaining lock IRPs
-        for (SharedEntry = InternalInfo->SharedLocks.Flink;
-             SharedEntry != &InternalInfo->SharedLocks;)
-        {
-            SharedRange = CONTAINING_RECORD(SharedEntry, LOCK_SHARED_RANGE, Entry);
-            SharedEntry = SharedEntry->Flink;
-            RemoveEntryList(&SharedRange->Entry);
-            ExFreePoolWithTag(SharedRange, TAG_RANGE);
-        }
-        while ((Entry = RtlGetElementGenericTable(&InternalInfo->RangeTable, 0)) != NULL)
-        {
-            RtlDeleteElementGenericTable(&InternalInfo->RangeTable, Entry);
-        }
-        while ((Irp = IoCsqRemoveNextIrp(&InternalInfo->Csq, NULL)) != NULL)
-        {
-            NTSTATUS Status = FsRtlProcessFileLock(FileLock, Irp, NULL);
-            /* FsRtlProcessFileLock has _Must_inspect_result_ */
-            NT_ASSERT(NT_SUCCESS(Status));
-            (void)Status;
-        }
-        ExFreePoolWithTag(InternalInfo, TAG_FLOCK);
-        FileLock->LockInformation = NULL;
+        LockDetach(FileLock, Info, Range);
+        ExFreePoolWithTag(Range, TAG_RANGE);
     }
+
+    FileLock->LockInformation = NULL;
+    while ((Irp = IoCsqRemoveNextIrp(&Info->Csq, NULL)))
+        LockCompleteIrp(Info->Complete, Irp->Tail.Overlay.DriverContext[0], Irp, STATUS_RANGE_NOT_LOCKED);
+
+    ExFreePoolWithTag(Info, TAG_FLOCK);
 }
 
-/*
- * @implemented
- */
 PFILE_LOCK
 NTAPI
 FsRtlAllocateFileLock(IN PCOMPLETE_LOCK_IRP_ROUTINE CompleteLockIrpRoutine OPTIONAL,
