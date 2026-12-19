@@ -119,5 +119,7 @@ set(USE_DUMMY_PSEH FALSE CACHE BOOL
 set(DLL_EXPORT_VERSION "0x601" CACHE STRING
 "The NT version the user mode DLLs target.")
 
+option(USE_WINE_D3D9 "Prefer the built Wine D3D9 over a slipstreamed d3d9.dll" OFF)
+
 set(DXGKRNL_TARGET "WIN11" CACHE STRING
 "The Windows graphics kernel (dxgkrnl, watchdog, cdd) win32k drives: 1607, 19041 or WIN11.")
