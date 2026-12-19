@@ -47,7 +47,6 @@ RTL_QUERY_REGISTRY_TABLE BasepAppCertTable[2] =
     }
 };
 
-PSAFER_REPLACE_PROCESS_THREAD_TOKENS g_SaferReplaceProcessThreadTokens;
 HMODULE gSaferHandle = (HMODULE)-1;
 
 VOID WINAPI
@@ -354,69 +353,6 @@ BasepIsProcessAllowed(IN LPWSTR ApplicationName)
     return Status;
 }
 
-NTSTATUS
-WINAPI
-BasepReplaceProcessThreadTokens(IN HANDLE TokenHandle,
-                                IN HANDLE ProcessHandle,
-                                IN HANDLE ThreadHandle)
-{
-    NTSTATUS Status;
-    ANSI_STRING SaferiReplaceProcessThreadTokens = RTL_CONSTANT_STRING("SaferiReplaceProcessThreadTokens");
-
-    /* Enter the application certification lock */
-    RtlEnterCriticalSection(&gcsAppCert);
-
-    /* Check if we already know the function */
-    if (g_SaferReplaceProcessThreadTokens)
-    {
-        /* Call it */
-        Status = g_SaferReplaceProcessThreadTokens(TokenHandle,
-                                                   ProcessHandle,
-                                                   ThreadHandle) ?
-                                                   STATUS_SUCCESS :
-                                                   STATUS_UNSUCCESSFUL;
-    }
-    else
-    {
-        /* Check if the app certification DLL isn't loaded */
-        if (!(gSaferHandle) ||
-            (gSaferHandle == (HMODULE)-1) ||
-            (gSaferHandle == (HMODULE)-2))
-        {
-            /* Then we can't call the function */
-            Status = STATUS_ENTRYPOINT_NOT_FOUND;
-        }
-        else
-        {
-            /* We have the DLL, find the address of the Safer function */
-            Status = LdrGetProcedureAddress(gSaferHandle,
-                                            &SaferiReplaceProcessThreadTokens,
-                                            0,
-                                            (PVOID*)&g_SaferReplaceProcessThreadTokens);
-            if (NT_SUCCESS(Status))
-            {
-                /* Found it, now call it */
-                Status = g_SaferReplaceProcessThreadTokens(TokenHandle,
-                                                           ProcessHandle,
-                                                           ThreadHandle) ?
-                                                           STATUS_SUCCESS :
-                                                           STATUS_UNSUCCESSFUL;
-            }
-            else
-            {
-                /* We couldn't find it, so this must be an unsupported DLL */
-                LdrUnloadDll(gSaferHandle);
-                gSaferHandle = NULL;
-                Status = STATUS_ENTRYPOINT_NOT_FOUND;
-            }
-        }
-    }
-
-    /* Release the lock and return the result */
-    RtlLeaveCriticalSection(&gcsAppCert);
-    return Status;
-}
-
 VOID
 WINAPI
 BasepSxsCloseHandles(IN PBASE_MSG_SXS_HANDLES Handles)
@@ -498,33 +434,28 @@ BasepCopyDllPath(
     return Copy;
 }
 
+static
 BOOLEAN
 WINAPI
-BasePushProcessParameters(IN ULONG ParameterFlags,
-                          IN HANDLE ProcessHandle,
-                          IN PPEB RemotePeb,
-                          IN LPCWSTR ApplicationPathName,
-                          IN LPWSTR lpCurrentDirectory,
-                          IN LPWSTR lpCommandLine,
-                          IN LPVOID lpEnvironment,
-                          IN LPSTARTUPINFOW StartupInfo,
-                          IN DWORD CreationFlags,
-                          IN BOOL InheritHandles,
-                          IN ULONG ImageSubsystem,
-                          IN PVOID AppCompatData,
-                          IN ULONG AppCompatDataSize,
-                          IN LPCWSTR PackageDllPath OPTIONAL)
+BasepBuildProcessParameters(
+    _In_ ULONG ParameterFlags,
+    _Out_ PRTL_USER_PROCESS_PARAMETERS *Parameters,
+    _In_ LPCWSTR ApplicationPathName,
+    _In_opt_ LPWSTR lpCurrentDirectory,
+    _In_ LPWSTR lpCommandLine,
+    _In_opt_ LPVOID lpEnvironment,
+    _In_ LPSTARTUPINFOW StartupInfo,
+    _In_ DWORD CreationFlags,
+    _In_ BOOL InheritHandles,
+    _In_opt_ LPCWSTR PackageDllPath)
 {
     WCHAR FullPath[MAX_PATH + 5];
-    PWCHAR Remaining, DllPathString, ScanChar;
-    PRTL_USER_PROCESS_PARAMETERS ProcessParameters, RemoteParameters;
-    PVOID RemoteAppCompatData;
+    PWCHAR Remaining, DllPathString;
+    PRTL_USER_PROCESS_PARAMETERS ProcessParameters;
     UNICODE_STRING DllPath, ImageName, CommandLine, CurrentDirectory;
     UNICODE_STRING Desktop, Shell, Runtime, Title;
     NTSTATUS Status;
-    ULONG EnviroSize;
     SIZE_T Size;
-    BOOLEAN HavePebLock = FALSE, Result;
     PPEB Peb = NtCurrentPeb();
 
     /* Get the full path name */
@@ -600,9 +531,6 @@ BasePushProcessParameters(IN ULONG ParameterFlags,
     Runtime.Buffer = (LPWSTR)StartupInfo->lpReserved2;
     Runtime.MaximumLength = Runtime.Length = StartupInfo->cbReserved2;
 
-    /* Enforce no app compat data if the pointer was NULL */
-    if (!AppCompatData) AppCompatDataSize = 0;
-
     /* Create the Parameter Block */
     ProcessParameters = NULL;
     DPRINT("ImageName: '%wZ'\n", &ImageName);
@@ -613,7 +541,7 @@ BasePushProcessParameters(IN ULONG ParameterFlags,
     DPRINT("Desktop  : '%wZ'\n", &Desktop);
     DPRINT("Shell    : '%wZ'\n", &Shell);
     DPRINT("Runtime  : '%wZ'\n", &Runtime);
-    Status = RtlCreateProcessParameters(&ProcessParameters,
+    Status = RtlCreateProcessParametersEx(&ProcessParameters,
                                         &ImageName,
                                         &DllPath,
                                         lpCurrentDirectory ?
@@ -623,63 +551,12 @@ BasePushProcessParameters(IN ULONG ParameterFlags,
                                         &Title,
                                         &Desktop,
                                         &Shell,
-                                        &Runtime);
+                                        &Runtime,
+                                        RTL_USER_PROCESS_PARAMETERS_NORMALIZED);
     if (!NT_SUCCESS(Status)) goto FailPath;
 
     /* Clear the current directory handle if not inheriting */
     if (!InheritHandles) ProcessParameters->CurrentDirectory.Handle = NULL;
-
-    /* Check if the user passed in an environment */
-    if (lpEnvironment)
-    {
-        /* We should've made it part of the parameters block, enforce this */
-        lpEnvironment = ProcessParameters->Environment;
-    }
-    else
-    {
-        /* The user did not, so use the one from the current PEB */
-        HavePebLock = TRUE;
-        RtlAcquirePebLock();
-        lpEnvironment = Peb->ProcessParameters->Environment;
-    }
-
-    /* Save pointer and start lookup */
-    ScanChar = lpEnvironment;
-    if (lpEnvironment)
-    {
-        /* Find the environment size */
-        while (*ScanChar++) while (*ScanChar++);
-        EnviroSize = (ULONG)((ULONG_PTR)ScanChar - (ULONG_PTR)lpEnvironment);
-
-        /* Allocate and Initialize new Environment Block */
-        Size = EnviroSize;
-        ProcessParameters->Environment = NULL;
-        Status = NtAllocateVirtualMemory(ProcessHandle,
-                                         (PVOID*)&ProcessParameters->Environment,
-                                         0,
-                                         &Size,
-                                         MEM_COMMIT,
-                                         PAGE_READWRITE);
-        if (!NT_SUCCESS(Status)) goto FailPath;
-
-        /* Write the Environment Block */
-        Status = NtWriteVirtualMemory(ProcessHandle,
-                                      ProcessParameters->Environment,
-                                      lpEnvironment,
-                                      EnviroSize,
-                                      NULL);
-
-        /* No longer need the PEB lock anymore */
-        if (HavePebLock)
-        {
-            /* Release it */
-            RtlReleasePebLock();
-            HavePebLock = FALSE;
-        }
-
-        /* Check if the write failed */
-        if (!NT_SUCCESS(Status)) goto FailPath;
-    }
 
     /* Write new parameters */
     ProcessParameters->StartingX = StartupInfo->dwX;
@@ -761,20 +638,6 @@ BasePushProcessParameters(IN ULONG ParameterFlags,
         ProcessParameters->Flags |= RTL_USER_PROCESS_PARAMETERS_IMAGE_KEY_MISSING;
     }
 
-    /* Allocate memory for the parameter block */
-    Size = ProcessParameters->Length;
-    RemoteParameters = NULL;
-    Status = NtAllocateVirtualMemory(ProcessHandle,
-                                     (PVOID*)&RemoteParameters,
-                                     0,
-                                     &Size,
-                                     MEM_COMMIT,
-                                     PAGE_READWRITE);
-    if (!NT_SUCCESS(Status)) goto FailPath;
-
-    /* Set the allocated size */
-    ProcessParameters->MaximumLength = Size;
-
     /* Handle some Parameter Flags */
     ProcessParameters->Flags |= (CreationFlags & PROFILE_USER) ?
                                  RTL_USER_PROCESS_PARAMETERS_PROFILE_USER : 0;
@@ -785,21 +648,29 @@ BasePushProcessParameters(IN ULONG ParameterFlags,
     ProcessParameters->Flags |= (Peb->ProcessParameters->Flags &
                                  RTL_USER_PROCESS_PARAMETERS_DISABLE_HEAP_CHECKS);
 
-    /* Write the Parameter Block */
-    Status = NtWriteVirtualMemory(ProcessHandle,
-                                  RemoteParameters,
-                                  ProcessParameters,
-                                  ProcessParameters->Length,
-                                  NULL);
-    if (!NT_SUCCESS(Status)) goto FailPath;
+    *Parameters = ProcessParameters;
+    RtlFreeHeap(RtlGetProcessHeap(), 0, DllPath.Buffer);
+    return TRUE;
 
-    /* Write the PEB Pointer */
-    Status = NtWriteVirtualMemory(ProcessHandle,
-                                  &RemotePeb->ProcessParameters,
-                                  &RemoteParameters,
-                                  sizeof(PVOID),
-                                  NULL);
-    if (!NT_SUCCESS(Status)) goto FailPath;
+FailPath:
+    RtlFreeHeap(RtlGetProcessHeap(), 0, DllPath.Buffer);
+    BaseSetLastNTError(Status);
+    return FALSE;
+}
+
+static
+BOOLEAN
+WINAPI
+BasepWriteImageData(
+    _In_ HANDLE ProcessHandle,
+    _In_ PPEB RemotePeb,
+    _In_ ULONG ImageSubsystem,
+    _In_opt_ PVOID AppCompatData,
+    _In_ ULONG AppCompatDataSize)
+{
+    NTSTATUS Status;
+    SIZE_T Size;
+    PVOID RemoteAppCompatData;
 
     /* Check if there's any app compat data to write */
     RemoteAppCompatData = NULL;
@@ -842,20 +713,79 @@ BasePushProcessParameters(IN ULONG ParameterFlags,
                              NULL);
     }
 
-    /* Success path */
-    Result = TRUE;
 
-Quickie:
-    /* Cleanup */
-    if (HavePebLock) RtlReleasePebLock();
-    RtlFreeHeap(RtlGetProcessHeap(), 0, DllPath.Buffer);
-    if (ProcessParameters) RtlDestroyProcessParameters(ProcessParameters);
-    return Result;
+    return TRUE;
+
 FailPath:
-    DPRINT1("Failure to create process parameters: %lx\n", Status);
     BaseSetLastNTError(Status);
-    Result = FALSE;
-    goto Quickie;
+    return FALSE;
+}
+
+static
+BOOLEAN
+WINAPI
+BasepBuildMitigationOptions(
+    _In_reads_bytes_(Size) const VOID *Policy,
+    _In_ SIZE_T Size,
+    _Out_writes_(3) PULONGLONG Options)
+{
+    /* The second Win32 policy word spans two native words. */
+    static const UCHAR BitOffset[] =
+    {
+        0, 4, 8, 44, 48, 56, 52, 60, 64, 68, 0, 76, 80, 88, 92
+    };
+    ULONGLONG Input[2] = {0};
+    ULONG Index, Value, Offset;
+
+    if (Size != sizeof(ULONG) && Size != sizeof(ULONGLONG) && Size != sizeof(Input))
+        return FALSE;
+
+    RtlCopyMemory(Input, Policy, Size);
+    if ((Input[0] & 0xCCCCCCCCCCCCCCF8ULL) || (Input[1] & 0xFCCCCCCCCCCCCCCFULL))
+        return FALSE;
+
+    /* DEP and SEHOP have explicit defaults in the native policy. */
+    Options[0] = (Input[0] & 1) ? (Input[0] & 3) : 2;
+    Options[0] |= (Input[0] & 4) ? 0x10 : 0x30;
+    Options[1] = Options[2] = 0;
+    for (Index = 2; Index < 16; Index++)
+    {
+        Value = (Input[0] >> (Index * 4)) & 3;
+        if (Value == 3 && Index != 2 && (Index < 9 || Index > 12))
+            return FALSE;
+        Options[0] |= (ULONGLONG)Value << (Index * 4);
+    }
+
+    for (Index = 1; Index < RTL_NUMBER_OF(BitOffset); Index++)
+    {
+        Offset = BitOffset[Index];
+        if (!Offset)
+            continue;
+
+        Value = (Input[1] >> (Index * 4)) & 3;
+        if (Value == 3 && Index != 1 && Index != 3 && (Index < 7 || Index > 9))
+            return FALSE;
+        Options[1 + Offset / 64] |= (ULONGLONG)Value << (Offset % 64);
+    }
+    return TRUE;
+}
+
+static
+VOID
+WINAPI
+BasepAddProcessAttribute(
+    _Inout_ PPS_ATTRIBUTE_LIST List,
+    _In_ ULONG_PTR Number,
+    _In_ SIZE_T Size,
+    _In_opt_ PVOID Value)
+{
+    PPS_ATTRIBUTE Entry = (PPS_ATTRIBUTE)((PUCHAR)List + List->TotalLength);
+
+    Entry->Attribute = Number;
+    Entry->Size = Size;
+    Entry->ValuePtr = Value;
+    Entry->ReturnLength = NULL;
+    List->TotalLength += sizeof(*Entry);
 }
 
 VOID
@@ -2040,55 +1970,73 @@ BasepCompleteAliasProcess(
  */
 BOOL
 WINAPI
-CreateProcessInternalW(IN HANDLE hUserToken,
-                       IN LPCWSTR lpApplicationName,
-                       IN LPWSTR lpCommandLine,
-                       IN LPSECURITY_ATTRIBUTES lpProcessAttributes,
-                       IN LPSECURITY_ATTRIBUTES lpThreadAttributes,
-                       IN BOOL bInheritHandles,
-                       IN DWORD dwCreationFlags,
-                       IN LPVOID lpEnvironment,
-                       IN LPCWSTR lpCurrentDirectory,
-                       IN LPSTARTUPINFOW lpStartupInfo,
-                       IN LPPROCESS_INFORMATION lpProcessInformation,
-                       OUT PHANDLE hNewToken)
+CreateProcessInternalW(
+    _In_opt_ HANDLE hUserToken,
+    _In_opt_ LPCWSTR lpApplicationName,
+    _Inout_opt_ LPWSTR lpCommandLine,
+    _In_opt_ LPSECURITY_ATTRIBUTES lpProcessAttributes,
+    _In_opt_ LPSECURITY_ATTRIBUTES lpThreadAttributes,
+    _In_ BOOL bInheritHandles,
+    _In_ DWORD dwCreationFlags,
+    _In_opt_ LPVOID lpEnvironment,
+    _In_opt_ LPCWSTR lpCurrentDirectory,
+    _In_ LPSTARTUPINFOW lpStartupInfo,
+    _Out_ LPPROCESS_INFORMATION lpProcessInformation,
+    _Out_opt_ PHANDLE hNewToken)
 {
     //
     // Core variables used for creating the initial process and thread
     //
-    SECURITY_ATTRIBUTES LocalThreadAttributes, LocalProcessAttributes;
+    static const struct
+    {
+        DWORD_PTR Win32;
+        ULONG_PTR Native;
+    } AttributeMap[] =
+    {
+        {PROC_THREAD_ATTRIBUTE_HANDLE_LIST, PS_ATTRIBUTE_HANDLE_LIST},
+        {PROC_THREAD_ATTRIBUTE_JOB_LIST, PS_ATTRIBUTE_JOB_LIST},
+        {PROC_THREAD_ATTRIBUTE_MITIGATION_POLICY, PS_ATTRIBUTE_MITIGATION_OPTIONS},
+        {PROC_THREAD_ATTRIBUTE_CHILD_PROCESS_POLICY, PS_ATTRIBUTE_CHILD_PROCESS_POLICY},
+        {PROC_THREAD_ATTRIBUTE_DESKTOP_APP_POLICY, PsAttributeValue(PsAttributeDesktopAppPolicy, FALSE, TRUE, FALSE)}
+    };
+    ULONG_PTR Storage[FIELD_OFFSET(PS_ATTRIBUTE_LIST, Attributes) / sizeof(ULONG_PTR) +
+                      (6 + RTL_NUMBER_OF(AttributeMap)) * sizeof(PS_ATTRIBUTE) / sizeof(ULONG_PTR)];
+    PPS_ATTRIBUTE_LIST NativeList = (PPS_ATTRIBUTE_LIST)Storage;
+    PS_CREATE_INFO CreateInfo;
+    OBJECT_ATTRIBUTES ThreadObjectAttributes;
+    POBJECT_ATTRIBUTES ThreadAttributes;
+    UNICODE_STRING NativePath;
+    PIMAGE_NT_HEADERS NtHeaders;
+    HANDLE EffectiveToken;
+    ULONGLONG MitigationOptions[3];
+    ULONG Index, AssignPrivilege = SE_ASSIGNPRIMARYTOKEN_PRIVILEGE;
+    PVOID AssignState = NULL;
     OBJECT_ATTRIBUTES LocalObjectAttributes;
     POBJECT_ATTRIBUTES ObjectAttributes;
     SECTION_IMAGE_INFORMATION ImageInformation;
     IO_STATUS_BLOCK IoStatusBlock;
     CLIENT_ID ClientId;
-    ULONG NoWindow, StackSize, ErrorCode, Flags;
+    ULONG NoWindow, ErrorCode, Flags;
     SIZE_T RegionSize;
     USHORT ImageMachine;
-    ULONG ParameterFlags, PrivilegeValue, HardErrorMode, ErrorResponse;
+    ULONG ParameterFlags, HardErrorMode, ErrorResponse;
     ULONG_PTR ErrorParameters[2];
-    BOOLEAN InJob, SaferNeeded, UseLargePages, HavePrivilege;
+    BOOLEAN InJob, SaferNeeded;
     BOOLEAN QuerySection, SkipSaferAndAppCompat;
-    CONTEXT Context;
     BASE_API_MESSAGE CsrMsg[2];
     PBASE_CREATE_PROCESS CreateProcessMsg;
     PCSR_CAPTURE_BUFFER CaptureBuffer;
-    PVOID BaseAddress, PrivilegeState, RealTimePrivilegeState;
+    PVOID BaseAddress, RealTimePrivilegeState;
     HANDLE DebugHandle, TokenHandle, JobHandle, KeyHandle, ThreadHandle;
     HANDLE FileHandle, SectionHandle, ProcessHandle;
     ULONG ResumeCount;
     PROCESS_PRIORITY_CLASS PriorityClass;
     NTSTATUS Status, AppCompatStatus, SaferStatus, IFEOStatus, ImageDbgStatus;
     PPEB Peb, RemotePeb;
-    PTEB Teb;
-    INITIAL_TEB InitialTeb;
-    PVOID TibValue;
-    PIMAGE_NT_HEADERS NtHeaders;
     STARTUPINFOW StartupInfo;
     LPPROC_THREAD_ATTRIBUTE_LIST AttributeList = NULL;
     PSECURITY_CAPABILITIES SecurityCapabilities = NULL;
     HANDLE AppContainerToken = NULL;
-    PSECURITY_DESCRIPTOR TokenObjectSecurity = NULL;
     PWSTR AppContainerEnvironment = NULL;
     LPVOID CallerEnvironment = NULL;
     PCWSTR PackageFullName = NULL;
@@ -2220,15 +2168,12 @@ CreateProcessInternalW(IN HANDLE hUserToken,
     CheckVdmMsg = &CsrMsg[1].Data.CheckVDMRequest;
 
     /* Clear the more complex structures by zeroing out their entire memory */
-    RtlZeroMemory(&Context, sizeof(Context));
 #if _SXS_SUPPORT_ENABLED_
     RtlZeroMemory(&FileHandles, sizeof(FileHandles));
     RtlZeroMemory(&MappedHandles, sizeof(MappedHandles));
     RtlZeroMemory(&Handles, sizeof(Handles));
 #endif
     RtlZeroMemory(&CreateProcessMsg->Sxs, sizeof(CreateProcessMsg->Sxs));
-    RtlZeroMemory(&LocalProcessAttributes, sizeof(LocalProcessAttributes));
-    RtlZeroMemory(&LocalThreadAttributes, sizeof(LocalThreadAttributes));
 
     /* Zero out output arguments as well */
     RtlZeroMemory(lpProcessInformation, sizeof(*lpProcessInformation));
@@ -2255,8 +2200,6 @@ CreateProcessInternalW(IN HANDLE hUserToken,
 
     DPRINT("CreateProcessInternalW: '%S' '%S' %lx\n", lpApplicationName, lpCommandLine, dwCreationFlags);
 
-    /* Finally, set our TEB and PEB */
-    Teb = NtCurrentTeb();
     Peb = NtCurrentPeb();
 
     /* This combination is illegal (see MSDN) */
@@ -2699,6 +2642,7 @@ StartScan:
 
     /* Setup the buffer that needs to be freed at the end */
     ASSERT(FreeBuffer == NULL);
+    NativePath = PathName;
     FreeBuffer = PathName.Buffer;
 
     /* Check what kind of path the application is, for SxS (Fusion) purposes */
@@ -3478,9 +3422,6 @@ StartScan:
         goto Quickie;
     }
 
-    /* Don't let callers pass in this flag -- we'll only get it from IFEO */
-    Flags &= ~PROCESS_CREATE_FLAGS_LARGE_PAGES;
-
     /* Clear the IFEO-missing flag, before we know for sure... */
     ParameterFlags &= ~2;
 
@@ -3531,19 +3472,6 @@ StartScan:
                 /* If it's not there, or too small, or invalid, ignore it */
                 RtlFreeHeap(RtlGetProcessHeap(), 0, DebuggerCmdLine);
                 DebuggerCmdLine = NULL;
-            }
-
-            /* Also query if we should map with large pages */
-            IFEOStatus = LdrQueryImageFileKeyOption(KeyHandle,
-                                                 L"UseLargePages",
-                                                 REG_DWORD,
-                                                 &UseLargePages,
-                                                 sizeof(UseLargePages),
-                                                 NULL);
-            if ((NT_SUCCESS(IFEOStatus)) && (UseLargePages))
-            {
-                /* Do it! This is the only way this flag can be set */
-                Flags |= PROCESS_CREATE_FLAGS_LARGE_PAGES;
             }
 
             /* We're done with IFEO, can close it now */
@@ -3728,16 +3656,6 @@ StartScan:
     ObjectAttributes = BaseFormatObjectAttributes(&LocalObjectAttributes,
                                                   lpProcessAttributes,
                                                   NULL);
-    if ((hUserToken) && (lpProcessAttributes))
-    {
-        /* Augment them with information from the user */
-
-        LocalProcessAttributes = *lpProcessAttributes;
-        LocalProcessAttributes.lpSecurityDescriptor = NULL;
-        ObjectAttributes = BaseFormatObjectAttributes(&LocalObjectAttributes,
-                                                      &LocalProcessAttributes,
-                                                      NULL);
-    }
 
     /* CREATE_BREAKAWAY_FROM_JOB allows the child process to break
      * away from the job associated with the calling process */
@@ -3772,254 +3690,6 @@ StartScan:
 
     /* Set inherit flag */
     if (bInheritHandles) Flags |= PROCESS_CREATE_FLAGS_INHERIT_HANDLES;
-
-    /* Check if the process should be created with large pages */
-    HavePrivilege = FALSE;
-    PrivilegeState = NULL;
-    if (Flags & PROCESS_CREATE_FLAGS_LARGE_PAGES)
-    {
-        /* Acquire the required privilege so that the kernel won't fail the call */
-        PrivilegeValue = SE_LOCK_MEMORY_PRIVILEGE;
-        Status = RtlAcquirePrivilege(&PrivilegeValue, 1, 0, &PrivilegeState);
-        if (NT_SUCCESS(Status))
-        {
-            /* Remember to release it later */
-            HavePrivilege = TRUE;
-        }
-    }
-
-    /* Save the current TIB value since kernel overwrites it to store PEB */
-    TibValue = Teb->NtTib.ArbitraryUserPointer;
-
-    /* A broker such as AppInfo can name another process as the parent */
-    ParentProcess = BasepFindProcThreadAttribute(AttributeList,
-                                                 PROC_THREAD_ATTRIBUTE_PARENT_PROCESS,
-                                                 NULL);
-
-    /* Tell the kernel to create the process */
-    Status = NtCreateProcessEx(&ProcessHandle,
-                               PROCESS_ALL_ACCESS,
-                               ObjectAttributes,
-                               ParentProcess ? *ParentProcess : NtCurrentProcess(),
-                               Flags,
-                               SectionHandle,
-                               DebugHandle,
-                               NULL,
-                               InJob);
-
-    /* Load the PEB address from the hacky location where the kernel stores it */
-    RemotePeb = Teb->NtTib.ArbitraryUserPointer;
-
-    /* And restore the old TIB value */
-    Teb->NtTib.ArbitraryUserPointer = TibValue;
-
-    /* Release the large page privilege if we had acquired it */
-    if (HavePrivilege) RtlReleasePrivilege(PrivilegeState);
-
-    /* And now check if the kernel failed to create the process */
-    if (!NT_SUCCESS(Status))
-    {
-        /* Go to failure path */
-        DPRINT1("Failed to create process: %lx\n", Status);
-        BaseSetLastNTError(Status);
-        Result = FALSE;
-        goto Quickie;
-    }
-
-    /* Give an AppContainer process its LowBox token before it has a thread to run */
-    if (AppContainerToken)
-    {
-        PROCESS_ACCESS_TOKEN AccessToken;
-        PVOID TokenPrivilegeState = NULL;
-        ULONG TokenPrivilege = SE_ASSIGNPRIMARYTOKEN_PRIVILEGE;
-        BOOLEAN HaveTokenPrivilege;
-
-        /*
-         * Like on Windows, a process that gets a token of its own takes its security from that
-         * token, unless the caller gave a descriptor. Do it first, so the process keeps full
-         * access to itself under the new token.
-         */
-        Status = BasepCreateTokenObjectSecurity(AppContainerToken, &TokenObjectSecurity);
-        if (NT_SUCCESS(Status) &&
-            (hUserToken || !lpProcessAttributes || !lpProcessAttributes->lpSecurityDescriptor))
-        {
-            Status = NtSetSecurityObject(ProcessHandle,
-                                         OWNER_SECURITY_INFORMATION | GROUP_SECURITY_INFORMATION |
-                                         DACL_SECURITY_INFORMATION,
-                                         TokenObjectSecurity);
-        }
-        if (!NT_SUCCESS(Status))
-        {
-            DPRINT1("Failed to give the process the security of its AppContainer token: %lx\n", Status);
-            BaseSetLastNTError(Status);
-            Result = FALSE;
-            goto Quickie;
-        }
-
-        /* A token made from the caller's own needs no privilege; one made from hUserToken may */
-        HaveTokenPrivilege = NT_SUCCESS(RtlAcquirePrivilege(&TokenPrivilege, 1, 0, &TokenPrivilegeState));
-
-        AccessToken.Token = AppContainerToken;
-        AccessToken.Thread = NULL;
-        Status = NtSetInformationProcess(ProcessHandle,
-                                         ProcessAccessToken,
-                                         &AccessToken,
-                                         sizeof(AccessToken));
-        if (HaveTokenPrivilege) RtlReleasePrivilege(TokenPrivilegeState);
-
-        if (!NT_SUCCESS(Status))
-        {
-            DPRINT1("Failed to give the process its AppContainer token: %lx\n", Status);
-            BaseSetLastNTError(Status);
-            Result = FALSE;
-            goto Quickie;
-        }
-    }
-    else if (AliasToken && !hUserToken)
-    {
-        PROCESS_ACCESS_TOKEN AccessToken;
-
-        /* Made from our own token, so it is a sibling and needs no privilege; a caller's token is set by advapi32 */
-        AccessToken.Token = AliasToken;
-        AccessToken.Thread = NULL;
-        Status = NtSetInformationProcess(ProcessHandle,
-                                         ProcessAccessToken,
-                                         &AccessToken,
-                                         sizeof(AccessToken));
-        if (!NT_SUCCESS(Status))
-        {
-            DPRINT1("Failed to give the process the activation token of its alias: %lx\n", Status);
-            BaseSetLastNTError(Status);
-            Result = FALSE;
-            goto Quickie;
-        }
-    }
-
-    /*
-     * Put the process into the jobs the caller named, while it still has no
-     * thread to run.
-     *
-     * This is the only way a caller can ask for it any more: a sandbox used to
-     * create the target suspended and call AssignProcessToJobObject itself,
-     * but that leaves a window where the process exists outside the job, so
-     * Chromium and others now state the job at creation and nothing else.
-     * Ignoring the attribute leaves the target in no job at all, which is not
-     * a weaker sandbox but a broken one - the broker watches the job's
-     * completion port to learn that its target started, and never hears
-     * anything.
-     */
-    if (dwCreationFlags & EXTENDED_STARTUPINFO_PRESENT)
-    {
-        SIZE_T JobListSize = 0;
-        PHANDLE JobList = BasepFindProcThreadAttribute(AttributeList,
-                                                       PROC_THREAD_ATTRIBUTE_JOB_LIST,
-                                                       &JobListSize);
-
-        if (JobList != NULL)
-        {
-            SIZE_T i, JobCount = JobListSize / sizeof(HANDLE);
-
-            for (i = 0; i < JobCount; i++)
-            {
-                Status = NtAssignProcessToJobObject(JobList[i], ProcessHandle);
-                if (!NT_SUCCESS(Status))
-                {
-                    DPRINT1("Failed to assign the new process to job %p: %lx\n",
-                            JobList[i], Status);
-                    BaseSetLastNTError(Status);
-                    Result = FALSE;
-                    goto Quickie;
-                }
-            }
-        }
-    }
-
-    /* Check if there is a priority class to set */
-    if (PriorityClass.PriorityClass)
-    {
-        /* Reset current privilege state */
-        RealTimePrivilegeState = NULL;
-
-        /* Is realtime priority being requested? */
-        if (PriorityClass.PriorityClass == PROCESS_PRIORITY_CLASS_REALTIME)
-        {
-            /* Check if the caller has real-time access, and enable it if so */
-            RealTimePrivilegeState = BasepIsRealtimeAllowed(TRUE);
-        }
-
-        /* Set the new priority class and release the privilege */
-        Status = NtSetInformationProcess(ProcessHandle,
-                                         ProcessPriorityClass,
-                                         &PriorityClass,
-                                         sizeof(PROCESS_PRIORITY_CLASS));
-        if (RealTimePrivilegeState) RtlReleasePrivilege(RealTimePrivilegeState);
-
-        /* Check if we failed to set the priority class */
-        if (!NT_SUCCESS(Status))
-        {
-            /* Bail out on failure */
-            DPRINT1("Failed to set priority class: %lx\n", Status);
-            BaseSetLastNTError(Status);
-            Result = FALSE;
-            goto Quickie;
-        }
-    }
-
-    /* Check if the caller wants the default error mode */
-    if (dwCreationFlags & CREATE_DEFAULT_ERROR_MODE)
-    {
-        /* Set Error Mode to only fail on critical errors */
-        HardErrorMode = SEM_FAILCRITICALERRORS;
-        NtSetInformationProcess(ProcessHandle,
-                                ProcessDefaultHardErrorMode,
-                                &HardErrorMode,
-                                sizeof(ULONG));
-    }
-
-    /* Check if this was a VDM binary */
-    if (VdmBinaryType)
-    {
-        /* Update VDM by telling it the process has now been created */
-        VdmWaitObject = ProcessHandle;
-        Result = BaseUpdateVDMEntry(VdmEntryUpdateProcess,
-                                    &VdmWaitObject,
-                                    VdmTask,
-                                    VdmBinaryType);
-
-        if (!Result)
-        {
-            /* Bail out on failure */
-            DPRINT1("Failed to update VDM with wait object\n");
-            VdmWaitObject = NULL;
-            goto Quickie;
-        }
-
-        /* At this point, a failure means VDM has to undo all the state */
-        VdmUndoLevel |= VDM_UNDO_FULL;
-    }
-
-    /* Check if VDM needed reserved low-memory */
-    if (VdmReserve)
-    {
-        /* Reserve the requested allocation */
-        RegionSize = VdmReserve;
-        Status = NtAllocateVirtualMemory(ProcessHandle,
-                                         &BaseAddress,
-                                         0,
-                                         &RegionSize,
-                                         MEM_RESERVE,
-                                         PAGE_EXECUTE_READWRITE);
-        if (!NT_SUCCESS(Status))
-        {
-            /* Bail out on failure */
-            DPRINT1("Failed to reserve memory for VDM: %lx\n", Status);
-            BaseSetLastNTError(Status);
-            Result = FALSE;
-            goto Quickie;
-        }
-
-        VdmReserve = (ULONG)RegionSize;
-    }
 
     /* Check if we've already queried information on the section */
     if (!QuerySection)
@@ -4141,26 +3811,199 @@ StartScan:
     /* Set the new command-line if needed */
     if ((QuotesNeeded) || (CmdLineIsAppName)) lpCommandLine = QuotedCmdLine;
 
-    /* Call the helper function in charge of RTL_USER_PROCESS_PARAMETERS */
-    Result = BasePushProcessParameters(ParameterFlags,
-                                       ProcessHandle,
-                                       RemotePeb,
-                                       lpApplicationName,
-                                       CurrentDirectory,
-                                       lpCommandLine,
-                                       lpEnvironment,
-                                       &StartupInfo,
-                                       dwCreationFlags | NoWindow,
-                                       bInheritHandles,
-                                       IsWowApp ? IMAGE_SUBSYSTEM_WINDOWS_GUI: 0,
-                                       AppCompatData,
-                                       AppCompatDataSize,
-                                       PackageDllPath);
-    if (!Result)
+    if (!BasepBuildProcessParameters(ParameterFlags,
+                                     &ProcessParameters,
+                                     lpApplicationName,
+                                     CurrentDirectory,
+                                     lpCommandLine,
+                                     lpEnvironment,
+                                     &StartupInfo,
+                                     dwCreationFlags | NoWindow,
+                                     bInheritHandles,
+                                     PackageDllPath))
     {
-        /* The remote process would have an undefined state, so fail the call */
-        DPRINT1("BasePushProcessParameters failed\n");
+        Result = FALSE;
         goto Quickie;
+    }
+
+    /* ConDrv supplies the console reference after creation. */
+    if (ConDrvActive && (LONG_PTR)ProcessParameters->ConsoleHandle > 0)
+        ProcessParameters->ConsoleHandle = NULL;
+
+    EffectiveToken = AppContainerToken ? AppContainerToken :
+                     TokenHandle ? TokenHandle :
+                     AliasToken ? AliasToken : hUserToken;
+    ThreadAttributes = BaseFormatObjectAttributes(&ThreadObjectAttributes,
+                                                  lpThreadAttributes,
+                                                  NULL);
+    NativeList->TotalLength = FIELD_OFFSET(PS_ATTRIBUTE_LIST, Attributes);
+    BasepAddProcessAttribute(NativeList, PS_ATTRIBUTE_IMAGE_NAME, NativePath.Length, NativePath.Buffer);
+    BasepAddProcessAttribute(NativeList, PS_ATTRIBUTE_CLIENT_ID, sizeof(ClientId), &ClientId);
+    BasepAddProcessAttribute(NativeList, PS_ATTRIBUTE_IMAGE_INFO, sizeof(ImageInformation), &ImageInformation);
+    if (EffectiveToken)
+        BasepAddProcessAttribute(NativeList, PS_ATTRIBUTE_TOKEN, sizeof(HANDLE), EffectiveToken);
+    if (DebugHandle)
+        BasepAddProcessAttribute(NativeList, PS_ATTRIBUTE_DEBUG_OBJECT, sizeof(HANDLE), DebugHandle);
+    ParentProcess = BasepFindProcThreadAttribute(AttributeList, PROC_THREAD_ATTRIBUTE_PARENT_PROCESS, NULL);
+    if (ParentProcess)
+        BasepAddProcessAttribute(NativeList, PS_ATTRIBUTE_PARENT_PROCESS, sizeof(*ParentProcess), *ParentProcess);
+
+    for (Index = 0; Index < RTL_NUMBER_OF(AttributeMap); Index++)
+    {
+        SIZE_T Size;
+        PVOID Value = BasepFindProcThreadAttribute(AttributeList, AttributeMap[Index].Win32, &Size);
+
+        if (!Value)
+            continue;
+
+        if (AttributeMap[Index].Native == PS_ATTRIBUTE_MITIGATION_OPTIONS)
+        {
+            if (!BasepBuildMitigationOptions(Value, Size, MitigationOptions))
+            {
+                RtlDestroyProcessParameters(ProcessParameters);
+                SetLastError(ERROR_INVALID_PARAMETER);
+                Result = FALSE;
+                goto Quickie;
+            }
+            Value = MitigationOptions;
+            Size = sizeof(MitigationOptions);
+        }
+        BasepAddProcessAttribute(NativeList, AttributeMap[Index].Native, Size, Value);
+    }
+
+    RtlZeroMemory(&CreateInfo, sizeof(CreateInfo));
+    CreateInfo.Size = sizeof(CreateInfo);
+    CreateInfo.InitState.WriteOutputOnExit = TRUE;
+    CreateInfo.InitState.IFEOSkipDebugger = TRUE;
+    CreateInfo.InitState.ProhibitedImageCharacteristics = IMAGE_FILE_DLL;
+    if (EffectiveToken &&
+        !NT_SUCCESS(RtlAcquirePrivilege(&AssignPrivilege, 1, 0, &AssignState)))
+        AssignState = NULL;
+
+    Status = NtCreateUserProcess(&ProcessHandle,
+                                 &ThreadHandle,
+                                 PROCESS_ALL_ACCESS,
+                                 THREAD_ALL_ACCESS_NT6,
+                                 ObjectAttributes,
+                                 ThreadAttributes,
+                                 Flags,
+                                 THREAD_CREATE_FLAGS_CREATE_SUSPENDED,
+                                 ProcessParameters,
+                                 &CreateInfo,
+                                 NativeList);
+    if (AssignState)
+        RtlReleasePrivilege(AssignState);
+    RtlDestroyProcessParameters(ProcessParameters);
+
+    if (!NT_SUCCESS(Status))
+    {
+        ProcessHandle = NULL;
+        ThreadHandle = NULL;
+        if (CreateInfo.State == PsCreateFailOnSectionCreate && CreateInfo.FailSection.FileHandle)
+            NtClose(CreateInfo.FailSection.FileHandle);
+        if (CreateInfo.State == PsCreateFailExeName && CreateInfo.ExeName.IFEOKey)
+            NtClose(CreateInfo.ExeName.IFEOKey);
+        BaseSetLastNTError(Status);
+        Result = FALSE;
+        goto Quickie;
+    }
+
+    RemotePeb = (PPEB)(ULONG_PTR)CreateInfo.SuccessState.PebAddressNative;
+    if (CreateInfo.SuccessState.FileHandle)
+        NtClose(CreateInfo.SuccessState.FileHandle);
+    if (CreateInfo.SuccessState.SectionHandle)
+        NtClose(CreateInfo.SuccessState.SectionHandle);
+    Result = BasepWriteImageData(ProcessHandle, RemotePeb,
+                                 IsWowApp ? IMAGE_SUBSYSTEM_WINDOWS_GUI : 0,
+                                 AppCompatData, AppCompatDataSize);
+    if (!Result)
+        goto Quickie;
+
+    /* Check if there is a priority class to set */
+    if (PriorityClass.PriorityClass)
+    {
+        /* Reset current privilege state */
+        RealTimePrivilegeState = NULL;
+
+        /* Is realtime priority being requested? */
+        if (PriorityClass.PriorityClass == PROCESS_PRIORITY_CLASS_REALTIME)
+        {
+            /* Check if the caller has real-time access, and enable it if so */
+            RealTimePrivilegeState = BasepIsRealtimeAllowed(TRUE);
+        }
+
+        /* Set the new priority class and release the privilege */
+        Status = NtSetInformationProcess(ProcessHandle,
+                                         ProcessPriorityClass,
+                                         &PriorityClass,
+                                         sizeof(PROCESS_PRIORITY_CLASS));
+        if (RealTimePrivilegeState) RtlReleasePrivilege(RealTimePrivilegeState);
+
+        /* Check if we failed to set the priority class */
+        if (!NT_SUCCESS(Status))
+        {
+            /* Bail out on failure */
+            DPRINT1("Failed to set priority class: %lx\n", Status);
+            BaseSetLastNTError(Status);
+            Result = FALSE;
+            goto Quickie;
+        }
+    }
+
+    /* Check if the caller wants the default error mode */
+    if (dwCreationFlags & CREATE_DEFAULT_ERROR_MODE)
+    {
+        /* Set Error Mode to only fail on critical errors */
+        HardErrorMode = SEM_FAILCRITICALERRORS;
+        NtSetInformationProcess(ProcessHandle,
+                                ProcessDefaultHardErrorMode,
+                                &HardErrorMode,
+                                sizeof(ULONG));
+    }
+
+    /* Check if this was a VDM binary */
+    if (VdmBinaryType)
+    {
+        /* Update VDM by telling it the process has now been created */
+        VdmWaitObject = ProcessHandle;
+        Result = BaseUpdateVDMEntry(VdmEntryUpdateProcess,
+                                    &VdmWaitObject,
+                                    VdmTask,
+                                    VdmBinaryType);
+
+        if (!Result)
+        {
+            /* Bail out on failure */
+            DPRINT1("Failed to update VDM with wait object\n");
+            VdmWaitObject = NULL;
+            goto Quickie;
+        }
+
+        /* At this point, a failure means VDM has to undo all the state */
+        VdmUndoLevel |= VDM_UNDO_FULL;
+    }
+
+    /* Check if VDM needed reserved low-memory */
+    if (VdmReserve)
+    {
+        /* Reserve the requested allocation */
+        RegionSize = VdmReserve;
+        Status = NtAllocateVirtualMemory(ProcessHandle,
+                                         &BaseAddress,
+                                         0,
+                                         &RegionSize,
+                                         MEM_RESERVE,
+                                         PAGE_EXECUTE_READWRITE);
+        if (!NT_SUCCESS(Status))
+        {
+            /* Bail out on failure */
+            DPRINT1("Failed to reserve memory for VDM: %lx\n", Status);
+            BaseSetLastNTError(Status);
+            Result = FALSE;
+            goto Quickie;
+        }
+
+        VdmReserve = (ULONG)RegionSize;
     }
 
     /* Console driver references are real handles, give the child its own */
@@ -4184,102 +4027,31 @@ StartScan:
                              DETACHED_PROCESS)) &&
         (ImageInformation.SubSystemType == IMAGE_SUBSYSTEM_WINDOWS_CUI))
     {
-        /* Get the remote parameters */
-        Status = NtReadVirtualMemory(ProcessHandle,
-                                     &RemotePeb->ProcessParameters,
-                                     &ProcessParameters,
-                                     sizeof(PRTL_USER_PROCESS_PARAMETERS),
-                                     NULL);
-        if (NT_SUCCESS(Status))
+        ProcessParameters = (PRTL_USER_PROCESS_PARAMETERS)(ULONG_PTR)
+                            CreateInfo.SuccessState.UserProcessParametersNative;
+        /* Duplicate standard input unless it's a console handle */
+        if (!IsConsoleHandle(Peb->ProcessParameters->StandardInput))
         {
-            /* Duplicate standard input unless it's a console handle */
-            if (!IsConsoleHandle(Peb->ProcessParameters->StandardInput))
-            {
-                StuffStdHandle(ProcessHandle,
-                               Peb->ProcessParameters->StandardInput,
-                               &ProcessParameters->StandardInput);
-            }
-
-            /* Duplicate standard output unless it's a console handle */
-            if (!IsConsoleHandle(Peb->ProcessParameters->StandardOutput))
-            {
-                StuffStdHandle(ProcessHandle,
-                               Peb->ProcessParameters->StandardOutput,
-                               &ProcessParameters->StandardOutput);
-            }
-
-            /* Duplicate standard error unless it's a console handle */
-            if (!IsConsoleHandle(Peb->ProcessParameters->StandardError))
-            {
-                StuffStdHandle(ProcessHandle,
-                               Peb->ProcessParameters->StandardError,
-                               &ProcessParameters->StandardError);
-            }
+            StuffStdHandle(ProcessHandle,
+                           Peb->ProcessParameters->StandardInput,
+                           &ProcessParameters->StandardInput);
         }
-    }
 
-    /* Create the Thread's Stack */
-    StackSize = max(256 * 1024, ImageInformation.MaximumStackSize);
-    Status = BaseCreateStack(ProcessHandle,
-                             ImageInformation.CommittedStackSize,
-                             StackSize,
-                             &InitialTeb);
-    if (!NT_SUCCESS(Status))
-    {
-        DPRINT1("Creating the thread stack failed: %lx\n", Status);
-        BaseSetLastNTError(Status);
-        Result = FALSE;
-        goto Quickie;
-    }
+        /* Duplicate standard output unless it's a console handle */
+        if (!IsConsoleHandle(Peb->ProcessParameters->StandardOutput))
+        {
+            StuffStdHandle(ProcessHandle,
+                           Peb->ProcessParameters->StandardOutput,
+                           &ProcessParameters->StandardOutput);
+        }
 
-    /* Create the Thread's Context */
-    BaseInitializeContext(&Context,
-                          RemotePeb,
-                          ImageInformation.TransferAddress,
-                          InitialTeb.StackBase,
-                          0);
-
-    /* Convert the thread attributes */
-    ObjectAttributes = BaseFormatObjectAttributes(&LocalObjectAttributes,
-                                                  lpThreadAttributes,
-                                                  NULL);
-    if ((hUserToken) && (lpThreadAttributes))
-    {
-        /* If the caller specified a user token, zero the security descriptor */
-        LocalThreadAttributes = *lpThreadAttributes;
-        LocalThreadAttributes.lpSecurityDescriptor = NULL;
-        ObjectAttributes = BaseFormatObjectAttributes(&LocalObjectAttributes,
-                                                      &LocalThreadAttributes,
-                                                      NULL);
-    }
-
-    /* The main thread of an AppContainer process takes its security from the token as well */
-    if (TokenObjectSecurity && (hUserToken || !lpThreadAttributes || !lpThreadAttributes->lpSecurityDescriptor))
-    {
-        LocalThreadAttributes.nLength = sizeof(LocalThreadAttributes);
-        LocalThreadAttributes.bInheritHandle = lpThreadAttributes ? lpThreadAttributes->bInheritHandle : FALSE;
-        LocalThreadAttributes.lpSecurityDescriptor = TokenObjectSecurity;
-        ObjectAttributes = BaseFormatObjectAttributes(&LocalObjectAttributes,
-                                                      &LocalThreadAttributes,
-                                                      NULL);
-    }
-
-    /* Create the Kernel Thread Object */
-    Status = NtCreateThread(&ThreadHandle,
-                            THREAD_ALL_ACCESS_NT6,
-                            ObjectAttributes,
-                            ProcessHandle,
-                            &ClientId,
-                            &Context,
-                            &InitialTeb,
-                            TRUE);
-    if (!NT_SUCCESS(Status))
-    {
-        /* A process is not allowed to exist without a main thread, so fail */
-        DPRINT1("Creating the main thread failed: %lx\n", Status);
-        BaseSetLastNTError(Status);
-        Result = FALSE;
-        goto Quickie;
+        /* Duplicate standard error unless it's a console handle */
+        if (!IsConsoleHandle(Peb->ProcessParameters->StandardError))
+        {
+            StuffStdHandle(ProcessHandle,
+                           Peb->ProcessParameters->StandardError,
+                           &ProcessParameters->StandardError);
+        }
     }
 
     /* Begin filling out the CSRSS message, first with our IDs and handles */
@@ -4290,8 +4062,7 @@ StartScan:
     /* Write the remote PEB address and clear it locally, we no longer use it */
     CreateProcessMsg->PebAddressNative = RemotePeb;
 #ifdef _WIN64
-    DPRINT("TODO: WOW64 is not supported yet\n");
-    CreateProcessMsg->PebAddressWow64 = 0;
+    CreateProcessMsg->PebAddressWow64 = CreateInfo.SuccessState.PebAddressWow64;
 #else
     CreateProcessMsg->PebAddressWow64 = (ULONG)RemotePeb;
 #endif
@@ -4432,25 +4203,6 @@ StartScan:
         goto Quickie;
     }
 
-    /* Check if we have a token due to Authz/Safer, not passed by the user */
-    if ((TokenHandle) && !(hUserToken))
-    {
-        /* Replace the process and/or thread token with the one from Safer */
-        Status = BasepReplaceProcessThreadTokens(TokenHandle,
-                                                 ProcessHandle,
-                                                 ThreadHandle);
-        if (!NT_SUCCESS(Status))
-        {
-            /* If this failed, kill the process and enter the failure path */
-            DPRINT1("Failed to update process token: %lx\n", Status);
-            NtTerminateProcess(ProcessHandle, Status);
-            BaseSetLastNTError(Status);
-            Result = FALSE;
-            goto Quickie;
-        }
-    }
-
-    /* Check if a job was associated with this process */
     if (JobHandle)
     {
         /* Bind the process and job together now */
@@ -4645,41 +4397,14 @@ Quickie:
     /* Thread/process handles, if any, are now processed. Now close this one. */
     if (JobHandle) NtClose(JobHandle);
 
-    /* Check if we had created a token */
     if (TokenHandle)
-    {
-        /* And if the user asked for one */
-        if (hUserToken)
-        {
-            /* Then return it */
-            *hNewToken = TokenHandle;
-        }
-        else
-        {
-            /* User didn't want it, so we used it temporarily -- close it */
-            NtClose(TokenHandle);
-        }
-    }
-
-    /* Tell a caller with its own token that the process already runs with the AppContainer token */
+        NtClose(TokenHandle);
     if (AppContainerToken)
-    {
-        if ((Result) && (hUserToken) && (hNewToken) && !(TokenHandle))
-            *hNewToken = AppContainerToken;
-        else
-            NtClose(AppContainerToken);
-    }
-
-    /* A caller with its own token gets the alias token back to put in the process */
+        NtClose(AppContainerToken);
     if (AliasToken)
-    {
-        if ((Result) && (hUserToken) && (hNewToken) && !(TokenHandle) && !(AppContainerToken))
-            *hNewToken = AliasToken;
-        else
-            NtClose(AliasToken);
-    }
-    if (AliasInfo) BasepFreeAliasInfo(AliasInfo);
-    if (TokenObjectSecurity) RtlFreeHeap(RtlGetProcessHeap(), 0, TokenObjectSecurity);
+        NtClose(AliasToken);
+    if (AliasInfo)
+        BasepFreeAliasInfo(AliasInfo);
 
     /* Free any temporary app compatibility data, it's no longer needed */
     BasepFreeAppCompatData(AppCompatData, AppCompatSxsData);
@@ -4746,24 +4471,6 @@ CreateProcessW(LPCWSTR lpApplicationName,
                                   lpProcessInformation,
                                   NULL);
 }
-
-/*
- * @implemented
- */
-BOOL
-WINAPI
-CreateProcessInternalW(IN HANDLE hUserToken,
-                       IN LPCWSTR lpApplicationName,
-                       IN LPWSTR lpCommandLine,
-                       IN LPSECURITY_ATTRIBUTES lpProcessAttributes,
-                       IN LPSECURITY_ATTRIBUTES lpThreadAttributes,
-                       IN BOOL bInheritHandles,
-                       IN DWORD dwCreationFlags,
-                       IN LPVOID lpEnvironment,
-                       IN LPCWSTR lpCurrentDirectory,
-                       IN LPSTARTUPINFOW lpStartupInfo,
-                       IN LPPROCESS_INFORMATION lpProcessInformation,
-                       OUT PHANDLE hNewToken);
 
 /*
  * @implemented
