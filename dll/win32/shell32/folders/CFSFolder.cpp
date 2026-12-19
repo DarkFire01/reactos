@@ -411,6 +411,47 @@ class CFileSysEnum :
     public CEnumIDListBase
 {
 private:
+    struct ExtensionInfo
+    {
+        WCHAR Extension[16];
+        BOOL IsFolder;
+    };
+
+    ExtensionInfo m_Extensions[16];
+    UINT m_ExtensionCount;
+
+    BOOL IsFolderExtension(
+        _In_z_ LPCWSTR Extension)
+    {
+        /* File associations are shared by all files of a type in this enumeration. */
+        for (UINT i = 0; i < m_ExtensionCount; ++i)
+        {
+            if (wcscmp(m_Extensions[i].Extension, Extension) == 0)
+                return m_Extensions[i].IsFolder;
+        }
+
+        CLSID clsidFile;
+        HKEY hkey;
+        BOOL IsFolder = FALSE;
+        if (GetCLSIDForFileTypeFromExtension(Extension, L"CLSID", &clsidFile) == S_OK &&
+            SUCCEEDED(SHRegGetCLSIDKeyW(clsidFile, L"ShellFolder", FALSE, FALSE, &hkey)))
+        {
+            RegCloseKey(hkey);
+            IsFolder = TRUE;
+        }
+
+        if (m_ExtensionCount < _countof(m_Extensions))
+        {
+            ExtensionInfo &Info = m_Extensions[m_ExtensionCount];
+            if (SUCCEEDED(StringCchCopyW(Info.Extension, _countof(Info.Extension), Extension)))
+            {
+                Info.IsFolder = IsFolder;
+                ++m_ExtensionCount;
+            }
+        }
+        return IsFolder;
+    }
+
     HRESULT _AddFindResult(LPWSTR sParentDir, const WIN32_FIND_DATAW& FindData, DWORD dwFlags)
     {
 #define SUPER_HIDDEN (FILE_ATTRIBUTE_HIDDEN | FILE_ATTRIBUTE_SYSTEM)
@@ -455,26 +496,9 @@ private:
         }
         else
         {
-            CLSID clsidFile;
-            LPWSTR pExtension = PathFindExtensionW(FindData.cFileName);
+            LPCWSTR pExtension = PathFindExtensionW(FindData.cFileName);
             if (pExtension)
-            {
-                // FIXME: Cache this?
-                hr = GetCLSIDForFileTypeFromExtension(pExtension, L"CLSID", &clsidFile);
-                if (hr == S_OK)
-                {
-                    HKEY hkey;
-                    hr = SHRegGetCLSIDKeyW(clsidFile, L"ShellFolder", FALSE, FALSE, &hkey);
-                    if (SUCCEEDED(hr))
-                    {
-                        ::RegCloseKey(hkey);
-
-                        // This should be presented as directory!
-                        bDirectory = TRUE;
-                        TRACE("Treating '%S' as directory!\n", FindData.cFileName);
-                    }
-                }
-            }
+                bDirectory = IsFolderExtension(pExtension);
         }
 
         LPITEMIDLIST pidl = NULL;
@@ -505,7 +529,7 @@ private:
     }
 
 public:
-    CFileSysEnum()
+    CFileSysEnum() : m_ExtensionCount(0)
     {
 
     }
