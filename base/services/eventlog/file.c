@@ -710,13 +710,15 @@ Quit:
     return Status;
 }
 
-/*
- * NOTE:
- *   'RecordNumber' is a pointer to the record number at which the read operation
- *   should start. If the record number is 0 and the flags given in the 'Flags'
- *   parameter contain EVENTLOG_SEQUENTIAL_READ, an adequate record number is
- *   computed.
- */
+/* Record zero is reserved for a handle that has never read a record. */
+static
+ULONG
+LogfPreviousRecord(
+    _In_ ULONG RecordNumber)
+{
+    return RecordNumber == 1 ? MAXULONG : RecordNumber - 1;
+}
+
 NTSTATUS
 LogfReadEvents(PLOGFILE LogFile,
                ULONG    Flags,
@@ -728,7 +730,7 @@ LogfReadEvents(PLOGFILE LogFile,
                BOOLEAN  Ansi)
 {
     NTSTATUS Status;
-    ULONG RecNum;
+    ULONG RecNum, Cursor;
     SIZE_T ReadLength, NeededSize;
     ULONG BufferUsage;
 
@@ -758,24 +760,21 @@ LogfReadEvents(PLOGFILE LogFile,
     /* Lock the log file shared */
     RtlAcquireResourceShared(&LogFile->Lock, TRUE);
 
-    /*
-     * In sequential read mode, a record number of 0 means we need
-     * to determine where to start the read operation. Otherwise
-     * we just use the provided record number.
-     */
-    if ((Flags & EVENTLOG_SEQUENTIAL_READ) && (*RecordNumber == 0))
+    /* The cursor points to the next forward record, even after a backward read. */
+    RecNum = *RecordNumber;
+    if (Flags & EVENTLOG_SEQUENTIAL_READ)
     {
-        if (Flags & EVENTLOG_FORWARDS_READ)
+        if (Flags & EVENTLOG_BACKWARDS_READ)
         {
-            *RecordNumber = ElfGetOldestRecord(&LogFile->LogFile);
+            if (!RecNum)
+                RecNum = ElfGetCurrentRecord(&LogFile->LogFile);
+            RecNum = LogfPreviousRecord(RecNum);
         }
-        else // if (Flags & EVENTLOG_BACKWARDS_READ)
+        else if (!RecNum)
         {
-            *RecordNumber = ElfGetCurrentRecord(&LogFile->LogFile) - 1;
+            RecNum = ElfGetOldestRecord(&LogFile->LogFile);
         }
     }
-
-    RecNum = *RecordNumber;
 
     *BytesRead = 0;
     *BytesNeeded = 0;
@@ -823,24 +822,23 @@ LogfReadEvents(PLOGFILE LogFile,
             goto Quit;
         }
 
-        /* Go to the next event record */
-        /*
-         * NOTE: This implicitly supposes that all the other record numbers
-         * are consecutive (and do not jump than more than one unit); but if
-         * it is not the case, then we would prefer here to call some
-         * "get_next_record_number" function.
-         */
         if (Flags & EVENTLOG_FORWARDS_READ)
-            RecNum++;
-        else // if (Flags & EVENTLOG_BACKWARDS_READ)
-            RecNum--;
+        {
+            RecNum = RecNum == MAXULONG ? 1 : RecNum + 1;
+            Cursor = RecNum;
+        }
+        else
+        {
+            Cursor = RecNum;
+            RecNum = LogfPreviousRecord(RecNum);
+        }
 
         BufferUsage += ReadLength;
     }
     while (BufferUsage <= BufSize);
 
     *BytesRead = BufferUsage;
-    *RecordNumber = RecNum;
+    *RecordNumber = Cursor;
 
     Status = STATUS_SUCCESS;
 
@@ -848,7 +846,7 @@ Quit:
     /* Unlock the log file */
     RtlReleaseResource(&LogFile->Lock);
 
-    if (!NT_SUCCESS(Status))
+    if (!NT_SUCCESS(Status) && Status != STATUS_END_OF_FILE)
         DPRINT1("LogfReadEvents failed (Status 0x%08lx)\n", Status);
 
     return Status;

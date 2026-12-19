@@ -7,6 +7,69 @@
 
 #include "precomp.h"
 
+typedef BOOL (WINAPI *PREAD_EVENT_LOG)(HANDLE, DWORD, DWORD, LPVOID, DWORD, PDWORD, PDWORD);
+
+static
+VOID
+TestEventLogCursor(
+    _In_ PREAD_EVENT_LOG ReadLog)
+{
+    const DWORD Capacity = 0x40000;
+    HANDLE Log;
+    PEVENTLOGRECORD Record;
+    DWORD Oldest, Read, Needed, Error;
+    BOOL Success;
+
+    Log = OpenEventLogW(NULL, L"System");
+    if (!Log)
+    {
+        skip("Cannot open the System log, error %lu\n", GetLastError());
+        return;
+    }
+
+    if (!GetOldestEventLogRecord(Log, &Oldest) || !Oldest)
+    {
+        skip("No System log records available\n");
+        CloseEventLog(Log);
+        return;
+    }
+
+    Record = HeapAlloc(GetProcessHeap(), 0, Capacity);
+    ok(Record != NULL, "Failed to allocate the read buffer\n");
+    if (Record)
+    {
+        Success = ReadLog(Log, EVENTLOG_SEEK_READ | EVENTLOG_BACKWARDS_READ,
+                          Oldest, Record, Capacity, &Read, &Needed);
+        ok(Success, "Seek to record %lu failed, error %lu\n", Oldest, GetLastError());
+        if (Success)
+        {
+            ok(Record->RecordNumber == Oldest && Read == Record->Length,
+               "Expected just record %lu, got %lu in %lu bytes\n", Oldest, Record->RecordNumber, Read);
+
+            SetLastError(ERROR_SUCCESS);
+            Success = ReadLog(Log, EVENTLOG_SEQUENTIAL_READ | EVENTLOG_BACKWARDS_READ,
+                              0, Record, Capacity, &Read, &Needed);
+            Error = GetLastError();
+            ok(!Success && Error == ERROR_HANDLE_EOF,
+               "Expected end of log, got success %d, error %lu\n", Success, Error);
+
+            Success = ReadLog(Log, EVENTLOG_SEQUENTIAL_READ | EVENTLOG_FORWARDS_READ,
+                              0, Record, Capacity, &Read, &Needed);
+            ok(Success, "Changing direction failed, error %lu\n", GetLastError());
+            if (Success)
+                ok(Record->RecordNumber == Oldest, "Expected %lu, got %lu\n", Oldest, Record->RecordNumber);
+        }
+        HeapFree(GetProcessHeap(), 0, Record);
+    }
+    CloseEventLog(Log);
+}
+
+START_TEST(eventlog_cursor)
+{
+    TestEventLogCursor(ReadEventLogW);
+    TestEventLogCursor(ReadEventLogA);
+}
+
 START_TEST(eventlog_supp)
 {
     static struct

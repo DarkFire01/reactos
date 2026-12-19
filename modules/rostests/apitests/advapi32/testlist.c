@@ -4,6 +4,7 @@
 
 extern void func_CreateService(void);
 extern void func_DuplicateTokenEx(void);
+extern void func_eventlog_cursor(void);
 extern void func_eventlog_supp(void);
 extern void func_Hash(void);
 extern void func_HKEY_CLASSES_ROOT(void);
@@ -31,6 +32,7 @@ const struct test winetest_testlist[] =
 {
     { "CreateService", func_CreateService },
     { "DuplicateTokenEx", func_DuplicateTokenEx },
+    { "eventlog_cursor", func_eventlog_cursor },
     { "eventlog_supp", func_eventlog_supp },
     { "Hash", func_Hash },
     { "HKEY_CLASSES_ROOT", func_HKEY_CLASSES_ROOT },
