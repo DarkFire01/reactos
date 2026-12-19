@@ -216,6 +216,9 @@ protected:
     ITfDocumentMgr *m_focus;
     LONG m_activationCount;
 
+    /* TF_TMF_ flags of the activation; TF_TMF_NOACTIVATETIP stays until the TIPs run */
+    DWORD m_activeFlags;
+
     ITfKeyEventSink *m_foregroundKeyEventSink;
     CLSID m_foregroundTextService;
 
@@ -239,6 +242,7 @@ protected:
     LRESULT _ThreadFocusHookProc(INT nCode, WPARAM wParam, LPARAM lParam);
 
     HRESULT SetupWindowsHook();
+    VOID EnsureTipsActivated();
 };
 
 ////////////////////////////////////////////////////////////////////////////
@@ -279,6 +283,7 @@ CThreadMgr::CThreadMgr()
     , m_CompartmentMgr(NULL)
     , m_focus(NULL)
     , m_activationCount(0)
+    , m_activeFlags(0)
     , m_foregroundKeyEventSink(NULL)
 {
     m_foregroundTextService = GUID_NULL;
@@ -418,10 +423,26 @@ STDMETHODIMP CThreadMgr::Deactivate()
             m_focus->Release();
             m_focus = NULL;
         }
+
+        /* Text services only ran once something needed them */
+        if (!(m_activeFlags & TF_TMF_NOACTIVATETIP))
+            deactivate_textservices();
+        m_activeFlags = 0;
     }
 
-    deactivate_textservices();
     return S_OK;
+}
+
+/**
+ * @brief Starts the text services an activation with TF_TMAE_NOACTIVATETIP held back.
+ */
+VOID CThreadMgr::EnsureTipsActivated()
+{
+    if (m_activationCount == 0 || !(m_activeFlags & TF_TMF_NOACTIVATETIP))
+        return;
+
+    m_activeFlags &= ~TF_TMF_NOACTIVATETIP;
+    activate_textservices(this);
 }
 
 STDMETHODIMP CThreadMgr::CreateDocumentMgr(_Out_ ITfDocumentMgr **ppdim)
@@ -487,6 +508,10 @@ STDMETHODIMP CThreadMgr::SetFocus(_In_ ITfDocumentMgr *pdimFocus)
         check = NULL;
     else if (FAILED(pdimFocus->QueryInterface(IID_ITfDocumentMgr, (LPVOID*)&check)))
         return E_INVALIDARG;
+
+    /* A document taking the focus needs the text services a lazy activation held back */
+    if (check)
+        EnsureTipsActivated();
 
     OnSetFocus(check, m_focus);
 
@@ -643,13 +668,23 @@ STDMETHODIMP CThreadMgr::ActivateEx(
     _Out_ TfClientId *id,
     _In_ DWORD flags)
 {
+    const DWORD validFlags = TF_TMAE_NOACTIVATETIP | TF_TMAE_SECUREMODE |
+                             TF_TMAE_UIELEMENTENABLEDONLY | TF_TMAE_COMLESS |
+                             TF_TMAE_WOW16 | TF_TMAE_NOACTIVATEKEYBOARDLAYOUT |
+                             TF_TMAE_CONSOLE;
+
     TRACE("(%p) %p, %#x\n", this, id, flags);
 
-    if (!id)
+    if (!id || (flags & ~validFlags))
         return E_INVALIDARG;
+    *id = 0;
 
-    if (flags)
-        FIXME("Unimplemented flags %#x\n", flags);
+    if (m_activationCount == LONG_MAX)
+        return E_FAIL;
+
+    /* Leaving the keyboard layout alone only makes sense while the TIPs wait too */
+    if (!(flags & TF_TMAE_NOACTIVATETIP))
+        flags &= ~TF_TMAE_NOACTIVATEKEYBOARDLAYOUT;
 
     if (!g_processId)
     {
@@ -658,16 +693,36 @@ STDMETHODIMP CThreadMgr::ActivateEx(
         GetClientId(guid, &g_processId);
     }
 
-    activate_textservices(this);
     ++m_activationCount;
+    if (m_activationCount == 1)
+    {
+        /* The text services count as held back until EnsureTipsActivated runs them */
+        m_activeFlags = flags | TF_TMF_NOACTIVATETIP;
+    }
+    else
+    {
+        /* Later activations add modes but never hold the text services back again */
+        m_activeFlags |= flags & ~(TF_TMAE_NOACTIVATETIP | TF_TMAE_NOACTIVATEKEYBOARDLAYOUT);
+    }
+
+    if (!(flags & TF_TMAE_NOACTIVATETIP))
+        EnsureTipsActivated();
+
     *id = g_processId;
-    return S_OK;
+    return (m_activationCount == 1) ? S_OK : S_FALSE;
 }
 
 STDMETHODIMP CThreadMgr::GetActiveFlags(_Out_ DWORD *flags)
 {
-    FIXME("STUB:(%p)\n", this);
-    return E_NOTIMPL;
+    TRACE("(%p) %p\n", this, flags);
+
+    if (!flags)
+        return E_INVALIDARG;
+
+    *flags = m_activeFlags;
+    if (m_activationCount > 0)
+        *flags |= TF_TMF_ACTIVATED;
+    return S_OK;
 }
 
 STDMETHODIMP CThreadMgr::AdviseSink(

@@ -46,6 +46,23 @@ cpp_quote("#define TF_E_STACKFULL            MAKE_HRESULT(SEVERITY_ERROR, FACILI
 cpp_quote("#define TF_E_SYNCHRONOUS          MAKE_HRESULT(SEVERITY_ERROR, FACILITY_ITF, 0x0208)")
 cpp_quote("#define TF_S_ASYNC                MAKE_HRESULT(SEVERITY_SUCCESS, FACILITY_ITF, 0x0300)")
 
+cpp_quote("#define TF_TMAE_NOACTIVATETIP            0x00000001")
+cpp_quote("#define TF_TMAE_SECUREMODE               0x00000002")
+cpp_quote("#define TF_TMAE_UIELEMENTENABLEDONLY     0x00000004")
+cpp_quote("#define TF_TMAE_COMLESS                  0x00000008")
+cpp_quote("#define TF_TMAE_WOW16                    0x00000010")
+cpp_quote("#define TF_TMAE_NOACTIVATEKEYBOARDLAYOUT 0x00000020")
+cpp_quote("#define TF_TMAE_CONSOLE                  0x00000040")
+
+cpp_quote("#define TF_TMF_NOACTIVATETIP             TF_TMAE_NOACTIVATETIP")
+cpp_quote("#define TF_TMF_SECUREMODE                TF_TMAE_SECUREMODE")
+cpp_quote("#define TF_TMF_UIELEMENTENABLEDONLY      TF_TMAE_UIELEMENTENABLEDONLY")
+cpp_quote("#define TF_TMF_COMLESS                   TF_TMAE_COMLESS")
+cpp_quote("#define TF_TMF_WOW16                     TF_TMAE_WOW16")
+cpp_quote("#define TF_TMF_CONSOLE                   TF_TMAE_CONSOLE")
+cpp_quote("#define TF_TMF_IMMERSIVEMODE             0x40000000")
+cpp_quote("#define TF_TMF_ACTIVATED                 0x80000000")
+
 cpp_quote("EXTERN_C HRESULT WINAPI TF_CreateThreadMgr(_Out_ ITfThreadMgr **pptim);")
 cpp_quote("EXTERN_C HRESULT WINAPI TF_GetThreadMgr(_Out_ ITfThreadMgr **pptim);")
 cpp_quote("EXTERN_C HRESULT WINAPI TF_CreateInputProcessorProfiles(_Out_ ITfInputProcessorProfiles **ppipr);")
