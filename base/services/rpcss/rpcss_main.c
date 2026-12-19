@@ -214,7 +214,8 @@ static RPC_STATUS RPCSS_Initialize(void)
     {
         status = RpcServerUseProtseqEpW(protseqs[i].protseq, RPC_C_PROTSEQ_MAX_REQS_DEFAULT,
 #ifdef __REACTOS__
-                protseqs[i].endpoint, local_sd);
+                /* The descriptor holds port rights, the named pipe keeps the default pipe security */
+                protseqs[i].endpoint, wcscmp(protseqs[i].protseq, L"ncalrpc") ? NULL : local_sd);
 #else
                 protseqs[i].endpoint, NULL);
 #endif
