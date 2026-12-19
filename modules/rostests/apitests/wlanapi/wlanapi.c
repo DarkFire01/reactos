@@ -187,7 +187,8 @@ static void WlanGetProfile_test(void)
 
 static void WlanEnumInterfaces_test(void)
 {
-    DWORD ret;
+    DWORD ret, Version;
+    HANDLE Client;
     PWLAN_INTERFACE_INFO_LIST pInterfaceList;
 
     /* invalid pReserved */
@@ -197,6 +198,25 @@ static void WlanEnumInterfaces_test(void)
     /* invalid pInterfaceList */
     ret = WlanEnumInterfaces((HANDLE) -1, NULL, NULL);
     ok(ret == ERROR_INVALID_PARAMETER, "expected failure\n");
+
+    ret = WlanOpenHandle(1, NULL, &Version, &Client);
+    if (ret != ERROR_SUCCESS)
+    {
+        skip("Cannot open WLAN service (%lu)\n", ret);
+        return;
+    }
+
+    pInterfaceList = (PWLAN_INTERFACE_INFO_LIST)(ULONG_PTR)0xdeadbeef;
+    ret = WlanEnumInterfaces(Client, NULL, &pInterfaceList);
+    ok(ret == ERROR_SUCCESS, "WlanEnumInterfaces returned %#lx\n", ret);
+    if (ret == ERROR_SUCCESS)
+    {
+        ok(pInterfaceList != NULL && (ULONG_PTR)pInterfaceList != 0xdeadbeef,
+           "Expected an allocated interface list, got %p\n", pInterfaceList);
+        if (pInterfaceList && (ULONG_PTR)pInterfaceList != 0xdeadbeef)
+            WlanFreeMemory(pInterfaceList);
+    }
+    WlanCloseHandle(Client, NULL);
 }
 
 static void WlanGetInterfaceCapability_test(void)

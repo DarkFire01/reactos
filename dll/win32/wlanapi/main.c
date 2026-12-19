@@ -39,6 +39,7 @@ WlanRpcStatusToWinError(RPC_STATUS Status)
     {
         case RPC_S_INVALID_BINDING:
         case RPC_X_SS_IN_NULL_CONTEXT:
+        case RPC_X_SS_CONTEXT_MISMATCH:
             return ERROR_INVALID_HANDLE;
 
         case RPC_X_ENUM_VALUE_OUT_OF_RANGE:
@@ -226,24 +227,31 @@ WlanCloseHandle(IN HANDLE hClientHandle,
 
 DWORD
 WINAPI
-WlanEnumInterfaces(IN HANDLE hClientHandle,
-                   PVOID pReserved,
-                   OUT PWLAN_INTERFACE_INFO_LIST *ppInterfaceList)
+WlanEnumInterfaces(
+    _In_ HANDLE hClientHandle,
+    _Reserved_ PVOID pReserved,
+    _Outptr_ PWLAN_INTERFACE_INFO_LIST *ppInterfaceList)
 {
     DWORD dwResult = ERROR_SUCCESS;
+    PWLAN_INTERFACE_INFO_LIST List = NULL;
 
     if ((pReserved != NULL) || (ppInterfaceList == NULL) || (hClientHandle == NULL))
         return ERROR_INVALID_PARAMETER;
 
     RpcTryExcept
     {
-        dwResult = _RpcEnumInterfaces(hClientHandle, ppInterfaceList);
+        dwResult = _RpcEnumInterfaces(hClientHandle, &List);
     }
     RpcExcept(EXCEPTION_EXECUTE_HANDLER)
     {
         dwResult = WlanRpcStatusToWinError(RpcExceptionCode());
     }
     RpcEndExcept;
+
+    if (dwResult == ERROR_SUCCESS)
+        *ppInterfaceList = List;
+    else if (List != NULL)
+        WlanFreeMemory(List);
 
     return dwResult;
 }
@@ -431,26 +439,33 @@ WlanSetSecuritySettings(IN HANDLE hClientHandle,
 
 DWORD
 WINAPI
-WlanGetAvailableNetworkList(IN HANDLE hClientHandle,
-                            IN const GUID *pInterfaceGuid,
-                            IN DWORD dwFlags,
-                            PVOID pReserved,
-                            OUT PWLAN_AVAILABLE_NETWORK_LIST *ppAvailableNetworkList)
+WlanGetAvailableNetworkList(
+    _In_ HANDLE hClientHandle,
+    _In_ const GUID *pInterfaceGuid,
+    _In_ DWORD dwFlags,
+    _Reserved_ PVOID pReserved,
+    _Outptr_ PWLAN_AVAILABLE_NETWORK_LIST *ppAvailableNetworkList)
 {
     DWORD dwResult = ERROR_SUCCESS;
+    PWLAN_AVAILABLE_NETWORK_LIST List = NULL;
 
     if ((pReserved != NULL) || (pInterfaceGuid == NULL) || (hClientHandle == NULL) || (ppAvailableNetworkList == NULL))
         return ERROR_INVALID_PARAMETER;
 
     RpcTryExcept
     {
-        dwResult = _RpcGetAvailableNetworkList(hClientHandle, pInterfaceGuid, dwFlags, ppAvailableNetworkList);
+        dwResult = _RpcGetAvailableNetworkList(hClientHandle, pInterfaceGuid, dwFlags, &List);
     }
     RpcExcept(EXCEPTION_EXECUTE_HANDLER)
     {
         dwResult = WlanRpcStatusToWinError(RpcExceptionCode());
     }
     RpcEndExcept;
+
+    if (dwResult == ERROR_SUCCESS)
+        *ppAvailableNetworkList = List;
+    else if (List != NULL)
+        WlanFreeMemory(List);
 
     return dwResult;
 }
