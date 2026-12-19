@@ -58,7 +58,6 @@ KeReleaseSemaphore(IN PKSEMAPHORE Semaphore,
 {
     LONG InitialState, State;
     KIRQL OldIrql;
-    PKTHREAD CurrentThread;
     ASSERT_SEMAPHORE(Semaphore);
     ASSERT_IRQL_LESS_OR_EQUAL(DISPATCH_LEVEL);
 
@@ -87,19 +86,9 @@ KeReleaseSemaphore(IN PKSEMAPHORE Semaphore,
         KiWaitTest(&Semaphore->Header, Increment);
     }
 
-    /* Check if the caller wants to wait after this release */
-    if (Wait == FALSE)
-    {
-        /* Release the Lock */
-        KiReleaseDispatcherLock(OldIrql);
-    }
-    else
-    {
-        /* Set a wait */
-        CurrentThread = KeGetCurrentThread();
-        CurrentThread->WaitNext = TRUE;
-        CurrentThread->WaitIrql = OldIrql;
-    }
+    /* Windows returns at the caller's IRQL with no lock held, whatever Wait says */
+    UNREFERENCED_PARAMETER(Wait);
+    KiReleaseDispatcherLock(OldIrql);
 
     /* Return the previous state */
     return InitialState;

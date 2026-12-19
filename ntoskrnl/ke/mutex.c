@@ -161,18 +161,9 @@ KeReleaseMutant(IN PKMUTANT Mutant,
         }
     }
 
-    /* Check if the caller wants to wait after this release */
-    if (Wait == FALSE)
-    {
-        /* Release the Lock */
-        KiReleaseDispatcherLock(OldIrql);
-    }
-    else
-    {
-        /* Set a wait */
-        CurrentThread->WaitNext = TRUE;
-        CurrentThread->WaitIrql = OldIrql;
-    }
+    /* Windows returns at the caller's IRQL with no lock held, whatever Wait says */
+    UNREFERENCED_PARAMETER(Wait);
+    KiReleaseDispatcherLock(OldIrql);
 
     /* Check if we need to re-enable APCs */
     if (EnableApc) KeLeaveCriticalRegion();

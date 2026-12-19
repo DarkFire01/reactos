@@ -72,7 +72,6 @@ KePulseEvent(IN PKEVENT Event,
 {
     KIRQL OldIrql;
     LONG PreviousState;
-    PKTHREAD Thread;
     ASSERT_EVENT(Event);
     ASSERT_IRQL_LESS_OR_EQUAL(DISPATCH_LEVEL);
 
@@ -95,19 +94,9 @@ KePulseEvent(IN PKEVENT Event,
     /* Unsignal it */
     Event->Header.SignalState = 0;
 
-    /* Check what wait state was requested */
-    if (Wait == FALSE)
-    {
-        /* Wait not requested, release Dispatcher Database and return */
-        KiReleaseDispatcherLock(OldIrql);
-    }
-    else
-    {
-        /* Return Locked and with a Wait */
-        Thread = KeGetCurrentThread();
-        Thread->WaitNext = TRUE;
-        Thread->WaitIrql = OldIrql;
-    }
+    /* Windows returns at the caller's IRQL with no lock held, whatever Wait says */
+    UNREFERENCED_PARAMETER(Wait);
+    KiReleaseDispatcherLock(OldIrql);
 
     /* Return the previous State */
     return PreviousState;
@@ -163,7 +152,6 @@ KeSetEvent(IN PKEVENT Event,
 {
     KIRQL OldIrql;
     LONG PreviousState;
-    PKTHREAD Thread;
     ASSERT_EVENT(Event);
     ASSERT_IRQL_LESS_OR_EQUAL(DISPATCH_LEVEL);
 
@@ -204,19 +192,8 @@ KeSetEvent(IN PKEVENT Event,
         }
     }
 
-    /* Check what wait state was requested */
-    if (!Wait)
-    {
-        /* Wait not requested, release Dispatcher Database and return */
-        KiReleaseDispatcherLock(OldIrql);
-    }
-    else
-    {
-        /* Return Locked and with a Wait */
-        Thread = KeGetCurrentThread();
-        Thread->WaitNext = TRUE;
-        Thread->WaitIrql = OldIrql;
-    }
+    /* Windows returns at the caller's IRQL with no lock held, whatever Wait says */
+    KiReleaseDispatcherLock(OldIrql);
 
     /* Return the previous State */
     return PreviousState;
