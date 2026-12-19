@@ -9,6 +9,7 @@ list(APPEND SOURCE
     IsTextUnicode.c
     LockServiceDatabase.c
     LogonUser.c
+    LsaManageSidNameMapping.c
     QueryServiceConfig2.c
     RegCreateKeyEx.c
     RegEnumKey.c

@@ -701,7 +701,7 @@ WINAPI
 LsaFreeMemory(IN PVOID Buffer)
 {
     TRACE("LsaFreeMemory(%p)\n", Buffer);
-    return RtlFreeHeap(RtlGetProcessHeap(), 0, Buffer);
+    return RtlFreeHeap(RtlGetProcessHeap(), 0, Buffer) ? STATUS_SUCCESS : STATUS_INVALID_PARAMETER;
 }
 
 
@@ -2255,31 +2255,8 @@ done:
     return Status;
 }
 
-/* Public LsaManageSidNameMapping types, which the SDK ntsecapi.h does not carry */
-typedef enum _LSA_SID_NAME_MAPPING_OPERATION_TYPE
-{
-    LsaSidNameMappingOperation_Add,
-    LsaSidNameMappingOperation_Remove,
-    LsaSidNameMappingOperation_AddMultiple
-} LSA_SID_NAME_MAPPING_OPERATION_TYPE;
-
-typedef enum _LSA_SID_NAME_MAPPING_OPERATION_ERROR
-{
-    LsaSidNameMappingOperation_Success,
-    LsaSidNameMappingOperation_NonMappingError,
-    LsaSidNameMappingOperation_NameCollision,
-    LsaSidNameMappingOperation_SidCollision,
-    LsaSidNameMappingOperation_DomainNotFound,
-    LsaSidNameMappingOperation_DomainSidPrefixMismatch,
-    LsaSidNameMappingOperation_MappingNotFound
-} LSA_SID_NAME_MAPPING_OPERATION_ERROR;
-
-typedef struct _LSA_SID_NAME_MAPPING_OPERATION_GENERIC_OUTPUT
-{
-    LSA_SID_NAME_MAPPING_OPERATION_ERROR ErrorCode;
-} LSA_SID_NAME_MAPPING_OPERATION_GENERIC_OUTPUT, *PLSA_SID_NAME_MAPPING_OPERATION_OUTPUT;
-
-C_ASSERT(sizeof(LSA_SID_NAME_MAPPING_OPERATION_GENERIC_OUTPUT) == sizeof(LSAPR_SID_NAME_MAPPING_OUTPUT));
+C_ASSERT(sizeof(LSA_SID_NAME_MAPPING_OPERATION_INPUT) == sizeof(LSAPR_SID_NAME_MAPPING_INPUT));
+C_ASSERT(sizeof(LSA_SID_NAME_MAPPING_OPERATION_OUTPUT) == sizeof(LSAPR_SID_NAME_MAPPING_OUTPUT));
 
 /*
  * @implemented
@@ -2288,7 +2265,7 @@ NTSTATUS
 WINAPI
 LsaManageSidNameMapping(
     _In_ LSA_SID_NAME_MAPPING_OPERATION_TYPE OpType,
-    _In_ PVOID OpInput,
+    _In_ PLSA_SID_NAME_MAPPING_OPERATION_INPUT OpInput,
     _Out_ PLSA_SID_NAME_MAPPING_OPERATION_OUTPUT *OpOutput)
 {
     PLSA_SID_NAME_MAPPING_OPERATION_OUTPUT Fallback;
@@ -2324,7 +2301,7 @@ LsaManageSidNameMapping(
 
     if (Output == NULL)
     {
-        Fallback->ErrorCode = LsaSidNameMappingOperation_NonMappingError;
+        Fallback->AddOutput.ErrorCode = LsaSidNameMappingOperation_NonMappingError;
         *OpOutput = Fallback;
         return Status;
     }
