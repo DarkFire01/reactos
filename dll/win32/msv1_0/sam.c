@@ -512,7 +512,7 @@ SamValidateNormalUser(
     Status = SamrLookupNamesInDomain(DomainHandle, 1, Names, &RelativeIds, &Use);
     if (!NT_SUCCESS(Status))
     {
-        ERR("SamrLookupNamesInDomain failed (Status %08lx)\n", Status);
+        ERR("SamrLookupNamesInDomain(%wZ) failed (Status %08lx)\n", UserName, Status);
         Status = STATUS_NO_SUCH_USER;
         // FIXME: Try without domain?
         goto done;

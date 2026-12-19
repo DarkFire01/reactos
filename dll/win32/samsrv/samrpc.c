@@ -3478,6 +3478,7 @@ SamrLookupNamesInDomain(IN SAMPR_HANDLE DomainHandle,
     ULONG DataLength;
     ULONG i;
     ULONG RelativeId;
+    WCHAR Name[257];
     NTSTATUS Status;
 
     TRACE("SamrLookupNamesInDomain(%p %lu %p %p %p)\n",
@@ -3527,7 +3528,17 @@ SamrLookupNamesInDomain(IN SAMPR_HANDLE DomainHandle,
 
     for (i = 0; i < Count; i++)
     {
-        TRACE("Name: %S\n", Names[i].Buffer);
+        /* Names are counted strings, value names must be terminated */
+        if (Names[i].Buffer == NULL || Names[i].Length >= sizeof(Name))
+        {
+            RelativeIds->Element[i] = 0;
+            Use->Element[i] = SidTypeUnknown;
+            continue;
+        }
+        RtlCopyMemory(Name, Names[i].Buffer, Names[i].Length);
+        Name[Names[i].Length / sizeof(WCHAR)] = UNICODE_NULL;
+
+        TRACE("Name: %S\n", Name);
 
         RelativeId = 0;
 
@@ -3546,7 +3557,7 @@ SamrLookupNamesInDomain(IN SAMPR_HANDLE DomainHandle,
             {
                 DataLength = sizeof(ULONG);
                 Status = SampRegQueryValue(NamesKeyHandle,
-                                           Names[i].Buffer,
+                                           Name,
                                            NULL,
                                            &RelativeId,
                                            &DataLength);
@@ -3585,7 +3596,7 @@ SamrLookupNamesInDomain(IN SAMPR_HANDLE DomainHandle,
             {
                 DataLength = sizeof(ULONG);
                 Status = SampRegQueryValue(NamesKeyHandle,
-                                           Names[i].Buffer,
+                                           Name,
                                            NULL,
                                            &RelativeId,
                                            &DataLength);
@@ -3624,7 +3635,7 @@ SamrLookupNamesInDomain(IN SAMPR_HANDLE DomainHandle,
             {
                 DataLength = sizeof(ULONG);
                 Status = SampRegQueryValue(NamesKeyHandle,
-                                           Names[i].Buffer,
+                                           Name,
                                            NULL,
                                            &RelativeId,
                                            &DataLength);
