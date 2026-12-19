@@ -15,6 +15,45 @@
 
 /* FUNCTIONS *****************************************************************/
 
+/**
+ * @brief Returns the bytes of an environment block through its final empty
+ *        string, never looking past Limit bytes.
+ */
+static
+SIZE_T
+RtlpEnvironmentLength(
+    _In_reads_bytes_(Limit) PCWSTR Environment,
+    _In_ SIZE_T Limit)
+{
+    SIZE_T Count = Limit / sizeof(WCHAR);
+    SIZE_T Index = 0;
+
+    while (Index < Count)
+    {
+        while (Index < Count && Environment[Index] != UNICODE_NULL)
+            Index++;
+
+        /* Step over the terminator; an empty string next ends the block */
+        Index++;
+        if (Index >= Count || Environment[Index] == UNICODE_NULL)
+            break;
+    }
+
+    return min(Index + 1, Count) * sizeof(WCHAR);
+}
+
+/**
+ * @brief Returns the bytes from Address to the end of its committed region.
+ */
+static
+SIZE_T
+RtlpBytesToRegionEnd(
+    _In_ const MEMORY_BASIC_INFORMATION *MemInfo,
+    _In_ PVOID Address)
+{
+    return (SIZE_T)((PUCHAR)MemInfo->BaseAddress + MemInfo->RegionSize - (PUCHAR)Address);
+}
+
 NTSTATUS
 NTAPI
 RtlSetEnvironmentStrings(_In_ PWCHAR NewEnvironment, _In_ ULONG NewEnvironmentSize)
@@ -36,6 +75,7 @@ RtlCreateEnvironment(
     PVOID CurrentEnvironment, NewEnvironment = NULL;
     NTSTATUS Status = STATUS_SUCCESS;
     SIZE_T RegionSize = PAGE_SIZE;
+    SIZE_T Size;
 
     /* Check if we should inherit the current environment */
     if (Inherit)
@@ -61,8 +101,10 @@ RtlCreateEnvironment(
                 return Status;
             }
 
-            /* Allocate a new region of the same size */
-            RegionSize = MemInfo.RegionSize;
+            /* The block can sit at the end of the process parameters, so copy only the block */
+            Size = RtlpEnvironmentLength(CurrentEnvironment,
+                                         RtlpBytesToRegionEnd(&MemInfo, CurrentEnvironment));
+            RegionSize = Size;
             Status = NtAllocateVirtualMemory(NtCurrentProcess(),
                                              &NewEnvironment,
                                              0,
@@ -77,9 +119,7 @@ RtlCreateEnvironment(
             }
 
             /* Copy the current environment */
-            RtlCopyMemory(NewEnvironment,
-                          CurrentEnvironment,
-                          MemInfo.RegionSize);
+            RtlCopyMemory(NewEnvironment, CurrentEnvironment, Size);
         }
 
         /* We are done with the PEB, release the lock */
@@ -322,6 +362,8 @@ RtlSetCurrentEnvironment(
 
     EnvPtr = NtCurrentPeb()->ProcessParameters->Environment;
     NtCurrentPeb()->ProcessParameters->Environment = NewEnvironment;
+    NtCurrentPeb()->ProcessParameters->EnvironmentSize =
+        NewEnvironment ? RtlpEnvironmentLength(NewEnvironment, MAXULONG_PTR) : 0;
 
     if (OldEnvironment != NULL)
         *OldEnvironment = EnvPtr;
@@ -460,7 +502,8 @@ found:
                 }
             }
 
-            if (new_size > mbi.RegionSize)
+            /* The block can start partway into its region, behind the process parameters */
+            if (!env || new_size > RtlpBytesToRegionEnd(&mbi, env))
             {
                /* reallocate memory area */
                 Status = NtAllocateVirtualMemory(NtCurrentProcess(),
@@ -506,7 +549,8 @@ found:
             else
                 NtCurrentPeb()->ProcessParameters->Environment = new_env;
 
-            if (env)
+            /* A block inside the process parameters is not ours to free */
+            if (env && env == mbi.AllocationBase)
             {
                 size = 0;
                 NtFreeVirtualMemory(NtCurrentProcess(),
@@ -547,6 +591,9 @@ found:
 
     if (Environment == NULL)
     {
+        env = NtCurrentPeb()->ProcessParameters->Environment;
+        NtCurrentPeb()->ProcessParameters->EnvironmentSize =
+            env ? RtlpEnvironmentLength(env, MAXULONG_PTR) : 0;
         RtlReleasePebLock();
     }
 
