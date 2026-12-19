@@ -372,9 +372,21 @@ AppDarkApplyChild(
         return TRUE;
 
     if (!lstrcmpiW(szClass, WC_LISTVIEWW))
+    {
         AppDarkApplyListView(hwnd, (BOOL)lParam);
+    }
     else if (!lstrcmpiW(szClass, WC_TREEVIEWW))
+    {
         AppDarkApplyTreeView(hwnd, (BOOL)lParam);
+    }
+    else if (!lstrcmpiW(szClass, TOOLBARCLASSNAMEW) ||
+             !lstrcmpiW(szClass, REBARCLASSNAMEW) ||
+             !lstrcmpiW(szClass, STATUSCLASSNAMEW))
+    {
+        /* These opened their theme before the opt in, so have them reopen it */
+        SendMessageW(hwnd, WM_THEMECHANGED, 0, 0);
+        InvalidateRect(hwnd, NULL, TRUE);
+    }
 
     return TRUE;
 }

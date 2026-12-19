@@ -6,6 +6,7 @@
  */
 
 #include "precomp.h"
+#include <DUser.h>
 
 #include "../shelldark.h"
 
@@ -378,15 +379,10 @@ DuiFrameRefreshBackgroundColor(
     _In_ HWND hwndHost,
     _In_ DirectUI::Element *peRoot)
 {
-    HTHEME hTheme;
-    COLORREF cr = 0;
-
-    hTheme = OpenThemeData(hwndHost, L"Explorer::ItemsView");
-    if (!hTheme || FAILED(GetThemeColor(hTheme, 0, 0, TMT_FILLCOLOR, &cr)))
-        cr = GetSysColor(COLOR_WINDOW);
-    if (hTheme)
-        CloseThemeData(hTheme);
-
+    COLORREF cr = Shell32ViewColor(hwndHost, L"Explorer::ItemsView", TMT_FILLCOLOR, COLOR_WINDOW);
+    BUFFER_INFO info = { sizeof(info), ROSUI_BIM_FILL };
+    info.Fill = cr;
+    SetGadgetBufferInfo(peRoot->GetDisplayNode(), &info);
     peRoot->SetBackgroundColor(cr | 0xFF000000);
 }
 
@@ -404,6 +400,11 @@ CDUIViewFrame::s_DUIHostWndProc(
     {
         case WM_NCCREATE:
             SetWindowLongPtrW(hwnd, GWLP_USERDATA, (LONG_PTR)((CREATESTRUCTW *)lParam)->lpCreateParams);
+            break;
+
+        case WM_ERASEBKGND:
+            if (Shell32EraseView(hwnd, (HDC)wParam))
+                return TRUE;
             break;
 
         case WM_SIZE:

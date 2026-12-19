@@ -6,6 +6,7 @@
  */
 
 #include "precomp.h"
+#include "shelldark.h"
 
 WINE_DEFAULT_DEBUG_CHANNEL(shell);
 
@@ -20,9 +21,6 @@ WINE_DEFAULT_DEBUG_CHANNEL(shell);
 #define VIEWFRAME_MODE_HOSTEDINDIALOG   0x2
 #define VIEWFRAME_SKIPLAYOUTUPDATE      0x1
 #define VIEWFRAME_REASON_NORMAL         0x0
-
-/* uxtheme ordinal 139 */
-EXTERN_C BOOL WINAPI IsDarkModeAllowedForApp(VOID);
 
 CExplorerBrowser::CExplorerBrowser() :
     m_hwndParent(NULL),
@@ -85,6 +83,11 @@ CExplorerBrowser::s_HostWndProc(
             SetWindowLongPtrW(hwnd, GWLP_USERDATA, (LONG_PTR)((CREATESTRUCTW *)lParam)->lpCreateParams);
             break;
 
+        case WM_ERASEBKGND:
+            if (Shell32EraseView(hwnd, (HDC)wParam))
+                return TRUE;
+            break;
+
         case WM_SIZE:
             if (pThis && hwnd == pThis->m_hwndHost)
             {
@@ -144,7 +147,7 @@ CExplorerBrowser::Initialize(
 
     if (!(m_Options & EBO_NOWRAPPERWINDOW))
     {
-        DWORD dwStyle = WS_CHILD | WS_VISIBLE | WS_CLIPSIBLINGS | WS_CLIPCHILDREN;
+        DWORD dwStyle = WS_CHILD | WS_CLIPSIBLINGS | WS_CLIPCHILDREN;
 
         if (!(m_Options & EBO_NOBORDER))
             dwStyle |= WS_BORDER;
@@ -158,6 +161,9 @@ CExplorerBrowser::Initialize(
             m_hwndMessage = NULL;
             return HRESULT_FROM_WIN32(GetLastError());
         }
+        if (IsDarkModeAllowedForApp())
+            AllowDarkModeForWindow(m_hwndHost, TRUE);
+        ShowWindow(m_hwndHost, SW_SHOWNA);
     }
 
     m_hwndParent = hwndParent;

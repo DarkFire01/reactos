@@ -6,6 +6,7 @@
  */
 
 #include "precomp.h"
+#include "../shelldark.h"
 
 DirectUI::IClassInfo *ViewControl::Class = NULL;
 
@@ -616,6 +617,11 @@ CViewSlider::_WndProc(
                 _Close();
             return 0;
 
+        case WM_ERASEBKGND:
+            if (Shell32EraseView(hwnd, (HDC)wParam))
+                return TRUE;
+            break;
+
         case WM_PAINT:
         {
             PAINTSTRUCT ps;
@@ -743,6 +749,8 @@ CViewSlider::_OnCreate(
     RECT rcThumb = { 0 };
 
     _hwnd = hwnd;
+    if (IsDarkModeAllowedForWindow(_hwndOwner) || IsDarkModeAllowedForWindow(GetAncestor(_hwndOwner, GA_ROOT)))
+        AllowDarkModeForWindow(hwnd, TRUE);
     _hTheme = OpenThemeData(hwnd, L"Menu");
 
     /* A hidden label names the slider for accessibility tools */
@@ -759,6 +767,11 @@ CViewSlider::_OnCreate(
         return -1;
     }
 
+    if (IsDarkModeAllowedForWindow(hwnd))
+    {
+        AllowDarkModeForWindow(_hwndSlider, TRUE);
+        SetWindowTheme(_hwndSlider, L"Explorer", NULL);
+    }
     SetWindowSubclass(_hwndSlider, s_SliderWndProc, 1, (DWORD_PTR)_hwnd);
     SetFocus(_hwndSlider);
     SendMessageW(_hwndSlider, TBM_SETRANGE, FALSE, MAKELPARAM(0, SLIDER_RANGE));
@@ -809,6 +822,11 @@ CViewSlider::_OnCreate(
         if (!hwndRow)
             continue;
 
+        if (IsDarkModeAllowedForWindow(hwnd))
+        {
+            AllowDarkModeForWindow(hwndRow, TRUE);
+            SetWindowTheme(hwndRow, L"Explorer", NULL);
+        }
         SendMessageW(hwndRow, TB_BUTTONSTRUCTSIZE, sizeof(TBBUTTON), 0);
         SendMessageW(hwndRow, TB_SETBITMAPSIZE, 0, MAKELPARAM(cxIcon, cyIcon));
         SendMessageW(hwndRow, TB_SETPADDING, 0, MAKELPARAM(g_cxButtonPadding, g_cxButtonPadding));
@@ -946,7 +964,10 @@ CViewSlider::_PaintBackground(
     }
     else
     {
-        SHFillRectClr(hdc, prcClip, GetSysColor(COLOR_MENU));
+        if (Shell32UsesDarkAppTheme(_hwnd))
+            SHFillRectClr(hdc, prcClip, Shell32ViewColor(_hwnd, L"Explorer::ItemsView", TMT_FILLCOLOR, COLOR_WINDOW));
+        else
+            SHFillRectClr(hdc, prcClip, GetSysColor(COLOR_MENU));
         cyLine = GetSystemMetrics(SM_CYEDGE);
     }
 

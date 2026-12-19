@@ -6,6 +6,7 @@
  */
 
 #include "precomp.h"
+#include "../shelldark.h"
 
 #define PROPERTY_STORE_SPECIFIED 1
 #define PROPERTY_STORE_COMPUTED  2
@@ -1505,8 +1506,6 @@ CProperTreeHost::_GetSetColorProp(
     _In_ IVisualProperties *pvp,
     _In_ VPCOLORFLAGS vpcf)
 {
-    HTHEME hTheme;
-    COLORREF cr = 0;
     int iProp;
     int iSysColor;
 
@@ -1527,11 +1526,7 @@ CProperTreeHost::_GetSetColorProp(
         return;
     }
 
-    hTheme = OpenThemeData(_hwndTree, L"ExplorerNavPane");
-    if (!hTheme || FAILED(GetThemeColor(hTheme, 0, 0, iProp, &cr)))
-        cr = GetSysColor(iSysColor);
-    if (hTheme)
-        CloseThemeData(hTheme);
+    COLORREF cr = Shell32ViewColor(_hwndTree, L"ExplorerNavPane", iProp, iSysColor);
 
     pvp->SetColor(vpcf, cr & 0x00FFFFFF);
 }

@@ -6,6 +6,22 @@
  */
 
 #include "precomp.h"
+#include "../shelldark.h"
+
+static
+LRESULT
+CALLBACK
+PreviewWindowProc(
+    _In_ HWND hwnd,
+    _In_ UINT uMsg,
+    _In_ WPARAM wParam,
+    _In_ LPARAM lParam)
+{
+    if (uMsg == WM_ERASEBKGND && Shell32EraseView(hwnd, (HDC)wParam))
+        return TRUE;
+
+    return DefWindowProcW(hwnd, uMsg, wParam, lParam);
+}
 
 /* Strings of the preview pane */
 #define IDS_PREVIEWPANE_NAME        38228
@@ -1187,6 +1203,8 @@ CReadingPaneModuleHost::s_ModuleHostWndProc(
     switch (uMsg)
     {
         case WM_CREATE:
+            if (IsDarkModeAllowedForWindow(GetAncestor(hwnd, GA_ROOT)))
+                AllowDarkModeForWindow(hwnd, TRUE);
             SetWindowLongPtrW(hwnd, 0, (LONG_PTR)((CREATESTRUCTW *)lParam)->lpCreateParams);
             break;
 
@@ -1212,7 +1230,7 @@ CReadingPaneModuleHost::s_ModuleHostWndProc(
             }
             break;
     }
-    return DefWindowProcW(hwnd, uMsg, wParam, lParam);
+    return PreviewWindowProc(hwnd, uMsg, wParam, lParam);
 }
 
 /* One update at a time: the selection is handed to a work item that loads the previewer */
@@ -2149,7 +2167,7 @@ CRichPreviewBackgroundThreadData::_InitializePreviewerWindow()
 
         ZeroMemory(&wc, sizeof(wc));
         wc.cbSize = sizeof(wc);
-        wc.lpfnWndProc = DefWindowProcW;
+        wc.lpfnWndProc = PreviewWindowProc;
         wc.hInstance = _hinst;
         wc.hbrBackground = GetSysColorBrush(COLOR_WINDOW);
         wc.hCursor = LoadCursorW(NULL, (LPCWSTR)IDC_ARROW);
@@ -2160,6 +2178,8 @@ CRichPreviewBackgroundThreadData::_InitializePreviewerWindow()
                                         _hwndHost, NULL, _hinst, NULL);
         hr = hwndPreviewer ? S_OK : HResultFromLastError();
         _fOwnPreviewerWindow = SUCCEEDED(hr);
+        if (_fOwnPreviewerWindow && IsDarkModeAllowedForWindow(_hwndHost))
+            AllowDarkModeForWindow(hwndPreviewer, TRUE);
     }
 
     if (SUCCEEDED(hr))
@@ -2568,8 +2588,15 @@ CRichPreviewBackgroundThreadData::_DoShowFile()
                     {
                         NONCLIENTMETRICSW ncm;
 
-                        pphv->SetBackgroundColor(GetSysColor(COLOR_WINDOW));
-                        pphv->SetTextColor(GetSysColor(COLOR_WINDOWTEXT));
+                        COLORREF crBack = GetSysColor(COLOR_WINDOW);
+                        COLORREF crText = GetSysColor(COLOR_WINDOWTEXT);
+                        if (Shell32UsesDarkAppTheme(_hwndHost))
+                        {
+                            crBack = Shell32ViewColor(_hwndHost, L"Explorer::ItemsView", TMT_FILLCOLOR, COLOR_WINDOW);
+                            crText = Shell32ViewColor(_hwndHost, L"Explorer::ItemsView", TMT_TEXTCOLOR, COLOR_WINDOWTEXT);
+                        }
+                        pphv->SetBackgroundColor(crBack);
+                        pphv->SetTextColor(crText);
                         ZeroMemory(&ncm, sizeof(ncm));
                         ncm.cbSize = sizeof(ncm);
                         if (SystemParametersInfoW(SPI_GETNONCLIENTMETRICS, sizeof(ncm), &ncm, 0))

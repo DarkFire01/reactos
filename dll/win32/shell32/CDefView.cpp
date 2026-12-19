@@ -327,20 +327,10 @@ GetFolderViewColor(
     _In_ int iThemeProp,
     _In_ UINT SysFallback)
 {
-    HTHEME hTheme;
-    COLORREF crTheme;
-    HRESULT hr;
-
     if (Clr != CLR_INVALID || !Shell32UsesDarkAppTheme(hwndList))
         return GetViewColor(Clr, SysFallback);
 
-    hTheme = OpenThemeData(hwndList, L"ItemsView");
-    if (!hTheme)
-        return GetSysColor(SysFallback);
-
-    hr = GetThemeColor(hTheme, 0, 0, iThemeProp, &crTheme);
-    CloseThemeData(hTheme);
-    return SUCCEEDED(hr) ? crTheme : GetSysColor(SysFallback);
+    return Shell32ViewColor(hwndList, L"ItemsView", iThemeProp, SysFallback);
 }
 
 #define VID_Default ( *(const SHELLVIEWID*)&IID_CDefView )
@@ -1129,6 +1119,8 @@ BOOL CDefView::CreateList()
         if (!m_fLightMode)
             AllowDarkModeForWindow(m_ListView, TRUE);
         SetWindowTheme(m_ListView, L"Explorer", NULL);
+        if (Shell32UsesDarkAppTheme(m_ListView))
+            UpdateListColors();
     }
 
     /*  UpdateShellSettings(); */
@@ -1906,6 +1898,16 @@ LRESULT CDefView::OnEraseBackground(UINT uMsg, WPARAM wParam, LPARAM lParam, BOO
     /* redirect to parent */
     if (m_FolderSettings.fFlags & (FWF_DESKTOP | FWF_TRANSPARENT))
         return SendMessageW(GetParent(), WM_ERASEBKGND, wParam, lParam);
+
+    if (Shell32UsesDarkAppTheme(m_hWnd))
+    {
+        RECT rc;
+        GetClientRect(&rc);
+        HWND hwnd = m_ListView ? m_ListView.m_hWnd : m_hWnd;
+        COLORREF cr = GetFolderViewColor(hwnd, m_viewinfo_data.clrTextBack, TMT_FILLCOLOR, COLOR_WINDOW);
+        SHFillRectClr((HDC)wParam, &rc, cr);
+        return TRUE;
+    }
 
     bHandled = FALSE;
     return 0;

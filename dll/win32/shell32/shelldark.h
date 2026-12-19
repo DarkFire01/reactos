@@ -7,6 +7,9 @@
 
 #pragma once
 
+#include <uxtheme.h>
+#include <vssym32.h>
+
 /* wParam of the WM_THEMECHANGED a light or dark switch sends */
 #define SHELL32_THEMECHANGED_LIGHT  ((WPARAM)(LONG_PTR)-3)
 #define SHELL32_THEMECHANGED_DARK   ((WPARAM)(LONG_PTR)-4)
@@ -91,4 +94,47 @@ Shell32UsesDarkAppTheme(
     return IsDarkModeAllowedForWindow(hwnd) &&
            ShouldAppsUseDarkMode() &&
            !GetIsImmersiveColorUsingHighContrast(FALSE);
+}
+
+inline
+COLORREF
+Shell32ViewColor(
+    _In_ HWND hwnd,
+    _In_ PCWSTR pszClass,
+    _In_ int iProp,
+    _In_ int iSysColor)
+{
+    COLORREF cr;
+    HTHEME hTheme = OpenThemeData(hwnd, pszClass);
+    if (hTheme)
+    {
+        HRESULT hr = GetThemeColor(hTheme, 0, 0, iProp, &cr);
+        CloseThemeData(hTheme);
+        if (SUCCEEDED(hr))
+        {
+            COLORREF crLight = iSysColor == COLOR_WINDOWTEXT ? RGB(0, 0, 0) : RGB(255, 255, 255);
+            if (cr != crLight || !Shell32UsesDarkAppTheme(hwnd))
+                return cr;
+        }
+    }
+
+    if (Shell32UsesDarkAppTheme(hwnd))
+        return iSysColor == COLOR_WINDOWTEXT ? RGB(255, 255, 255) : RGB(25, 25, 25);
+    return GetSysColor(iSysColor);
+}
+
+inline
+BOOL
+Shell32EraseView(
+    _In_ HWND hwnd,
+    _In_ HDC hdc)
+{
+    if (!Shell32UsesDarkAppTheme(hwnd))
+        return FALSE;
+
+    RECT rc;
+    GetClientRect(hwnd, &rc);
+    COLORREF cr = Shell32ViewColor(hwnd, L"Explorer::ItemsView", TMT_FILLCOLOR, COLOR_WINDOW);
+    SHFillRectClr(hdc, &rc, cr);
+    return TRUE;
 }
