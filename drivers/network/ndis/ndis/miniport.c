@@ -2357,27 +2357,25 @@ NdisMSetAttributesEx(
  * @implemented
  */
 VOID
-EXPORT
+NTAPI
 NdisMSleep(
-    IN  ULONG   MicrosecondsToSleep)
-/*
- * FUNCTION: delay the thread's execution for MicrosecondsToSleep
- * ARGUMENTS:
- *     MicrosecondsToSleep: duh...
- * NOTES:
- *     - Because this is a blocking call, current IRQL must be < DISPATCH_LEVEL
- */
+    _In_ ULONG MicrosecondsToSleep)
 {
-  KTIMER Timer;
-  LARGE_INTEGER DueTime;
+    KTIMER Timer;
+    LARGE_INTEGER DueTime;
 
-  PAGED_CODE();
+    PAGED_CODE();
 
-  DueTime.QuadPart = (-1) * 10 * MicrosecondsToSleep;
+    /* NDIS treats MAXULONG as zero and limits all other sleeps to 30 seconds. */
+    if (MicrosecondsToSleep == MAXULONG)
+        MicrosecondsToSleep = 0;
+    else if (MicrosecondsToSleep > 30000000)
+        MicrosecondsToSleep = 30000000;
 
-  KeInitializeTimer(&Timer);
-  KeSetTimer(&Timer, DueTime, 0);
-  KeWaitForSingleObject(&Timer, Executive, KernelMode, FALSE, 0);
+    DueTime.QuadPart = -10LL * MicrosecondsToSleep;
+    KeInitializeTimerEx(&Timer, SynchronizationTimer);
+    KeSetTimer(&Timer, DueTime, NULL);
+    KeWaitForSingleObject(&Timer, Executive, KernelMode, FALSE, NULL);
 }
 
 /*
