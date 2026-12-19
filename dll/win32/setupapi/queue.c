@@ -1019,6 +1019,8 @@ static BOOL do_file_copyW( LPCWSTR source, LPCWSTR target, DWORD style,
     OFSTRUCT OfStruct;
     WCHAR TempPath[MAX_PATH];
     WCHAR TempFile[MAX_PATH];
+    PWSTR FilePart;
+    DWORD Length;
     LONG lRes;
     DWORD dwLastError;
 #endif
@@ -1026,12 +1028,16 @@ static BOOL do_file_copyW( LPCWSTR source, LPCWSTR target, DWORD style,
     TRACE("copy %s to %s style 0x%x\n",debugstr_w(source),debugstr_w(target),style);
 
 #ifdef __REACTOS__
-    /* Get a temp file name */
-    if (!GetTempPathW(ARRAYSIZE(TempPath), TempPath))
+    /* A rename preserves the staging file's ACL. Inherit from the target directory. */
+    Length = GetFullPathNameW(target, ARRAYSIZE(TempPath), TempPath, &FilePart);
+    if (!Length)
+        return FALSE;
+    if (Length >= ARRAYSIZE(TempPath) || !FilePart || !*FilePart)
     {
-        ERR("GetTempPathW error\n");
+        SetLastError(Length >= ARRAYSIZE(TempPath) ? ERROR_FILENAME_EXCED_RANGE : ERROR_INVALID_NAME);
         return FALSE;
     }
+    *FilePart = UNICODE_NULL;
 
     /* Try to open the source file */
     hSource = LZOpenFileW((LPWSTR)source, &OfStruct, OF_READ);
@@ -1220,6 +1226,14 @@ static BOOL do_file_copyW( LPCWSTR source, LPCWSTR target, DWORD style,
         rc = MoveFileExW(TempFile,target,MOVEFILE_REPLACE_EXISTING);
         TRACE("Did copy... rc was %i\n",rc);
     }
+#ifdef __REACTOS__
+    if (!rc)
+    {
+        dwLastError = GetLastError();
+        DeleteFileW(TempFile);
+        SetLastError(dwLastError);
+    }
+#endif
 
     /* after copy processing */
     if (style & SP_COPY_DELETESOURCE)
@@ -1469,10 +1483,10 @@ BOOL WINAPI SetupCommitFileQueueW( HWND owner, HSPFILEQ handle, PSP_FILE_CALLBAC
                     security_info |= OWNER_SECURITY_INFORMATION;
                 if (GetSecurityDescriptorGroup( op->dst_sd, &psidGroup, &dummy ) && psidGroup)
                     security_info |= GROUP_SECURITY_INFORMATION;
-                if (GetSecurityDescriptorDacl( op->dst_sd, &present, &pDacl, &dummy ))
+                if (GetSecurityDescriptorDacl( op->dst_sd, &present, &pDacl, &dummy ) && present)
                     security_info |= DACL_SECURITY_INFORMATION;
-                if (GetSecurityDescriptorSacl( op->dst_sd, &present, &pSacl, &dummy ))
-                    security_info |= DACL_SECURITY_INFORMATION;
+                if (GetSecurityDescriptorSacl( op->dst_sd, &present, &pSacl, &dummy ) && present)
+                    security_info |= SACL_SECURITY_INFORMATION;
                 SetNamedSecurityInfoW( (LPWSTR)paths.Target, SE_FILE_OBJECT, security_info,
                     psidOwner, psidGroup, pDacl, pSacl );
                 /* Yes, ignore the return code... */

@@ -4,6 +4,7 @@ list(APPEND SOURCE
     PropertyStore.c
     SetupDiInstallClassExA.c
     SetupDiGetActualModelsSection.c
+    SetupInstallFile.c
     SetupInstallServicesFromInfSectionEx.c
     testlist.c)
 
