@@ -1899,6 +1899,7 @@ extern ULONG IopTraceLevel;
 extern ULONG IopCaseInsensitive;
 extern ULONG IopKeepAliveDelayMs;
 extern GENERAL_LOOKASIDE IopMdlLookasideList;
+extern NPAGED_LOOKASIDE_LIST IopOpenPacketLookaside;
 extern GENERIC_MAPPING IopCompletionMapping;
 extern GENERIC_MAPPING IopFileMapping;
 extern POBJECT_TYPE _IoFileObjectType;

@@ -18,6 +18,7 @@
 #include <debug.h>
 
 PHANDLE_TABLE ObpKernelHandleTable = NULL;
+NPAGED_LOOKASIDE_LIST ObpTempBufferLookaside;
 
 /* PRIVATE FUNCTIONS *********************************************************/
 
@@ -2624,9 +2625,7 @@ ObOpenObjectByName(IN POBJECT_ATTRIBUTES ObjectAttributes,
     }
 
     /* Allocate the temporary buffer */
-    TempBuffer = ExAllocatePoolWithTag(NonPagedPool,
-                                       sizeof(OB_TEMP_BUFFER),
-                                       TAG_OB_TEMP_STORAGE);
+    TempBuffer = ExAllocateFromNPagedLookasideList(&ObpTempBufferLookaside);
     if (!TempBuffer) return STATUS_INSUFFICIENT_RESOURCES;
 
     /* Capture all the info */
@@ -2639,7 +2638,7 @@ ObOpenObjectByName(IN POBJECT_ATTRIBUTES ObjectAttributes,
     if (!NT_SUCCESS(Status))
     {
         /* Fail */
-        ExFreePoolWithTag(TempBuffer, TAG_OB_TEMP_STORAGE);
+        ExFreeToNPagedLookasideList(&ObpTempBufferLookaside, TempBuffer);
         return Status;
     }
 
@@ -2760,7 +2759,7 @@ Quickie:
     /* Release the object attributes and temporary buffer */
     ObpReleaseObjectCreateInformation(&TempBuffer->ObjectCreateInfo);
     if (ObjectName.Buffer) ObpFreeObjectNameBuffer(&ObjectName);
-    ExFreePoolWithTag(TempBuffer, TAG_OB_TEMP_STORAGE);
+    ExFreeToNPagedLookasideList(&ObpTempBufferLookaside, TempBuffer);
 
     /* Return status */
     OBTRACE(OB_HANDLE_DEBUG,

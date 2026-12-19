@@ -218,6 +218,9 @@ ObInitSystem(VOID)
     /* Check if this is actually Phase 1 initialization */
     if (ObpInitializationPhase != 0) goto ObPostPhase0;
 
+    ExInitializeNPagedLookasideList(&ObpTempBufferLookaside, NULL, NULL, 0,
+                                    sizeof(OB_TEMP_BUFFER), TAG_OB_TEMP_STORAGE, 0);
+
     /* Initialize the OBJECT_CREATE_INFORMATION List */
     ExInitializeSystemLookasideList(&ObpCreateInfoLookasideList,
                                     NonPagedPool,

@@ -90,6 +90,7 @@ extern BOOLEAN PnPBootDriversInitialized;
 GENERAL_LOOKASIDE IoLargeIrpLookaside;
 GENERAL_LOOKASIDE IoSmallIrpLookaside;
 GENERAL_LOOKASIDE IopMdlLookasideList;
+NPAGED_LOOKASIDE_LIST IopOpenPacketLookaside;
 extern GENERAL_LOOKASIDE IoCompletionPacketLookaside;
 
 PLOADER_PARAMETER_BLOCK IopLoaderBlock;
@@ -110,6 +111,9 @@ IopInitLookasideLists(VOID)
     LargeIrpSize = sizeof(IRP) + (8 * sizeof(IO_STACK_LOCATION));
     SmallIrpSize = sizeof(IRP) + sizeof(IO_STACK_LOCATION);
     MdlSize = sizeof(MDL) + (23 * sizeof(PFN_NUMBER));
+
+    ExInitializeNPagedLookasideList(&IopOpenPacketLookaside, NULL, NULL, 0,
+                                    sizeof(OPEN_PACKET), 'pOoI', 0);
 
     /* Initialize the Lookaside List for I\O Completion */
     ExInitializeSystemLookasideList(&IoCompletionPacketLookaside,

@@ -3235,7 +3235,7 @@ IopCreateFile(OUT PHANDLE FileHandle,
     }
 
     /* Allocate the open packet */
-    OpenPacket = ExAllocatePoolWithTag(NonPagedPool, sizeof(*OpenPacket), 'pOoI');
+    OpenPacket = ExAllocateFromNPagedLookasideList(&IopOpenPacketLookaside);
     if (!OpenPacket) return STATUS_INSUFFICIENT_RESOURCES;
     RtlZeroMemory(OpenPacket, sizeof(*OpenPacket));
 
@@ -3295,7 +3295,7 @@ IopCreateFile(OUT PHANDLE FileHandle,
         {
             /* Return the exception code */
             if (OpenPacket->EaBuffer != NULL) ExFreePool(OpenPacket->EaBuffer);
-            ExFreePool(OpenPacket);
+            ExFreeToNPagedLookasideList(&IopOpenPacketLookaside, OpenPacket);
             _SEH2_YIELD(return _SEH2_GetExceptionCode());
         }
         _SEH2_END;
@@ -3331,7 +3331,7 @@ IopCreateFile(OUT PHANDLE FileHandle,
                                                          TAG_EA);
             if (!OpenPacket->EaBuffer)
             {
-                ExFreePool(OpenPacket);
+                ExFreeToNPagedLookasideList(&IopOpenPacketLookaside, OpenPacket);
                 DPRINT1("Failed to allocate open packet EA buffer\n");
                 return STATUS_INSUFFICIENT_RESOURCES;
             }
@@ -3351,7 +3351,7 @@ IopCreateFile(OUT PHANDLE FileHandle,
                 ExFreePool(OpenPacket->EaBuffer);
                 IoStatusBlock->Status = Status;
                 IoStatusBlock->Information = EaErrorOffset;
-                ExFreePool(OpenPacket);
+                ExFreeToNPagedLookasideList(&IopOpenPacketLookaside, OpenPacket);
                 return Status;
             }
         }
@@ -3482,7 +3482,7 @@ IopCreateFile(OUT PHANDLE FileHandle,
     }
 
     /* Return status */
-    ExFreePool(OpenPacket);
+    ExFreeToNPagedLookasideList(&IopOpenPacketLookaside, OpenPacket);
     return Status;
 }
 
