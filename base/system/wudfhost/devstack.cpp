@@ -8,6 +8,7 @@
 #include "hostp.h"
 
 #include <setupapi.h>
+#include <cfgmgr32.h>
 
 /* Class extensions name further class extensions; the reflector stops at the same depth */
 #define HOST_MAX_EXTENSION_DEPTH 4
@@ -95,14 +96,36 @@ HostFreeDeviceStack(
 {
     PHOST_MODULE Module;
 
+    /*
+     * Devices the framework still owns keep their stack, its strings and its drivers
+     * until PnP removal reaches the framework.
+     */
+    if (Stack->Object != NULL && Stack->Object->HasDevices())
+    {
+        HOST_TRACE("WUDFHost: %S closes with devices attached, the stack stays\n", Stack->InstanceId);
+        return;
+    }
+
     while (!IsListEmpty(&Stack->Modules))
     {
         Module = CONTAINING_RECORD(RemoveHeadList(&Stack->Modules), HOST_MODULE, Link);
+        if (Module->Loaded != NULL)
+            HostReleaseModule(Module->Loaded);
+        HostFree(Module->ServiceName);
         HostFree(Module);
     }
 
+    if (Stack->Object != NULL)
+        Stack->Object->Release();
+
+    HostCloseControlHandles(Stack);
+
+    if (Stack->PdoKey != NULL)
+        RegCloseKey(Stack->PdoKey);
+
     HostFree(Stack->PdoName);
     HostFree(Stack->ControlName);
+    HostFree(Stack->InstanceId);
     HostFree(Stack);
 }
 
@@ -142,6 +165,87 @@ HostIsDeviceStackAdded(
     return Added;
 }
 
+/**
+ * @brief Opens the reflector control device once per reference string the reflector handed over.
+ * Index 0 is the handle the host sends its control requests on.
+ */
+static
+DWORD
+HostOpenControlHandles(
+    _Inout_ PHOST_DEVICE_STACK Stack,
+    _In_reads_(Count) PCWSTR *References,
+    _In_ ULONG Count)
+{
+    WCHAR Path[MAX_PATH];
+    ULONG Index;
+    DWORD Error;
+
+    for (Index = 0; Index < Count && Index < RTL_NUMBER_OF(Stack->ControlHandles); Index++)
+    {
+        if (References[Index] == NULL)
+            continue;
+
+        if (FAILED(StringCchPrintfW(Path, RTL_NUMBER_OF(Path), L"\\\\.\\%s\\%s", Stack->ControlName, References[Index])))
+            return ERROR_FILENAME_EXCED_RANGE;
+
+        Stack->ControlHandles[Index] = CreateFileW(Path,
+                                                   GENERIC_READ | GENERIC_WRITE,
+                                                   0,
+                                                   NULL,
+                                                   OPEN_EXISTING,
+                                                   FILE_FLAG_OVERLAPPED,
+                                                   NULL);
+        if (Stack->ControlHandles[Index] == INVALID_HANDLE_VALUE)
+        {
+            Error = GetLastError();
+            HOST_TRACE("WUDFHost: opening control device %S failed (%lu)\n", Path, Error);
+            return Error;
+        }
+    }
+
+    return ERROR_SUCCESS;
+}
+
+VOID
+NTAPI
+HostCloseControlHandles(
+    _Inout_ PHOST_DEVICE_STACK Stack)
+{
+    ULONG Index;
+
+    for (Index = 0; Index < RTL_NUMBER_OF(Stack->ControlHandles); Index++)
+    {
+        if (Stack->ControlHandles[Index] != INVALID_HANDLE_VALUE)
+        {
+            CloseHandle(Stack->ControlHandles[Index]);
+            Stack->ControlHandles[Index] = INVALID_HANDLE_VALUE;
+        }
+    }
+}
+
+/**
+ * @brief Returns the referenced framework view of a stack, or NULL when the context is unknown.
+ */
+HostStackObject *
+NTAPI
+HostReferenceStackObject(
+    _In_opt_ WUDF_DEVNODE_CONTEXT Context)
+{
+    PHOST_DEVICE_STACK Stack;
+    HostStackObject *Object = NULL;
+
+    g_DeviceStackTable.Lock();
+    Stack = HostFindDeviceStackLocked(Context);
+    if (Stack != NULL && Stack->Object != NULL)
+    {
+        Object = Stack->Object;
+        Object->AddRef();
+    }
+    g_DeviceStackTable.Unlock();
+
+    return Object;
+}
+
 /* Stacks the reflector never closed go with the host */
 VOID
 NTAPI
@@ -163,13 +267,14 @@ HostFreeDeviceStacks(VOID)
 }
 
 /**
- * @brief Opens the Device Parameters key of the present device with this PDO name.
+ * @brief Opens the Device Parameters key of the present device with this PDO name and reads its instance ID.
  */
 static
 LONG
 HostOpenDeviceKey(
     _In_ PCWSTR PdoName,
-    _Out_ PHKEY Key)
+    _Out_ PHKEY Key,
+    _Outptr_opt_ PWSTR *InstanceId)
 {
     SP_DEVINFO_DATA Device;
     HDEVINFO Devices;
@@ -180,6 +285,8 @@ HostOpenDeviceKey(
     LONG Error = ERROR_NOT_FOUND;
 
     *Key = NULL;
+    if (InstanceId != NULL)
+        *InstanceId = NULL;
 
     Name = (PWSTR)HostAllocate(NameCb + sizeof(WCHAR));
     if (Name == NULL)
@@ -222,6 +329,14 @@ HostOpenDeviceKey(
         else
         {
             Error = ERROR_SUCCESS;
+        }
+
+        if (Error == ERROR_SUCCESS && InstanceId != NULL)
+        {
+            WCHAR Instance[MAX_DEVICE_ID_LEN];
+
+            if (SetupDiGetDeviceInstanceIdW(Devices, &Device, Instance, RTL_NUMBER_OF(Instance), NULL))
+                *InstanceId = HostCopyString(Instance);
         }
         break;
     }
@@ -302,6 +417,14 @@ HostAddModules(
     }
 
     Module->MinorVersion = Minor;
+    Module->IsDriver = (Depth == 0);
+    Module->ServiceName = HostCopyString(ServiceName);
+    if (Module->ServiceName == NULL)
+    {
+        HostFree(Module);
+        Error = ERROR_NOT_ENOUGH_MEMORY;
+        goto Exit;
+    }
     CopyMemory(Module->ImagePath, ImagePath, PathCb);
     InsertTailList(&Stack->Modules, &Module->Link);
     Stack->ModuleCount += 1;
@@ -343,15 +466,17 @@ HostReadStackConfiguration(
     HKEY WudfKey;
     LONG Error;
 
-    Error = HostOpenDeviceKey(Stack->PdoName, &DeviceKey);
+    Error = HostOpenDeviceKey(Stack->PdoName, &DeviceKey, &Stack->InstanceId);
     if (Error != ERROR_SUCCESS)
     {
         HOST_TRACE("WUDFHost: no device key for %S (%ld)\n", Stack->PdoName, Error);
         return Error;
     }
 
+    /* The framework gets the Device Parameters key as the PDO key */
+    Stack->PdoKey = DeviceKey;
+
     Error = RegOpenKeyExW(DeviceKey, L"WUDF", 0, KEY_READ, &WudfKey);
-    RegCloseKey(DeviceKey);
     if (Error != ERROR_SUCCESS)
     {
         HOST_TRACE("WUDFHost: %S has no WUDF key (%ld)\n", Stack->PdoName, Error);
@@ -403,6 +528,69 @@ HostViewString(
     return TRUE;
 }
 
+/*
+ * Loads every DriverList driver in order, lowest first, and calls its AddDevice.
+ * Class extensions load on demand when a driver binds to them.
+ */
+static
+NTSTATUS
+HostLoadStackDrivers(
+    _Inout_ PHOST_DEVICE_STACK Stack)
+{
+    WUDF_DRIVER_LOAD_CONTEXT LoadContext;
+    UMDF_VERSION_DATA Version;
+    PHOST_MODULE Module;
+    PLIST_ENTRY Entry;
+    ULONG DriverId = 0;
+    NTSTATUS Status = STATUS_SUCCESS;
+    HRESULT Result;
+
+    if (Stack->IsLegacyStack)
+    {
+        HOST_TRACE("WUDFHost: %S needs UMDF 1, which this host does not run\n", Stack->InstanceId);
+        return STATUS_NOT_SUPPORTED;
+    }
+
+    Result = HostStackObject::Create(Stack, &Stack->Object);
+    if (FAILED(Result))
+        return STATUS_INSUFFICIENT_RESOURCES;
+
+    ZeroMemory(&LoadContext, sizeof(LoadContext));
+    LoadContext.DriverType = WUDF_DRIVER_TYPE_UMDF;
+    LoadContext.DeviceStack = Stack->Object;
+
+    for (Entry = Stack->Modules.Flink; Entry != &Stack->Modules; Entry = Entry->Flink)
+    {
+        Module = CONTAINING_RECORD(Entry, HOST_MODULE, Link);
+        if (!Module->IsDriver)
+            continue;
+
+        Result = HostLoadDriver(&LoadContext, Module->ImagePath, Module->ServiceName, &Module->Loaded);
+        if (FAILED(Result))
+        {
+            Status = (Result & FACILITY_NT_BIT) ? (NTSTATUS)(Result & ~FACILITY_NT_BIT) : STATUS_DRIVER_UNABLE_TO_LOAD;
+            break;
+        }
+
+        HostGetModuleVersion(Module->Loaded, &Version);
+        Stack->Object->SetMinDriverVersion(&Version);
+
+        Status = HostCallAddDevice(Module->Loaded,
+                                   &LoadContext,
+                                   Stack->ControlName,
+                                   Stack->PdoKey,
+                                   Module->ServiceName,
+                                   Stack->InstanceId,
+                                   DriverId);
+        if (!NT_SUCCESS(Status))
+            break;
+
+        DriverId++;
+    }
+
+    return Status;
+}
+
 VOID
 HostPortServer::OnCreateDeviceStack(
     _In_ PHOST_LPC_REQUEST Request)
@@ -422,6 +610,8 @@ HostPortServer::OnCreateDeviceStack(
     }
 
     InitializeListHead(&Stack->Modules);
+    Stack->ControlHandles[0] = INVALID_HANDLE_VALUE;
+    Stack->ControlHandles[1] = INVALID_HANDLE_VALUE;
     Stack->DebugModeFlags = Body->DebugModeFlags;
     Stack->IsLegacyStack = Body->IsLegacyStack;
     Stack->MarshallersNeeded = Body->MarshallersNeeded;
@@ -442,7 +632,7 @@ Exit:
 
 /*
  * The view holds the PDO name, the control device name and the reference strings.
- * Module records go back through the same view; no driver loads before D1.
+ * The drivers load and add their devices, then the module records go back through the same view.
  */
 VOID
 HostPortServer::OnAddDevice(
@@ -455,7 +645,12 @@ HostPortServer::OnAddDevice(
     PLIST_ENTRY Entry;
     PCWSTR PdoName;
     PCWSTR ControlName;
-    PCWSTR Reference;
+    PCWSTR References[RTL_NUMBER_OF(Body->InternalReferenceStringValid)] = { NULL };
+    IWudfDevice *Top;
+    UMINT::WDF_DEVICE_IO_BUFFER_RETRIEVAL Retrieval = UMINT::WdfDeviceIoBufferRetrievalDeferred;
+    UMINT::WDF_DEVICE_IO_TYPE ReadWrite = UMINT::WdfDeviceIoDirect;
+    UMINT::WDF_DEVICE_IO_TYPE Ioctl = UMINT::WdfDeviceIoDirect;
+    NTSTATUS Status;
     SIZE_T Consumed = 0;
     BOOLEAN Fits = TRUE;
     ULONG Index;
@@ -474,7 +669,7 @@ HostPortServer::OnAddDevice(
     for (Index = 0; Index < RTL_NUMBER_OF(Body->InternalReferenceStringValid); Index++)
     {
         if (Body->InternalReferenceStringValid[Index] &&
-            !HostViewString(Request, Body->InternalReferenceStringOffset[Index], &Reference))
+            !HostViewString(Request, Body->InternalReferenceStringOffset[Index], &References[Index]))
         {
             HOST_TRACE("WUDFHost: ADD_DEVICE reference string %lu is cut\n", Index);
             goto Exit;
@@ -512,6 +707,27 @@ HostPortServer::OnAddDevice(
         goto Exit;
     }
 
+    /* Drivers may register device interfaces while they add their devices */
+    Error = HostOpenControlHandles(Stack, References, RTL_NUMBER_OF(References));
+    if (Error != ERROR_SUCCESS)
+    {
+        Reply.Header.NtStatus = STATUS_UNSUCCESSFUL;
+        goto Exit;
+    }
+
+    Status = HostLoadStackDrivers(Stack);
+    if (!NT_SUCCESS(Status))
+    {
+        HOST_TRACE("WUDFHost: drivers of %S did not start (0x%lx)\n", Stack->InstanceId, Status);
+        Reply.Header.NtStatus = Status;
+        goto Exit;
+    }
+
+    /* The top driver picks how the reflector hands over buffers */
+    Top = Stack->Object->GetTopDevice();
+    if (Top != NULL && Top->GetMessageDispatch() != NULL)
+        Top->GetMessageDispatch()->GetPreferredTransferMode(&Retrieval, &ReadWrite, &Ioctl);
+
     /* The records overwrite the names the reflector sent */
     ZeroMemory(Request->ViewBase, Request->ViewSize);
     for (Entry = Stack->Modules.Flink; Entry != &Stack->Modules; Entry = Entry->Flink)
@@ -526,11 +742,10 @@ HostPortServer::OnAddDevice(
             break;
     }
 
-    /* Until a driver runs, requests keep their buffers and go down as direct I/O */
     Reply.Header.NtStatus = STATUS_SUCCESS;
-    Reply.DeferBufferRetrieval = TRUE;
-    Reply.DirectIoForReadWrite = TRUE;
-    Reply.DirectIoForIoctl = TRUE;
+    Reply.DeferBufferRetrieval = (Retrieval != UMINT::WdfDeviceIoBufferRetrievalCopyImmediately);
+    Reply.DirectIoForReadWrite = (ReadWrite == UMINT::WdfDeviceIoDirect);
+    Reply.DirectIoForIoctl = (Ioctl == UMINT::WdfDeviceIoDirect);
     Reply.LoadedModuleCount = Stack->ModuleCount;
     Reply.BufferBytesConsumed = Fits ? (ULONG)Consumed : 0;
 

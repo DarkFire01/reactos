@@ -449,41 +449,121 @@ HostReplyStatus(
     _In_ PHOST_LPC_REQUEST Request,
     _In_ NTSTATUS Status);
 
-/* devstack.cpp */
+/* loader.cpp */
 
-/* A module the stack runs; D1 loads it, until then it only answers ADD_DEVICE */
-typedef struct _HOST_MODULE
+#include <wudfbind.h>
+
+typedef struct _HOST_LOADED_MODULE HOST_LOADED_MODULE, *PHOST_LOADED_MODULE;
+
+/* Framework entry points handed to the host by FxFrameworkEntryUm through RegisterLibrary */
+typedef
+NTSTATUS
+(NTAPI *PFN_HOST_LIBRARY_COMMISSION)(VOID);
+
+typedef
+NTSTATUS
+(NTAPI *PFN_HOST_LIBRARY_REGISTER_CLIENT)(
+    _In_ PWDF_BIND_INFO BindInfo,
+    _Out_ PVOID **ComponentGlobals,
+    _Inout_ PVOID *Context);
+
+typedef
+NTSTATUS
+(NTAPI *PFN_HOST_LIBRARY_UNREGISTER_CLIENT)(
+    _In_ PWDF_BIND_INFO BindInfo,
+    _In_ PVOID *ComponentGlobals);
+
+/* Same layout as the open source WDF loader record */
+struct _WDF_LIBRARY_INFO
 {
-    LIST_ENTRY Link;
-    ULONG MinorVersion;
-    WCHAR ImagePath[ANYSIZE_ARRAY];
-} HOST_MODULE, *PHOST_MODULE;
+    ULONG Size;
+    PFN_HOST_LIBRARY_COMMISSION LibraryCommission;
+    PFN_HOST_LIBRARY_COMMISSION LibraryDecommission;
+    PFN_HOST_LIBRARY_REGISTER_CLIENT LibraryRegisterClient;
+    PFN_HOST_LIBRARY_UNREGISTER_CLIENT LibraryUnregisterClient;
+    WDF_VERSION Version;
+};
 
-/* One device stack; its address is the devnode context the reflector sends back */
-typedef struct _HOST_DEVICE_STACK
+/* Client record the framework expects behind the register client context */
+typedef struct _HOST_CLIENT_INFO
 {
-    LIST_ENTRY Link;
-    ULONG DebugModeFlags;
-    BOOLEAN IsLegacyStack;
-    BOOLEAN Added;
-    USHORT MarshallersNeeded;
-    PVOID KernelDevice;
-    PWSTR PdoName;
-    PWSTR ControlName;
-    LIST_ENTRY Modules;
-    ULONG ModuleCount;
-} HOST_DEVICE_STACK, *PHOST_DEVICE_STACK;
+    ULONG Size;
+    PUNICODE_STRING RegistryPath;
+} HOST_CLIENT_INFO, *PHOST_CLIENT_INFO;
 
-BOOLEAN
+#define HOST_DRIVER_DISPATCH_COUNT 0x1C
+
+typedef struct _DRIVER_OBJECT_UM DRIVER_OBJECT_UM, *PDRIVER_OBJECT_UM;
+
+typedef
+NTSTATUS
+(NTAPI *PFN_HOST_DRIVER_ADD_DEVICE)(
+    _In_ PDRIVER_OBJECT_UM DriverObject,
+    _In_opt_ PVOID Context,
+    _In_ PWUDF_DRIVER_LOAD_CONTEXT LoadContext,
+    _In_ PCWSTR KernelDeviceName,
+    _In_opt_ HKEY PdoKey,
+    _In_ PCWSTR ServiceName,
+    _In_ PCWSTR InstanceId,
+    _In_ ULONG DriverId);
+
+typedef
+VOID
+(NTAPI *PFN_HOST_DRIVER_UNLOAD)(
+    _In_ PDRIVER_OBJECT_UM DriverObject);
+
+/* The framework's 2.x driver object, laid out as the framework sources define it */
+struct _DRIVER_OBJECT_UM
+{
+    ULONG Size;
+    ULONG Flags;
+    UNICODE_STRING DriverName;
+    PVOID FxDriver;
+    PWUDF_DRIVER_LOAD_CONTEXT DriverLoadContext;
+    TP_CALLBACK_ENVIRON ThreadPoolEnv;
+    PTP_CLEANUP_GROUP ThreadPoolGroup;
+    LONG IfrSequenceNumber;
+    PFN_HOST_DRIVER_ADD_DEVICE AddDevice;
+    PFN_HOST_DRIVER_UNLOAD DriverUnload;
+    PVOID MajorFunction[HOST_DRIVER_DISPATCH_COUNT];
+};
+
+#ifdef _WIN64
+C_ASSERT(FIELD_OFFSET(DRIVER_OBJECT_UM, DriverLoadContext) == 0x20);
+C_ASSERT(FIELD_OFFSET(DRIVER_OBJECT_UM, ThreadPoolGroup) == 0x70);
+C_ASSERT(FIELD_OFFSET(DRIVER_OBJECT_UM, AddDevice) == 0x80);
+C_ASSERT(sizeof(DRIVER_OBJECT_UM) == 0x170);
+#endif
+
+HRESULT
 NTAPI
-HostIsDeviceStackAdded(
-    _In_opt_ WUDF_DEVNODE_CONTEXT Context);
+HostLoadDriver(
+    _In_ PWUDF_DRIVER_LOAD_CONTEXT LoadContext,
+    _In_ PCWSTR ImagePath,
+    _In_ PCWSTR ServiceName,
+    _Out_ PHOST_LOADED_MODULE *Module);
+
+NTSTATUS
+NTAPI
+HostCallAddDevice(
+    _In_ PHOST_LOADED_MODULE Module,
+    _In_ PWUDF_DRIVER_LOAD_CONTEXT LoadContext,
+    _In_ PCWSTR KernelDeviceName,
+    _In_opt_ HKEY PdoKey,
+    _In_ PCWSTR ServiceName,
+    _In_ PCWSTR InstanceId,
+    _In_ ULONG DriverId);
 
 VOID
 NTAPI
-HostFreeDeviceStacks(VOID);
+HostGetModuleVersion(
+    _In_ PHOST_LOADED_MODULE Module,
+    _Out_ PUMDF_VERSION_DATA Version);
 
-/* loader.cpp */
+VOID
+NTAPI
+HostReleaseModule(
+    _In_ PHOST_LOADED_MODULE Module);
 
 ULONG
 NTAPI
@@ -499,3 +579,207 @@ HostSearchForMatchingIfrInformation(
     _Out_ PUSHORT SizeOfHeader,
     _Out_ PVOID *LogInformation,
     _Out_ PVOID *LogHeader);
+
+/* devstack.cpp */
+
+/* A module the stack runs: a DriverList entry or a class extension one of them names */
+typedef struct _HOST_MODULE
+{
+    LIST_ENTRY Link;
+    ULONG MinorVersion;
+    BOOLEAN IsDriver;
+    PWSTR ServiceName;
+    PHOST_LOADED_MODULE Loaded;
+    WCHAR ImagePath[ANYSIZE_ARRAY];
+} HOST_MODULE, *PHOST_MODULE;
+
+class HostStackObject;
+
+/* One device stack; its address is the devnode context the reflector sends back */
+typedef struct _HOST_DEVICE_STACK
+{
+    LIST_ENTRY Link;
+    ULONG DebugModeFlags;
+    BOOLEAN IsLegacyStack;
+    BOOLEAN Added;
+    USHORT MarshallersNeeded;
+    PVOID KernelDevice;
+    PWSTR PdoName;
+    PWSTR ControlName;
+    HANDLE ControlHandles[2];
+    PWSTR InstanceId;
+    HKEY PdoKey;
+    LIST_ENTRY Modules;
+    ULONG ModuleCount;
+    HostStackObject *Object;
+} HOST_DEVICE_STACK, *PHOST_DEVICE_STACK;
+
+BOOLEAN
+NTAPI
+HostIsDeviceStackAdded(
+    _In_opt_ WUDF_DEVNODE_CONTEXT Context);
+
+HostStackObject *
+NTAPI
+HostReferenceStackObject(
+    _In_opt_ WUDF_DEVNODE_CONTEXT Context);
+
+VOID
+NTAPI
+HostCloseControlHandles(
+    _Inout_ PHOST_DEVICE_STACK Stack);
+
+VOID
+NTAPI
+HostFreeDeviceStacks(VOID);
+
+/* hoststack.cpp */
+
+class HostDeviceObject;
+
+/* IWudfDeviceStack2 for the framework; one per device stack */
+class HostStackObject : public IWudfDeviceStack2
+{
+public:
+    static HRESULT
+    Create(
+        _In_ PHOST_DEVICE_STACK Stack,
+        _Out_ HostStackObject **Object);
+
+    VOID
+    SetMinDriverVersion(
+        _In_ const UMDF_VERSION_DATA *Version);
+
+    IWudfDevice *
+    GetTopDevice(VOID)
+    {
+        return m_TopDevice;
+    }
+
+    BOOLEAN
+    HasDevices(VOID)
+    {
+        return m_TopDevice != NULL;
+    }
+
+    PHOST_DEVICE_STACK
+    GetHostStack(VOID)
+    {
+        return m_Stack;
+    }
+
+    /* IUnknown */
+    HRESULT STDMETHODCALLTYPE QueryInterface(_In_ REFIID Iid, _Out_ PVOID *Object) override;
+    ULONG STDMETHODCALLTYPE AddRef(VOID) override;
+    ULONG STDMETHODCALLTYPE Release(VOID) override;
+
+    /* IWudfDeviceStack */
+    HRESULT STDMETHODCALLTYPE CreateDevice(_In_ ULONG DriverId, _In_ IFxMessageDispatch *Dispatch, _Out_ IWudfDevice **Device) override;
+    HRESULT STDMETHODCALLTYPE AttachDevice(_In_ IWudfDevice *Device, _Out_ IWudfDevice **AttachedTo) override;
+    HRESULT STDMETHODCALLTYPE DetachDevice(_In_ IWudfDevice *Device) override;
+    HRESULT STDMETHODCALLTYPE CreateWdfFile(_In_ IWudfDevice *Device, _In_ IWudfDevice *RelatedDevice, _In_opt_ PCWSTR FileName, _Out_ IWudfFile **File) override;
+    HRESULT STDMETHODCALLTYPE CreateWdfFileForOpenHandle(_In_ IWudfDevice *Device, _In_ IWudfDevice *RelatedDevice, _In_ HANDLE Handle, _Out_ IWudfFile **File) override;
+    VOID STDMETHODCALLTYPE CloseFile(_In_ IWudfFile *File) override;
+    HRESULT STDMETHODCALLTYPE AllocateIoIrp(_In_ IWudfDevice *Device, _In_ ULONG StackSize, _Out_ IWudfIoIrp **Irp) override;
+    HRESULT STDMETHODCALLTYPE CreateDeviceInterface(_In_ LPCGUID InterfaceGuid, _In_opt_ PCWSTR ReferenceString) override;
+    HRESULT STDMETHODCALLTYPE SetDeviceInterfaceState(_In_ LPCGUID InterfaceGuid, _In_opt_ PCWSTR ReferenceString, _In_ BOOL Enable) override;
+    HRESULT STDMETHODCALLTYPE CreateSymbolicLink(_In_ PCWSTR SymbolicLink, _In_opt_ PCWSTR ReferenceString) override;
+    VOID STDMETHODCALLTYPE RegisterMultiTransportDispatcher(_In_ IFxMessageDispatch *Dispatch) override;
+    HRESULT STDMETHODCALLTYPE RegisterRemoteInterfaceNotification(_In_ IFxMessageDispatch *Dispatch, _In_ LPCGUID InterfaceGuid, _In_ BOOL IncludeExisting) override;
+    HRESULT STDMETHODCALLTYPE PostEvent(_In_ REFGUID EventGuid, _In_ WDF_EVENT_TYPE EventType, _In_reads_bytes_opt_(DataCb) PUCHAR Data, _In_ ULONG DataCb) override;
+    VOID STDMETHODCALLTYPE InvalidateDeviceState(VOID) override;
+    VOID STDMETHODCALLTYPE SetPowerState(_In_ ULONG PowerStateType, _In_ ULONG PowerState, _Out_opt_ PULONG PreviousState) override;
+    HRESULT STDMETHODCALLTYPE RequestPowerIrp(_In_ UCHAR MinorFunction, _In_ POWER_STATE PowerState, _In_ PFN_WUDF_POWER_COMPLETION Completion, _In_opt_ PVOID Context) override;
+    WUDF_DISPATCHER_TYPE STDMETHODCALLTYPE GetDispatcherType(VOID) override;
+    HRESULT STDMETHODCALLTYPE SaveIdleState(_In_ BOOL Enabled) override;
+    HRESULT STDMETHODCALLTYPE RetrieveIdleState(_Out_ BOOL *Enabled) override;
+    HRESULT STDMETHODCALLTYPE CreateRegistryEntry(_In_ UMINT::PWDF_PROPERTY_STORE_ROOT Root, _In_ UMINT::WDF_PROPERTY_STORE_RETRIEVE_FLAGS Flags, _In_ REGSAM DesiredAccess, _In_opt_ PCWSTR SubkeyPath, _Out_ HKEY *Key, _Out_opt_ UMINT::WDF_PROPERTY_STORE_DISPOSITION *Disposition) override;
+    VOID STDMETHODCALLTYPE GetDeviceStackPreferredTransferMode(_Out_ UMINT::WDF_DEVICE_IO_BUFFER_RETRIEVAL *RetrievalMode, _Out_ UMINT::WDF_DEVICE_IO_TYPE *ReadWritePreference, _Out_ UMINT::WDF_DEVICE_IO_TYPE *IoctlPreference) override;
+    HRESULT STDMETHODCALLTYPE GetStackCapabilities(_Out_ PSTACK_DEVICE_CAPABILITIES Capabilities) override;
+    VOID STDMETHODCALLTYPE SetD3ColdSupport(_In_ BOOLEAN Enable) override;
+    BOOL STDMETHODCALLTYPE InitializeUsbSS(VOID) override;
+    VOID STDMETHODCALLTYPE SubmitUsbIdleNotification(_In_ PUSB_IDLE_CALLBACK_INFO CallbackInfo, _In_ PFN_WUDF_COMPLETION_ROUTINE Completion, _In_opt_ PVOID Context) override;
+    VOID STDMETHODCALLTYPE CancelUsbSS(VOID) override;
+    VOID STDMETHODCALLTYPE SignalUsbSSCallbackProcessingComplete(VOID) override;
+    BOOL STDMETHODCALLTYPE UpdateIdleWakeWmiInstance(_In_ WmiIdleWakeInstanceUpdate Update) override;
+    HKEY STDMETHODCALLTYPE GetDeviceRegistryKey(VOID) override;
+    IWudfDevice * STDMETHODCALLTYPE GetPPO(VOID) override;
+    VOID STDMETHODCALLTYPE SetPPO(_In_opt_ IWudfDevice *Device) override;
+    HRESULT STDMETHODCALLTYPE RegisterTargetDeviceNotification(_In_ IWudfTargetCallbackDeviceChange *Callback, _In_ HANDLE Target, _Out_ PULONG64 Context) override;
+    HRESULT STDMETHODCALLTYPE UnregisterTargetDeviceNotification(_In_ ULONG64 Context) override;
+    ULONG64 STDMETHODCALLTYPE GetNextRemoteInterfaceID(VOID) override;
+    HRESULT STDMETHODCALLTYPE CreateRemoteDispatcher(_Out_ IWudfIoDispatcher **IoDispatcher, _Out_ IWudfRemoteDispatcher **RemoteDispatcher) override;
+    PUMDF_VERSION_DATA STDMETHODCALLTYPE GetMinDriverVersion(VOID) override;
+    BOOL STDMETHODCALLTYPE ShouldPreserveIrpCompletionStatusCompatibility(VOID) override;
+    BOOL STDMETHODCALLTYPE IsNullFileObjectSupportEnabled(VOID) override;
+    HRESULT STDMETHODCALLTYPE MapIoSpace(_In_ PHYSICAL_ADDRESS PhysicalAddress, _In_ SIZE_T NumberOfBytes, _In_ MEMORY_CACHING_TYPE CacheType, _Out_ PVOID *PseudoBaseAddress, _Out_ PVOID *UsermodeBaseAddress) override;
+    VOID STDMETHODCALLTYPE UnmapIoSpace(_In_ PVOID PseudoBaseAddress, _In_ SIZE_T NumberOfBytes) override;
+    VOID STDMETHODCALLTYPE ReadFromHardware(_In_ UMINT::WDF_DEVICE_HWACCESS_TARGET_TYPE Type, _In_ UMINT::WDF_DEVICE_HWACCESS_TARGET_SIZE Size, _In_ PVOID Register, _Out_opt_ PULONG64 Value, _Out_opt_ PVOID Buffer, _In_ ULONG Count) override;
+    VOID STDMETHODCALLTYPE WriteToHardware(_In_ UMINT::WDF_DEVICE_HWACCESS_TARGET_TYPE Type, _In_ UMINT::WDF_DEVICE_HWACCESS_TARGET_SIZE Size, _In_ PVOID Register, _In_ ULONG64 Value, _In_opt_ PVOID Buffer, _In_ ULONG Count) override;
+    HRESULT STDMETHODCALLTYPE InitializeInterrupt(_In_ WUDF_INTERRUPT_CONTEXT InterruptContext, _In_ HANDLE Event, _In_ CM_SHARE_DISPOSITION ShareVector, _Out_ RD_INTERRUPT_CONTEXT *RdInterruptContext) override;
+    HRESULT STDMETHODCALLTYPE ControlInterrupt(_In_ RD_INTERRUPT_CONTEXT RdInterruptContext, _In_ InterruptControlType ControlType) override;
+    HRESULT STDMETHODCALLTYPE AssignInterruptResources(_In_ RD_INTERRUPT_CONTEXT RdInterruptContext, _In_ PCM_PARTIAL_RESOURCE_DESCRIPTOR Raw, _In_ PCM_PARTIAL_RESOURCE_DESCRIPTOR Translated, _In_ PWDF_INTERRUPT_INFO InterruptInfo, _In_ BOOLEAN PassiveHandling) override;
+    HRESULT STDMETHODCALLTYPE AcknowledgeInterrupt(_In_ RD_INTERRUPT_CONTEXT RdInterruptContext, _In_ BOOLEAN Claimed) override;
+    HRESULT STDMETHODCALLTYPE SetInterruptPolicy(_In_ RD_INTERRUPT_CONTEXT RdInterruptContext, _In_ WDF_INTERRUPT_POLICY Policy, _In_ WDF_INTERRUPT_PRIORITY Priority, _In_ PGROUP_AFFINITY TargetProcessorSet) override;
+    HRESULT STDMETHODCALLTYPE SetUnifiedPropertyData(_In_ UMINT::PWDF_PROPERTY_STORE_ROOT Root, _In_ const DEVPROPKEY *PropertyKey, _In_ LCID Lcid, _In_ ULONG Flags, _In_ DEVPROPTYPE Type, _In_ ULONG BufferCb, _In_opt_ PVOID Buffer) override;
+    HRESULT STDMETHODCALLTYPE GetUnifiedPropertyData(_In_ UMINT::PWDF_PROPERTY_STORE_ROOT Root, _In_ const DEVPROPKEY *PropertyKey, _In_ LCID Lcid, _In_ ULONG Flags, _In_ ULONG BufferCb, _Out_ DEVPROPTYPE *Type, _Out_ PULONG RequiredCb, _Out_opt_ PVOID Buffer) override;
+    VOID STDMETHODCALLTYPE SetHidInterfaceSupport(VOID) override;
+    HRESULT STDMETHODCALLTYPE HidNotifyPresence(_In_ BOOLEAN IsPresent) override;
+    VOID STDMETHODCALLTYPE GetPdoProperties(_Out_opt_ PCWSTR *DeviceInstanceId, _Out_opt_ PCWSTR *HardwareIds, _Out_opt_ PCWSTR *CompatibleIds, _Out_opt_ PCWSTR *DriverKeyName) override;
+
+    /* IWudfDeviceStack2 */
+    HRESULT STDMETHODCALLTYPE GetInterfaceSymbolicLink(_In_ LPCGUID InterfaceGuid, _In_opt_ PCWSTR ReferenceString, _Out_ PCWSTR *SymbolicLink) override;
+    HRESULT STDMETHODCALLTYPE PoFxRegisterDevice(_In_ ULONG64 DeviceFlags, _In_ BOOLEAN DirectedPowerTransitionEnabled) override;
+    VOID STDMETHODCALLTYPE PoFxUnregisterDevice(VOID) override;
+    VOID STDMETHODCALLTYPE PoFxStartDevicePowerManagement(VOID) override;
+    VOID STDMETHODCALLTYPE PoFxIdleComponent(VOID) override;
+    VOID STDMETHODCALLTYPE PoFxActivateComponent(VOID) override;
+    VOID STDMETHODCALLTYPE PoFxCompleteDevicePowerNotRequired(VOID) override;
+    VOID STDMETHODCALLTYPE PoFxReportDevicePoweredOn(VOID) override;
+    VOID STDMETHODCALLTYPE PoFxSetDeviceIdleTimeout(_In_ ULONG64 IdleTimeout) override;
+    VOID STDMETHODCALLTYPE PoFxSimulateDevicePowerRequiredInReflector(VOID) override;
+    HRESULT STDMETHODCALLTYPE AllocateIfrMemory(_In_ PCWSTR ServiceName, _In_ ULONG BufferSizeInPages, _In_ BOOL IsDriverIfr, _In_ BOOL ReuseExisting, _Out_ PVOID *Buffer, _Out_ PULONG BufferCb) override;
+    HRESULT STDMETHODCALLTYPE OpenUSBCommunicationChannel(_In_ IWudfDevice *Device, _In_ IWudfDevice *RelatedDevice, _Out_ IWudfFile **File) override;
+    HRESULT STDMETHODCALLTYPE UpdateProcessKeepAliveCount(_In_ IWudfFile *File, _In_ BOOL Increment) override;
+    HRESULT STDMETHODCALLTYPE ReenumerateSelf(VOID) override;
+    HRESULT STDMETHODCALLTYPE CreateDevice2(_In_ ULONG DriverId, _In_ IFxMessageDispatch *Dispatch, _In_ ULONG DeviceExtensionSize, _Out_ IWudfDevice2 **Device) override;
+    HRESULT STDMETHODCALLTYPE ConnectInterrupt(_In_ RD_INTERRUPT_CONTEXT RdInterruptContext, _Out_ PBOOLEAN IsConnectingOrConnected) override;
+    HRESULT STDMETHODCALLTYPE GetDeviceDirectory(_Out_ PCWSTR *Directory) override;
+    HRESULT STDMETHODCALLTYPE GetDriverDataDirectory(_In_ PCWSTR ServiceName, _Out_ PCWSTR *Directory) override;
+    VOID STDMETHODCALLTYPE PoFxCompleteDirectedPowerDown(VOID) override;
+    HRESULT STDMETHODCALLTYPE DmaAction(_In_ PDMA_INPUT_PARAMS Input, _Out_ PDMA_OUTPUT_PARAMS Output) override;
+    VOID STDMETHODCALLTYPE SetAlignmentRequirement(_In_ ULONG AlignmentRequirement) override;
+    ULONG STDMETHODCALLTYPE GetAlignmentRequirement(VOID) override;
+    HRESULT STDMETHODCALLTYPE QueryForInterface(_In_ ULONG InterfaceType, _In_opt_ PVOID InterfaceSpecificData, _In_ ULONG InterfaceSize, _Inout_ struct _INTERFACE *Interface) override;
+
+private:
+    HostStackObject(
+        _In_ PHOST_DEVICE_STACK Stack);
+
+    ~HostStackObject();
+
+    LONG m_References;
+    PHOST_DEVICE_STACK m_Stack;
+    IWudfDevice *m_TopDevice;
+    IWudfDevice *m_PPO;
+    UMDF_VERSION_DATA m_MinDriverVersion;
+    BOOLEAN m_HaveDriverVersion;
+    ULONG m_AlignmentRequirement;
+    PWSTR m_HardwareIds;
+    PWSTR m_CompatibleIds;
+    PWSTR m_DriverKeyName;
+};
+
+HRESULT
+NTAPI
+HostSendToControl(
+    _In_ HANDLE Control,
+    _In_ ULONG IoControlCode,
+    _In_reads_bytes_opt_(InputCb) PVOID Input,
+    _In_ ULONG InputCb,
+    _Out_writes_bytes_opt_(OutputCb) PVOID Output,
+    _In_ ULONG OutputCb);
+
+/* irp.cpp */
+
+#include "hostirp.h"

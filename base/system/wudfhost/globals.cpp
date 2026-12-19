@@ -126,14 +126,13 @@ HostGlobalState::GetUmdfBootMode(VOID)
     return m_BootMode;
 }
 
-/* Host IRPs arrive with the device stack work (D2) */
+/* Framework queues link IRPs through the entry GetListEntry handed out */
 IWudfIrp *
 STDMETHODCALLTYPE
 HostGlobalState::GetIrpFromListEntry(
     _In_ PLIST_ENTRY ListEntry)
 {
-    UNREFERENCED_PARAMETER(ListEntry);
-    return NULL;
+    return HostIrpFromQueueEntry(ListEntry);
 }
 
 /* Host object tables */

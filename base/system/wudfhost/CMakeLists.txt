@@ -2,13 +2,16 @@ list(APPEND SOURCE
     cmdline.cpp
     devstack.cpp
     globals.cpp
+    hoststack.cpp
     io.cpp
+    irp.cpp
     loader.cpp
     lpcserver.cpp
     main.cpp
     pnp.cpp
     settings.cpp
     waiter.cpp
+    hostirp.h
     hostp.h)
 
 add_executable(wudfhost ${SOURCE} guid.cpp wudfhost.rc)
