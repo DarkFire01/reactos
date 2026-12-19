@@ -2233,6 +2233,9 @@ HKLM,"SYSTEM\CurrentControlSet\Control\ServiceGroupOrder","List",0x00010000, \
 ; Set the timeout for directx/ReactX graphic surface lock see _EDD_DIRECTDRAW_GLOBAL struct for more info
 HKLM,"SYSTEM\CurrentControlSet\Control\GraphicsDrivers\DCI","Timeout",0x00010001,0x00000007
 
+; Enable the IddCx 1.11 capability query used by the remote display driver.
+HKLM,"SYSTEM\CurrentControlSet\Control\FeatureManagement\Overrides\0\3617362063","EnabledState",0x00010001,2
+
 ; Group order, the first DWORD is the count of entries,
 ; the following dwords are the tag entries for the load order.
 HKLM,"SYSTEM\CurrentControlSet\Control\GroupOrderList","Base", 0x00000001, \

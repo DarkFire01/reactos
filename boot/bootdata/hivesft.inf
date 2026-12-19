@@ -1847,6 +1847,9 @@ HKLM,"SOFTWARE\Microsoft\Windows NT\CurrentVersion\WUDF","LogLevel",0x00010001,0
 HKLM,"SOFTWARE\Microsoft\Windows NT\CurrentVersion\WUDF","LogMinidumpType",0x00010001,0x00001120
 HKLM,"SOFTWARE\Microsoft\Windows NT\CurrentVersion\WUDF","NumDeviceStacksMax",0x00010001,0x00000003
 HKLM,"SOFTWARE\Microsoft\Windows NT\CurrentVersion\WUDF\Services\{193a1820-d9ac-4997-8c55-be817523f6aa}","HostProcessImagePath",0x00020000,"%SystemRoot%\System32\WUDFHost.exe"
+HKLM,"SOFTWARE\Microsoft\Windows NT\CurrentVersion\WUDF\Services\IddCx0102","ImagePath",0x00020000,"%SystemRoot%\system32\DRIVERS\UMDF\IddCx.dll"
+HKLM,"SOFTWARE\Microsoft\Windows NT\CurrentVersion\WUDF\Services\IddCx0102","WdfMajorVersion",0x00010001,0x00000002
+HKLM,"SOFTWARE\Microsoft\Windows NT\CurrentVersion\WUDF\Services\IddCx0102","WdfMinorVersion",0x00010001,0x0000000f
 
 ; Time Zone Servers
 HKLM,"SOFTWARE\Microsoft\Windows\CurrentVersion\DateTime\Servers",,0x00000000,"1"
