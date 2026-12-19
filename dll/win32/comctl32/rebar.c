@@ -2258,6 +2258,30 @@ REBAR_DeleteBand (REBAR_INFO *infoPtr, WPARAM wParam)
 /* << REBAR_DragMove >> */
 /* << REBAR_EndDrag >> */
 
+#ifdef __REACTOS__
+/**
+ * @brief
+ * Returns the content margins the theme gives a band, zero when unthemed.
+ */
+static
+LRESULT
+REBAR_GetBandMargins(
+    _In_ const REBAR_INFO *infoPtr,
+    _Out_opt_ MARGINS *Margins)
+{
+    HTHEME Theme;
+
+    if (!Margins)
+        return 0;
+
+    ZeroMemory(Margins, sizeof(*Margins));
+    Theme = GetWindowTheme(infoPtr->hwndSelf);
+    if (Theme)
+        GetThemeMargins(Theme, NULL, RP_BAND, 0, TMT_CONTENTMARGINS, NULL, Margins);
+
+    return 0;
+}
+#endif
 
 static LRESULT
 REBAR_GetBandBorders (const REBAR_INFO *infoPtr, UINT uBand, RECT *lpRect)
@@ -3690,6 +3714,11 @@ REBAR_WindowProc (HWND hwnd, UINT uMsg, WPARAM wParam, LPARAM lParam)
 	case RB_GETBANDBORDERS:
 	    return REBAR_GetBandBorders (infoPtr, wParam, (LPRECT)lParam);
 
+#ifdef __REACTOS__
+	case RB_GETBANDMARGINS:
+	    return REBAR_GetBandMargins(infoPtr, (MARGINS *)lParam);
+
+#endif
 	case RB_GETBANDCOUNT:
 	    return REBAR_GetBandCount (infoPtr);
 
