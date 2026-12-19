@@ -299,7 +299,7 @@
 79 stdcall -noname RoGetExtensionRegistrationByExtensionId(ptr ptr ptr)
 159 stdcall -noname RoGetExtensionRegistrationForLaunchContracts(ptr ptr long ptr ptr)
 @ stub RoGetErrorReportingFlags
-@ stub RoGetMatchingRestrictedErrorInfo
+@ stdcall RoGetMatchingRestrictedErrorInfo(long ptr)
 @ stdcall RoGetParameterizedTypeInstanceIID(long ptr ptr ptr ptr)
 @ stdcall RoGetServerActivatableClasses(ptr ptr ptr)
 @ stdcall RoInitialize(long)

@@ -540,6 +540,102 @@ BOOL WINAPI RoTransformError(HRESULT old_error, HRESULT new_error, HSTRING messa
     return FALSE;
 }
 
+#ifdef __REACTOS__
+static
+VOID
+RoTraceCodeAddress(
+    _In_ ULONG Index,
+    _In_ ULONG_PTR Address);
+
+VOID
+RtErrorTraceOrigin(
+    _In_ IRestrictedErrorInfo *Info);
+
+/* The interface the error forwarder's factory serves; CoreApplication is the forwarder Windows names */
+static const GUID IID_IRtErrorForwarder =
+    { 0x9fca4c0c, 0x9663, 0x4653, { 0x9b, 0x32, 0x0c, 0xdc, 0x24, 0xf8, 0x9e, 0x88 } };
+
+typedef struct _RT_ERROR_FORWARDER RT_ERROR_FORWARDER;
+
+typedef struct _RT_ERROR_FORWARDER_VTBL
+{
+    HRESULT (STDMETHODCALLTYPE *QueryInterface)(RT_ERROR_FORWARDER *This, REFIID Iid, void **Object);
+    ULONG (STDMETHODCALLTYPE *AddRef)(RT_ERROR_FORWARDER *This);
+    ULONG (STDMETHODCALLTYPE *Release)(RT_ERROR_FORWARDER *This);
+    HRESULT (STDMETHODCALLTYPE *ForwardLocalError)(RT_ERROR_FORWARDER *This, IRestrictedErrorInfo *Info);
+    HRESULT (STDMETHODCALLTYPE *ForwardRemoteError)(RT_ERROR_FORWARDER *This, DWORD ProcessId,
+                                                    IRestrictedErrorInfo *Info);
+} RT_ERROR_FORWARDER_VTBL;
+
+struct _RT_ERROR_FORWARDER
+{
+    const RT_ERROR_FORWARDER_VTBL *lpVtbl;
+};
+
+static INIT_ONCE RtErrorForwarderOnce = INIT_ONCE_STATIC_INIT;
+static WCHAR RtErrorForwarderName[256];
+
+/**
+ * @brief
+ * Reads the class that receives unhandled errors, HKLM\Software\Microsoft\WindowsRuntime\ErrorForwarder.
+ */
+static
+BOOL
+CALLBACK
+RtReadErrorForwarder(
+    _Inout_ PINIT_ONCE Once,
+    _Inout_opt_ PVOID Parameter,
+    _Outptr_opt_result_maybenull_ PVOID *Context)
+{
+    DWORD Size = sizeof(RtErrorForwarderName) - sizeof(WCHAR);
+    LSTATUS Status;
+
+    UNREFERENCED_PARAMETER(Once);
+    UNREFERENCED_PARAMETER(Parameter);
+    UNREFERENCED_PARAMETER(Context);
+
+    Status = RegGetValueW(HKEY_LOCAL_MACHINE, L"Software\\Microsoft\\WindowsRuntime", L"ErrorForwarder",
+                          RRF_RT_REG_SZ, NULL, RtErrorForwarderName, &Size);
+    if (Status != ERROR_SUCCESS)
+    {
+        if (Status != ERROR_FILE_NOT_FOUND)
+            WARN("cannot read the error forwarder, %ld\n", Status);
+        return FALSE;
+    }
+    return TRUE;
+}
+
+/**
+ * @brief
+ * Hands an unhandled error to the registered forwarder, which raises it to the application.
+ */
+static
+HRESULT
+RtForwardUnhandledError(
+    _In_ IRestrictedErrorInfo *Info)
+{
+    RT_ERROR_FORWARDER *Forwarder = NULL;
+    HSTRING_HEADER Header;
+    HSTRING Name;
+    HRESULT hr;
+
+    if (!InitOnceExecuteOnce(&RtErrorForwarderOnce, RtReadErrorForwarder, NULL, NULL))
+        return E_UNEXPECTED;
+
+    hr = WindowsCreateStringReference(RtErrorForwarderName, (UINT32)wcslen(RtErrorForwarderName), &Header, &Name);
+    if (FAILED(hr))
+        return hr;
+
+    hr = RoGetActivationFactory(Name, &IID_IRtErrorForwarder, (void **)&Forwarder);
+    if (FAILED(hr))
+        return hr;
+
+    hr = Forwarder->lpVtbl->ForwardLocalError(Forwarder, Info);
+    Forwarder->lpVtbl->Release(Forwarder);
+    return hr;
+}
+#endif
+
 /***********************************************************************
  *      RoReportUnhandledError (combase.@)
  */
@@ -547,12 +643,19 @@ HRESULT WINAPI RoReportUnhandledError(IRestrictedErrorInfo *info)
 {
 #ifdef __REACTOS__
     BSTR Description = NULL;
+    PVOID Frames[12];
+    USHORT Count;
+    USHORT Index;
     BSTR Restricted = NULL;
     BSTR Sid = NULL;
     HRESULT Error = S_OK;
-#endif
+    HRESULT hr;
 
+    if (!info)
+        return E_INVALIDARG;
+#else
     FIXME("(%p): stub\n", info);
+#endif
 
 #ifdef __REACTOS__
     /* Name the error nobody handled, since nothing else reports it */
@@ -563,8 +666,22 @@ HRESULT WINAPI RoReportUnhandledError(IRestrictedErrorInfo *info)
         SysFreeString(Restricted);
         SysFreeString(Sid);
     }
-#endif
+
+    if (info)
+        RtErrorTraceOrigin(info);
+
+    /* The reporter is usually the dispatcher callback that caught the failure */
+    Count = RtlCaptureStackBackTrace(1, ARRAY_SIZE(Frames), Frames, NULL);
+    for (Index = 0; Index < Count; Index++)
+        RoTraceCodeAddress(Index, (ULONG_PTR)Frames[Index]);
+
+    hr = RtForwardUnhandledError(info);
+    if (FAILED(hr))
+        ERR("unhandled error %#lx was not forwarded, %#lx\n", Error, hr);
+    return hr;
+#else
     return S_OK;
+#endif
 }
 
 /* Stowed exception records, as winnt.h describes them; the V1 form has no nested exception */
@@ -725,7 +842,7 @@ RoTraceStowedExceptions(
         if (!Entry->StackTrace || Entry->StackTraceWordSize != sizeof(PVOID))
             continue;
 
-        Frames = min(Entry->StackTraceWords, 8);
+        Frames = min(Entry->StackTraceWords, 16);
         for (Frame = 0; Frame < Frames; Frame++)
             RoTraceCodeAddress(Frame, ((ULONG_PTR *)Entry->StackTrace)[Frame]);
     }
@@ -1051,6 +1168,8 @@ typedef struct _RT_ERROR_OBJECT
     IUnknown *LanguageException;
     IUnknown *Previous;
     IUnknown *PropagationHead;
+    USHORT OriginFrameCount;
+    PVOID OriginFrames[24];
 } RT_ERROR_OBJECT;
 
 static const RT_ERROR_CREATE_VTBL RtErrorCreateVtbl;
@@ -1233,8 +1352,38 @@ RtErrorAllocate(
     Object->IErrorInfo_iface.lpVtbl = &RtErrorInfoVtbl.Base;
     Object->Language.lpVtbl = &RtErrorLanguageVtbl;
     Object->RefCount = 1;
+
+    /* Kept for the unhandled error report, as the stowed exception data is on Windows */
+    Object->OriginFrameCount = RtlCaptureStackBackTrace(1, ARRAY_SIZE(Object->OriginFrames),
+                                                        Object->OriginFrames, NULL);
     *Result = Object;
     return S_OK;
+}
+
+/**
+ * @brief
+ * Logs where one of our error objects was created.
+ */
+VOID
+RtErrorTraceOrigin(
+    _In_ IRestrictedErrorInfo *Info)
+{
+    RT_ERROR_CREATE *Create = NULL;
+    RT_ERROR_OBJECT *Object;
+    USHORT Index;
+
+    if (FAILED(IRestrictedErrorInfo_QueryInterface(Info, &IID_ICreateRestrictedErrorInfo, (void **)&Create)))
+        return;
+
+    if (Create->lpVtbl == &RtErrorCreateVtbl)
+    {
+        Object = RtErrorFromCreate(Create);
+        ERR("error %#lx was created at:\n", Object->Error);
+        for (Index = 0; Index < Object->OriginFrameCount; Index++)
+            RoTraceCodeAddress(Index, (ULONG_PTR)Object->OriginFrames[Index]);
+    }
+
+    Create->lpVtbl->Release(Create);
 }
 
 static
@@ -1595,6 +1744,9 @@ RtErrorCreateChained(
     if (FAILED(hr))
         return hr;
 
+    if (!RestrictedDescription || !RestrictedDescription[0])
+        RestrictedDescription = Text;
+
     hr = RtErrorCreate_SetErrorDetails(&Object->Create, Text, Error, RestrictedDescription, NULL);
     if (SUCCEEDED(hr))
     {
@@ -1858,25 +2010,208 @@ HRESULT WINAPI SetRestrictedErrorInfo(IRestrictedErrorInfo *info)
 }
 #endif
 
+#ifdef __REACTOS__
+/* ILanguageExceptionTransform, which lets a language exception name the error it wraps */
+static const GUID IID_ILanguageExceptionTransform =
+    { 0xfeb5a271, 0xa6cd, 0x45ce, { 0x88, 0x0a, 0x69, 0x67, 0x06, 0xba, 0xdc, 0x65 } };
+
+typedef struct _RT_LANGUAGE_TRANSFORM RT_LANGUAGE_TRANSFORM;
+
+typedef struct _RT_LANGUAGE_TRANSFORM_VTBL
+{
+    HRESULT (STDMETHODCALLTYPE *QueryInterface)(RT_LANGUAGE_TRANSFORM *This, REFIID Iid, void **Object);
+    ULONG (STDMETHODCALLTYPE *AddRef)(RT_LANGUAGE_TRANSFORM *This);
+    ULONG (STDMETHODCALLTYPE *Release)(RT_LANGUAGE_TRANSFORM *This);
+    HRESULT (STDMETHODCALLTYPE *GetTransformedRestrictedErrorInfo)(RT_LANGUAGE_TRANSFORM *This,
+                                                                   IRestrictedErrorInfo **Info);
+} RT_LANGUAGE_TRANSFORM_VTBL;
+
+struct _RT_LANGUAGE_TRANSFORM
+{
+    const RT_LANGUAGE_TRANSFORM_VTBL *lpVtbl;
+};
+
+/**
+ * @brief
+ * Gets the error a language exception says it was made from. Only one of our own
+ * error objects can be chained, as on Windows.
+ */
+static
+IUnknown *
+RtErrorTransformedFrom(
+    _In_ IUnknown *LanguageException)
+{
+    RT_LANGUAGE_TRANSFORM *Transform = NULL;
+    IRestrictedErrorInfo *Info = NULL;
+    RT_ERROR_CREATE *Create = NULL;
+    BOOL Ours = FALSE;
+
+    if (FAILED(IUnknown_QueryInterface(LanguageException, &IID_ILanguageExceptionTransform, (void **)&Transform)))
+        return NULL;
+
+    if (FAILED(Transform->lpVtbl->GetTransformedRestrictedErrorInfo(Transform, &Info)))
+        Info = NULL;
+    Transform->lpVtbl->Release(Transform);
+    if (!Info)
+        return NULL;
+
+    if (SUCCEEDED(IRestrictedErrorInfo_QueryInterface(Info, &IID_ICreateRestrictedErrorInfo, (void **)&Create)))
+    {
+        Ours = (Create->lpVtbl == &RtErrorCreateVtbl);
+        Create->lpVtbl->Release(Create);
+    }
+    if (!Ours)
+    {
+        IRestrictedErrorInfo_Release(Info);
+        return NULL;
+    }
+    return (IUnknown *)Info;
+}
+
+/**
+ * @brief
+ * Records a failure, its message and the language exception that carries it as the
+ * thread's restricted error when errors go to SetErrorInfo. Returns TRUE when stored.
+ */
+static
+BOOL
+RtErrorOriginate(
+    _In_ HRESULT Error,
+    _In_reads_opt_(Length) PCWSTR Message,
+    _In_ SIZE_T Length,
+    _In_opt_ IUnknown *LanguageException)
+{
+    WCHAR Text[RT_ERROR_TEXT_MAX + 1] = { 0 };
+    IUnknown *Previous = NULL;
+    IUnknown *Created;
+    BOOL Stored = FALSE;
+
+    if (SUCCEEDED(Error))
+        return FALSE;
+
+    if (Message)
+        memcpy(Text, Message, min(Length, RT_ERROR_TEXT_MAX) * sizeof(*Text));
+
+    TRACE("%#lx, %s, %p\n", Error, debugstr_w(Text), LanguageException);
+    if (!RtErrorUsesSetErrorInfo())
+        return FALSE;
+
+    if (LanguageException)
+        Previous = RtErrorTransformedFrom(LanguageException);
+
+    if (SUCCEEDED(RtErrorCreateChained(Error, Text, LanguageException, Previous, &Created)))
+    {
+        Stored = SUCCEEDED(SetRestrictedErrorInfo((IRestrictedErrorInfo *)Created));
+        IUnknown_Release(Created);
+    }
+
+    if (Previous)
+        IUnknown_Release(Previous);
+    return Stored;
+}
+
+/***********************************************************************
+ *      RoOriginateLanguageException (combase.@)
+ */
+BOOL
+WINAPI
+RoOriginateLanguageException(
+    _In_ HRESULT Error,
+    _In_opt_ HSTRING Message,
+    _In_opt_ IUnknown *LanguageException)
+{
+    UINT32 Length = 0;
+    PCWSTR Buffer = WindowsGetStringRawBuffer(Message, &Length);
+
+    return RtErrorOriginate(Error, Buffer, Length, LanguageException);
+}
+
+/***********************************************************************
+ *      RoOriginateError (combase.@)
+ */
+BOOL
+WINAPI
+RoOriginateError(
+    _In_ HRESULT Error,
+    _In_opt_ HSTRING Message)
+{
+    UINT32 Length = 0;
+    PCWSTR Buffer = WindowsGetStringRawBuffer(Message, &Length);
+
+    return RtErrorOriginate(Error, Buffer, Length, NULL);
+}
+
+/***********************************************************************
+ *      RoOriginateErrorW (combase.@)
+ */
+BOOL
+WINAPI
+RoOriginateErrorW(
+    _In_ HRESULT Error,
+    _In_ UINT MaxLength,
+    _In_reads_opt_(MaxLength) PCWSTR Message)
+{
+    SIZE_T Length = RtErrorLength(Message, MaxLength ? MaxLength : RT_ERROR_TEXT_MAX);
+
+    return RtErrorOriginate(Error, Message, Length, NULL);
+}
+
+/***********************************************************************
+ *      RoGetMatchingRestrictedErrorInfo (combase.@)
+ */
+HRESULT
+WINAPI
+RoGetMatchingRestrictedErrorInfo(
+    _In_ HRESULT Expected,
+    _Outptr_ IRestrictedErrorInfo **Info)
+{
+    IRestrictedErrorInfo *Current = NULL;
+    BSTR Description = NULL;
+    BSTR Restricted = NULL;
+    BSTR Sid = NULL;
+    HRESULT Error = S_OK;
+    HRESULT hr;
+
+    *Info = NULL;
+
+    hr = GetRestrictedErrorInfo(&Current);
+    if (FAILED(hr))
+        return hr;
+
+    /* A stored error for another failure is dropped and a new one originated */
+    if (Current)
+    {
+        hr = IRestrictedErrorInfo_GetErrorDetails(Current, &Description, &Error, &Restricted, &Sid);
+        SysFreeString(Description);
+        SysFreeString(Restricted);
+        SysFreeString(Sid);
+        if (FAILED(hr) || Error != Expected)
+        {
+            IRestrictedErrorInfo_Release(Current);
+            Current = NULL;
+        }
+    }
+
+    if (!Current)
+    {
+        RoOriginateError(Expected, NULL);
+        hr = GetRestrictedErrorInfo(&Current);
+        if (FAILED(hr))
+            return hr;
+        if (!Current)
+            return E_UNEXPECTED;
+    }
+
+    *Info = Current;
+    return hr;
+}
+#else
 /***********************************************************************
  *      RoOriginateLanguageException (combase.@)
  */
 BOOL WINAPI RoOriginateLanguageException(HRESULT error, HSTRING message, IUnknown *language_exception)
 {
-#ifdef __REACTOS__
-    PVOID Frames[12];
-    USHORT Count;
-    USHORT Index;
-#endif
-
     FIXME("%#lx, %s, %p: stub\n", error, debugstr_hstring(message), language_exception);
-
-#ifdef __REACTOS__
-    /* Name the thrower so a language exception that ends the process can be traced */
-    Count = RtlCaptureStackBackTrace(1, ARRAY_SIZE(Frames), Frames, NULL);
-    for (Index = 0; Index < Count; Index++)
-        RoTraceCodeAddress(Index, (ULONG_PTR)Frames[Index]);
-#endif
     return FALSE;
 }
 
@@ -1897,6 +2232,7 @@ BOOL WINAPI RoOriginateErrorW(HRESULT error, UINT max_len, const WCHAR *message)
     FIXME("%#lx, %u, %p: stub\n", error, max_len, message);
     return FALSE;
 }
+#endif
 
 /***********************************************************************
  *      RoSetErrorReportingFlags (combase.@)
