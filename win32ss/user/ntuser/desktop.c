@@ -3194,6 +3194,67 @@ Exit:
     return Ret;
 }
 
+/**
+ * @brief Finds a GUI thread of the console host the process of a thread
+ * is attached to, whose desktop is the one of that thread.
+ */
+static
+PTHREADINFO
+IntGetConsoleHostThread(
+    _In_ DWORD dwThreadId)
+{
+    PTHREADINFO ptiHost = NULL;
+    ULONG_PTR ConsoleHost = 0;
+    PEPROCESS HostProcess;
+    PPROCESSINFO ppiHost;
+    HANDLE ProcessHandle;
+    PETHREAD Thread;
+    NTSTATUS Status;
+
+    Status = PsLookupThreadByThreadId(UlongToHandle(dwThreadId), &Thread);
+    if (!NT_SUCCESS(Status))
+        return NULL;
+
+    Status = ObOpenObjectByPointer(PsGetThreadProcess(Thread),
+                                   OBJ_KERNEL_HANDLE,
+                                   NULL,
+                                   PROCESS_QUERY_LIMITED_INFORMATION,
+                                   *PsProcessType,
+                                   KernelMode,
+                                   &ProcessHandle);
+    ObDereferenceObject(Thread);
+    if (!NT_SUCCESS(Status))
+        return NULL;
+
+    Status = ZwQueryInformationProcess(ProcessHandle,
+                                       ProcessConsoleHostProcess,
+                                       &ConsoleHost,
+                                       sizeof(ConsoleHost),
+                                       NULL);
+    ZwClose(ProcessHandle);
+
+    /* Only a value tagged by the console client names its host */
+    if (!NT_SUCCESS(Status) || !(ConsoleHost & 1))
+        return NULL;
+
+    Status = PsLookupProcessByProcessId((HANDLE)(ConsoleHost & ~(ULONG_PTR)1), &HostProcess);
+    if (!NT_SUCCESS(Status))
+        return NULL;
+
+    ppiHost = PsGetProcessWin32Process(HostProcess);
+    if (ppiHost != NULL)
+    {
+        for (ptiHost = ppiHost->ptiList; ptiHost != NULL; ptiHost = ptiHost->ptiSibling)
+        {
+            if (ptiHost->hdesk != NULL)
+                break;
+        }
+    }
+
+    ObDereferenceObject(HostProcess);
+    return ptiHost;
+}
+
 /*
  * NtUserGetThreadDesktop
  *
@@ -3223,6 +3284,11 @@ NtUserGetThreadDesktop(DWORD dwThreadId, HDESK hConsoleDesktop)
 
     /* Validate the Win32 thread and retrieve its information */
     pti = IntTID2PTI(UlongToHandle(dwThreadId));
+
+    /* A console client that never used USER is on the desktop of its console host */
+    if (pti == NULL)
+        pti = IntGetConsoleHostThread(dwThreadId);
+
     if (pti)
     {
         /* Get the desktop handle of the thread */

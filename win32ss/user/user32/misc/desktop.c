@@ -552,7 +552,14 @@ GetThreadDesktop(
 {
     USER_API_MESSAGE ApiMessage;
     PUSER_GET_THREAD_CONSOLE_DESKTOP GetThreadConsoleDesktopRequest = &ApiMessage.Data.GetThreadConsoleDesktopRequest;
+    HDESK hDesk;
 
+    /* Win32k knows GUI threads and the clients of a console driver host */
+    hDesk = NtUserGetThreadDesktop(dwThreadId, NULL);
+    if (hDesk != NULL)
+        return hDesk;
+
+    /* A client of a console in the console server has its desktop there */
     GetThreadConsoleDesktopRequest->ThreadId = dwThreadId;
 
     CsrClientCallServer((PCSR_API_MESSAGE)&ApiMessage,
@@ -564,6 +571,9 @@ GetThreadDesktop(
         UserSetLastNTError(ApiMessage.Status);
         return NULL;
     }
+
+    if (GetThreadConsoleDesktopRequest->ConsoleDesktop == NULL)
+        return NULL;
 
     return NtUserGetThreadDesktop(dwThreadId,
                                   GetThreadConsoleDesktopRequest->ConsoleDesktop);
