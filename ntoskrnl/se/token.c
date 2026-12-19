@@ -519,9 +519,10 @@ SepTokenIsOwner(
     BOOLEAN Result;
     PTOKEN Token = _Token;
 
-    /* Get the owner SID */
+    /* A descriptor without an owner has no owner to match */
     Sid = SepGetOwnerFromDescriptor(SecurityDescriptor);
-    ASSERT(Sid != NULL);
+    if (Sid == NULL)
+        return FALSE;
 
     /* Lock the token if needed */
     if (!TokenLocked) SepAcquireTokenLockShared(Token);
