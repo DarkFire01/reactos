@@ -802,6 +802,69 @@ invalid:
     return ERROR_INVALID_DATA;
 }
 
+static
+BOOL
+DecodeStrictBase64(
+    _In_reads_(Length) const void *Text,
+    _In_ BOOL Wide,
+    _In_ DWORD Length,
+    _Out_writes_bytes_opt_(*Size) BYTE *Output,
+    _Inout_ DWORD *Size,
+    _Out_opt_ DWORD *Skip,
+    _Out_opt_ DWORD *Flags)
+{
+    DWORD Index, Symbols = 0, Padding = 0;
+    LONG Error;
+
+    if (!Size || (Wide && !Length))
+    {
+        SetLastError(ERROR_INVALID_PARAMETER);
+        return FALSE;
+    }
+
+    for (Index = 0; Index < Length; Index++)
+    {
+        int Value = decodeBase64Byte(Wide ? ((LPCWSTR)Text)[Index] : ((LPCSTR)Text)[Index]);
+
+        if (Value == BASE64_DECODE_WHITESPACE)
+            continue;
+        if (Value == BASE64_DECODE_PADDING)
+        {
+            /* Up to three extra padding characters may follow a complete block. */
+            DWORD Required = (4 - (Symbols & 3)) & 3;
+            if (!Symbols || Required == 3 || ++Padding > Required + 3)
+                goto Invalid;
+        }
+        else if (Padding || Value == BASE64_DECODE_INVALID)
+            goto Invalid;
+        else
+            Symbols++;
+    }
+
+    if (Padding && (Symbols & 3) == 2 && Padding < 2)
+        goto Invalid;
+
+    if (Output)
+    {
+        static const DWORD Tail[] = {0, 1, 1, 2};
+        if (*Size < (Symbols / 4) * 3 + Tail[Symbols & 3])
+        {
+            SetLastError(ERROR_MORE_DATA);
+            return FALSE;
+        }
+    }
+
+    Error = Base64ToBinary(Text, Wide, Length, Output, Size, Skip, Flags);
+    if (Error == ERROR_SUCCESS)
+        return TRUE;
+    SetLastError(Error);
+    return FALSE;
+
+Invalid:
+    SetLastError(ERROR_INVALID_DATA);
+    return FALSE;
+}
+
 static LONG Base64ToBinaryA(LPCSTR pszString, DWORD cchString,
  BYTE *pbBinary, DWORD *pcbBinary, DWORD *pdwSkip, DWORD *pdwFlags)
 {
@@ -1074,6 +1137,9 @@ BOOL WINAPI CryptStringToBinaryA(LPCSTR pszString,
         SetLastError(ERROR_INVALID_PARAMETER);
         return FALSE;
     }
+    if (dwFlags == (CRYPT_STRING_BASE64 | CRYPT_STRING_STRICT))
+        return DecodeStrictBase64(pszString, FALSE, cchString ? cchString : strlen(pszString),
+                                  pbBinary, pcbBinary, pdwSkip, pdwFlags);
     /* Only the bottom byte contains valid types */
     if (dwFlags & 0xfffffff0)
     {
@@ -1292,6 +1358,9 @@ BOOL WINAPI CryptStringToBinaryW(LPCWSTR pszString,
         SetLastError(ERROR_INVALID_PARAMETER);
         return FALSE;
     }
+    if (dwFlags == (CRYPT_STRING_BASE64 | CRYPT_STRING_STRICT))
+        return DecodeStrictBase64(pszString, TRUE, cchString ? cchString : lstrlenW(pszString),
+                                  pbBinary, pcbBinary, pdwSkip, pdwFlags);
     /* Only the bottom byte contains valid types */
     if (dwFlags & 0xfffffff0)
     {

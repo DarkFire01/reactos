@@ -1347,8 +1347,30 @@ static void test_CryptStringToBinary(void)
     }
 }
 
+static void test_strict_base64(void)
+{
+    static const DWORD flags = CRYPT_STRING_BASE64 | CRYPT_STRING_STRICT;
+    BYTE output[3];
+    DWORD size = 0;
+    BOOL result;
+
+    result = CryptStringToBinaryA("YWJj", 0, flags, NULL, &size, NULL, NULL);
+    ok(result && size == 3, "Unexpected size query result %d, size %lu\n", result, size);
+    size = sizeof(output);
+    result = CryptStringToBinaryW(L"YWJj", 0, flags, output, &size, NULL, NULL);
+    ok(result && size == 3 && !memcmp(output, "abc", 3), "Unexpected decoded bytes\n");
+    size = 0;
+    result = CryptStringToBinaryA("YQ==", 0, flags, output, &size, NULL, NULL);
+    ok(!result && GetLastError() == ERROR_MORE_DATA, "Unexpected short buffer result %d\n", result);
+    result = CryptStringToBinaryA("YQ== xyz", 0, flags, NULL, &size, NULL, NULL);
+    ok(!result && GetLastError() == ERROR_INVALID_DATA, "Accepted trailing data\n");
+    result = CryptStringToBinaryW(L"YQ= =\r\n", 0, flags, NULL, &size, NULL, NULL);
+    ok(result && size == 1, "Rejected whitespace between padding characters\n");
+}
+
 START_TEST(base64)
 {
     test_CryptBinaryToString();
     test_CryptStringToBinary();
+    test_strict_base64();
 }
