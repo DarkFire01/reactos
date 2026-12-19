@@ -50,6 +50,16 @@ IopInitPlugPlayEvents(VOID)
     return STATUS_SUCCESS;
 }
 
+/* Only the copy sent to user mode gets a Win32 device prefix. */
+static
+VOID
+PiFormatUserInterfacePath(
+    _Inout_z_ PWSTR Path)
+{
+    if (wcsncmp(Path, L"\\??\\", 4) == 0)
+        Path[1] = L'\\';
+}
+
 NTSTATUS
 IopQueueDeviceChangeEvent(
     _In_ const GUID *EventGuid,
@@ -85,6 +95,7 @@ IopQueueDeviceChangeEvent(
     RtlCopyMemory(&EventEntry->Event.DeviceClass.SymbolicLinkName,
                   SymbolicLinkName->Buffer, SymbolicLinkName->Length);
     EventEntry->Event.DeviceClass.SymbolicLinkName[SymbolicLinkName->Length / sizeof(WCHAR)] = UNICODE_NULL;
+    PiFormatUserInterfacePath(EventEntry->Event.DeviceClass.SymbolicLinkName);
 
     InsertHeadList(&IopPnpEventQueueHead,
                    &EventEntry->ListEntry);
@@ -548,17 +559,19 @@ IopGetInterfaceDeviceList(PPLUGPLAY_CONTROL_INTERFACE_DEVICE_LIST_DATA DeviceLis
     LinkList = SymbolicLinkList;
     while (*SymbolicLinkList != UNICODE_NULL)
     {
-        SymbolicLinkList += wcslen(SymbolicLinkList) + (sizeof(UNICODE_NULL) / sizeof(WCHAR));
+        PiFormatUserInterfacePath(SymbolicLinkList);
+        SymbolicLinkList += wcslen(SymbolicLinkList) + 1;
     }
     TotalLength = ((SymbolicLinkList - LinkList + 1) * sizeof(WCHAR));
 
     _SEH2_TRY
     {
-        if (StackList.Buffer != NULL &&
-            StackList.BufferSize >= TotalLength)
+        if (StackList.Buffer != NULL)
         {
-            // We've already probed the buffer for writing above.
-            RtlCopyMemory(StackList.Buffer, LinkList, TotalLength);
+            if (StackList.BufferSize < TotalLength)
+                Status = STATUS_BUFFER_TOO_SMALL;
+            else
+                RtlCopyMemory(StackList.Buffer, LinkList, TotalLength);
         }
 
         DeviceList->BufferSize = TotalLength;
@@ -571,7 +584,7 @@ IopGetInterfaceDeviceList(PPLUGPLAY_CONTROL_INTERFACE_DEVICE_LIST_DATA DeviceLis
     _SEH2_END;
 
     ExFreePool(LinkList);
-    return STATUS_SUCCESS;
+    return Status;
 }
 
 static NTSTATUS
