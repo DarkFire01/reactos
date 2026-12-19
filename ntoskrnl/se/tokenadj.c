@@ -253,157 +253,89 @@ SepAdjustGroups(
     _Out_opt_ PTOKEN_GROUPS PreviousGroupsState,
     _Out_ PULONG ChangedGroups)
 {
-    ULONG GroupsInToken, GroupsInList;
-    ULONG ChangeCount, GroupsCount, NewAttributes;
+    PSID_AND_ATTRIBUTES Group;
+    ULONG Index, Entry, Found, ChangeCount;
+    ULONG Wanted;
 
     PAGED_CODE();
 
-    /* Ensure that the token we get is valid */
     ASSERT(Token);
 
-    /* Initialize the counters and begin the work */
     *ChangesMade = FALSE;
-    GroupsCount = 0;
+    Found = 0;
     ChangeCount = 0;
 
-    /* Begin looping all the groups in the token */
-    for (GroupsInToken = 0; GroupsInToken < Token->UserAndGroupCount; GroupsInToken++)
+    /* The first entry is the user, only the groups after it can be adjusted */
+    for (Index = 1; Index < Token->UserAndGroupCount; Index++)
     {
-        /* Does the caller want to reset groups to default states? */
+        Group = &Token->UserAndGroups[Index];
+
         if (ResetToDefaultStates)
         {
-            /*
-             * SE_GROUP_ENABLED_BY_DEFAULT is a special indicator that informs us
-             * if a certain group has been enabled by default or not. In case
-             * a group is enabled by default but it is not currently enabled then
-             * at that point we must enable it back by default. For now just
-             * assign the respective SE_GROUP_ENABLED attribute as we'll do the
-             * eventual work later.
-             */
-            if ((Token->UserAndGroups[GroupsInToken].Attributes & SE_GROUP_ENABLED_BY_DEFAULT) &&
-                (Token->UserAndGroups[GroupsInToken].Attributes & SE_GROUP_ENABLED) == 0)
-            {
-                NewAttributes = Token->UserAndGroups[GroupsInToken].Attributes |= SE_GROUP_ENABLED;
-            }
-
-            /*
-             * Unlike the case above, a group that hasn't been enabled by
-             * default but it's currently enabled then we must disable
-             * it back.
-             */
-            if ((Token->UserAndGroups[GroupsInToken].Attributes & SE_GROUP_ENABLED_BY_DEFAULT) == 0 &&
-                (Token->UserAndGroups[GroupsInToken].Attributes & SE_GROUP_ENABLED))
-            {
-                NewAttributes = Token->UserAndGroups[GroupsInToken].Attributes & ~SE_GROUP_ENABLED;
-            }
+            /* Back to the state the group had when the token was made */
+            Wanted = (Group->Attributes & SE_GROUP_ENABLED_BY_DEFAULT) ? SE_GROUP_ENABLED : 0;
         }
         else
         {
-            /* Loop the provided groups in the list then */
-            for (GroupsInList = 0; GroupsInList < NewStateCount; GroupsInList++)
+            for (Entry = 0; Entry < NewStateCount; Entry++)
             {
-                /* Does this group exist in the token? */
-                if (RtlEqualSid(Token->UserAndGroups[GroupsInToken].Sid,
-                                NewState[GroupsInList].Sid))
-                {
-                    /*
-                     * This is the group that we're looking for.
-                     * However, it could be that the group is a
-                     * mandatory group which we are not allowed
-                     * and cannot disable it.
-                     */
-                    if ((Token->UserAndGroups[GroupsInToken].Attributes & SE_GROUP_MANDATORY) &&
-                        (NewState[GroupsInList].Attributes & SE_GROUP_ENABLED) == 0)
-                    {
-                        /* It is mandatory, forget about this group */
-                        DPRINT1("SepAdjustGroups(): The SID group is mandatory!\n");
-                        return STATUS_CANT_DISABLE_MANDATORY;
-                    }
-
-                    /*
-                     * We've to ensure that apart the group mustn't be
-                     * mandatory, it mustn't be a restricted group as
-                     * well. That is, the group is marked with
-                     * SE_GROUP_USE_FOR_DENY_ONLY flag and no one
-                     * can enable it because it's for "deny" use only.
-                     */
-                    if ((Token->UserAndGroups[GroupsInToken].Attributes & SE_GROUP_USE_FOR_DENY_ONLY) &&
-                        (NewState[GroupsInList].Attributes & SE_GROUP_ENABLED))
-                    {
-                        /* This group is restricted, forget about it */
-                        DPRINT1("SepAdjustGroups(): The SID group is for use deny only!\n");
-                        return STATUS_CANT_ENABLE_DENY_ONLY;
-                    }
-
-                    /* Copy the attributes and stop searching */
-                    NewAttributes = NewState[GroupsInList].Attributes;
-                    NewAttributes &= SE_GROUP_ENABLED;
-                    NewAttributes = Token->UserAndGroups[GroupsInToken].Attributes & ~SE_GROUP_ENABLED;
+                if (RtlEqualSid(Group->Sid, NewState[Entry].Sid))
                     break;
-                }
-
-                /* Did we find the specific group we wanted? */
-                if (GroupsInList == NewStateCount)
-                {
-                    /* We didn't, continue with the next token's group */
-                    continue;
-                }
             }
 
-            /* Count the group that we found it */
-            GroupsCount++;
+            /* Not in the caller's list, leave it alone */
+            if (Entry == NewStateCount)
+                continue;
 
-            /* Does the token have the same attributes as the caller requested them? */
-            if (Token->UserAndGroups[GroupsInToken].Attributes != NewAttributes)
+            Found++;
+            Wanted = NewState[Entry].Attributes & SE_GROUP_ENABLED;
+
+            if (Wanted != (Group->Attributes & SE_GROUP_ENABLED))
             {
-                /*
-                 * No, then it's time to make some adjustment to the
-                 * token's groups. Does the caller want the previous states
-                 * of groups?
-                 */
-                if (PreviousGroupsState != NULL)
+                if (Group->Attributes & SE_GROUP_MANDATORY)
                 {
-                    PreviousGroupsState->Groups[ChangeCount] = Token->UserAndGroups[GroupsInToken];
+                    DPRINT1("SepAdjustGroups(): The SID group is mandatory!\n");
+                    return STATUS_CANT_DISABLE_MANDATORY;
                 }
 
-                /* Time to apply the changes now? */
-                if (ApplyChanges)
+                if (Group->Attributes & SE_GROUP_USE_FOR_DENY_ONLY)
                 {
-                    /* The caller gave us consent, apply and report that we made changes! */
-                    Token->UserAndGroups[GroupsInToken].Attributes = NewAttributes;
-                    *ChangesMade = TRUE;
+                    DPRINT1("SepAdjustGroups(): The SID group is for use deny only!\n");
+                    return STATUS_CANT_ENABLE_DENY_ONLY;
                 }
-
-                /* Increment the count change */
-                ChangeCount++;
             }
         }
+
+        if (Wanted == (Group->Attributes & SE_GROUP_ENABLED))
+            continue;
+
+        if (PreviousGroupsState != NULL)
+            PreviousGroupsState->Groups[ChangeCount] = *Group;
+
+        if (ApplyChanges)
+        {
+            Group->Attributes = (Group->Attributes & ~SE_GROUP_ENABLED) | Wanted;
+            *ChangesMade = TRUE;
+        }
+
+        ChangeCount++;
     }
 
-    /* Report the number of previous saved groups */
     if (PreviousGroupsState != NULL)
-    {
         PreviousGroupsState->GroupCount = ChangeCount;
-    }
 
-    /* Report the number of changed groups */
     *ChangedGroups = ChangeCount;
 
-    /* Did we miss some groups? */
-    if (!ResetToDefaultStates && (GroupsCount < NewStateCount))
+    /* Some of the requested groups are not in the token */
+    if (!ResetToDefaultStates && Found < NewStateCount)
     {
-        /*
-         * If we're at this stage then we are in a situation
-         * where the adjust changes done to token's groups is
-         * not deterministic as the caller might have wanted
-         * as per NewState parameter.
-         */
         DPRINT1("SepAdjustGroups(): The token hasn't all the groups assigned!\n");
         return STATUS_NOT_ALL_ASSIGNED;
     }
 
     return STATUS_SUCCESS;
 }
+
 
 /* SYSTEM CALLS ***************************************************************/
 
