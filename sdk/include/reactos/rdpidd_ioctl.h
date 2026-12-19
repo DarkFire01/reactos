@@ -1,0 +1,322 @@
+/*
+ * PROJECT:     ReactOS Remote Desktop Indirect Display Driver
+ * LICENSE:     MIT (https://spdx.org/licenses/MIT)
+ * PURPOSE:     Control channel between the remote desktop stack and RdpIdd
+ * COPYRIGHT:   Copyright 2026 Justin Miller <justin.miller@reactos.org>
+ */
+
+#pragma once
+
+#include <pshpack4.h>
+
+/* Device I/O control codes, sent on a handle to the RdpIdd devnode */
+#define RDPIDD_CTL_DEVICE_TYPE 0x8000
+
+/* Handled right away */
+#define IOCTL_RDPIDD_COMMAND \
+    CTL_CODE(RDPIDD_CTL_DEVICE_TYPE, 0x10, METHOD_BUFFERED, FILE_ANY_ACCESS)
+
+/* Held until the encoding processor is ready */
+#define IOCTL_RDPIDD_DEFERRED_COMMAND \
+    CTL_CODE(RDPIDD_CTL_DEVICE_TYPE, 0x11, METHOD_BUFFERED, FILE_ANY_ACCESS)
+
+/* Passed through to the encoding processor, handled right away */
+#define IOCTL_RDPIDD_ENCODER_REQUEST \
+    CTL_CODE(RDPIDD_CTL_DEVICE_TYPE, 0x12, METHOD_BUFFERED, FILE_ANY_ACCESS)
+
+/* Passed through to the encoding processor once it is ready */
+#define IOCTL_RDPIDD_DEFERRED_ENCODER_REQUEST \
+    CTL_CODE(RDPIDD_CTL_DEVICE_TYPE, 0x13, METHOD_BUFFERED, FILE_ANY_ACCESS)
+
+/* Commands carried by IOCTL_RDPIDD_COMMAND */
+#define RDPIDD_CMD_LOAD_ENCODER             0x001
+#define RDPIDD_CMD_FORCE_BUGCHECK           0x002
+#define RDPIDD_CMD_FRAME_DUMP               0x003
+#define RDPIDD_CMD_START_PROCESSOR          0x006
+#define RDPIDD_CMD_STOP_PROCESSOR           0x007
+#define RDPIDD_CMD_OPEN_FILE_CHANNEL        0x008
+#define RDPIDD_CMD_QUERY_VERSION            0x009
+#define RDPIDD_CMD_UNLOAD_ENCODER           0x00B
+#define RDPIDD_CMD_UNBIND                   0x00C
+#define RDPIDD_CMD_PEEK_FILE_CHANNEL        0x00D
+#define RDPIDD_CMD_SET_PROPERTIES           0x00E
+#define RDPIDD_CMD_LIMIT_ENCODER_ACCESS     0x010
+#define RDPIDD_CMD_BIND                     0x408
+
+/* Commands carried by IOCTL_RDPIDD_DEFERRED_COMMAND */
+#define RDPIDD_CMD_SET_CURSOR_MODE          0x005
+#define RDPIDD_CMD_SET_MONITORS             0x00A
+#define RDPIDD_CMD_SET_REENCODE_COUNT       0x00F
+#define RDPIDD_CMD_RAIL_FRAME_MARKER        0x200
+#define RDPIDD_CMD_RAIL_SURFACE_UPDATE      0x201
+#define RDPIDD_CMD_RAIL_PASSTHROUGH         0x202
+
+/* Every command starts with this */
+typedef struct _RDPIDD_CMD_HEADER
+{
+    ULONG Size;
+    ULONG Reserved;
+    ULONG Command;
+} RDPIDD_CMD_HEADER, *PRDPIDD_CMD_HEADER;
+
+/* RDPIDD_CMD_BIND session kinds */
+#define RDPIDD_SESSION_DESKTOP      1
+#define RDPIDD_SESSION_RAIL         2
+#define RDPIDD_SESSION_CONTAINER    3
+
+/* RDPIDD_CMD_BIND capability bits */
+#define RDPIDD_BIND_LARGE_CURSOR    0x00000001
+#define RDPIDD_BIND_HARDWARE_CURSOR 0x00000002
+
+typedef struct _RDPIDD_BIND_REQUEST
+{
+    RDPIDD_CMD_HEADER Header;
+    ULONG SessionKind;
+    ULONG Capabilities;
+} RDPIDD_BIND_REQUEST, *PRDPIDD_BIND_REQUEST;
+
+typedef struct _RDPIDD_BIND_REPLY
+{
+    ULONG Size;
+    ULONG DriverVersion;
+    ULONG DriverRevision;
+} RDPIDD_BIND_REPLY, *PRDPIDD_BIND_REPLY;
+
+#define RDPIDD_ENCODER_NAME_CHARS 260
+
+typedef struct _RDPIDD_LOAD_ENCODER_REQUEST
+{
+    RDPIDD_CMD_HEADER Header;
+    WCHAR ModuleName[RDPIDD_ENCODER_NAME_CHARS];
+    GUID ProcessorId;
+} RDPIDD_LOAD_ENCODER_REQUEST, *PRDPIDD_LOAD_ENCODER_REQUEST;
+
+typedef struct _RDPIDD_LOAD_ENCODER_REPLY
+{
+    ULONG Size;
+    ULONG ProtocolMajor;
+    ULONG ProtocolMinor;
+    ULONG EncoderMajor;
+    ULONG EncoderMinor;
+} RDPIDD_LOAD_ENCODER_REPLY, *PRDPIDD_LOAD_ENCODER_REPLY;
+
+typedef struct _RDPIDD_CMD_VALUE
+{
+    RDPIDD_CMD_HEADER Header;
+    ULONG Value;
+} RDPIDD_CMD_VALUE, *PRDPIDD_CMD_VALUE;
+
+/* RDPIDD_CMD_SET_CURSOR_MODE values */
+#define RDPIDD_CURSOR_HARDWARE      1
+#define RDPIDD_CURSOR_SOFTWARE      2
+#define RDPIDD_CURSOR_COMPOSED      3
+
+typedef struct _RDPIDD_START_PROCESSOR_REQUEST
+{
+    RDPIDD_CMD_HEADER Header;
+    GUID ProcessorId;
+} RDPIDD_START_PROCESSOR_REQUEST, *PRDPIDD_START_PROCESSOR_REQUEST;
+
+typedef struct _RDPIDD_FILE_CHANNEL_REQUEST
+{
+    RDPIDD_CMD_HEADER Header;
+    GUID ChannelId;
+    ULONG Mode;
+    UCHAR Reserved[32];
+} RDPIDD_FILE_CHANNEL_REQUEST, *PRDPIDD_FILE_CHANNEL_REQUEST;
+
+typedef struct _RDPIDD_FILE_CHANNEL_PEEK
+{
+    ULONG Size;
+    ULONG Reserved[5];
+} RDPIDD_FILE_CHANNEL_PEEK, *PRDPIDD_FILE_CHANNEL_PEEK;
+
+typedef struct _RDPIDD_VERSION_REPLY
+{
+    ULONG Size;
+    ULONG DriverVersion;
+    ULONG DriverRevision;
+    ULONG EncoderMajor;
+    ULONG EncoderMinor;
+    ULONG ProtocolMajor;
+    ULONG ProtocolMinor;
+    WCHAR EncoderName[RDPIDD_ENCODER_NAME_CHARS];
+} RDPIDD_VERSION_REPLY, *PRDPIDD_VERSION_REPLY;
+
+typedef struct _RDPIDD_SET_PROPERTIES_REQUEST
+{
+    RDPIDD_CMD_HEADER Header;
+    ULONG Reserved[4];
+} RDPIDD_SET_PROPERTIES_REQUEST, *PRDPIDD_SET_PROPERTIES_REQUEST;
+
+typedef struct _RDPIDD_LIMIT_ENCODER_REQUEST
+{
+    RDPIDD_CMD_HEADER Header;
+    ULONG Reserved[2];
+} RDPIDD_LIMIT_ENCODER_REQUEST, *PRDPIDD_LIMIT_ENCODER_REQUEST;
+
+/* RDPIDD_CMD_SET_MONITORS */
+
+#define RDPIDD_LAYOUT_FULL          0
+#define RDPIDD_LAYOUT_CHANGES       1
+
+#define RDPIDD_MONITOR_ADD          1
+#define RDPIDD_MONITOR_UPDATE       2
+#define RDPIDD_MONITOR_REMOVE       3
+
+typedef struct _RDPIDD_SET_MONITORS_REQUEST
+{
+    RDPIDD_CMD_HEADER Header;
+    ULONG LayoutKind;
+    LUID RenderAdapter;
+    /* RDPIDD_MONITOR_ENTRY records follow */
+} RDPIDD_SET_MONITORS_REQUEST, *PRDPIDD_SET_MONITORS_REQUEST;
+
+/* A monitor id with the first 12 bytes zero carries a preferred connector index in the last 4 */
+typedef struct _RDPIDD_MONITOR_ENTRY
+{
+    ULONG Size;
+    ULONG Action;
+    UCHAR MonitorId[16];
+    /* RDPIDD_MONITOR_FIELD records follow */
+} RDPIDD_MONITOR_ENTRY, *PRDPIDD_MONITOR_ENTRY;
+
+#define RDPIDD_FIELD_MODE           1
+#define RDPIDD_FIELD_PLACEMENT      2
+#define RDPIDD_FIELD_SCALE          3
+#define RDPIDD_FIELD_PHYSICAL_SIZE  4
+#define RDPIDD_FIELD_COLORIMETRY    5
+#define RDPIDD_FIELD_SDR_WHITE      6
+#define RDPIDD_FIELD_DESCRIPTION    7
+#define RDPIDD_FIELD_CONTAINER      8
+
+typedef struct _RDPIDD_MONITOR_FIELD
+{
+    ULONG Size;
+    ULONG Type;
+} RDPIDD_MONITOR_FIELD, *PRDPIDD_MONITOR_FIELD;
+
+/* Bits per component values use the IDDCX_BITS_PER_COMPONENT flags */
+typedef struct _RDPIDD_FIELD_MODE_DATA
+{
+    RDPIDD_MONITOR_FIELD Field;
+    ULONG Width;
+    ULONG Height;
+    ULONG RefreshNumerator;
+    ULONG RefreshDenominator;
+    ULONG Reserved;
+    ULONG BitsRgb;
+    ULONG BitsYCbCr444;
+    ULONG BitsYCbCr422;
+    ULONG BitsYCbCr420;
+} RDPIDD_FIELD_MODE_DATA, *PRDPIDD_FIELD_MODE_DATA;
+
+#define RDPIDD_PLACEMENT_MODES_CHANGED   0x00000001
+#define RDPIDD_PLACEMENT_HAS_ORIENTATION 0x00000002
+
+/* Color modes, as IDDCX_DISPLAYCONFIG_MONITOR_COLORMODE */
+typedef struct _RDPIDD_FIELD_PLACEMENT_DATA
+{
+    RDPIDD_MONITOR_FIELD Field;
+    LONG Left;
+    LONG Top;
+    ULONG Width;
+    ULONG Height;
+    ULONG Flags;
+    ULONG Orientation;
+    ULONG RefreshNumerator;
+    ULONG RefreshDenominator;
+    ULONG VSyncDivider;
+    ULONG ColorMode;
+} RDPIDD_FIELD_PLACEMENT_DATA, *PRDPIDD_FIELD_PLACEMENT_DATA;
+
+typedef struct _RDPIDD_FIELD_SCALE_DATA
+{
+    RDPIDD_MONITOR_FIELD Field;
+    ULONG ScaleFactor;
+    ULONG Reserved;
+} RDPIDD_FIELD_SCALE_DATA, *PRDPIDD_FIELD_SCALE_DATA;
+
+typedef struct _RDPIDD_FIELD_VALUE_DATA
+{
+    RDPIDD_MONITOR_FIELD Field;
+    ULONG Value;
+} RDPIDD_FIELD_VALUE_DATA, *PRDPIDD_FIELD_VALUE_DATA;
+
+typedef struct _RDPIDD_FIELD_PHYSICAL_SIZE_DATA
+{
+    RDPIDD_MONITOR_FIELD Field;
+    ULONG WidthMm;
+    ULONG HeightMm;
+} RDPIDD_FIELD_PHYSICAL_SIZE_DATA, *PRDPIDD_FIELD_PHYSICAL_SIZE_DATA;
+
+typedef struct _RDPIDD_FIELD_COLORIMETRY_DATA
+{
+    RDPIDD_MONITOR_FIELD Field;
+    ULONG RedX;
+    ULONG RedY;
+    ULONG GreenX;
+    ULONG GreenY;
+    ULONG BlueX;
+    ULONG BlueY;
+    ULONG WhiteX;
+    ULONG WhiteY;
+    ULONG MinLuminance;
+    ULONG MaxLuminance;
+    ULONG MaxFullFrameLuminance;
+    ULONG BitsRgb;
+    ULONG BitsYCbCr444;
+    ULONG BitsYCbCr422;
+    ULONG BitsYCbCr420;
+    ULONG Flags;
+    ULONG Reserved;
+} RDPIDD_FIELD_COLORIMETRY_DATA, *PRDPIDD_FIELD_COLORIMETRY_DATA;
+
+#define RDPIDD_MAX_DESCRIPTION_SIZE 0x8000
+
+typedef struct _RDPIDD_FIELD_DESCRIPTION_DATA
+{
+    RDPIDD_MONITOR_FIELD Field;
+    ULONG DescriptionType;
+    /* EDID or DisplayID bytes follow, Field.Size - 12 of them */
+} RDPIDD_FIELD_DESCRIPTION_DATA, *PRDPIDD_FIELD_DESCRIPTION_DATA;
+
+typedef struct _RDPIDD_FIELD_CONTAINER_DATA
+{
+    RDPIDD_MONITOR_FIELD Field;
+    ULONG Reserved[4];
+    ULONG RefreshNumerator;
+    ULONG RefreshDenominator;
+} RDPIDD_FIELD_CONTAINER_DATA, *PRDPIDD_FIELD_CONTAINER_DATA;
+
+typedef struct _RDPIDD_SET_MONITORS_REPLY
+{
+    ULONG Size;
+    RECT Desktop;
+} RDPIDD_SET_MONITORS_REPLY, *PRDPIDD_SET_MONITORS_REPLY;
+
+#include <poppack.h>
+
+C_ASSERT(sizeof(RDPIDD_CMD_HEADER) == 12);
+C_ASSERT(sizeof(RDPIDD_BIND_REQUEST) == 20);
+C_ASSERT(sizeof(RDPIDD_BIND_REPLY) == 12);
+C_ASSERT(sizeof(RDPIDD_LOAD_ENCODER_REQUEST) == 0x224);
+C_ASSERT(sizeof(RDPIDD_LOAD_ENCODER_REPLY) == 20);
+C_ASSERT(sizeof(RDPIDD_CMD_VALUE) == 16);
+C_ASSERT(sizeof(RDPIDD_START_PROCESSOR_REQUEST) == 28);
+C_ASSERT(sizeof(RDPIDD_FILE_CHANNEL_REQUEST) == 64);
+C_ASSERT(sizeof(RDPIDD_FILE_CHANNEL_PEEK) == 24);
+C_ASSERT(sizeof(RDPIDD_VERSION_REPLY) == 0x224);
+C_ASSERT(sizeof(RDPIDD_SET_PROPERTIES_REQUEST) == 28);
+C_ASSERT(sizeof(RDPIDD_LIMIT_ENCODER_REQUEST) == 20);
+C_ASSERT(sizeof(RDPIDD_SET_MONITORS_REQUEST) == 24);
+C_ASSERT(sizeof(RDPIDD_MONITOR_ENTRY) == 24);
+C_ASSERT(sizeof(RDPIDD_FIELD_MODE_DATA) == 44);
+C_ASSERT(sizeof(RDPIDD_FIELD_PLACEMENT_DATA) == 48);
+C_ASSERT(sizeof(RDPIDD_FIELD_SCALE_DATA) == 16);
+C_ASSERT(sizeof(RDPIDD_FIELD_VALUE_DATA) == 12);
+C_ASSERT(sizeof(RDPIDD_FIELD_PHYSICAL_SIZE_DATA) == 16);
+C_ASSERT(sizeof(RDPIDD_FIELD_COLORIMETRY_DATA) == 76);
+C_ASSERT(sizeof(RDPIDD_FIELD_DESCRIPTION_DATA) == 12);
+C_ASSERT(sizeof(RDPIDD_FIELD_CONTAINER_DATA) == 32);
+C_ASSERT(sizeof(RDPIDD_SET_MONITORS_REPLY) == 20);

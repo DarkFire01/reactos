@@ -24,6 +24,7 @@ list(APPEND INF_FILES
     NET_NIC.inf
     nettcpip.inf
     ports.inf
+    rdpidd.inf
     scsi.inf
     shortcuts.inf
     telephony.inf

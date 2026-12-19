@@ -1,0 +1,77 @@
+; RDPIDD.INF
+;
+; Remote Desktop indirect display adapter. RdpIdd.dll is a UMDF driver on the
+; IddCx class extension, loaded through the WUDFRd reflector. There is no UMDF
+; co-installer, so the .Wdf directives are also written out as AddReg below.
+
+[Version]
+Signature = "$Windows NT$"
+LayoutFile = layout.inf
+Class = Display
+ClassGUID = {4D36E968-E325-11CE-BFC1-08002BE10318}
+ClassVer = 2.0
+Provider = %ReactOS%
+DriverVer = 12/15/2026,1.00
+
+[ControlFlags]
+ExcludeFromSelect = *
+
+[Manufacturer]
+%ReactOS% = ReactOS,NTamd64
+
+; csrss creates SWD\RemoteDisplayEnum\RdpIdd_IndirectDisplay&SessionId_<n> per session
+[ReactOS]
+%RdpIdd.DeviceDesc% = RdpIdd_Install, RdpIdd_IndirectDisplay
+
+[ReactOS.NTamd64]
+%RdpIdd.DeviceDesc% = RdpIdd_Install, RdpIdd_IndirectDisplay
+
+[RdpIdd_Install.NT]
+Include = wudfrd.inf
+Needs = WUDFRD.NT
+AddReg = RdpIdd_Service_AddReg
+
+[RdpIdd_Install.NT.HW]
+Include = wudfrd.inf
+Needs = WUDFRD.NT.HW
+AddReg = RdpIdd_Device_AddReg
+
+[RdpIdd_Install.NT.Services]
+Include = wudfrd.inf
+Needs = WUDFRD.NT.Services
+
+[RdpIdd_Install.NT.Wdf]
+UmdfService = RdpIdd, RdpIdd_UmdfInstall
+UmdfServiceOrder = RdpIdd
+UmdfKernelModeClientPolicy = AllowKernelModeClients
+UmdfHostProcessSharing = ProcessSharingDisabled
+UmdfImpersonationLevel = Identification
+
+[RdpIdd_UmdfInstall]
+UmdfLibraryVersion = 2.15.0
+ServiceBinary = %12%\UMDF\RdpIdd.dll
+UmdfExtensions = IddCx0102
+
+; UmdfService and UmdfExtensions
+[RdpIdd_Service_AddReg]
+HKLM,"SOFTWARE\Microsoft\Windows NT\CurrentVersion\WUDF\Services\RdpIdd","ImagePath",0x00020000,"%%SystemRoot%%\system32\DRIVERS\UMDF\RdpIdd.dll"
+HKLM,"SOFTWARE\Microsoft\Windows NT\CurrentVersion\WUDF\Services\RdpIdd","WdfMajorVersion",0x00010001,2
+HKLM,"SOFTWARE\Microsoft\Windows NT\CurrentVersion\WUDF\Services\RdpIdd","WdfMinorVersion",0x00010001,15
+HKLM,"SOFTWARE\Microsoft\Windows NT\CurrentVersion\WUDF\Services\RdpIdd","WdfExtensions",0x00010000,"IddCx0102"
+HKLM,"SOFTWARE\Microsoft\Windows NT\CurrentVersion\WUDF\Services\RdpIdd\Parameters","WppRecorder_UseTimeStamp",0x00010001,1
+HKLM,"SOFTWARE\Microsoft\Windows NT\CurrentVersion\WUDF\Services\RdpIdd\Parameters","WppRecorder_PreciseTimeStamp",0x00010001,1
+HKLM,"SOFTWARE\Microsoft\Windows NT\CurrentVersion\WUDF\Services\RdpIdd\Parameters","LogPages",0x00010001,2
+HKLM,"SOFTWARE\Microsoft\Windows NT\CurrentVersion\WUDF\Services\RdpIdd\WUDF","DeviceGroupId",0x00000000,"RdpIddGroup"
+
+; UmdfServiceOrder, UmdfKernelModeClientPolicy, UmdfImpersonationLevel, the device group and the IndirectKmd filter
+[RdpIdd_Device_AddReg]
+HKR,"WUDF","DriverList",0x00010000,"RdpIdd"
+HKR,"WUDF","KernelModeClientPolicy",0x00010001,1
+HKR,"WUDF","ImpersonationLevel",0x00010001,1
+HKR,"WUDF","DeviceGroupId",0x00000000,"RdpIddGroup"
+HKR,,"UpperFilters",0x00010000,"IndirectKmd"
+HKR,,"Security",,"D:P(A;;GA;;;WD)"
+
+[Strings]
+ReactOS = "ReactOS Team"
+RdpIdd.DeviceDesc = "Microsoft Remote Display Adapter"
