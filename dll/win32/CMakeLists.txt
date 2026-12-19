@@ -271,6 +271,7 @@ add_subdirectory(updspapi)
 add_subdirectory(url)
 add_subdirectory(urlmon)
 add_subdirectory(userenv)
+add_subdirectory(usermgrcli)
 add_subdirectory(usp10)
 # DarkFiresReactOSModules/uxtheme_new builds the same uxtheme target when present
 if(NOT EXISTS ${REACTOS_SOURCE_DIR}/DarkFiresReactOSModules/uxtheme_new/CMakeLists.txt)
