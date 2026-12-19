@@ -2264,7 +2264,7 @@ ObDuplicateObject(IN PEPROCESS SourceProcess,
     PHANDLE_TABLE HandleTable;
     OBJECT_HANDLE_INFORMATION HandleInformation;
     ULONG AuditMask;
-    BOOLEAN KernelHandle = FALSE;
+    BOOLEAN KernelHandle;
 
     PAGED_CODE();
     OBTRACE(OB_HANDLE_DEBUG,
@@ -2313,6 +2313,12 @@ ObDuplicateObject(IN PEPROCESS SourceProcess,
         }
     }
 
+    /* A kernel handle belongs to the system table even without a target process. */
+    KernelHandle = (PreviousMode == KernelMode && (HandleAttributes & OBJ_KERNEL_HANDLE));
+    HandleAttributes &= ~OBJ_KERNEL_HANDLE;
+    if (KernelHandle)
+        TargetProcess = PsInitialSystemProcess;
+
     /* Check if there's no target process */
     if (!TargetProcess)
     {
@@ -2336,14 +2342,6 @@ ObDuplicateObject(IN PEPROCESS SourceProcess,
         ObDereferenceProcessHandleTable(SourceProcess);
         ObDereferenceObject(SourceObject);
         return Status;
-    }
-
-    /* Create a kernel handle if asked, but only in the system process */
-    if (PreviousMode == KernelMode &&
-        HandleAttributes & OBJ_KERNEL_HANDLE &&
-        TargetProcess == PsInitialSystemProcess)
-    {
-        KernelHandle = TRUE;
     }
 
     /* Get the target handle table */
@@ -2537,7 +2535,7 @@ ObDuplicateObject(IN PEPROCESS SourceProcess,
     }
 
     /* Mark it as a kernel handle if requested */
-    if (KernelHandle)
+    if (KernelHandle && NewHandle)
     {
         NewHandle = ObMarkHandleAsKernelHandle(NewHandle);
     }

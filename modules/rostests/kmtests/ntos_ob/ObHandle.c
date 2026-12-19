@@ -150,12 +150,64 @@ TestDuplicate(
     }
 }
 
+static
+VOID
+TestDuplicateKernelEvent(VOID)
+{
+    typedef NTSTATUS (NTAPI *PDUPLICATE_OBJECT)(
+        _In_ PEPROCESS SourceProcess,
+        _In_ HANDLE SourceHandle,
+        _In_opt_ PEPROCESS TargetProcess,
+        _Out_opt_ PHANDLE TargetHandle,
+        _In_ ACCESS_MASK DesiredAccess,
+        _In_ ULONG HandleAttributes,
+        _In_ ULONG Options,
+        _In_ KPROCESSOR_MODE PreviousMode);
+    UNICODE_STRING Name = RTL_CONSTANT_STRING(L"ObDuplicateObject");
+    PDUPLICATE_OBJECT Duplicate;
+    LARGE_INTEGER Timeout = {0};
+    HANDLE Source, Copy = NULL;
+    NTSTATUS Status;
+
+    Duplicate = (PDUPLICATE_OBJECT)MmGetSystemRoutineAddress(&Name);
+    if (skip(Duplicate != NULL, "ObDuplicateObject unavailable\n"))
+        return;
+
+    Status = ZwCreateEvent(&Source, EVENT_MODIFY_STATE | SYNCHRONIZE, NULL, NotificationEvent, FALSE);
+    ok_eq_hex(Status, STATUS_SUCCESS);
+    if (!NT_SUCCESS(Status))
+        return;
+
+    Status = Duplicate(PsGetCurrentProcess(), Source, NULL, &Copy, 0,
+                       OBJ_KERNEL_HANDLE, DUPLICATE_SAME_ACCESS, UserMode);
+    ok_eq_hex(Status, STATUS_INVALID_PARAMETER);
+    ok(Copy == NULL, "Unexpected handle %p\n", Copy);
+
+    Status = Duplicate(PsGetCurrentProcess(), Source, NULL, &Copy, 0,
+                       OBJ_KERNEL_HANDLE, DUPLICATE_SAME_ACCESS, KernelMode);
+    ok_eq_hex(Status, STATUS_SUCCESS);
+    if (NT_SUCCESS(Status))
+    {
+        ok(IsKernelHandle(Copy), "Expected a kernel handle, got %p\n", Copy);
+        Status = ZwSetEvent(Copy, NULL);
+        ok_eq_hex(Status, STATUS_SUCCESS);
+        Status = ZwWaitForSingleObject(Source, FALSE, &Timeout);
+        ok_eq_hex(Status, STATUS_SUCCESS);
+        Status = ZwClose(Copy);
+        ok_eq_hex(Status, STATUS_SUCCESS);
+    }
+    Status = ZwClose(Source);
+    ok_eq_hex(Status, STATUS_SUCCESS);
+}
+
 START_TEST(ObHandle)
 {
     NTSTATUS Status;
     OBJECT_ATTRIBUTES ObjectAttributes;
     HANDLE KernelDirectoryHandle;
     HANDLE UserDirectoryHandle;
+
+    TestDuplicateKernelEvent();
 
     Status = ObOpenObjectByPointer(PsInitialSystemProcess,
                                    OBJ_KERNEL_HANDLE,
