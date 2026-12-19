@@ -193,7 +193,7 @@ CODE_SEG("PAGE")
 NTSTATUS
 PciIdeXPdoRemoveDevice(
     _In_ PPDO_DEVICE_EXTENSION PdoExtension,
-    _In_ PIRP Irp,
+    _In_opt_ PIRP Irp,
     _In_ BOOLEAN FinalRemove)
 {
     PFDO_DEVICE_EXTENSION FdoExtension = PdoExtension->Common.FdoExt;
@@ -206,15 +206,14 @@ PciIdeXPdoRemoveDevice(
 
     if (FinalRemove && (PdoExtension->Flags & PDO_FLAG_REPORTED_MISSING))
     {
-        IoReleaseRemoveLockAndWait(&PdoExtension->Common.RemoveLock, Irp);
+        IoReleaseRemoveLockAndWait(&PdoExtension->Common.RemoveLock, Irp ? (PVOID)Irp : PdoExtension);
 
         if (Irp)
+        {
             ExAcquireFastMutex(&FdoExtension->PdoListSyncMutex);
-
-        RemoveEntryList(&PdoExtension->ListEntry);
-
-        if (Irp)
+            RemoveEntryList(&PdoExtension->ListEntry);
             ExReleaseFastMutex(&FdoExtension->PdoListSyncMutex);
+        }
 
         IoDeleteDevice(PdoExtension->Common.Self);
         WasRemoved = TRUE;

@@ -593,26 +593,28 @@ PciIdeXFdoRemoveDevice(
 {
     PFDO_DEVICE_EXTENSION FdoExt = ControllerContext;
     PLIST_ENTRY ListEntry;
-    PLIST_ENTRY NextEntry;
+    PPDO_DEVICE_EXTENSION PdoExt;
+    NTSTATUS Status;
 
     PAGED_CODE();
 
     ExAcquireFastMutex(&FdoExt->PdoListSyncMutex);
 
-    /* Each PDO is unlinked and deleted, so step past it first */
-    for (ListEntry = FdoExt->PdoListHead.Flink;
-         ListEntry != &FdoExt->PdoListHead;
-         ListEntry = NextEntry)
+    while (!IsListEmpty(&FdoExt->PdoListHead))
     {
-        PPDO_DEVICE_EXTENSION PdoExt;
-
-        NextEntry = ListEntry->Flink;
+        ListEntry = RemoveHeadList(&FdoExt->PdoListHead);
+        InitializeListHead(ListEntry);
         PdoExt = CONTAINING_RECORD(ListEntry, PDO_DEVICE_EXTENSION, ListEntry);
 
-        /* The final remove releases a reference it expects the caller to hold */
+        /* Controller teardown bypasses the channel's PnP dispatch. */
+        Status = IoAcquireRemoveLock(&PdoExt->Common.RemoveLock, PdoExt);
+        if (!NT_SUCCESS(Status))
+            continue;
+
         PdoExt->Flags |= PDO_FLAG_REPORTED_MISSING;
-        IoAcquireRemoveLock(&PdoExt->Common.RemoveLock, NULL);
+        ExReleaseFastMutex(&FdoExt->PdoListSyncMutex);
         PciIdeXPdoRemoveDevice(PdoExt, NULL, TRUE);
+        ExAcquireFastMutex(&FdoExt->PdoListSyncMutex);
     }
 
     ExReleaseFastMutex(&FdoExt->PdoListSyncMutex);

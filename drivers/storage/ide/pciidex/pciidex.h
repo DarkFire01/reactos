@@ -578,7 +578,7 @@ CODE_SEG("PAGE")
 NTSTATUS
 PciIdeXPdoRemoveDevice(
     _In_ PPDO_DEVICE_EXTENSION PdoExtension,
-    _In_ PIRP Irp,
+    _In_opt_ PIRP Irp,
     _In_ BOOLEAN FinalRemove);
 
 /* power.c ********************************************************************/
