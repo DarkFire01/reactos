@@ -225,10 +225,25 @@ ExpReleaseOrWaitForKeyedEvent(
             RemoveEntryList(&CurrentThread->KeyedWaitChain);
             InitializeListHead(&CurrentThread->KeyedWaitChain);
         }
+        else
+        {
+            /* The other thread completed the pair before we could cancel it. */
+            Status = STATUS_SUCCESS;
+        }
 
         /* Unlock the list */
         ExReleasePushLockExclusive(&KeyedEvent->HashTable[HashIndex].Lock);
         KeLeaveCriticalRegion();
+
+        if (Status == STATUS_SUCCESS)
+        {
+            /* Consume the signal without a second timeout or user APC. */
+            Status = KeWaitForSingleObject(&CurrentThread->KeyedWaitSemaphore,
+                                           WrKeyedEvent,
+                                           KernelMode,
+                                           FALSE,
+                                           NULL);
+        }
     }
 
     /* Restore the previous KeyedWaitValue, since this is a union member */

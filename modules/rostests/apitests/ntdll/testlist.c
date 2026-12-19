@@ -85,6 +85,7 @@ extern void func_NtSetVolumeInformationFile(void);
 extern void func_NtStartProfile(void);
 extern void func_NtSystemInformation(void);
 extern void func_NtUnloadDriver(void);
+extern void func_NtWaitForKeyedEvent(void);
 extern void func_NtWnf(void);
 extern void func_NtWriteFile(void);
 extern void func_RtlAllocateHeap(void);
@@ -233,6 +234,7 @@ const struct test winetest_testlist[] =
     { "NtStartProfile",                 func_NtStartProfile },
     { "NtSystemInformation",            func_NtSystemInformation },
     { "NtUnloadDriver",                 func_NtUnloadDriver },
+    { "NtWaitForKeyedEvent",            func_NtWaitForKeyedEvent },
     { "NtWnf",                          func_NtWnf },
     { "NtWriteFile",                    func_NtWriteFile },
     { "RtlAllocateHeap",                func_RtlAllocateHeap },
