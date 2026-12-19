@@ -1,0 +1,13 @@
+[AddReg]
+HKLM,"SYSTEM\CurrentControlSet\Services\rosvdisk","ErrorControl",0x00010001,1
+HKLM,"SYSTEM\CurrentControlSet\Services\rosvdisk","Group",0,"SCSI Miniport"
+HKLM,"SYSTEM\CurrentControlSet\Services\rosvdisk","ImagePath",0x00020000,"system32\drivers\rosvdisk.sys"
+HKLM,"SYSTEM\CurrentControlSet\Services\rosvdisk","Start",0x00010001,3
+HKLM,"SYSTEM\CurrentControlSet\Services\rosvdisk","Type",0x00010001,1
+HKLM,"SYSTEM\CurrentControlSet\Services\rosvdisk\Parameters","BusType",0x00010001,15
+HKLM,"SYSTEM\CurrentControlSet\Enum\Root\ROSVDISK\0000","HardwareID",0x00010000,"ROOT\ROSVDISK"
+HKLM,"SYSTEM\CurrentControlSet\Enum\Root\ROSVDISK\0000","Service",0,"rosvdisk"
+HKLM,"SYSTEM\CurrentControlSet\Enum\Root\ROSVDISK\0000","ClassGUID",0,"{4D36E97B-E325-11CE-BFC1-08002BE10318}"
+HKLM,"SYSTEM\CurrentControlSet\Enum\Root\ROSVDISK\0000","Class",0,"SCSIAdapter"
+HKLM,"SYSTEM\CurrentControlSet\Enum\Root\ROSVDISK\0000","DeviceDesc",0,"ReactOS Virtual Disk Adapter"
+HKLM,"SYSTEM\CurrentControlSet\Enum\Root\ROSVDISK\0000","ConfigFlags",0x00010001,0

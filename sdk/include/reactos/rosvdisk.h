@@ -1,0 +1,38 @@
+#pragma once
+
+#define ROSVDISK_INTERFACE {0xf9de3971,0x8c9a,0x449a,{0xab,0x96,0x45,0x38,0xe8,0xbf,0xfc,0x94}}
+#define ROSVDISK_VERSION 1
+#define ROSVDISK_SLOTS 8
+#define ROSVDISK_MAX_EXTENTS 262144
+#define ROSVDISK_READ_ONLY 1
+#define ROSVDISK_ATTACH 1
+#define ROSVDISK_DETACH 2
+#define ROSVDISK_QUERY 3
+
+typedef struct _ROSVDISK_EXTENT
+{
+    ULONGLONG Start;
+    ULONGLONG Length;
+    ULONGLONG FileOffset;
+} ROSVDISK_EXTENT, *PROSVDISK_EXTENT;
+
+typedef struct _ROSVDISK_INFO
+{
+    ULONGLONG Capacity;
+    ULONG SectorSize;
+    ULONG Flags;
+    ULONG Id;
+    ULONG Target;
+    WCHAR Name[128];
+} ROSVDISK_INFO, *PROSVDISK_INFO;
+
+typedef struct _ROSVDISK_REQUEST
+{
+    ULONG Version;
+    ULONG Operation;
+    ULONGLONG File;
+    ROSVDISK_INFO Disk;
+    ULONG Count;
+    ULONG Reserved;
+    ROSVDISK_EXTENT Extents[ANYSIZE_ARRAY];
+} ROSVDISK_REQUEST, *PROSVDISK_REQUEST;

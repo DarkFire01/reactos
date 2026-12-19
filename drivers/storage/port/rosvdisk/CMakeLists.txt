@@ -1,0 +1,7 @@
+remove_definitions(-D_WIN32_WINNT=0x502)
+add_definitions(-D_WIN32_WINNT=0x602 -DNTDDI_VERSION=0x06020000)
+add_library(rosvdisk MODULE adapter.c disk.c rosvdisk.rc)
+set_module_type(rosvdisk kernelmodedriver)
+add_importlibs(rosvdisk storport ntoskrnl hal)
+add_cd_file(TARGET rosvdisk DESTINATION reactos/system32/drivers FOR all)
+add_registry_inf(rosvdisk_reg.inf)
