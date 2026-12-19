@@ -1433,20 +1433,13 @@ UserSendKeyboardInput(KEYBDINPUT *pKbdInput, BOOL bInjected)
 VOID
 WINAPI
 UserRawInputProcessKeyboardInput(
-    PINPUT_DEVICE_INFO pDeviceInfo,
-    PKEYBOARD_INPUT_DATA pKbdInputData,
-    WORD wScanCode, WORD wVk)
+    _In_ PINPUT_DEVICE_INFO pDeviceInfo,
+    _In_ PKEYBOARD_INPUT_DATA pKbdInputData,
+    _In_ WORD wScanCode,
+    _In_ WORD wVk)
 {
-    PTHREADINFO pti;
-    HWND hwndTarget;
-    WPARAM wParam;
-    HRAWINPUT hRawInput;
     RAWKEYBOARD kb = {0};
-    MSG Msg = {0};
     BOOL bIsDown = (pKbdInputData->Flags & KEY_BREAK) ? FALSE : TRUE;
-
-    if (!UserGetRawInputTarget(RIM_TYPEKEYBOARD, &pti, &hwndTarget, &wParam))
-        return;
 
     kb.MakeCode = wScanCode & 0x7F;
 
@@ -1470,24 +1463,7 @@ UserRawInputProcessKeyboardInput(
     }
 
     kb.ExtraInformation = pKbdInputData->ExtraInformation;
-    hRawInput = UserCreateRawInput(pti,
-                                   RIM_TYPEKEYBOARD,
-                                   (HANDLE)pDeviceInfo,
-                                   wParam,
-                                   &kb,
-                                   sizeof(kb));
-    if (!hRawInput)
-        return;
-
-    Msg.hwnd = hwndTarget;
-    Msg.message = WM_INPUT;
-    Msg.wParam = wParam;
-    Msg.lParam = (LPARAM)hRawInput;
-    Msg.time = EngGetTickCount32();
-    Msg.pt = gpsi->ptCursor;
-
-    if (!MsqPostMessage(pti, &Msg, TRUE, QS_RAWINPUT, 0, 0))
-        UserFreeRawInput(pti->MessageQueue, hRawInput);
+    UserPostRawInput(RIM_TYPEKEYBOARD, (HANDLE)pDeviceInfo, &kb, sizeof(kb));
 }
 
 /*
@@ -1534,8 +1510,7 @@ UserProcessKeyboardInput(
     TRACE("UserProcessKeyboardInput: %x (break: %u) -> %x\n",
           wScanCode, (pKbdInputData->Flags & KEY_BREAK) ? 1u : 0, wVk);
 
-    if (RawInputEnabled == TRUE)
-        UserRawInputProcessKeyboardInput(pDeviceInfo, pKbdInputData, wScanCode, wVk);
+    UserRawInputProcessKeyboardInput(pDeviceInfo, pKbdInputData, wScanCode, wVk);
 
     if (wVk)
     {

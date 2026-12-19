@@ -448,6 +448,7 @@ MsqWakeQueue(PTHREADINFO pti, DWORD MessageBits, BOOL KeyEvent)
    if (MessageBits & QS_SENDMESSAGE) pti->nCntsQBits[QSRosSendMessage]++;
    if (MessageBits & QS_HOTKEY)      pti->nCntsQBits[QSRosHotKey]++;
    if (MessageBits & QS_EVENT)       pti->nCntsQBits[QSRosEvent]++;
+   if (MessageBits & QS_RAWINPUT)    pti->nCntsQBits[QSRosRawInput]++;
 
    if (KeyEvent)
       KeSetEvent(pti->pEventQueueServer, IO_NO_INCREMENT, FALSE);
@@ -503,6 +504,14 @@ ClearMsgBitsMask(PTHREADINFO pti, UINT MessageBits)
    if (MessageBits & QS_EVENT)
    {
       if (--pti->nCntsQBits[QSRosEvent] == 0) ClrMask |= QS_EVENT;
+   }
+
+   if (MessageBits & QS_RAWINPUT)
+   {
+      if (pti->nCntsQBits[QSRosRawInput])
+         pti->nCntsQBits[QSRosRawInput] -= 1;
+      if (!pti->nCntsQBits[QSRosRawInput])
+         ClrMask |= QS_RAWINPUT;
    }
 
    pti->pcti->fsWakeBits &= ~ClrMask;
@@ -2191,6 +2200,9 @@ co_MsqPeekHardwareMessage(IN PTHREADINFO pti,
       CurrentMessage = CONTAINING_RECORD(ListHead, USER_MESSAGE, ListEntry);
       ListHead = ListHead->Flink;
 
+      if ((CurrentMessage->QS_Flags & QS_RAWINPUT) && CurrentMessage->pti != pti)
+         continue;
+
       if (MessageQueue->idSysPeek == (ULONG_PTR)CurrentMessage)
       {
          TRACE("Skip this message due to it is in play!\n");
@@ -2459,13 +2471,7 @@ MsqCleanupThreadMsgs(PTHREADINFO pti)
        pti->pcti->fsChangeBits = 0;
    }
 
-   pti->nCntsQBits[QSRosKey] = 0;
-   pti->nCntsQBits[QSRosMouseMove] = 0;
-   pti->nCntsQBits[QSRosMouseButton] = 0;
-   pti->nCntsQBits[QSRosPostMessage] = 0;
-   pti->nCntsQBits[QSRosSendMessage] = 0;
-   pti->nCntsQBits[QSRosHotKey] = 0;
-   pti->nCntsQBits[QSRosEvent] = 0;
+   RtlZeroMemory(pti->nCntsQBits, sizeof(pti->nCntsQBits));
 
    /* cleanup posted messages */
    while (!IsListEmpty(&pti->PostedMessagesListHead))

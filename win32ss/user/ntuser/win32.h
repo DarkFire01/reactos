@@ -35,8 +35,6 @@
 #define W32PF_APIHOOKLOADED          (0x08000000)
 #define W32PF_JOBRESTRICTED          (0x40000000)
 
-#define QSIDCOUNTS 7
-
 typedef enum _QS_ROS_TYPES
 {
     QSRosKey = 0,
@@ -46,6 +44,8 @@ typedef enum _QS_ROS_TYPES
     QSRosSendMessage,
     QSRosHotKey,
     QSRosEvent,
+    QSRosRawInput,
+    QSIDCOUNTS
 } QS_ROS_TYPES, *PQS_ROS_TYPES;
 
 extern BOOL ClientPfnInit;
@@ -151,7 +151,7 @@ typedef struct _THREADINFO
     // Post list QS_POSTMESSAGE|QS_HOTKEY|QS_PAINT|QS_TIMER|QS_KEY
     // Hard list QS_MOUSE|QS_KEY only
     // Accounting of queue bit sets, the rest are flags. QS_TIMER QS_PAINT counts are handled in thread information.
-    DWORD nCntsQBits[QSIDCOUNTS]; // QS_KEY QS_MOUSEMOVE QS_MOUSEBUTTON QS_POSTMESSAGE QS_SENDMESSAGE QS_HOTKEY
+    DWORD nCntsQBits[QSIDCOUNTS];
 
     HRAWINPUT hPrevRawInput;
 
@@ -323,6 +323,8 @@ typedef struct _PROCESSINFO
     struct _GDI_POOL* pPoolDcAttr;
     struct _GDI_POOL* pPoolBrushAttr;
     struct _GDI_POOL* pPoolRgnAttr;
+    LIST_ENTRY RawInputLink;
+    RAWINPUTDEVICE RawInputDevices[2];
 
 #if DBG
     BYTE DbgChannelLevel[DbgChCount];

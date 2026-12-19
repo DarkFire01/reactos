@@ -40,6 +40,7 @@ list(APPEND SOURCE
     NcPaintRgn.c
     NextDlgItem.c
     PrivateExtractIcons.c
+    RawInput.c
     RealGetWindowClass.c
     RedrawWindow.c
     RegisterClassEx.c

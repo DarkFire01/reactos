@@ -92,6 +92,7 @@ typedef struct _INPUT_DEVICE_INFO
 /* General */
 CODE_SEG("INIT") NTSTATUS NTAPI InitInputImpl(VOID);
 CODE_SEG("INIT") NTSTATUS NTAPI InitRawInputImpl(VOID);
+VOID NTAPI CleanupRawInputImpl(VOID);
 VOID NTAPI RawInputThreadMain(VOID);
 BOOL FASTCALL IntBlockInput(PTHREADINFO W32Thread, BOOL BlockIt);
 NTSTATUS FASTCALL UserAttachThreadInput(PTHREADINFO,PTHREADINFO,BOOL);
@@ -144,17 +145,11 @@ BOOLEAN NTAPI UserInteractiveCtrlSuppressesTouch(_In_ struct _INPUT_DEVICE_INFO 
 VOID NTAPI UserInteractiveCtrlDigitizerGone(_In_ struct _INPUT_DEVICE_INFO *DeviceInfo);
 
 /* Raw input */
-extern BOOLEAN RawInputEnabled;
-HRAWINPUT FASTCALL UserCreateRawInput(PTHREADINFO pti,
-                                      DWORD dwType,
-                                      HANDLE hDevice,
-                                      WPARAM wParam,
-                                      CONST VOID *pData,
-                                      UINT cbData);
-BOOL FASTCALL UserGetRawInputTarget(DWORD dwType,
-                                    PTHREADINFO *ppti,
-                                    HWND *phwndTarget,
-                                    WPARAM *pwParam);
+VOID FASTCALL UserRemoveRawInputProcess(_Inout_ PPROCESSINFO Process);
+VOID FASTCALL UserPostRawInput(_In_ DWORD Type,
+                               _In_ HANDLE Device,
+                               _In_reads_bytes_(Size) const VOID *Data,
+                               _In_ UINT Size);
 BOOL FASTCALL UserFreeRawInput(PUSER_MESSAGE_QUEUE MessageQueue, HRAWINPUT hRawInput);
 VOID FASTCALL UserUpdatePrevRawInput(PTHREADINFO pti, CONST MSG *pMsg);
 VOID FASTCALL IntSetInputMessageSource(PTHREADINFO pti, CONST MSG *pMsg);

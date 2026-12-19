@@ -31,18 +31,14 @@ UserGetMouseButtonsState(VOID)
     return wRet;
 }
 
-VOID NTAPI
-UserRawInputMouseProcess(PINPUT_DEVICE_INFO pDeviceInfo, PMOUSE_INPUT_DATA mid)
+static
+VOID
+NTAPI
+UserRawInputMouseProcess(
+    _In_ PINPUT_DEVICE_INFO pDeviceInfo,
+    _In_ PMOUSE_INPUT_DATA mid)
 {
-    PTHREADINFO pti;
-    HWND hwndTarget;
-    WPARAM wParam;
-    HRAWINPUT hRawInput;
     RAWMOUSE rm = {0};
-    MSG Msg = {0};
-
-    if (!UserGetRawInputTarget(RIM_TYPEMOUSE, &pti, &hwndTarget, &wParam))
-        return;
 
     if (mid->LastX != 0 || mid->LastY != 0)
     {
@@ -75,24 +71,7 @@ UserRawInputMouseProcess(PINPUT_DEVICE_INFO pDeviceInfo, PMOUSE_INPUT_DATA mid)
     rm.lLastX   = mid->LastX;
     rm.lLastY   = mid->LastY;
 
-    hRawInput = UserCreateRawInput(pti,
-                                   RIM_TYPEMOUSE,
-                                   (HANDLE)pDeviceInfo,
-                                   wParam,
-                                   &rm,
-                                   sizeof(rm));
-    if (!hRawInput)
-        return;
-
-    Msg.hwnd = hwndTarget;
-    Msg.message = WM_INPUT;
-    Msg.wParam = wParam;
-    Msg.lParam = (LPARAM)hRawInput;
-    Msg.time = EngGetTickCount32();
-    Msg.pt = gpsi->ptCursor;
-
-    if (!MsqPostMessage(pti, &Msg, TRUE, QS_RAWINPUT, 0, 0))
-        UserFreeRawInput(pti->MessageQueue, hRawInput);
+    UserPostRawInput(RIM_TYPEMOUSE, (HANDLE)pDeviceInfo, &rm, sizeof(rm));
 }
 
 /*
@@ -113,8 +92,7 @@ UserProcessMouseInput(PINPUT_DEVICE_INFO pDeviceInfo, PMOUSE_INPUT_DATA mid)
     mi.time = 0;
     mi.dwExtraInfo = mid->ExtraInformation;
 
-    if (RawInputEnabled == TRUE)
-        UserRawInputMouseProcess(pDeviceInfo, mid);
+    UserRawInputMouseProcess(pDeviceInfo, mid);
 
     /* Mouse position */
     if (mi.dx != 0 || mi.dy != 0)

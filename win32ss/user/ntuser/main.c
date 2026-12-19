@@ -332,6 +332,7 @@ ExitProcessCallback(PEPROCESS Process)
 
     TRACE_CH(UserProcess, "Destroying ppi 0x%p\n", ppiCurrent);
     ppiCurrent->W32PF_flags |= W32PF_TERMINATED;
+    UserRemoveRawInputProcess(ppiCurrent);
 
     /* Leave the job we were restricted by, if any */
     IntJobDisconnectProcess(ppiCurrent);

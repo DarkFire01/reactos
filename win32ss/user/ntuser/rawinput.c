@@ -33,9 +33,8 @@ C_ASSERT(sizeof(RAWINPUTHEADER) + sizeof(RAWKEYBOARD) <= sizeof(RAWINPUT));
 
 #define MAX_RAWINPUT_PER_QUEUE 256
 
-static PAGED_LOOKASIDE_LIST gRawInputLookasideList;
-PRAWINPUTDEVICE global_pRawInputDevices = NULL;
-BOOLEAN RawInputEnabled = FALSE;
+static PPAGED_LOOKASIDE_LIST gpRawInputLookasideList;
+static LIST_ENTRY RawInputProcesses;
 
 DWORD
 APIENTRY
@@ -190,47 +189,9 @@ cleanup:
 
 
 static
-INT
-RawInputDeviceIndexFromType(
-    DWORD dwType)
-{
-    switch (dwType)
-    {
-        case RIM_TYPEMOUSE:
-            return 0;
-
-        case RIM_TYPEKEYBOARD:
-            return 1;
-
-        default:
-            return -1;
-    }
-}
-
-static
-PRAWINPUTDEVICE
-RawInputRegistrationFromType(
-    DWORD dwType)
-{
-    INT Index = RawInputDeviceIndexFromType(dwType);
-
-    if (!global_pRawInputDevices || Index < 0)
-        return NULL;
-
-    if (global_pRawInputDevices[Index].usUsagePage != HID_USAGE_PAGE_GENERIC)
-        return NULL;
-
-    if ((dwType == RIM_TYPEMOUSE && global_pRawInputDevices[Index].usUsage != HID_USAGE_GENERIC_MOUSE) ||
-        (dwType == RIM_TYPEKEYBOARD && global_pRawInputDevices[Index].usUsage != HID_USAGE_GENERIC_KEYBOARD))
-        return NULL;
-
-    return &global_pRawInputDevices[Index];
-}
-
-static
 VOID
 RawInputWarnUnimplementedFlags(
-    const RAWINPUTDEVICE *Device)
+    _In_ PCRAWINPUTDEVICE Device)
 {
     BOOL IsMouse = (Device->usUsagePage == HID_USAGE_PAGE_GENERIC &&
                     Device->usUsage == HID_USAGE_GENERIC_MOUSE);
@@ -300,7 +261,7 @@ RawInputFreeEntry(
     ASSERT(MessageQueue->cRawInput > 0);
     RemoveEntryList(&RawEntry->ListEntry);
     MessageQueue->cRawInput--;
-    ExFreeToPagedLookasideList(&gRawInputLookasideList, RawEntry);
+    ExFreeToPagedLookasideList(gpRawInputLookasideList, RawEntry);
 }
 
 CODE_SEG("INIT")
@@ -308,7 +269,16 @@ NTSTATUS
 NTAPI
 InitRawInputImpl(VOID)
 {
-    ExInitializePagedLookasideList(&gRawInputLookasideList,
+    InitializeListHead(&RawInputProcesses);
+
+    /* The executive walks the list headers from outside the GUI session. */
+    gpRawInputLookasideList = ExAllocatePoolWithTag(NonPagedPool,
+                                                   sizeof(*gpRawInputLookasideList),
+                                                   'iwar');
+    if (!gpRawInputLookasideList)
+        return STATUS_NO_MEMORY;
+
+    ExInitializePagedLookasideList(gpRawInputLookasideList,
                                    NULL,
                                    NULL,
                                    0,
@@ -318,15 +288,25 @@ InitRawInputImpl(VOID)
     return STATUS_SUCCESS;
 }
 
+VOID
+NTAPI
+CleanupRawInputImpl(VOID)
+{
+    ExDeletePagedLookasideList(gpRawInputLookasideList);
+    ExFreePoolWithTag(gpRawInputLookasideList, 'iwar');
+    gpRawInputLookasideList = NULL;
+}
+
+static
 HRAWINPUT
 FASTCALL
 UserCreateRawInput(
-    PTHREADINFO pti,
-    DWORD dwType,
-    HANDLE hDevice,
-    WPARAM wParam,
-    CONST VOID *pData,
-    UINT cbData)
+    _In_ PTHREADINFO pti,
+    _In_ DWORD dwType,
+    _In_ HANDLE hDevice,
+    _In_ WPARAM wParam,
+    _In_reads_bytes_(cbData) const VOID *pData,
+    _In_ UINT cbData)
 {
     PUSER_RAWINPUT RawEntry;
 
@@ -343,7 +323,7 @@ UserCreateRawInput(
         return NULL;
     }
 
-    RawEntry = ExAllocateFromPagedLookasideList(&gRawInputLookasideList);
+    RawEntry = ExAllocateFromPagedLookasideList(gpRawInputLookasideList);
     if (!RawEntry)
         return NULL;
 
@@ -408,93 +388,94 @@ UserCleanupRawInput(
     }
 }
 
-BOOL
+VOID
 FASTCALL
-UserGetRawInputTarget(
-    DWORD dwType,
-    PTHREADINFO *ppti,
-    HWND *phwndTarget,
-    WPARAM *pwParam)
+UserRemoveRawInputProcess(
+    _Inout_ PPROCESSINFO Process)
 {
-    PRAWINPUTDEVICE Registration;
-    PUSER_MESSAGE_QUEUE pFocusQueue;
-    PWND pWnd = NULL;
-    PTHREADINFO pti;
-
-    Registration = RawInputRegistrationFromType(dwType);
-    if (!Registration)
-        return FALSE;
-
-    pFocusQueue = IntGetFocusMessageQueue();
-    if (!pFocusQueue)
-        return FALSE;
-
-    if (Registration->hwndTarget)
+    if (Process->RawInputLink.Flink)
     {
-        pWnd = UserGetWindowObject(Registration->hwndTarget);
-        if (!pWnd)
-            return FALSE;
+        RemoveEntryList(&Process->RawInputLink);
+        Process->RawInputLink.Flink = NULL;
     }
-    else
+}
+
+VOID
+FASTCALL
+UserPostRawInput(
+    _In_ DWORD Type,
+    _In_ HANDLE Device,
+    _In_reads_bytes_(Size) const VOID *Data,
+    _In_ UINT Size)
+{
+    PUSER_MESSAGE_QUEUE Queue;
+    PWND Focus;
+    PTHREADINFO Foreground;
+    PLIST_ENTRY Link;
+
+    if (IsListEmpty(&RawInputProcesses))
+        return;
+
+    Queue = IntGetFocusMessageQueue();
+    if (!Queue)
+        return;
+
+    Focus = Queue->spwndFocus ? Queue->spwndFocus : Queue->spwndActive;
+    Foreground = Focus ? Focus->head.pti : Queue->ptiKeyboard;
+    if (!Foreground)
+        return;
+
+    for (Link = RawInputProcesses.Flink; Link != &RawInputProcesses; Link = Link->Flink)
     {
-        pWnd = pFocusQueue->spwndFocus;
-        if (!pWnd)
-            pWnd = pFocusQueue->spwndActive;
-        if (!pWnd)
-            return FALSE;
+        PPROCESSINFO Process = CONTAINING_RECORD(Link, PROCESSINFO, RawInputLink);
+        PCRAWINPUTDEVICE Registration = &Process->RawInputDevices[Type];
+        PWND Target;
+        PTHREADINFO Thread;
+        HRAWINPUT Input;
+        MSG Msg = {0};
+
+        if (!Registration->usUsage)
+            continue;
+
+        /* The foreground process may receive input on a separate message thread. */
+        if (Process == Foreground->ppi)
+            Msg.wParam = RIM_INPUT;
+        else if (Registration->dwFlags & RIDEV_INPUTSINK)
+            Msg.wParam = RIM_INPUTSINK;
+        else
+            continue;
+
+        Target = Registration->hwndTarget ? ValidateHwndNoErr(Registration->hwndTarget) : Focus;
+        if (!Target)
+            continue;
+
+        Thread = Target->head.pti;
+        if (!Thread || Thread->ppi != Process || Thread->rpdesk != Foreground->rpdesk)
+            continue;
+
+        Input = UserCreateRawInput(Thread, Type, Device, Msg.wParam, Data, Size);
+        if (!Input)
+            continue;
+
+        Msg.hwnd = UserHMGetHandle(Target);
+        Msg.message = WM_INPUT;
+        Msg.lParam = (LPARAM)Input;
+        Msg.time = EngGetTickCount32();
+        Msg.pt = gpsi->ptCursor;
+        if (!MsqPostMessage(Thread, &Msg, TRUE, QS_RAWINPUT, 0, 0))
+            UserFreeRawInput(Thread->MessageQueue, Input);
     }
-
-    pti = pWnd->head.pti;
-    if (!pti)
-        return FALSE;
-
-    if (pFocusQueue->ptiKeyboard && pti->rpdesk != pFocusQueue->ptiKeyboard->rpdesk)
-        return FALSE;
-
-    if (Registration->dwFlags & RIDEV_INPUTSINK)
-    {
-        *pwParam = (pti->MessageQueue == pFocusQueue) ? RIM_INPUT : RIM_INPUTSINK;
-        *phwndTarget = UserHMGetHandle(pWnd);
-        *ppti = pti;
-        return TRUE;
-    }
-
-    if (Registration->dwFlags & RIDEV_EXINPUTSINK)
-    {
-        if (pti->MessageQueue != pFocusQueue)
-            return FALSE; /* FIXME: Needs per-process arbitration like Windows */
-
-        *pwParam = RIM_INPUT;
-        *phwndTarget = UserHMGetHandle(pWnd);
-        *ppti = pti;
-        return TRUE;
-    }
-
-    if (pti->MessageQueue != pFocusQueue)
-        return FALSE;
-
-    *pwParam = RIM_INPUT;
-    *phwndTarget = UserHMGetHandle(pWnd);
-    *ppti = pti;
-    return TRUE;
 }
 
 static
 DWORD
 RawInputCopyData(
-    PRAWINPUT RawInput,
-    UINT uiCommand,
-    LPVOID pData,
-    PUINT pcbSize,
-    UINT cbSizeHeader)
+    _In_ PRAWINPUT RawInput,
+    _In_ UINT uiCommand,
+    _Out_opt_ LPVOID pData,
+    _Inout_ PUINT pcbSize)
 {
     UINT OutputDataSize;
-
-    if (cbSizeHeader != sizeof(RAWINPUTHEADER) || !pcbSize)
-    {
-        EngSetLastError(ERROR_INVALID_PARAMETER);
-        return ~0u;
-    }
 
     switch (uiCommand)
     {
@@ -525,6 +506,7 @@ RawInputCopyData(
         return ~0u;
     }
 
+    ProbeForWrite(pData, OutputDataSize, sizeof(DWORD));
     if (uiCommand == RID_HEADER)
         RtlCopyMemory(pData, &RawInput->header, OutputDataSize);
     else
@@ -533,96 +515,95 @@ RawInputCopyData(
     return OutputDataSize;
 }
 
-/* This file is pretty deeply inspired by how wine seems to do it, but wine can't be DIRECTLY used. */
+static
+UINT
+RawInputReadBuffer(
+    _In_ PTHREADINFO Thread,
+    _Out_opt_ PRAWINPUT Data,
+    _Inout_ PUINT Size)
+{
+    PUSER_MESSAGE_QUEUE Queue = Thread->MessageQueue;
+    PLIST_ENTRY Entry;
+    UINT Capacity, Used = 0, Count = 0;
+
+    ProbeForWrite(Size, sizeof(*Size), sizeof(DWORD));
+    Capacity = Data ? *Size : 0;
+    Entry = Queue->HardwareMessagesListHead.Flink;
+    while (Entry != &Queue->HardwareMessagesListHead)
+    {
+        PUSER_MESSAGE Message = CONTAINING_RECORD(Entry, USER_MESSAGE, ListEntry);
+        PUSER_RAWINPUT Packet;
+        UINT Length;
+
+        Entry = Entry->Flink;
+        if (Message->pti != Thread || Message->Msg.message != WM_INPUT)
+            continue;
+
+        /* A hook can read the buffer while a peek still owns this message. */
+        if ((ULONG_PTR)Message == Queue->idSysPeek)
+            continue;
+
+        Packet = RawInputEntryFromHandle(Queue, (HRAWINPUT)Message->Msg.lParam);
+        if (!Packet)
+            continue;
+
+        Length = Packet->RawInput.header.dwSize;
+        if (!Data)
+        {
+            *Size = Length;
+            return 0;
+        }
+
+        if (Length > Capacity - Used)
+        {
+            if (Count)
+                break;
+            *Size = Length;
+            EngSetLastError(ERROR_INSUFFICIENT_BUFFER);
+            return (UINT)-1;
+        }
+
+        ProbeForWrite((PBYTE)Data + Used, Length, sizeof(DWORD));
+        RtlCopyMemory((PBYTE)Data + Used, &Packet->RawInput, Length);
+        Used += Length;
+        Count++;
+
+        ClearMsgBitsMask(Thread, Message->QS_Flags);
+        MsqDestroyMessage(Message);
+        RawInputFreeEntry(Queue, Packet);
+    }
+
+    if (!Data)
+        *Size = 0;
+    return Count;
+}
+
 DWORD
 APIENTRY
 NtUserGetRawInputBuffer(
-    PRAWINPUT pData,
-    PUINT pcbSize,
-    UINT cbSizeHeader)
+    _Out_opt_ PRAWINPUT pData,
+    _Inout_ PUINT pcbSize,
+    _In_ UINT cbSizeHeader)
 {
-    PTHREADINFO pti;
-    PUSER_MESSAGE_QUEUE MessageQueue;
-    PUSER_RAWINPUT RawEntry;
-    PLIST_ENTRY Entry, NextEntry;
-    UINT BufferSize, UsedSize = 0, Count = 0;
+    UINT Count = (UINT)-1;
 
     if (cbSizeHeader != sizeof(RAWINPUTHEADER) || !pcbSize)
     {
         EngSetLastError(ERROR_INVALID_PARAMETER);
-        return ~0u;
+        return Count;
     }
 
-    pti = PsGetCurrentThreadWin32Thread();
-    MessageQueue = pti ? pti->MessageQueue : NULL;
-    if (!MessageQueue)
+    UserEnterExclusive();
+    _SEH2_TRY
     {
-        *pcbSize = 0;
-        return 0;
+        Count = RawInputReadBuffer(PsGetCurrentThreadWin32Thread(), pData, pcbSize);
     }
-
-    Entry = MessageQueue->HardwareMessagesListHead.Flink;
-    if (!pData)
+    _SEH2_EXCEPT(EXCEPTION_EXECUTE_HANDLER)
     {
-        while (Entry != &MessageQueue->HardwareMessagesListHead)
-        {
-            PUSER_MESSAGE Message = CONTAINING_RECORD(Entry, USER_MESSAGE, ListEntry);
-            if (Message->Msg.message == WM_INPUT)
-            {
-                RawEntry = RawInputEntryFromHandle(MessageQueue, (HRAWINPUT)Message->Msg.lParam);
-                *pcbSize = RawEntry ? RawEntry->RawInput.header.dwSize : 0;
-                EngSetLastError(ERROR_SUCCESS);
-                return 0;
-            }
-            Entry = Entry->Flink;
-        }
-
-        *pcbSize = 0;
-        return 0;
+        SetLastNtError(_SEH2_GetExceptionCode());
     }
-
-    BufferSize = *pcbSize;
-    while (Entry != &MessageQueue->HardwareMessagesListHead)
-    {
-        PUSER_MESSAGE Message;
-        UINT RawSize;
-
-        NextEntry = Entry->Flink;
-        Message = CONTAINING_RECORD(Entry, USER_MESSAGE, ListEntry);
-        Entry = NextEntry;
-
-        if (Message->Msg.message != WM_INPUT)
-            continue;
-
-        /* A hook or window procedure can get here while the peek still holds this message */
-        if ((ULONG_PTR)Message == MessageQueue->idSysPeek)
-            continue;
-
-        RawEntry = RawInputEntryFromHandle(MessageQueue, (HRAWINPUT)Message->Msg.lParam);
-        if (!RawEntry)
-            continue;
-
-        RawSize = RawEntry->RawInput.header.dwSize;
-        if (UsedSize + RawSize > BufferSize)
-        {
-            if (Count == 0)
-            {
-                *pcbSize = RawSize;
-                EngSetLastError(ERROR_INSUFFICIENT_BUFFER);
-                return ~0u;
-            }
-            break;
-        }
-
-        RtlCopyMemory((PBYTE)pData + UsedSize, &RawEntry->RawInput, RawSize);
-        UsedSize += RawSize;
-        Count++;
-
-        ClearMsgBitsMask(pti, Message->QS_Flags);
-        MsqDestroyMessage(Message);
-        RawInputFreeEntry(MessageQueue, RawEntry);
-    }
-
+    _SEH2_END;
+    UserLeave();
     return Count;
 }
 
@@ -689,40 +670,44 @@ NtUserGetRawInputDeviceList(
 DWORD
 NTAPI
 NtUserGetRawInputData(
-    HRAWINPUT hRawInput,
-    UINT uiCommand,
-    LPVOID pData,
-    PUINT pcbSize,
-    UINT cbSizeHeader)
+    _In_ HRAWINPUT hRawInput,
+    _In_ UINT uiCommand,
+    _Out_opt_ LPVOID pData,
+    _Inout_ PUINT pcbSize,
+    _In_ UINT cbSizeHeader)
 {
-    PTHREADINFO pti;
-    PUSER_MESSAGE_QUEUE MessageQueue;
-    PUSER_RAWINPUT RawEntry;
+    PTHREADINFO Thread = PsGetCurrentThreadWin32Thread();
+    PUSER_RAWINPUT Packet;
+    DWORD Result = (UINT)-1;
 
     if (cbSizeHeader != sizeof(RAWINPUTHEADER) || !pcbSize)
     {
         EngSetLastError(ERROR_INVALID_PARAMETER);
-        return ~0u;
+        return Result;
     }
 
-    if (!hRawInput)
+    UserEnterShared();
+    Packet = RawInputEntryFromHandle(Thread->MessageQueue, hRawInput);
+    if (Packet)
+    {
+        _SEH2_TRY
+        {
+            ProbeForWrite(pcbSize, sizeof(*pcbSize), sizeof(DWORD));
+            Result = RawInputCopyData(&Packet->RawInput, uiCommand, pData, pcbSize);
+        }
+        _SEH2_EXCEPT(EXCEPTION_EXECUTE_HANDLER)
+        {
+            SetLastNtError(_SEH2_GetExceptionCode());
+        }
+        _SEH2_END;
+    }
+    else
     {
         EngSetLastError(ERROR_INVALID_HANDLE);
-        return ~0u;
     }
-
-    pti = PsGetCurrentThreadWin32Thread();
-    MessageQueue = pti ? pti->MessageQueue : NULL;
-    RawEntry = RawInputEntryFromHandle(MessageQueue, hRawInput);
-    if (!RawEntry)
-    {
-        EngSetLastError(ERROR_INVALID_HANDLE);
-        return ~0u;
-    }
-
-    return RawInputCopyData(&RawEntry->RawInput, uiCommand, pData, pcbSize, cbSizeHeader);
+    UserLeave();
+    return Result;
 }
-
 
 DWORD
 APIENTRY
@@ -731,8 +716,8 @@ NtUserGetRegisteredRawInputDevices(
     _Inout_ PUINT puiNumDevices,
     _In_ UINT cbSize)
 {
-    RAWINPUTDEVICE Registrations[2];
-    PRAWINPUTDEVICE Registration;
+    PPROCESSINFO Process = PsGetCurrentProcessWin32Process();
+    RAWINPUTDEVICE Registrations[RTL_NUMBER_OF(Process->RawInputDevices)];
     UINT cDevices = 0, uiNumDevices, Ret = (UINT)-1;
 
     if (cbSize != sizeof(*pRawInputDevices))
@@ -744,13 +729,10 @@ NtUserGetRegisteredRawInputDevices(
     UserEnterShared();
 
     /* Snapshot the registrations, ordered by usage like Windows does */
-    Registration = RawInputRegistrationFromType(RIM_TYPEMOUSE);
-    if (Registration)
-        Registrations[cDevices++] = *Registration;
-
-    Registration = RawInputRegistrationFromType(RIM_TYPEKEYBOARD);
-    if (Registration)
-        Registrations[cDevices++] = *Registration;
+    if (Process->RawInputDevices[RIM_TYPEMOUSE].usUsage)
+        Registrations[cDevices++] = Process->RawInputDevices[RIM_TYPEMOUSE];
+    if (Process->RawInputDevices[RIM_TYPEKEYBOARD].usUsage)
+        Registrations[cDevices++] = Process->RawInputDevices[RIM_TYPEKEYBOARD];
 
     _SEH2_TRY
     {
@@ -802,70 +784,86 @@ NtUserGetRegisteredRawInputDevices(
 BOOL
 APIENTRY
 NtUserRegisterRawInputDevices(
-    IN PCRAWINPUTDEVICE pRawInputDevices,
-    IN UINT uiNumDevices,
-    IN UINT cbSize)
+    _In_reads_(uiNumDevices) PCRAWINPUTDEVICE pRawInputDevices,
+    _In_ UINT uiNumDevices,
+    _In_ UINT cbSize)
 {
+    PPROCESSINFO Process = PsGetCurrentProcessWin32Process();
+    RAWINPUTDEVICE Devices[RTL_NUMBER_OF(Process->RawInputDevices)];
     UINT i;
+    BOOL Success = FALSE;
 
-    if (!pRawInputDevices || !uiNumDevices || cbSize != sizeof(RAWINPUTDEVICE))
+    if (!pRawInputDevices || !uiNumDevices || cbSize != sizeof(*pRawInputDevices))
     {
         EngSetLastError(ERROR_INVALID_PARAMETER);
         return FALSE;
     }
 
-    if (!global_pRawInputDevices)
+    if (uiNumDevices > MAXULONG / sizeof(*pRawInputDevices))
     {
-        global_pRawInputDevices = EngAllocMem(NonPagedPool,
-                                              2 * sizeof(RAWINPUTDEVICE),
-                                              'iwar');
-        if (!global_pRawInputDevices)
-        {
-            EngSetLastError(ERROR_NOT_ENOUGH_MEMORY);
-            return FALSE;
-        }
-
-        RtlZeroMemory(global_pRawInputDevices, 2 * sizeof(RAWINPUTDEVICE));
+        EngSetLastError(ERROR_NOACCESS);
+        return FALSE;
     }
 
-    for (i = 0; i < uiNumDevices; ++i)
+    UserEnterExclusive();
+    RtlCopyMemory(Devices, Process->RawInputDevices, sizeof(Devices));
+    _SEH2_TRY
     {
-        INT Index;
-        const RAWINPUTDEVICE *Device = &pRawInputDevices[i];
-
-        if ((Device->dwFlags & RIDEV_INPUTSINK) && !Device->hwndTarget)
+        ProbeForRead(pRawInputDevices, uiNumDevices * sizeof(*pRawInputDevices), sizeof(DWORD));
+        for (i = 0; i < uiNumDevices; i++)
         {
-            EngSetLastError(ERROR_INVALID_PARAMETER);
-            return FALSE;
+            RAWINPUTDEVICE Device = pRawInputDevices[i];
+            UINT Type;
+
+            if (((Device.dwFlags & RIDEV_INPUTSINK) && !Device.hwndTarget) ||
+                ((Device.dwFlags & RIDEV_REMOVE) && Device.hwndTarget))
+            {
+                EngSetLastError(ERROR_INVALID_PARAMETER);
+                _SEH2_LEAVE;
+            }
+
+            RawInputWarnUnimplementedFlags(&Device);
+            if (Device.usUsagePage != HID_USAGE_PAGE_GENERIC)
+                continue;
+
+            if (Device.usUsage == HID_USAGE_GENERIC_MOUSE)
+                Type = RIM_TYPEMOUSE;
+            else if (Device.usUsage == HID_USAGE_GENERIC_KEYBOARD)
+                Type = RIM_TYPEKEYBOARD;
+            else
+                continue;
+
+            if (Device.hwndTarget)
+            {
+                PWND Target = ValidateHwndNoErr(Device.hwndTarget);
+                if (!Target || !Target->head.pti || Target->head.pti->ppi != Process)
+                {
+                    EngSetLastError(ERROR_INVALID_WINDOW_HANDLE);
+                    _SEH2_LEAVE;
+                }
+                Device.hwndTarget = UserHMGetHandle(Target);
+            }
+
+            if (Device.dwFlags & RIDEV_REMOVE)
+                RtlZeroMemory(&Devices[Type], sizeof(Devices[Type]));
+            else
+                Devices[Type] = Device;
         }
 
-        if ((Device->dwFlags & RIDEV_REMOVE) && Device->hwndTarget)
-        {
-            EngSetLastError(ERROR_INVALID_PARAMETER);
-            return FALSE;
-        }
+        RtlCopyMemory(Process->RawInputDevices, Devices, sizeof(Devices));
+        if (!Devices[RIM_TYPEMOUSE].usUsage && !Devices[RIM_TYPEKEYBOARD].usUsage)
+            UserRemoveRawInputProcess(Process);
+        else if (!Process->RawInputLink.Flink)
+            InsertTailList(&RawInputProcesses, &Process->RawInputLink);
 
-        RawInputWarnUnimplementedFlags(Device);
-
-        if (Device->usUsagePage != HID_USAGE_PAGE_GENERIC)
-            continue;
-
-        if (Device->usUsage == HID_USAGE_GENERIC_MOUSE)
-            Index = 0;
-        else if (Device->usUsage == HID_USAGE_GENERIC_KEYBOARD)
-            Index = 1;
-        else
-            continue;
-
-        if (Device->dwFlags & RIDEV_REMOVE)
-            RtlZeroMemory(&global_pRawInputDevices[Index], sizeof(RAWINPUTDEVICE));
-        else
-            global_pRawInputDevices[Index] = *Device;
+        Success = TRUE;
     }
+    _SEH2_EXCEPT(EXCEPTION_EXECUTE_HANDLER)
+    {
+        SetLastNtError(_SEH2_GetExceptionCode());
+    }
+    _SEH2_END;
 
-    RawInputEnabled =
-        (global_pRawInputDevices[0].usUsage != 0) ||
-        (global_pRawInputDevices[1].usUsage != 0);
-
-    return TRUE;
+    UserLeave();
+    return Success;
 }
