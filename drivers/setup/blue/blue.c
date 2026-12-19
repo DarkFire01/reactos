@@ -12,9 +12,15 @@
 
 #include "blue.h"
 #include <ndk/inbvfuncs.h>
+#include <drivers/bootvid/bootvid.h>
 
 #define NDEBUG
 #include <debug.h>
+
+NTSYSAPI
+FIRMWARE_TYPE
+NTAPI
+ExGetFirmwareType(VOID);
 
 /* NOTES ******************************************************************/
 /*
@@ -28,6 +34,7 @@ typedef struct _DEVICE_EXTENSION
     PUCHAR  VideoMemory;    /* Pointer to video memory */
     SIZE_T  VideoMemorySize;
     BOOLEAN Enabled;
+    BOOLEAN FrameBuffer;
     PUCHAR  ScreenBuffer;   /* Pointer to screenbuffer */
     SIZE_T  ScreenBufferSize;
     ULONG   CursorSize;
@@ -357,6 +364,65 @@ ScrSetRegisters(const VGA_REGISTERS *Registers)
     WRITE_PORT_UCHAR(PELMASK, 0xff);
 }
 
+static
+VOID
+ScrPaintCells(
+    _Inout_ PDEVICE_EXTENSION Screen,
+    _In_ BOOLEAN Redraw)
+{
+    static const UCHAR Palette[] =
+    {
+        BV_COLOR_BLACK, BV_COLOR_BLUE, BV_COLOR_GREEN, BV_COLOR_CYAN,
+        BV_COLOR_RED, BV_COLOR_MAGENTA, BV_COLOR_BROWN, BV_COLOR_LIGHT_GRAY,
+        BV_COLOR_DARK_GRAY, BV_COLOR_LIGHT_BLUE, BV_COLOR_LIGHT_GREEN, BV_COLOR_LIGHT_CYAN,
+        BV_COLOR_LIGHT_RED, BV_COLOR_LIGHT_MAGENTA, BV_COLOR_YELLOW, BV_COLOR_WHITE
+    };
+    ULONG Index, Row, Column, X, Y;
+    USHORT Cell;
+    PUSHORT Previous = (PUSHORT)Screen->ScreenBuffer;
+    PUCHAR Glyph;
+    UCHAR Pixels[8][4];
+    UCHAR Foreground, Background, Bits;
+
+    if (!Screen->FrameBuffer || !Screen->Enabled || !Screen->FontBitfield ||
+        !Screen->VideoMemory || !InbvIsBootDriverInstalled())
+    {
+        return;
+    }
+
+    /* BootVid accepts two four-bit color indices per byte. */
+    for (Index = 0; Index < Screen->Rows * Screen->Columns; ++Index)
+    {
+        Cell = ((PUSHORT)Screen->VideoMemory)[Index];
+        Row = Index / Screen->Columns;
+        Column = Index % Screen->Columns;
+        if (Screen->CursorVisible && Row == Screen->CursorY && Column == Screen->CursorX)
+            Cell ^= 0x7700;
+
+        if (Previous && !Redraw && Previous[Index] == Cell)
+            continue;
+        if (Previous)
+            Previous[Index] = Cell;
+
+        Glyph = &Screen->FontBitfield[(Cell & 0xff) * 8];
+        Foreground = Palette[(Cell >> 8) & 0x0f];
+        Background = Palette[Cell >> 12];
+        for (Y = 0; Y < 8; ++Y)
+        {
+            Bits = Glyph[Y];
+            for (X = 0; X < 4; ++X)
+            {
+                Pixels[Y][X] = ((Bits & 0x80 ? Foreground : Background) << 4) |
+                                (Bits & 0x40 ? Foreground : Background);
+                Bits <<= 2;
+            }
+        }
+
+        VidBufferToScreenBlt(&Pixels[0][0], Column * 8, Row * 8 + (SCREEN_HEIGHT - 400) / 2,
+                             8, 8, sizeof(Pixels[0]));
+    }
+}
+
 static VOID
 FASTCALL
 ScrSetCursor(
@@ -364,7 +430,7 @@ ScrSetCursor(
 {
     ULONG Offset;
 
-    if (!DeviceExtension->VideoMemory)
+    if (DeviceExtension->FrameBuffer || !DeviceExtension->VideoMemory)
         return;
 
     Offset = (DeviceExtension->CursorY * DeviceExtension->Columns) + DeviceExtension->CursorX;
@@ -385,7 +451,7 @@ ScrSetCursorShape(
     ULONG size, height;
     UCHAR data, value;
 
-    if (!DeviceExtension->VideoMemory)
+    if (DeviceExtension->FrameBuffer || !DeviceExtension->VideoMemory)
         return;
 
     height = DeviceExtension->ScanLines;
@@ -414,6 +480,14 @@ ScrAcquireOwnership(
     UCHAR data, value;
     ULONG offset;
     ULONG Index;
+
+    if (DeviceExtension->FrameBuffer)
+    {
+        DeviceExtension->Columns = 80;
+        DeviceExtension->Rows = 50;
+        DeviceExtension->ScanLines = 8;
+        return;
+    }
 
     _disable();
 
@@ -493,6 +567,23 @@ ScrAcquireOwnership(
            DeviceExtension->ScanLines);
 }
 
+static
+VOID
+ScrReleaseVideoMemory(
+    _Inout_ PDEVICE_EXTENSION Screen)
+{
+    if (!Screen->VideoMemory)
+        return;
+
+    if (Screen->FrameBuffer)
+        ExFreePoolWithTag(Screen->VideoMemory, TAG_BLUE);
+    else
+        MmUnmapIoSpace(Screen->VideoMemory, Screen->VideoMemorySize);
+
+    Screen->VideoMemory = NULL;
+    Screen->VideoMemorySize = 0;
+}
+
 static BOOLEAN
 ScrResetScreen(
     _In_ PDEVICE_EXTENSION DeviceExtension,
@@ -534,14 +625,7 @@ ScrResetScreen(
              * Fully reset the screen and all its settings.
              */
 
-            /* Unmap any previously mapped video memory */
-            if (DeviceExtension->VideoMemory)
-            {
-                ASSERT(DeviceExtension->VideoMemorySize != 0);
-                MmUnmapIoSpace(DeviceExtension->VideoMemory, DeviceExtension->VideoMemorySize);
-            }
-            DeviceExtension->VideoMemory = NULL;
-            DeviceExtension->VideoMemorySize = 0;
+            ScrReleaseVideoMemory(DeviceExtension);
 
             /* Free any previously allocated backup screenbuffer */
             if (DeviceExtension->ScreenBuffer)
@@ -557,10 +641,18 @@ ScrResetScreen(
             if (DeviceExtension->VideoMemorySize == 0)
                 return FALSE; // STATUS_INVALID_VIEW_SIZE; STATUS_MAPPED_FILE_SIZE_ZERO;
 
-            /* Map the video memory */
-            BaseAddress.QuadPart = VIDMEM_BASE;
-            DeviceExtension->VideoMemory =
-                (PUCHAR)MmMapIoSpace(BaseAddress, DeviceExtension->VideoMemorySize, MmNonCached);
+            if (DeviceExtension->FrameBuffer)
+            {
+                DeviceExtension->VideoMemory = ExAllocatePoolZero(NonPagedPool,
+                                                                   DeviceExtension->VideoMemorySize,
+                                                                   TAG_BLUE);
+            }
+            else
+            {
+                BaseAddress.QuadPart = VIDMEM_BASE;
+                DeviceExtension->VideoMemory =
+                    (PUCHAR)MmMapIoSpace(BaseAddress, DeviceExtension->VideoMemorySize, MmNonCached);
+            }
             if (!DeviceExtension->VideoMemory)
             {
                 DeviceExtension->VideoMemorySize = 0;
@@ -579,6 +671,8 @@ ScrResetScreen(
 
             /* (Re-)initialize INBV */
             ScrInbvInitialize();
+            if (DeviceExtension->FrameBuffer && InbvIsBootDriverInstalled())
+                VidResetDisplay(TRUE);
         }
         else
         {
@@ -604,6 +698,7 @@ ScrResetScreen(
             ScrSetCursorShape(DeviceExtension);
         }
         DeviceExtension->Enabled = TRUE;
+        ScrPaintCells(DeviceExtension, TRUE);
     }
     else
     {
@@ -617,14 +712,7 @@ ScrResetScreen(
             /* Clean INBV up */
             ScrInbvCleanup();
 
-            /* Unmap any previously mapped video memory */
-            if (DeviceExtension->VideoMemory)
-            {
-                ASSERT(DeviceExtension->VideoMemorySize != 0);
-                MmUnmapIoSpace(DeviceExtension->VideoMemory, DeviceExtension->VideoMemorySize);
-            }
-            DeviceExtension->VideoMemory = NULL;
-            DeviceExtension->VideoMemorySize = 0;
+            ScrReleaseVideoMemory(DeviceExtension);
 
             /* Free any previously allocated backup screenbuffer */
             if (DeviceExtension->ScreenBuffer)
@@ -833,6 +921,7 @@ ScrWrite(
     DeviceExtension->CursorX = cursorx;
     DeviceExtension->CursorY = cursory;
     ScrSetCursor(DeviceExtension);
+    ScrPaintCells(DeviceExtension, FALSE);
 
     Status = STATUS_SUCCESS;
 
@@ -1522,7 +1611,7 @@ ScrIoControl(
             RtlCopyMemory(DeviceExtension->FontBitfield, Irp->AssociatedIrp.SystemBuffer, 256 * 8);
 
             /* Set the font if needed */
-            if (DeviceExtension->Enabled && DeviceExtension->VideoMemory)
+            if (!DeviceExtension->FrameBuffer && DeviceExtension->Enabled && DeviceExtension->VideoMemory)
                 ScrSetFont(DeviceExtension->FontBitfield);
 
             Irp->IoStatus.Information = 0;
@@ -1533,6 +1622,9 @@ ScrIoControl(
         default:
             Status = STATUS_NOT_IMPLEMENTED;
     }
+
+    if (NT_SUCCESS(Status))
+        ScrPaintCells(DeviceExtension, stk->Parameters.DeviceIoControl.IoControlCode == IOCTL_CONSOLE_LOADFONT);
 
     Irp->IoStatus.Status = Status;
     IoCompleteRequest(Irp, IO_VIDEO_INCREMENT);
@@ -1596,6 +1688,9 @@ DriverEntry(
     Status = IoCreateSymbolicLink(&SymlinkName, &DeviceName);
     if (NT_SUCCESS(Status))
     {
+        ((PDEVICE_EXTENSION)DeviceObject->DeviceExtension)->FrameBuffer =
+            (ExGetFirmwareType() == FirmwareTypeUefi);
+
         /* By default disable the screen (but don't touch INBV: ResetDisplayParametersDeviceExtension is still NULL) */
         ScrResetScreen(DeviceObject->DeviceExtension, TRUE, FALSE);
         /* Now set ResetDisplayParametersDeviceExtension to enable synchronizing with INBV */
