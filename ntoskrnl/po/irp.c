@@ -1090,9 +1090,6 @@ PopQueuePowerIrp(
 {
     PIRP Irp;
     POWER_STATE_TYPE StateType;
-    SYSTEM_POWER_STATE SystemState;
-    /* Only device power requests set this; system IRPs never take the inrush path */
-    DEVICE_POWER_STATE DeviceState = PowerDeviceUnspecified;
     BOOLEAN HasInrushDevice;
     PIO_STACK_LOCATION Stack;
     KLOCK_QUEUE_HANDLE IrpLockHandle;
@@ -1103,7 +1100,8 @@ PopQueuePowerIrp(
     TopTargetDevice = IrpData->TargetDevice;
     PolicyDeviceOwner = IrpData->Pdo;
     Irp = IrpData->Irp;
-    Stack = IoGetCurrentIrpStackLocation(Irp);
+    /* The current location holds caller context. The next one holds the power request. */
+    Stack = IoGetNextIrpStackLocation(Irp);
 
     /*
      * Precaution check, make sure the caller did not pass a bogus power state.
@@ -1112,13 +1110,11 @@ PopQueuePowerIrp(
      */
     if (IrpData->MinorFunction == IRP_MN_WAIT_WAKE)
     {
-        SystemState = Stack->Parameters.WaitWake.PowerState;
-        ASSERT(SystemState != PowerSystemUnspecified);
+        ASSERT(Stack->Parameters.WaitWake.PowerState != PowerSystemUnspecified);
     }
-    else if (Stack->Parameters.Power.SystemContext == POP_SYS_CONTEXT_DEVICE_PWR_REQUEST)
+    else if (IrpData->PowerStateType == DevicePowerState)
     {
-        DeviceState = Stack->Parameters.Power.State.DeviceState;
-        ASSERT(DeviceState != PowerDeviceUnspecified);
+        ASSERT(Stack->Parameters.Power.State.DeviceState != PowerDeviceUnspecified);
     }
 
     /*
@@ -1179,9 +1175,9 @@ PopQueuePowerIrp(
      * can handle an inrush IRP one at a time.
      */
     StateType = IrpData->PowerStateType;
-    if (HasInrushDevice &&
+    if (StateType == DevicePowerState && HasInrushDevice &&
         IrpData->MinorFunction == IRP_MN_SET_POWER &&
-        DeviceState == PowerDeviceD0 &&
+        Stack->Parameters.Power.State.DeviceState == PowerDeviceD0 &&
         PopGetDoePowerState(DevObjExts, FALSE) != PowerDeviceD0)
     {
         if (PopInrushIrp == NULL)
