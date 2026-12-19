@@ -2010,6 +2010,7 @@ SamSetInformationUser(IN SAM_HANDLE UserHandle,
     PSAMPR_USER_SET_PASSWORD_INFORMATION PasswordBuffer;
     SAMPR_USER_INTERNAL1_INFORMATION Internal1Buffer;
     USER_ALL_INFORMATION InternalAllBuffer;
+    UNICODE_STRING ClearPassword;
     OEM_STRING LmPwdString;
     CHAR LmPwdBuffer[15];
     NTSTATUS Status;
@@ -2138,6 +2139,7 @@ SamSetInformationUser(IN SAM_HANDLE UserHandle,
                     InternalAllBuffer.NtPasswordPresent = TRUE;
                     InternalAllBuffer.LmPasswordPresent = FALSE;
 
+                    ClearPassword = InternalAllBuffer.NtPassword;
                     InternalAllBuffer.NtPassword.Length = sizeof(ENCRYPTED_NT_OWF_PASSWORD);
                     InternalAllBuffer.NtPassword.MaximumLength = sizeof(ENCRYPTED_NT_OWF_PASSWORD);
                     InternalAllBuffer.NtPassword.Buffer = (LPWSTR)&Internal1Buffer.EncryptedNtOwfPassword;
@@ -2149,7 +2151,7 @@ SamSetInformationUser(IN SAM_HANDLE UserHandle,
                     ZeroMemory(LmPwdString.Buffer, LmPwdString.MaximumLength);
 
                     Status = RtlUpcaseUnicodeStringToOemString(&LmPwdString,
-                                                               (PUNICODE_STRING)&InternalAllBuffer.NtPassword,
+                                                               &ClearPassword,
                                                                FALSE);
                     if (NT_SUCCESS(Status))
                     {
