@@ -254,6 +254,8 @@ typedef struct _FDO_DEVICE_EXTENSION
     ULONG BusNumber;
     ULONG SlotNumber;
     LONG ScsiPortNumber;
+    ULONG AdapterBusType;
+    EX_RUNDOWN_REF ServiceRequests;
     PCM_RESOURCE_LIST AllocatedResources;
     PCM_RESOURCE_LIST TranslatedResources;
     BUS_INTERFACE_STANDARD BusInterface;
@@ -331,6 +333,7 @@ typedef struct _PDO_DEVICE_EXTENSION
     ULONG Target;
     ULONG Lun;
     PINQUIRYDATA InquiryBuffer;
+    BOOLEAN Missing;
 
     LONG IsClaimed;
 

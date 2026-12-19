@@ -254,6 +254,8 @@ PortAddDevice(
     DeviceExtension->PnpState = dsStopped;
 
     DeviceExtension->ScsiPortNumber = -1;
+    DeviceExtension->AdapterBusType = BusTypeSata;
+    ExInitializeRundownProtection(&DeviceExtension->ServiceRequests);
 
     KeInitializeSpinLock(&DeviceExtension->PdoListLock);
     InitializeListHead(&DeviceExtension->PdoListHead);
@@ -963,6 +965,35 @@ StorPortExtendedFunction(
             InterruptInfo->InterruptLevel = FdoExtension->MessageInfo->UnifiedIrql;
             InterruptInfo->InterruptMode = Entry->Mode;
 
+            Status = STOR_STATUS_SUCCESS;
+            break;
+        }
+
+        case ExtFunctionSetAdapterBusType:
+        {
+            ULONG BusType = va_arg(va, ULONG);
+            DeviceExtension = StorpGetMiniportFdo(HwDeviceExtension);
+            if (BusType >= BusTypeMaxReserved)
+            {
+                Status = STOR_STATUS_INVALID_PARAMETER;
+                break;
+            }
+            DeviceExtension->AdapterBusType = BusType;
+            Status = STOR_STATUS_SUCCESS;
+            break;
+        }
+
+        case ExtFunctionCompleteServiceIrp:
+        {
+            PIRP Irp = va_arg(va, PIRP);
+            DeviceExtension = StorpGetMiniportFdo(HwDeviceExtension);
+            if (!Irp || !DeviceExtension->Miniport.IsVirtual)
+            {
+                Status = STOR_STATUS_INVALID_PARAMETER;
+                break;
+            }
+            IoCompleteRequest(Irp, IO_NO_INCREMENT);
+            ExReleaseRundownProtection(&DeviceExtension->ServiceRequests);
             Status = STOR_STATUS_SUCCESS;
             break;
         }

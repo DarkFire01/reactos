@@ -1010,6 +1010,12 @@ PortSendInquiry(
             continue;
         }
 
+        if (SRB_STATUS(Srb.SrbStatus) == SRB_STATUS_NO_DEVICE)
+        {
+            Status = STATUS_NO_SUCH_DEVICE;
+            break;
+        }
+
         DPRINT1("Inquiry SRB failed with SrbStatus 0x%08X\n", Srb.SrbStatus);
 
         /* Check if the queue is frozen */
@@ -1124,25 +1130,39 @@ PortFdoScanBus(
         /* Scan all targets */
         for (Target = 0; Target < DeviceExtension->Miniport.PortConfig.MaximumNumberOfTargets; Target++)
         {
+            BOOLEAN Existing;
+
             DPRINT("  Scanning target %ld:%ld\n", Bus, Target);
 
             DPRINT("    Scanning logical unit %ld:%ld:%ld\n", Bus, Target, 0);
-            Status = PortCreatePdo(DeviceExtension, Bus, Target, 0, &PdoExtension);
-            if (!NT_SUCCESS(Status))
+            PdoExtension = FdoFindLun(DeviceExtension, Bus, Target, 0);
+            Existing = PdoExtension != NULL;
+            if (Existing && PdoExtension->Missing)
                 continue;
+            if (!Existing)
+            {
+                Status = PortCreatePdo(DeviceExtension, Bus, Target, 0, &PdoExtension);
+                if (!NT_SUCCESS(Status))
+                    continue;
+            }
 
-            /* Ask the target which units it has before probing any of them */
+            /* A rescan can discover new units on a known target. */
             LunCount = 0;
-            PortSendReportLuns(PdoExtension, &LunCount, LunList, RTL_NUMBER_OF(LunList));
+            if (DeviceExtension->Miniport.PortConfig.MaximumNumberOfLogicalUnits > 1)
+                PortSendReportLuns(PdoExtension, &LunCount, LunList, RTL_NUMBER_OF(LunList));
 
-            /* Scan LUN 0 */
-            Status = PortSendInquiry(PdoExtension);
-            DPRINT("PortSendInquiry returned 0x%08lx\n", Status);
+            /* Only PnP can remove a previously reported device. */
+            Status = STATUS_SUCCESS;
+            if (!Existing || DeviceExtension->Miniport.IsVirtual)
+                Status = PortSendInquiry(PdoExtension);
             if (!NT_SUCCESS(Status))
             {
-                PortDeletePdo(PdoExtension);
+                if (!Existing)
+                    PortDeletePdo(PdoExtension);
+                else if (Status == STATUS_NO_SUCH_DEVICE)
+                    PdoExtension->Missing = TRUE;
             }
-            else
+            else if (!Existing)
             {
                 DPRINT("VendorId: %.8s\n", PdoExtension->InquiryBuffer->VendorId);
                 DPRINT("ProductId: %.16s\n", PdoExtension->InquiryBuffer->ProductId);
@@ -1164,6 +1184,8 @@ PortFdoScanBus(
                     continue;
 
                 DPRINT("    Scanning logical unit %ld:%ld:%ld\n", Bus, Target, Lun);
+                if (FdoFindLun(DeviceExtension, Bus, Target, Lun))
+                    continue;
                 Status = PortCreatePdo(DeviceExtension, Bus, Target, Lun, &PdoExtension);
                 if (!NT_SUCCESS(Status))
                     continue;
@@ -1225,7 +1247,7 @@ PortFdoQueryBusRelations(
                                          PDO_DEVICE_EXTENSION,
                                          PdoListEntry);
 
-        if (PdoExtension->PnpState == dsRemoved ||
+        if (PdoExtension->Missing || PdoExtension->PnpState == dsRemoved ||
             PdoExtension->PnpState == dsSurpriseRemoved)
         {
             continue;
@@ -1390,6 +1412,18 @@ PortFdoStopAdapter(
     _In_ PFDO_DEVICE_EXTENSION FdoExtension)
 {
     KIRQL OldIrql;
+
+    if (FdoExtension->PnpState == dsStarted)
+    {
+        PMINIPORT Miniport = &FdoExtension->Miniport;
+
+        FdoExtension->PnpState = dsStopped;
+        if (Miniport->IsVirtual && Miniport->InitData->HwCompleteServiceIrp)
+            Miniport->InitData->HwCompleteServiceIrp(&Miniport->MiniportExtension->HwDeviceExtension);
+        ExWaitForRundownProtectionRelease(&FdoExtension->ServiceRequests);
+        ExRundownCompleted(&FdoExtension->ServiceRequests);
+        ExReInitializeRundownProtection(&FdoExtension->ServiceRequests);
+    }
 
     OldIrql = PortFdoAcquireInterruptLocks(FdoExtension);
     MiniportAdapterControl(&FdoExtension->Miniport, ScsiStopAdapter, NULL);

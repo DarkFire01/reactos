@@ -123,7 +123,7 @@ FdoDeviceControlQueryProperty(
         AdapterDescriptor->AdapterScansDown = Miniport->PortConfig.AdapterScansDown;
         AdapterDescriptor->CommandQueueing = TRUE; /* Storport requirement */
         AdapterDescriptor->AcceleratedTransfer = TRUE;
-        AdapterDescriptor->BusType = BusTypeSata; /* FIXME: ＲＥＡＤ　ＦＲＯＭ　ＲＥＧＩＳＴＲＹ */
+        AdapterDescriptor->BusType = FdoExtension->AdapterBusType;
         AdapterDescriptor->BusMajorVersion = 2;
         AdapterDescriptor->BusMinorVersion = 0;
         /* TODO: Report PortConfig SrbType and AddressType once PortPdoScsi accepts extended SRBs */
@@ -157,6 +157,34 @@ PortFdoDeviceControl(
     {
         case IOCTL_STORAGE_QUERY_PROPERTY:
             return FdoDeviceControlQueryProperty(DeviceObject->DeviceExtension, Irp);
+
+        case IOCTL_MINIPORT_PROCESS_SERVICE_IRP:
+        {
+            PFDO_DEVICE_EXTENSION Adapter = DeviceObject->DeviceExtension;
+            PMINIPORT Port = &Adapter->Miniport;
+
+            Status = STATUS_INVALID_DEVICE_REQUEST;
+            if (KeGetCurrentIrql() != PASSIVE_LEVEL || Adapter->PnpState != dsStarted ||
+                !Port->IsVirtual || !Port->MiniportExtension ||
+                !Port->InitData->HwProcessServiceRequest)
+                break;
+
+            if (!ExAcquireRundownProtection(&Adapter->ServiceRequests))
+            {
+                Status = STATUS_DELETE_PENDING;
+                break;
+            }
+
+            if (Adapter->PnpState != dsStarted)
+            {
+                ExReleaseRundownProtection(&Adapter->ServiceRequests);
+                Status = STATUS_DEVICE_NOT_READY;
+                break;
+            }
+            IoMarkIrpPending(Irp);
+            Port->InitData->HwProcessServiceRequest(&Port->MiniportExtension->HwDeviceExtension, Irp);
+            return STATUS_PENDING;
+        }
 
         default:
             // __debugbreak();
@@ -266,7 +294,7 @@ PdoDeviceControlQueryProperty(
                     .DeviceTypeModifier = InquiryData->DeviceTypeModifier,
                     .RemovableMedia = InquiryData->RemovableMedia,
                     .CommandQueueing = InquiryData->CommandQueue,
-                    .BusType = BusTypeSata, /* FIXME: USE FDO BUS TYPE FROM REGISTRY */
+                    .BusType = PdoExtension->FdoExtension->AdapterBusType,
                 };
 
                 /* Arbitrary data offsets, set them cascading */

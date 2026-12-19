@@ -794,8 +794,12 @@ PortPdoPnp(
 
     if (Status != STATUS_PENDING)
     {
+        BOOLEAN Remove = Stack->MinorFunction == IRP_MN_REMOVE_DEVICE && DeviceExtension->Missing;
+
         Irp->IoStatus.Status = Status;
         IoCompleteRequest(Irp, IO_NO_INCREMENT);
+        if (Remove)
+            PortDeletePdo(DeviceExtension);
     }
 
     return Status;
