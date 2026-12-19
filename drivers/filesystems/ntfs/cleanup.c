@@ -121,7 +121,8 @@ NtfsCleanupFile(PDEVICE_EXTENSION DeviceExt,
             }
         }
 
-        CcUninitializeCacheMap(FileObject, &Fcb->RFCB.FileSize, NULL);
+        /* Purging from an unaligned EOF can discard the last dirty page. */
+        CcUninitializeCacheMap(FileObject, DeletePending ? &Fcb->RFCB.FileSize : NULL, NULL);
 
         /* Only once the cache map is gone. Freeing the record while a section still refers to
          * it faults Mm on the next page-in. */
