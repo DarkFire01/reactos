@@ -588,8 +588,7 @@ LdrpCreateDllSection(IN PUNICODE_STRING FullName,
 
     /* Create a section for the DLL */
     Status = NtCreateSection(SectionHandle,
-                             SECTION_MAP_READ | SECTION_MAP_EXECUTE |
-                             SECTION_MAP_WRITE | SECTION_QUERY,
+                             SECTION_QUERY | SECTION_MAP_READ | SECTION_MAP_EXECUTE,
                              NULL,
                              NULL,
                              PAGE_EXECUTE,
@@ -889,7 +888,7 @@ LdrpCheckForKnownDll(PWSTR DllName,
                                    NULL);
 
         Status = NtOpenSection(&Section,
-                               SECTION_MAP_READ | SECTION_MAP_EXECUTE | SECTION_MAP_WRITE,
+                               SECTION_QUERY | SECTION_MAP_READ | SECTION_MAP_EXECUTE,
                                &ObjectAttributes);
         if (!NT_SUCCESS(Status))
         {
@@ -1303,7 +1302,7 @@ SkipCheck:
                                 &ViewSize,
                                 ViewShare,
                                 0,
-                                PAGE_READWRITE);
+                                PAGE_EXECUTE_WRITECOPY);
 
     /* Restore */
     Teb->NtTib.ArbitraryUserPointer = ArbitraryUserPointer;

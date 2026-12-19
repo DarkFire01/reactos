@@ -1563,7 +1563,7 @@ NtCreateUserProcess(
 
     InitializeObjectAttributes(&ObjectAttributes, NULL, OBJ_KERNEL_HANDLE, NULL, NULL);
     Status = ZwCreateSection(&SectionHandle,
-                             SECTION_ALL_ACCESS,
+                             SECTION_QUERY | SECTION_MAP_READ | SECTION_MAP_EXECUTE,
                              &ObjectAttributes,
                              NULL,
                              PAGE_EXECUTE,
