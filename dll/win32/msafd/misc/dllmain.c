@@ -1482,6 +1482,17 @@ GetCurrentTimeInSeconds(VOID)
     return (DWORD)((Time.ll - u1970.ll) / 10000000ULL);
 }
 
+/* MsafdReturnWithErrno gives a 32-bit SOCKET_ERROR, which is not INVALID_SOCKET on 64-bit */
+static
+SOCKET
+MsafdAcceptFailed(
+    _In_ NTSTATUS Status,
+    _Out_opt_ LPINT lpErrno)
+{
+    MsafdReturnWithErrno(Status, lpErrno, 0, NULL);
+    return INVALID_SOCKET;
+}
+
 _Must_inspect_result_
 SOCKET
 WSPAPI
@@ -1592,7 +1603,7 @@ WSPAccept(
     if (!NT_SUCCESS(Status))
     {
         NtClose( SockEvent );
-        return MsafdReturnWithErrno( Status, lpErrno, 0, NULL );
+        return MsafdAcceptFailed(Status, lpErrno);
     }
 
     if (lpfnCondition != NULL)
@@ -1625,7 +1636,7 @@ WSPAccept(
             if (!NT_SUCCESS(Status))
             {
                 NtClose( SockEvent );
-                return MsafdReturnWithErrno( Status, lpErrno, 0, NULL );
+                return MsafdAcceptFailed(Status, lpErrno);
             }
 
             /* How much data to allocate */
@@ -1637,7 +1648,7 @@ WSPAccept(
                 PendingData = HeapAlloc(GlobalHeap, 0, PendingDataLength);
                 if (!PendingData)
                 {
-                    return MsafdReturnWithErrno( STATUS_INSUFFICIENT_RESOURCES, lpErrno, 0, NULL );
+                    return MsafdAcceptFailed(STATUS_INSUFFICIENT_RESOURCES, lpErrno);
                 }
 
                 /* We want the data now */
@@ -1665,7 +1676,7 @@ WSPAccept(
                 if (!NT_SUCCESS(Status))
                 {
                     NtClose( SockEvent );
-                    return MsafdReturnWithErrno( Status, lpErrno, 0, NULL );
+                    return MsafdAcceptFailed(Status, lpErrno);
                 }
             }
         }
@@ -1682,7 +1693,7 @@ WSPAccept(
         RemoteAddress = HeapAlloc(GlobalHeap, 0, sizeof(*RemoteAddress));
         if (!RemoteAddress)
         {
-            return MsafdReturnWithErrno(STATUS_INSUFFICIENT_RESOURCES, lpErrno, 0, NULL);
+            return MsafdAcceptFailed(STATUS_INSUFFICIENT_RESOURCES, lpErrno);
         }
 
         /* Set up Address in SOCKADDR Format */
@@ -1704,7 +1715,7 @@ WSPAccept(
             /* Allocate Buffer for Callee Data */
             CalleeDataBuffer = HeapAlloc(GlobalHeap, 0, 4096);
             if (!CalleeDataBuffer) {
-                return MsafdReturnWithErrno( STATUS_INSUFFICIENT_RESOURCES, lpErrno, 0, NULL );
+                return MsafdAcceptFailed(STATUS_INSUFFICIENT_RESOURCES, lpErrno);
             }
             CalleeData.buf = CalleeDataBuffer;
             CalleeData.len = 4096;
@@ -1771,7 +1782,7 @@ WSPAccept(
 
             if (!NT_SUCCESS(Status))
             {
-                return MsafdReturnWithErrno( Status, lpErrno, 0, NULL );
+                return MsafdAcceptFailed(Status, lpErrno);
             }
 
             if (CallBack == CF_REJECT )
@@ -1826,7 +1837,7 @@ WSPAccept(
     {
         NtClose(SockEvent);
         WSPCloseSocket( AcceptSocket, lpErrno );
-        return MsafdReturnWithErrno( Status, lpErrno, 0, NULL );
+        return MsafdAcceptFailed(Status, lpErrno);
     }
 
     AcceptSocketInfo = GetSocketStructure(AcceptSocket);
@@ -1834,7 +1845,7 @@ WSPAccept(
     {
         NtClose(SockEvent);
         WSPCloseSocket( AcceptSocket, lpErrno );
-        return MsafdReturnWithErrno( STATUS_PROTOCOL_NOT_SUPPORTED, lpErrno, 0, NULL );
+        return MsafdAcceptFailed(STATUS_PROTOCOL_NOT_SUPPORTED, lpErrno);
     }
 
     AcceptSocketInfo->SharedData->State = SocketConnected;
