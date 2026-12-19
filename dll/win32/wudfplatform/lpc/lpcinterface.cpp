@@ -581,8 +581,8 @@ LpcFactory::WdfCreateHostProcessLpcObjectDirectory(
 
     RtlInitUnicodeString(&DirectoryName, Name);
 
-    /* SYSTEM and the UMDF service may use the host's ports */
-    Sids[0] = g_LibrarySecurity->AllocateWellKnownSid(WinLocalSystemSid);
+    /* The host runs as LocalService; the UMDF service connects to its ports */
+    Sids[0] = g_LibrarySecurity->AllocateWellKnownSid(WinLocalServiceSid);
     if (Sids[0] != NULL)
         Sids[1] = g_LibrarySecurity->AllocateServiceSid(L"WudfSvc");
 
