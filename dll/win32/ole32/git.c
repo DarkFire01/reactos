@@ -55,6 +55,12 @@ typedef struct StdGITEntry
   DWORD cookie;
   IID iid;         /* IID of the interface */
   IStream* stream; /* Holds the marshalled interface */
+#ifdef __REACTOS__
+  IUnknown *object; /* Registered pointer, handed out directly in its own apartment */
+  DWORD apartment;
+  BOOL agile;
+  HRESULT marshal_hr;
+#endif
 
   struct list entry;
 } StdGITEntry;
@@ -105,6 +111,36 @@ static StdGITEntry* StdGlobalInterfaceTable_FindEntry(StdGlobalInterfaceTableImp
   TRACE("Entry not found\n");
   return NULL;
 }
+
+#ifdef __REACTOS__
+/**
+ * @brief
+ * Returns a key naming the caller's apartment. STAs are keyed by thread.
+ */
+static
+HRESULT
+GitCurrentApartment(
+    _Out_ PDWORD Apartment)
+{
+    APTTYPEQUALIFIER Qualifier;
+    APTTYPE Type;
+    HRESULT hr;
+
+    hr = CoGetApartmentType(&Type, &Qualifier);
+    if (FAILED(hr))
+        return hr;
+
+    /* Thread ids are multiples of four, so these never collide with one */
+    if (Type == APTTYPE_MTA)
+        *Apartment = MAXDWORD;
+    else if (Type == APTTYPE_NA)
+        *Apartment = MAXDWORD - 1;
+    else
+        *Apartment = GetCurrentThreadId();
+
+    return S_OK;
+}
+#endif
 
 /***
  * Here's the boring boilerplate stuff for IUnknown
@@ -166,7 +202,51 @@ StdGlobalInterfaceTable_RegisterInterfaceInGlobal(
   TRACE("iface=%p, pUnk=%p, riid=%s, pdwCookie=0x%p\n", iface, pUnk, debugstr_guid(riid), pdwCookie);
 
   if (pUnk == NULL) return E_INVALIDARG;
-  
+
+#ifdef __REACTOS__
+  {
+    IUnknown *agile;
+    DWORD apartment;
+
+    hres = GitCurrentApartment(&apartment);
+    if (FAILED(hres)) return hres;
+
+    entry = malloc(sizeof(*entry));
+    if (!entry) return E_OUTOFMEMORY;
+
+    entry->agile = SUCCEEDED(IUnknown_QueryInterface(pUnk, &IID_IAgileObject, (void **)&agile));
+    if (entry->agile)
+      IUnknown_Release(agile);
+
+    /* The owning apartment always gets the pointer itself, so a failed marshal
+     * only matters to other apartments, which is when Windows marshals */
+    entry->marshal_hr = S_OK;
+    if (!entry->agile)
+    {
+      hres = CreateStreamOnHGlobal(0, TRUE, &stream);
+      if (hres == S_OK)
+      {
+        hres = CoMarshalInterface(stream, riid, pUnk, MSHCTX_INPROC, NULL, MSHLFLAGS_TABLESTRONG);
+        if (hres != S_OK)
+        {
+          IStream_Release(stream);
+          stream = NULL;
+        }
+      }
+      entry->marshal_hr = hres;
+    }
+
+    if (stream)
+    {
+      zero.QuadPart = 0;
+      IStream_Seek(stream, zero, STREAM_SEEK_SET, NULL);
+    }
+
+    IUnknown_AddRef(pUnk);
+    entry->object = pUnk;
+    entry->apartment = apartment;
+  }
+#else
   /* marshal the interface */
   TRACE("About to marshal the interface\n");
 
@@ -189,6 +269,7 @@ StdGlobalInterfaceTable_RegisterInterfaceInGlobal(
       IStream_Release(stream);
       return E_OUTOFMEMORY;
   }
+#endif
 
   EnterCriticalSection(&git_section);
   
@@ -231,6 +312,15 @@ StdGlobalInterfaceTable_RevokeInterfaceFromGlobal(
   list_remove(&entry->entry);
 
   LeaveCriticalSection(&git_section);
+
+#ifdef __REACTOS__
+  IUnknown_Release(entry->object);
+  if (!entry->stream)
+  {
+    free(entry);
+    return S_OK;
+  }
+#endif
   
   /* Free the stream */
   hr = CoReleaseMarshalData(entry->stream);
@@ -267,6 +357,40 @@ StdGlobalInterfaceTable_GetInterfaceFromGlobal(
   }
 
   TRACE("entry=%p\n", entry);
+
+#ifdef __REACTOS__
+  {
+    IUnknown *object = NULL;
+    DWORD apartment;
+
+    hres = GitCurrentApartment(&apartment);
+    if (FAILED(hres))
+    {
+      LeaveCriticalSection(&git_section);
+      return hres;
+    }
+
+    if (entry->agile || entry->apartment == apartment)
+    {
+      object = entry->object;
+      IUnknown_AddRef(object);
+    }
+    else if (!entry->stream)
+    {
+      hres = entry->marshal_hr;
+      LeaveCriticalSection(&git_section);
+      return hres;
+    }
+
+    if (object)
+    {
+      LeaveCriticalSection(&git_section);
+      hres = IUnknown_QueryInterface(object, riid, ppv);
+      IUnknown_Release(object);
+      return hres;
+    }
+  }
+#endif
 
   hres = IStream_Clone(entry->stream, &stream);
 
@@ -336,8 +460,17 @@ void release_std_git(void)
     {
         list_remove(&entry->entry);
 
+#ifdef __REACTOS__
+        IUnknown_Release(entry->object);
+        if (entry->stream)
+        {
+            CoReleaseMarshalData(entry->stream);
+            IStream_Release(entry->stream);
+        }
+#else
         CoReleaseMarshalData(entry->stream);
         IStream_Release(entry->stream);
+#endif
         free(entry);
     }
 
