@@ -738,7 +738,7 @@ DcompSetVisualSink(
     BOOLEAN Had;
     NTSTATUS Status;
 
-    if (!Resource)
+    if (!Resource || Resource->ReadOnly)
         return STATUS_ACCESS_DENIED;
     if (!DcompIsVisualType(Resource->Type))
         return STATUS_INVALID_PARAMETER;
@@ -1465,7 +1465,8 @@ DcompOpenSharedHandle(
     if (!gDcompParseUser)
         return STATUS_INVALID_PARAMETER;
 
-    Status = ObOpenObjectByPointer(Resource->SharedObject, 0, NULL, DCOMP_SHARED_ACCESS_ALL,
+    Status = ObOpenObjectByPointer(Resource->SharedObject, 0, NULL,
+                                   Resource->ReadOnly ? DCOMP_SHARED_ACCESS_READ : DCOMP_SHARED_ACCESS_ALL,
                                    IntCompositionObjectType(), KernelMode, &Handle);
     if (!NT_SUCCESS(Status))
         return Status;
@@ -1903,6 +1904,9 @@ DcompAddChild(
         Command->Parent == Command->Child || (Command->Reference && (!Reference || !DcompIsVisualType(Reference->Type))))
         return STATUS_INVALID_PARAMETER;
 
+    if (Parent->ReadOnly)
+        return STATUS_ACCESS_DENIED;
+
     Payload[0] = Command->Child;
     Payload[1] = Command->Reference;
     Payload[2] = Command->InsertAbove ? TRUE : FALSE;
@@ -1920,6 +1924,8 @@ DcompRemoveChild(
 
     if (!Parent || !DcompIsVisualType(Parent->Type))
         return STATUS_INVALID_PARAMETER;
+    if (Parent->ReadOnly)
+        return STATUS_ACCESS_DENIED;
     if (!Command->Child)
     {
         while (Parent->Node.Bottom)
