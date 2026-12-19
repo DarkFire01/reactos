@@ -18,6 +18,7 @@
 #include <aclapi.h>
 #include <mmsystem.h>
 #include <userenv.h>
+#include <winsta_undoc.h>
 #include <ndk/setypes.h>
 #include <ndk/sefuncs.h>
 
@@ -730,6 +731,10 @@ HandleLogon(
         //MessageBoxW(0, StatusMsg, NULL, MB_ICONERROR);
         goto cleanup;
     }
+
+    /* The session manager passes the logon on to the terminal of a remote session */
+    WinStationReportLoggedOnCompleted();
+
     CallNotificationDlls(Session, PostShellHandler);
 
     if (!InitializeScreenSaver(Session))
