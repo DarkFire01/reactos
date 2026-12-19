@@ -486,125 +486,78 @@ ThreadShutdownNotify(IN PCSR_THREAD CsrThread,
     return TRUE;
 }
 
-static ULONG
-NotifyUserProcessForShutdown(PCSR_PROCESS CsrProcess,
-                             PSHUTDOWN_SETTINGS ShutdownSettings,
-                             UINT Flags)
+static BOOL
+NotifyShutdownThreads(
+    _In_ PCSR_PROCESS CsrProcess,
+    _In_ UINT Flags,
+    _In_ ULONG Message,
+    _Inout_ PNOTIFY_CONTEXT Context)
 {
-    DWORD QueryResult = QUERY_RESULT_CONTINUE;
     PCSR_PROCESS Process;
     PCSR_THREAD Thread;
-    PLIST_ENTRY NextEntry;
-    NOTIFY_CONTEXT Context;
+    PLIST_ENTRY Entry;
     BOOL FoundWindows = FALSE;
 
-    /* In case we make a forced shutdown, just kill the process */
+    if (!NT_SUCCESS(CsrLockProcessByClientId(CsrProcess->ClientId.UniqueProcess, &Process)))
+        return FALSE;
+
+    Entry = CsrProcess->ThreadList.Flink;
+    while (Entry != &CsrProcess->ThreadList)
+    {
+        Thread = CONTAINING_RECORD(Entry, CSR_THREAD, Link);
+        if (Thread->Flags & CsrThreadTerminated)
+        {
+            Entry = Entry->Flink;
+            continue;
+        }
+
+        CsrReferenceThread(Thread);
+        CsrUnlockProcess(Process);
+
+        Context->QueryResult = QUERY_RESULT_CONTINUE;
+        if (ThreadShutdownNotify(Thread, Flags, Message, Context))
+            FoundWindows = TRUE;
+
+        if (!NT_SUCCESS(CsrLockProcessByClientId(CsrProcess->ClientId.UniqueProcess, &Process)))
+        {
+            CsrDereferenceThread(Thread);
+            return FoundWindows;
+        }
+
+        /* Only the referenced thread stays linked while the notification runs. */
+        Entry = Thread->Link.Flink;
+        CsrDereferenceThread(Thread);
+        if (Message == MCS_QUERYENDSESSION && Context->QueryResult == QUERY_RESULT_ABORT)
+            break;
+    }
+
+    CsrUnlockProcess(Process);
+    return FoundWindows;
+}
+
+static ULONG
+NotifyUserProcessForShutdown(
+    _In_ PCSR_PROCESS CsrProcess,
+    _In_ PSHUTDOWN_SETTINGS ShutdownSettings,
+    _In_ UINT Flags)
+{
+    NOTIFY_CONTEXT Context = {0};
+
     if (Flags & EWX_FORCE)
         return CsrShutdownCsrProcess;
 
     Context.ShutdownSettings = ShutdownSettings;
-    Context.QueryResult = QUERY_RESULT_CONTINUE; // We continue shutdown by default.
-
-    /* Lock the process */
-    CsrLockProcessByClientId(CsrProcess->ClientId.UniqueProcess, &Process);
-
-    /* Send first the QUERYENDSESSION messages to all the threads of the process */
-    MY_DPRINT2("Sending the QUERYENDSESSION messages...\n");
-
-    NextEntry = CsrProcess->ThreadList.Flink;
-    while (NextEntry != &CsrProcess->ThreadList)
-    {
-        /* Get the current thread entry */
-        Thread = CONTAINING_RECORD(NextEntry, CSR_THREAD, Link);
-
-        /* Move to the next entry */
-        NextEntry = NextEntry->Flink;
-
-        /* If the thread is being terminated, just skip it */
-        if (Thread->Flags & CsrThreadTerminated) continue;
-
-        /* Reference the thread and temporarily unlock the process */
-        CsrReferenceThread(Thread);
-        CsrUnlockProcess(Process);
-
-        Context.QueryResult = QUERY_RESULT_CONTINUE;
-        if (ThreadShutdownNotify(Thread, Flags, MCS_QUERYENDSESSION, &Context))
-        {
-            FoundWindows = TRUE;
-        }
-
-        /* Lock the process again and dereference the thread */
-        CsrLockProcessByClientId(CsrProcess->ClientId.UniqueProcess, &Process);
-        CsrDereferenceThread(Thread);
-
-        // FIXME: Analyze Context.QueryResult !!
-        /**/if (Context.QueryResult == QUERY_RESULT_ABORT) goto Quit;/**/
-    }
-
-    if (!FoundWindows)
-    {
-        /* We looped all threads but no top level window was found so we didn't send any message */
-        /* Let the console server run the generic process shutdown handler */
-        CsrUnlockProcess(Process);
+    Context.QueryResult = QUERY_RESULT_CONTINUE;
+    if (!NotifyShutdownThreads(CsrProcess, Flags, MCS_QUERYENDSESSION, &Context))
         return CsrShutdownNonCsrProcess;
-    }
 
-    QueryResult = Context.QueryResult;
-    MY_DPRINT2("QueryResult = %s\n",
-               QueryResult == QUERY_RESULT_ABORT ? "Abort" : "Continue");
-
-    /* Now send the ENDSESSION messages to the threads */
-    MY_DPRINT2("Now sending the ENDSESSION messages...\n");
-
-    NextEntry = CsrProcess->ThreadList.Flink;
-    while (NextEntry != &CsrProcess->ThreadList)
+    if (Context.QueryResult == QUERY_RESULT_ABORT)
     {
-        /* Get the current thread entry */
-        Thread = CONTAINING_RECORD(NextEntry, CSR_THREAD, Link);
-
-        /* Move to the next entry */
-        NextEntry = NextEntry->Flink;
-
-        /* If the thread is being terminated, just skip it */
-        if (Thread->Flags & CsrThreadTerminated) continue;
-
-        /* Reference the thread and temporarily unlock the process */
-        CsrReferenceThread(Thread);
-        CsrUnlockProcess(Process);
-
-        Context.QueryResult = QUERY_RESULT_CONTINUE;
-        ThreadShutdownNotify(Thread, Flags,
-                             (QUERY_RESULT_ABORT != QueryResult) ? MCS_ENDSESSION : 0,
-                             &Context);
-
-        /* Lock the process again and dereference the thread */
-        CsrLockProcessByClientId(CsrProcess->ClientId.UniqueProcess, &Process);
-        CsrDereferenceThread(Thread);
-    }
-
-Quit:
-    /* Unlock the process */
-    CsrUnlockProcess(Process);
-
-#if 0
-    if (Context.UIThread)
-    {
-        if (Context.Dlg)
-        {
-            SendMessageW(Context.Dlg, WM_CLOSE, 0, 0);
-        }
-        else
-        {
-            TerminateThread(Context.UIThread, QUERY_RESULT_ERROR);
-        }
-        CloseHandle(Context.UIThread);
-    }
-#endif
-
-    /* Kill the process unless we abort shutdown */
-    if (QueryResult == QUERY_RESULT_ABORT)
+        NotifyShutdownThreads(CsrProcess, Flags, 0, &Context);
         return CsrShutdownCancelled;
+    }
 
+    NotifyShutdownThreads(CsrProcess, Flags, MCS_ENDSESSION, &Context);
     return CsrShutdownCsrProcess;
 }
 
