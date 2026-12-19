@@ -87,14 +87,7 @@ KiTakeReadyThreadFrom(
 }
 
 /**
- * @brief Looks for work on the ready queues of the busy processors once a
- * processor runs out of its own.
- *
- * @param[in] Prcb
- * PRCB of the current processor. Its lock is not held on entry.
- *
- * @return The thread to run, with the PRCB lock held, or NULL with it released.
- * A thread another processor handed over meanwhile is taken off NextThread.
+ * @brief Searches busy processors for work. The local PRCB lock is held on entry and return.
  */
 static
 PKTHREAD
@@ -103,37 +96,34 @@ KiSearchOtherReadyQueues(
 {
     PKPRCB OtherPrcb;
     PKTHREAD Thread;
-    KAFFINITY Busy;
-    ULONG Index, Number;
+    KAFFINITY Busy, Higher;
+    ULONG Number;
 
-    for (Index = 1; Index < (ULONG)KeNumberProcessors; Index++)
+    /* Start after this processor and wrap once, skipping idle processors. */
+    Busy = KeActiveProcessors & ~(*(volatile KAFFINITY *)&KiIdleSummary | Prcb->SetMember);
+    while (Busy)
     {
-        /* Start after this processor so the searches spread over the others */
-        Number = (Prcb->Number + Index) % KeNumberProcessors;
+        Higher = Busy & ~(Prcb->SetMember - 1);
+        NT_VERIFY(BitScanForwardAffinity(&Number, Higher ? Higher : Busy));
+        Busy &= ~AFFINITY_MASK(Number);
         OtherPrcb = KiProcessorBlock[Number];
-        if (!OtherPrcb)
+        if (!OtherPrcb || !OtherPrcb->ReadySummary)
             continue;
 
-        Busy = KeActiveProcessors & ~*(volatile KAFFINITY *)&KiIdleSummary;
-        if (!(Busy & OtherPrcb->SetMember) || !OtherPrcb->ReadySummary)
-            continue;
-
+        /* Only drop the local lock when there is a queue worth locking. */
+        KiReleasePrcbLock(Prcb);
         KiAcquirePrcbLockPair(Prcb, OtherPrcb);
 
         Thread = Prcb->NextThread;
         if (Thread)
-        {
             Prcb->NextThread = NULL;
-            KiReleasePrcbLock(OtherPrcb);
-            return Thread;
-        }
-
-        Thread = KiTakeReadyThreadFrom(Prcb, OtherPrcb);
+        else
+            Thread = KiSelectReadyThread(0, Prcb);
+        if (!Thread)
+            Thread = KiTakeReadyThreadFrom(Prcb, OtherPrcb);
         KiReleasePrcbLock(OtherPrcb);
         if (Thread)
             return Thread;
-
-        KiReleasePrcbLock(Prcb);
     }
 
     return NULL;
@@ -167,15 +157,7 @@ KiIdleSchedule(
         Thread = KiSelectReadyThread(0, Prcb);
 #ifdef CONFIG_SMP
         if (!Thread)
-        {
-            KiReleasePrcbLock(Prcb);
             Thread = KiSearchOtherReadyQueues(Prcb);
-            if (!Thread)
-            {
-                KeLowerIrql(OldIrql);
-                return NULL;
-            }
-        }
 #endif
         if (Thread)
         {
@@ -808,21 +790,7 @@ KiSwapThread(IN PKTHREAD CurrentThread,
         NextThread = KiSelectReadyThread(0, Prcb);
 #ifdef CONFIG_SMP
         if (!NextThread)
-        {
-            /* Pull work queued on a busy processor before going idle */
-            KiReleasePrcbLock(Prcb);
             NextThread = KiSearchOtherReadyQueues(Prcb);
-            if (!NextThread)
-            {
-                /* The queues may have changed while the lock was dropped */
-                KiAcquirePrcbLock(Prcb);
-                NextThread = Prcb->NextThread;
-                if (NextThread)
-                    Prcb->NextThread = NULL;
-                else
-                    NextThread = KiSelectReadyThread(0, Prcb);
-            }
-        }
 #endif
         if (NextThread)
         {

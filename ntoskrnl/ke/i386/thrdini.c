@@ -314,25 +314,18 @@ KiIdleLoop(VOID)
             /* The thread is now running */
             NewThread->State = Running;
 
+            /* A remote wakeup normally cleared the idle bit before sending the IPI. */
+            if (NewThread != OldThread && (*(volatile KAFFINITY *)&KiIdleSummary & Prcb->SetMember))
+                KiClearProcessorIdle(Prcb);
+
             /* Release the PRCB lock */
             KiReleasePrcbLock(Prcb);
 
-            /* Nothing to do if the idle thread was selected */
+            /* The scheduler publishes idle state under the PRCB lock when switching back. */
             if (NewThread != OldThread)
-            {
-                KiClearProcessorIdle(Prcb);
-
-                /* Switch away from the idle thread */
                 KiSwapContext(APC_LEVEL, OldThread);
-
-                /* Back in the idle loop */
-                KiSetProcessorIdle(Prcb);
-            }
             else
-            {
-                /* Nothing was swapped, so drop the claim taken above */
                 NewThread->SwapBusy = FALSE;
-            }
 
 #ifdef CONFIG_SMP
             /* Go back to DISPATCH_LEVEL */
