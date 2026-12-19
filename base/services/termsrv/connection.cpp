@@ -13,6 +13,15 @@
 /* Fast reconnect type a connection reports when its user is known */
 #define TS_FAST_RECONNECT_USER          1
 
+/* What the protocol of the session was told about its display driver */
+#define TS_SYNC_CONNECTED               0x04
+#define TS_SYNC_DRIVER_LOADED           0x08
+#define TS_SYNC_DRIVER_UNLOADED         0x10
+
+#ifndef FILE_FLAG_SESSION_AWARE
+#define FILE_FLAG_SESSION_AWARE         0x00800000
+#endif
+
 static LONG TsNextConnectionId = -1;
 
 /* FUNCTIONS ****************************************************************/
@@ -42,6 +51,21 @@ CTsConnection::CTsConnection(
     /* RDP specific methods are optional */
     if (FAILED(m_Protocol->QueryInterface(IID_IWRdsConnectionRdp, (void **)&m_Rdp)))
         m_Rdp = NULL;
+
+    /* The protocol learns up front whether the session display is an indirect display */
+    if (FAILED(m_Protocol->QueryInterface(IID_IWRdsWddmIddProps, (void **)&m_IddProps)))
+        m_IddProps = NULL;
+    if (FAILED(m_Protocol->QueryInterface(IID_IWRdsWddmIddProps1, (void **)&m_IddProps1)))
+        m_IddProps1 = NULL;
+    if (m_IddProps)
+        m_IddProps->EnableWddmIdd(TsIsWddmMode());
+
+    m_Display = NULL;
+    InitializeCriticalSection(&m_SyncLock);
+    m_SyncSession = MAXULONG;
+    m_SyncFlags = 0;
+    m_DisplayInterface[0] = UNICODE_NULL;
+
     m_ReadyEvent = CreateEventW(NULL, TRUE, FALSE, NULL);
     m_Broken = FALSE;
     m_Closed = FALSE;
@@ -69,6 +93,7 @@ CTsConnection::CTsConnection(
 
 CTsConnection::~CTsConnection()
 {
+    StopDisplayDevice(FALSE);
     ReleaseChannels();
 
     if (m_Settings)
@@ -81,9 +106,14 @@ CTsConnection::~CTsConnection()
         m_Session->Release();
     if (m_Rdp)
         m_Rdp->Release();
+    if (m_IddProps)
+        m_IddProps->Release();
+    if (m_IddProps1)
+        m_IddProps1->Release();
     m_Protocol->Release();
     InterlockedDecrement(&m_Listener->Connections);
     m_Listener->Release();
+    DeleteCriticalSection(&m_SyncLock);
     DeleteCriticalSection(&m_Lock);
 }
 
@@ -593,6 +623,60 @@ TsColorDepthBits(
 }
 
 /**
+ * @brief Names the indirect display device csrss creates for the session: the hardware id the
+ *        protocol reports, an instance id made unique by the session, and a new terminal LUID.
+ *        The display is watched from here on, like CRemoteTerminal::StartRemoteDisplayDevice.
+ *
+ * @param[in] Target The session taking the terminal.
+ * @param[in,out] Connect Gets DisplayHardwareId, DisplayInstanceId, TerminalLuid and
+ *                CreateDisplayDevice.
+ *
+ * @return E_POINTER when the protocol has no indirect display interface.
+ */
+HRESULT
+CTsConnection::PrepareDisplayDevice(
+    _In_ ULONG Target,
+    _Inout_ LSM_TERMINAL_CONNECT *Connect)
+{
+    CTsDisplayDevice *Display;
+    LUID TerminalLuid;
+    HRESULT Result = E_POINTER;
+
+    if (m_IddProps1)
+        Result = m_IddProps1->GetHardwareId(Connect->DisplayHardwareId, ARRAYSIZE(Connect->DisplayHardwareId));
+    else if (m_IddProps)
+        Result = m_IddProps->GetHardwareId(Connect->DisplayHardwareId, ARRAYSIZE(Connect->DisplayHardwareId));
+    if (FAILED(Result))
+        return Result;
+
+    Result = StringCchPrintfW(Connect->DisplayInstanceId,
+                              ARRAYSIZE(Connect->DisplayInstanceId),
+                              L"%s&SessionId_%04d",
+                              Connect->DisplayHardwareId,
+                              Target);
+    if (FAILED(Result))
+        return Result;
+
+    if (!AllocateLocallyUniqueId(&TerminalLuid))
+        return HRESULT_FROM_WIN32(GetLastError());
+
+    /* A display of an earlier connect has nothing more to wait for */
+    StopDisplayDevice(FALSE);
+
+    Result = TsDisplayDeviceStart(this, Connect->DisplayInstanceId, Target, &TerminalLuid, &Display);
+    if (FAILED(Result))
+        return Result;
+
+    EnterCriticalSection(&m_Lock);
+    m_Display = Display;
+    LeaveCriticalSection(&m_Lock);
+
+    Connect->TerminalLuid = ((ULONGLONG)(ULONG)TerminalLuid.HighPart << 32) | TerminalLuid.LowPart;
+    Connect->CreateDisplayDevice = 1;
+    return S_OK;
+}
+
+/**
  * @brief
  * The session takes this terminal. Like CRemoteTerminal::DoConnect: the
  * protocol learns the session, then its channels go back for csrss, which
@@ -635,7 +719,7 @@ CTsConnection::DoConnect(
     m_Mouse = (HANDLE)Mouse;
     m_Beep = (HANDLE)Beep;
 
-    /* Remote sessions on the indirect display driver have no video channel */
+    /* Remote sessions on the indirect display driver have no video channel but a display device */
     if (!TsIsWddmMode())
     {
         Result = m_Protocol->GetVideoHandle(&Video);
@@ -645,6 +729,16 @@ CTsConnection::DoConnect(
             return Result;
         }
         m_Video = (HANDLE)Video;
+    }
+    else
+    {
+        Result = PrepareDisplayDevice((ULONG)Target, Connect);
+        if (FAILED(Result))
+        {
+            DPRINT1("termsrv: no display device for session %ld, 0x%08lx\n", Target, Result);
+            ReleaseChannels();
+            return Result;
+        }
     }
 
     Connect->OwnerProcessId = GetCurrentProcessId();
@@ -823,9 +917,16 @@ CTsConnection::AttachTerminal(
         return S_OK;
     }
 
-    Result = m_Protocol->ConnectNotify((ULONG)Target);
+    /* Like CConnectionEx::CDispatchConnectNotify, a protocol that cannot take it ends the session */
+    EnterCriticalSection(&m_SyncLock);
+    Result = SyncDriverLoad((ULONG)Target, TS_SYNC_CONNECTED);
+    LeaveCriticalSection(&m_SyncLock);
     if (FAILED(Result))
+    {
         DPRINT1("termsrv: ConnectNotify of %S failed, 0x%08lx\n", TerminalName, Result);
+        DisconnectSession(TS_DISCONNECT_CONNECT_NOTIFY_FAILED);
+        return S_OK;
+    }
 
     EnterCriticalSection(&m_Lock);
     Pending = m_LogonPending;
@@ -967,6 +1068,9 @@ CTsConnection::FinishDisconnect()
     if (Attached)
         m_Protocol->DisconnectNotify();
 
+    /* The protocol stays until the display driver of the session is gone, like CRemoteTerminal::DoTerminate */
+    StopDisplayDevice(TRUE);
+
     m_Protocol->Close();
     ReleaseChannels();
 
@@ -1040,6 +1144,7 @@ CTsConnection::Close()
     m_Closed = TRUE;
     LeaveCriticalSection(&m_Lock);
 
+    StopDisplayDevice(FALSE);
     m_Protocol->Close();
     ReleaseChannels();
 }
@@ -1066,4 +1171,207 @@ CTsConnection::GetProtocolStatus(
         return HRESULT_FROM_WIN32(ERROR_NOT_CONNECTED);
 
     return m_Protocol->GetProtocolStatus(Status);
+}
+
+/* Lets go of the display of the last connect, the caller may first give its driver time to unload */
+VOID
+CTsConnection::StopDisplayDevice(
+    _In_ BOOL WaitForUnload)
+{
+    CTsDisplayDevice *Display;
+
+    EnterCriticalSection(&m_Lock);
+    Display = m_Display;
+    m_Display = NULL;
+    LeaveCriticalSection(&m_Lock);
+
+    if (!Display)
+        return;
+
+    if (WaitForUnload)
+        TsDisplayDeviceWaitForUnload(Display);
+
+    TsDisplayDeviceTerminate(Display);
+    TsDisplayDeviceRelease(Display);
+}
+
+/* The sync state is per session, a new session starts with a clean one */
+static
+VOID
+TsSelectSyncSession(
+    _Inout_ PULONG SyncSession,
+    _Inout_ PULONG SyncFlags,
+    _Out_ PWSTR Interface,
+    _In_ ULONG Target)
+{
+    if (*SyncSession == Target)
+        return;
+
+    *SyncSession = Target;
+    *SyncFlags = 0;
+    Interface[0] = UNICODE_NULL;
+}
+
+/**
+ * @brief
+ * Hands the loaded display driver to the protocol. Like
+ * CConnectionEx::DeliverOnDriverLoad: IWRdsWddmIddProps1 gets the interface
+ * path, IWRdsWddmIddProps a handle to the opened interface.
+ */
+HRESULT
+CTsConnection::DeliverDriverLoad(
+    _In_ ULONG Target)
+{
+    HANDLE Driver;
+    HRESULT Result;
+    BOOL Gone;
+
+    EnterCriticalSection(&m_Lock);
+    Gone = m_Broken || m_Closed;
+    LeaveCriticalSection(&m_Lock);
+
+    if (m_IddProps1)
+    {
+        if (Gone)
+            return HRESULT_FROM_WIN32(ERROR_NOT_CONNECTED);
+
+        Result = m_IddProps1->OnDriverLoad(Target, m_DisplayInterface);
+    }
+    else if (m_IddProps)
+    {
+        Driver = CreateFileW(m_DisplayInterface,
+                             GENERIC_ALL,
+                             FILE_SHARE_READ | FILE_SHARE_WRITE,
+                             NULL,
+                             OPEN_ALWAYS,
+                             FILE_ATTRIBUTE_NORMAL | FILE_FLAG_SESSION_AWARE,
+                             NULL);
+        if (Driver == INVALID_HANDLE_VALUE)
+        {
+            Result = HRESULT_FROM_WIN32(GetLastError());
+            DPRINT1("termsrv: display %S of session %lu cannot be opened, 0x%08lx\n", m_DisplayInterface, Target, Result);
+            return Result;
+        }
+
+        if (Gone)
+        {
+            CloseHandle(Driver);
+            return HRESULT_FROM_WIN32(ERROR_NOT_CONNECTED);
+        }
+
+        /* The protocol owns the handle once it takes it */
+        Result = m_IddProps->OnDriverLoad(Target, (HANDLE_PTR)Driver);
+        if (FAILED(Result))
+            CloseHandle(Driver);
+    }
+    else
+    {
+        Result = E_NOTIMPL;
+    }
+
+    DPRINT1("termsrv: OnDriverLoad for session %lu, %S, 0x%08lx\n", Target, m_DisplayInterface, Result);
+    return Result;
+}
+
+/**
+ * @brief
+ * ConnectNotify and the display driver load come in either order, the
+ * protocol always gets ConnectNotify first and OnDriverLoad after it.
+ * Runs with the sync lock held.
+ *
+ * @param[in] Target The session of the terminal.
+ * @param[in] Event TS_SYNC_CONNECTED or TS_SYNC_DRIVER_LOADED.
+ */
+HRESULT
+CTsConnection::SyncDriverLoad(
+    _In_ ULONG Target,
+    _In_ ULONG Event)
+{
+    HRESULT Result = S_OK;
+
+    TsSelectSyncSession(&m_SyncSession, &m_SyncFlags, m_DisplayInterface, Target);
+
+    if (Event == TS_SYNC_CONNECTED)
+    {
+        if (m_SyncFlags & TS_SYNC_CONNECTED)
+        {
+            DPRINT1("termsrv: session %lu got ConnectNotify twice\n", Target);
+            Result = E_UNEXPECTED;
+        }
+        else
+        {
+            DPRINT1("termsrv: ConnectNotify for session %lu\n", Target);
+            Result = m_Protocol->ConnectNotify(Target);
+
+            /* A driver that came first was held back until now */
+            if (SUCCEEDED(Result) && (m_SyncFlags & TS_SYNC_DRIVER_LOADED))
+                Result = DeliverDriverLoad(Target);
+        }
+    }
+    else if (m_SyncFlags & TS_SYNC_CONNECTED)
+    {
+        Result = DeliverDriverLoad(Target);
+    }
+
+    m_SyncFlags |= Event;
+    return Result;
+}
+
+/**
+ * @brief The display driver of the session is up, from the display monitor.
+ *
+ * @param[in] Interface Path of the enabled indirect display interface.
+ * @param[in] Target The session the display belongs to.
+ */
+HRESULT
+CTsConnection::OnDisplayDeviceArrival(
+    _In_ PCWSTR Interface,
+    _In_ ULONG Target)
+{
+    HRESULT Result;
+
+    EnterCriticalSection(&m_SyncLock);
+    TsSelectSyncSession(&m_SyncSession, &m_SyncFlags, m_DisplayInterface, Target);
+
+    Result = StringCchCopyW(m_DisplayInterface, ARRAYSIZE(m_DisplayInterface), Interface);
+    if (SUCCEEDED(Result))
+    {
+        m_SyncFlags &= ~TS_SYNC_DRIVER_UNLOADED;
+        Result = SyncDriverLoad(Target, TS_SYNC_DRIVER_LOADED);
+    }
+    LeaveCriticalSection(&m_SyncLock);
+
+    return Result;
+}
+
+/* The display driver of the session went away, the protocol hears of it once */
+HRESULT
+CTsConnection::OnDisplayDeviceRemoval(
+    _In_ ULONG Target)
+{
+    HRESULT Result = S_OK;
+
+    EnterCriticalSection(&m_SyncLock);
+    if (m_SyncSession != Target)
+    {
+        LeaveCriticalSection(&m_SyncLock);
+        DPRINT1("termsrv: no driver load of session %lu to undo\n", Target);
+        return S_OK;
+    }
+
+    m_SyncFlags &= ~TS_SYNC_DRIVER_LOADED;
+    if (!(m_SyncFlags & TS_SYNC_DRIVER_UNLOADED))
+    {
+        if (m_IddProps1)
+            Result = m_IddProps1->OnDriverUnload(Target);
+        else if (m_IddProps)
+            Result = m_IddProps->OnDriverUnload(Target);
+
+        DPRINT1("termsrv: OnDriverUnload for session %lu, 0x%08lx\n", Target, Result);
+        if (SUCCEEDED(Result))
+            m_SyncFlags |= TS_SYNC_DRIVER_UNLOADED;
+    }
+    LeaveCriticalSection(&m_SyncLock);
+
+    return Result;
 }

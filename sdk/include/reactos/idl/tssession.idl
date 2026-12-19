@@ -54,6 +54,11 @@ typedef struct _LSM_TERMINAL_CONNECT
     ULONG KeyboardFunctionKey;
     ULONG ClientProductId;
     ULONG ClientBuild;
+    /* The remote display device csrss creates for the session, set when CreateDisplayDevice is */
+    WCHAR DisplayHardwareId[200];
+    WCHAR DisplayInstanceId[200];
+    ULONGLONG TerminalLuid;
+    ULONG CreateDisplayDevice;
 } LSM_TERMINAL_CONNECT, *PLSM_TERMINAL_CONNECT;
 
 /* The remote terminal of a connection, served by TermService */

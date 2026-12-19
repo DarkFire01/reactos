@@ -14,6 +14,7 @@ list(APPEND SOURCE
     config.cpp
     conmgr.cpp
     connection.cpp
+    display.cpp
     guid.c
     license.cpp
     lsmlink.cpp
@@ -33,5 +34,5 @@ add_library(termsrv MODULE
 set_module_type(termsrv win32dll UNICODE)
 add_dependencies(termsrv termsrv_tssession)
 target_link_libraries(termsrv uuid cpprt)
-add_importlibs(termsrv ole32 advapi32 ws2_32 rpcrt4 msvcrt kernel32 ntdll)
+add_importlibs(termsrv cfgmgr32 ole32 advapi32 ws2_32 rpcrt4 msvcrt kernel32 ntdll)
 add_cd_file(TARGET termsrv DESTINATION reactos/system32 FOR all)

@@ -145,6 +145,7 @@ ServiceMain(
 
     WinsockStarted = WSAStartup(MAKEWORD(2, 2), &WsaData) == 0;
     TsRcmInitialize();
+    TsDisplayMonitorInitialize();
 
     /* The session manager drives the connection manager over COM from here on */
     ComStarted = SUCCEEDED(CoInitializeEx(NULL, COINIT_MULTITHREADED | COINIT_DISABLE_OLE1DDE));
@@ -155,6 +156,7 @@ ServiceMain(
         DPRINT1("termsrv: the connection manager class did not register, 0x%08lx\n", Result);
         if (ComStarted)
             CoUninitialize();
+        TsDisplayMonitorShutdown();
         TsRcmUninitialize();
         if (WinsockStarted)
             WSACleanup();
@@ -169,6 +171,7 @@ ServiceMain(
     WaitForSingleObject(TsStopEvent, INFINITE);
 
     TsConMgrRevoke();
+    TsDisplayMonitorShutdown();
 
     if (ComStarted)
         CoUninitialize();

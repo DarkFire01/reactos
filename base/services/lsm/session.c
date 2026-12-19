@@ -1333,6 +1333,14 @@ LsmBuildDoConnect(
     Block->ClientProductId = Connect->ClientProductId;
     Block->ClientBuild = Connect->ClientBuild;
     Block->ActivityId = Session->ActivityId;
+
+    /* The terminal names the remote display device csrss creates for the session */
+    Block->TerminalLuid = Connect->TerminalLuid;
+    Block->CreateDisplayDevice = Connect->CreateDisplayDevice;
+    LsmCopyName(Block->DisplayHardwareId, ARRAYSIZE(Block->DisplayHardwareId),
+                Connect->DisplayHardwareId, ARRAYSIZE(Connect->DisplayHardwareId));
+    LsmCopyName(Block->DisplayInstanceId, ARRAYSIZE(Block->DisplayInstanceId),
+                Connect->DisplayInstanceId, ARRAYSIZE(Connect->DisplayInstanceId));
 }
 
 static

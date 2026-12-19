@@ -57,6 +57,21 @@
 /* Listener ids start here, below them are session ids */
 #define TS_LISTENER_ID_BASE     65536
 
+/* How long the indirect display driver of a new connect may take to come up */
+#define TS_DISPLAY_START_TIMEOUT    60000
+
+/* How long a closing terminal waits for its display driver to unload */
+#define TS_DISPLAY_UNLOAD_TIMEOUT   600000
+
+/* Longest indirect display interface path termsrv keeps */
+#define TS_DISPLAY_INTERFACE_LENGTH 1024
+
+/* Disconnect reasons of a session whose display or its driver failed */
+#define TS_DISCONNECT_DISPLAY_START_TIMEOUT     15
+#define TS_DISCONNECT_DISPLAY_PROBLEM           17
+#define TS_DISCONNECT_DISPLAY_OPEN_FAILED       18
+#define TS_DISCONNECT_CONNECT_NOTIFY_FAILED     19
+
 /* Error info codes the client shows as the disconnect reason, MS-RDPBCGR 2.2.5.1.1 */
 #define ERRINFO_NONE                                0x0000
 #define ERRINFO_RPC_INITIATED_DISCONNECT            0x0001
@@ -102,6 +117,7 @@ typedef struct _TS_LICENSE_EXCHANGE
 
 class CTsListener;
 class CTsConnection;
+class CTsDisplayDevice;
 
 /* service.cpp */
 extern HANDLE TsStopEvent;
@@ -292,6 +308,33 @@ TsIsSessionDirectoryRedirector(VOID);
 BOOL
 TsIsWddmMode(VOID);
 
+/* display.cpp */
+VOID
+TsDisplayMonitorInitialize(VOID);
+
+VOID
+TsDisplayMonitorShutdown(VOID);
+
+HRESULT
+TsDisplayDeviceStart(
+    _In_ CTsConnection *Host,
+    _In_ PCWSTR InstanceId,
+    _In_ ULONG SessionId,
+    _In_ const LUID *TerminalLuid,
+    _Outptr_ CTsDisplayDevice **Device);
+
+VOID
+TsDisplayDeviceWaitForUnload(
+    _In_ CTsDisplayDevice *Device);
+
+VOID
+TsDisplayDeviceTerminate(
+    _In_ CTsDisplayDevice *Device);
+
+VOID
+TsDisplayDeviceRelease(
+    _In_ CTsDisplayDevice *Device);
+
 /* rpcserver.cpp */
 DWORD
 TsRpcStart(VOID);
@@ -373,6 +416,8 @@ public:
     VOID FinishDisconnect();
     VOID DisconnectSession(_In_ ULONG Reason);
     VOID SetErrorInfo(_In_ ULONG ErrorInfo);
+    HRESULT OnDisplayDeviceArrival(_In_ PCWSTR Interface, _In_ ULONG Target);
+    HRESULT OnDisplayDeviceRemoval(_In_ ULONG Target);
 
 private:
     LONG m_Ref;
@@ -396,6 +441,15 @@ private:
     HANDLE m_Beep;
     HANDLE m_Video;
 
+    /* Indirect display of the session and what the protocol was told about its driver */
+    IWRdsWddmIddProps *m_IddProps;
+    IWRdsWddmIddProps1 *m_IddProps1;
+    CTsDisplayDevice *m_Display;
+    CRITICAL_SECTION m_SyncLock;
+    ULONG m_SyncSession;
+    ULONG m_SyncFlags;
+    WCHAR m_DisplayInterface[TS_DISPLAY_INTERFACE_LENGTH];
+
     static DWORD WINAPI AcceptWorker(_In_ PVOID Context);
     static DWORD WINAPI BrokenWorker(_In_ PVOID Context);
     HRESULT Accept();
@@ -403,7 +457,11 @@ private:
     HRESULT RunLicensing();
     HRESULT FindReconnectTarget(_Out_ ILsmSession **Session);
     HRESULT AttachTerminal(_In_ ILsmSession *Session);
+    HRESULT PrepareDisplayDevice(_In_ ULONG Target, _Inout_ LSM_TERMINAL_CONNECT *Connect);
     HRESULT NotifyLogon(_In_ LONG Target, _In_ PCWSTR UserName, _In_ PCWSTR Domain);
+    HRESULT SyncDriverLoad(_In_ ULONG Target, _In_ ULONG Event);
+    HRESULT DeliverDriverLoad(_In_ ULONG Target);
+    VOID StopDisplayDevice(_In_ BOOL WaitForUnload);
     VOID ReleaseChannels();
     VOID Close();
 };
