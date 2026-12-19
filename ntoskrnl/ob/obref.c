@@ -519,16 +519,13 @@ ObReferenceObjectByHandle(IN HANDLE Handle,
             /* Check if this is the right object type */
             if ((ObjectType == PsProcessType) || !(ObjectType))
             {
-                /* Get the current process and granted access */
+                /* The pseudo handle carries every standard and specific right, whatever the token says */
                 CurrentProcess = PsGetCurrentProcess();
-                GrantedAccess = CurrentProcess->GrantedAccess;
+                GrantedAccess = OBP_PSEUDO_HANDLE_ACCESS;
 
-                /* Validate access */
-                /* ~GrantedAccess = RefusedAccess.*/
-                /* ~GrantedAccess & DesiredAccess = list of refused bits. */
-                /* !(~GrantedAccess & DesiredAccess) == TRUE means ALL requested rights are granted */
+                /* Generic rights, system security and the maximum are refused to user mode */
                 if ((AccessMode == KernelMode) ||
-                    !(~GrantedAccess & DesiredAccess))
+                    !(DesiredAccess & ~GrantedAccess))
                 {
                     /* Check if the caller wanted handle information */
                     if (HandleInformation)
@@ -567,16 +564,12 @@ ObReferenceObjectByHandle(IN HANDLE Handle,
             /* Check if this is the right object type */
             if ((ObjectType == PsThreadType) || !(ObjectType))
             {
-                /* Get the current process and granted access */
+                /* Same rules as the process pseudo handle */
                 CurrentThread = PsGetCurrentThread();
-                GrantedAccess = CurrentThread->GrantedAccess;
+                GrantedAccess = OBP_PSEUDO_HANDLE_ACCESS;
 
-                /* Validate access */
-                /* ~GrantedAccess = RefusedAccess.*/
-                /* ~GrantedAccess & DesiredAccess = list of refused bits. */
-                /* !(~GrantedAccess & DesiredAccess) == TRUE means ALL requested rights are granted */
                 if ((AccessMode == KernelMode) ||
-                    !(~GrantedAccess & DesiredAccess))
+                    !(DesiredAccess & ~GrantedAccess))
                 {
                     /* Check if the caller wanted handle information */
                     if (HandleInformation)

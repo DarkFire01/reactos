@@ -63,6 +63,11 @@ extern "C" {
 #define ObpAccessProtectCloseBit 0x02000000L
 
 //
+// Access carried by the current process and current thread pseudo handles
+//
+#define OBP_PSEUDO_HANDLE_ACCESS (STANDARD_RIGHTS_ALL | SPECIFIC_RIGHTS_ALL)
+
+//
 // System Process Quota Block
 //
 #define OBP_SYSTEM_PROCESS_QUOTA ((PEPROCESS_QUOTA_BLOCK)(ULONG_PTR)1)

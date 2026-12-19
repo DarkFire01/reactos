@@ -108,7 +108,7 @@ ObpReferenceProcessObjectByHandle(IN HANDLE Handle,
         {
             /* Return handle info */
             HandleInformation->HandleAttributes = 0;
-            HandleInformation->GrantedAccess = Process->GrantedAccess;
+            HandleInformation->GrantedAccess = OBP_PSEUDO_HANDLE_ACCESS;
 
             /* No audit mask */
             *AuditMask = 0;
@@ -128,7 +128,7 @@ ObpReferenceProcessObjectByHandle(IN HANDLE Handle,
         {
             /* Return handle information */
             HandleInformation->HandleAttributes = 0;
-            HandleInformation->GrantedAccess = Thread->GrantedAccess;
+            HandleInformation->GrantedAccess = OBP_PSEUDO_HANDLE_ACCESS;
 
             /* Reference ourselves */
             ObjectHeader = OBJECT_TO_OBJECT_HEADER(Thread);
