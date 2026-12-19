@@ -10,6 +10,9 @@ endif()
 
 if(ENABLE_ROSTESTS)
     add_subdirectory(rostests)
+elseif(CC_AUTOTEST)
+    add_subdirectory(rostests/ccbench)
+    add_subdirectory(rostests/kmtests)
 endif()
 
 if(ENABLE_WALLPAPERS)

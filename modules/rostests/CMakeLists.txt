@@ -41,3 +41,4 @@ if(EXISTS ${CMAKE_CURRENT_SOURCE_DIR}/testdata/)
 endif()
 
 end_module_group()
+add_subdirectory(ccbench)

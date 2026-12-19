@@ -1,0 +1,5 @@
+[Version]
+Signature = "$Windows NT$"
+
+[AddReg]
+HKLM,"SOFTWARE\Microsoft\Windows\CurrentVersion\Run","CcTest",0x00020000,"%SystemRoot%\system32\cmd.exe /c if exist D:\autotest\run.cmd call D:\autotest\run.cmd"

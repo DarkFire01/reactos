@@ -20,7 +20,15 @@ add_registry_inf(
     hivebcd.inf)
 
 # Regtest
-add_cd_file(FILE ${CMAKE_CURRENT_SOURCE_DIR}/bootcdregtest/regtest.cmd DESTINATION reactos/bin FOR all)
+option(CC_AUTOTEST "Start cache tests from a guest disk" OFF)
+set(regtest_script ${CMAKE_CURRENT_SOURCE_DIR}/bootcdregtest/regtest.cmd)
+if(CC_AUTOTEST)
+    add_registry_inf(cctest.inf)
+    file(READ ${regtest_script} regtest_body)
+    set(regtest_script ${CMAKE_CURRENT_BINARY_DIR}/regtest.cmd)
+    file(WRITE ${regtest_script} "@if exist D:\\autotest\\run.cmd exit 0\n${regtest_body}")
+endif()
+add_cd_file(FILE ${regtest_script} DESTINATION reactos/bin FOR all)
 
 # autorun.inf
 add_cd_file(FILE ${CMAKE_CURRENT_SOURCE_DIR}/autorun.inf DESTINATION root NO_CAB FOR bootcd)
