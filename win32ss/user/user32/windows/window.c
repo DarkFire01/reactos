@@ -194,6 +194,10 @@ User32CreateWindowEx(DWORD dwExStyle,
         RegisterSystemControls();
     }
 
+    /* win32k gives every thread a default IME window once IMM is enabled */
+    if (IS_IMM_MODE() && !RegisterImeClass())
+        return NULL;
+
     Unicode = !(dwFlags & NUCWE_ANSI);
 
     if (IS_ATOM(lpClassName))
@@ -499,7 +503,7 @@ IntCreateWindowInBandW(
 
     if (!RegisterDefaultClasses)
     {
-       ERR("CreateWindowExW RegisterSystemControls\n");
+       TRACE("CreateWindowExW RegisterSystemControls\n");
        RegisterSystemControls();
     }
 

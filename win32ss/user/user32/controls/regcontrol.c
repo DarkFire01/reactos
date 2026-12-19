@@ -12,6 +12,16 @@
 
 DWORD RegisterDefaultClasses = FALSE;
 
+static BOOL ImeClassRegistered = FALSE;
+static CRITICAL_SECTION ImeClassLock;
+static CRITICAL_SECTION_DEBUG ImeClassLockDebug =
+{
+    0, 0, &ImeClassLock,
+    { &ImeClassLockDebug.ProcessLocksList, &ImeClassLockDebug.ProcessLocksList },
+    0, 0, { (DWORD_PTR)(__FILE__ ": ImeClassLock") }
+};
+static CRITICAL_SECTION ImeClassLock = { &ImeClassLockDebug, -1, 0, 0, 0, 0 };
+
 PFNCLIENT pfnClientA;
 PFNCLIENT pfnClientW;
 PFNCLIENTWORKER pfnClientWorker;
@@ -82,11 +92,9 @@ BOOL WINAPI RegisterSystemControls(VOID)
 
     for (i = 0; i != sizeof(g_SysClasses) / sizeof(g_SysClasses[0]); i++)
     {
+        /* IME is registered on demand by RegisterImeClass */
         if (g_SysClasses[i].fnid == FNID_IME)
-        {
-            if (!IS_IMM_MODE() || (RegisterDefaultClasses & ICLASS_TO_MASK(ICLS_IME)))
-                continue;
-        }
+            continue;
 
         WndClass.lpszClassName = g_SysClasses[i].desc->name;
 
@@ -107,6 +115,39 @@ BOOL WINAPI RegisterSystemControls(VOID)
     }
 
     return TRUE;
+}
+
+/**
+ * @brief Registers the IME class the first time it is needed.
+ * @return TRUE if the class is registered for this process.
+ */
+BOOL
+WINAPI
+RegisterImeClass(VOID)
+{
+    WNDCLASSEXW WndClass;
+    BOOL Registered;
+
+    EnterCriticalSection(&ImeClassLock);
+
+    if (!ImeClassRegistered)
+    {
+        ZeroMemory(&WndClass, sizeof(WndClass));
+        WndClass.cbSize = sizeof(WndClass);
+        WndClass.lpszClassName = IME_builtin_class.name;
+        WndClass.style = IME_builtin_class.style | CS_GLOBALCLASS;
+        WndClass.lpfnWndProc = *IME_builtin_class.procW;
+        WndClass.cbWndExtra = IME_builtin_class.extra;
+        WndClass.hCursor = LoadCursorW(NULL, IME_builtin_class.cursor);
+
+        if (RegisterClassExWOWW(&WndClass, NULL, FNID_IME, 0, FALSE))
+            ImeClassRegistered = TRUE;
+    }
+
+    Registered = ImeClassRegistered;
+    LeaveCriticalSection(&ImeClassLock);
+
+    return Registered;
 }
 
 LRESULT

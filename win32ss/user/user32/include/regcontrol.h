@@ -28,6 +28,7 @@ struct builtin_class_descr
 
 extern DWORD RegisterDefaultClasses;
 BOOL WINAPI RegisterSystemControls(VOID);
+BOOL WINAPI RegisterImeClass(VOID);
 
 extern const struct builtin_class_descr BUTTON_builtin_class;
 extern const struct builtin_class_descr COMBO_builtin_class;
