@@ -921,6 +921,44 @@ KiDisplayExceptionContext(VOID)
 }
 #endif
 
+#ifdef _M_AMD64
+static
+PCONTEXT
+KiGetSystemThreadException(VOID)
+{
+    PKTHREAD Thread;
+    PCONTEXT Context;
+    ULONG_PTR Address;
+
+    if ((KiBugCheckData[0] & ~0x10000000UL) != SYSTEM_THREAD_EXCEPTION_NOT_HANDLED)
+        return NULL;
+
+    /* PspUnhandledExceptionInSystemThread passes the dispatcher's stack context. */
+    Thread = KeGetCurrentThread();
+    Address = KiBugCheckData[4];
+    if (!Thread || Address < (ULONG_PTR)Thread->StackLimit ||
+        Address >= (ULONG_PTR)Thread->StackBase ||
+        (ULONG_PTR)Thread->StackBase - Address < sizeof(*Context) ||
+        (Address & (TYPE_ALIGNMENT(CONTEXT) - 1)) != 0)
+    {
+        return NULL;
+    }
+
+    Context = (PCONTEXT)Address;
+    if (!MmIsAddressValid(Context) || !MmIsAddressValid((PUCHAR)Context + sizeof(*Context) - 1))
+        return NULL;
+
+    if ((Context->ContextFlags & CONTEXT_FULL) != CONTEXT_FULL ||
+        Context->Rip != KiBugCheckData[2] || Context->Rip < (ULONG_PTR)MmSystemRangeStart ||
+        Context->Rsp < (ULONG_PTR)Thread->StackLimit || Context->Rsp >= (ULONG_PTR)Thread->StackBase)
+    {
+        return NULL;
+    }
+
+    return Context;
+}
+#endif
+
 /**
  * @brief
  * Prints the bug checking thread's call stack on the blue screen, as
@@ -937,6 +975,7 @@ KiDisplayBugCheckBackTrace(VOID)
 
 #ifdef _M_AMD64
     CONTEXT TrapContext;
+    PCONTEXT ExceptionContext;
 
     Count = 0;
 
@@ -969,6 +1008,20 @@ KiDisplayBugCheckBackTrace(VOID)
         Count = KiWalkBugCheckStack(&TrapContext, Frames, RTL_NUMBER_OF(Frames));
         if (Count != 0)
             Title = "Trapped stack";
+    }
+
+    if (Count == 0 && (ExceptionContext = KiGetSystemThreadException()) != NULL)
+    {
+        RtlStringCbPrintfA(Line, sizeof(Line), "rax %p rcx %p\r\n",
+                           (PVOID)ExceptionContext->Rax, (PVOID)ExceptionContext->Rcx);
+        InbvDisplayString(Line);
+        RtlStringCbPrintfA(Line, sizeof(Line), "rdx %p rsp %p\r\n",
+                           (PVOID)ExceptionContext->Rdx, (PVOID)ExceptionContext->Rsp);
+        InbvDisplayString(Line);
+
+        Count = KiWalkBugCheckStack(ExceptionContext, Frames, RTL_NUMBER_OF(Frames));
+        if (Count != 0)
+            Title = "Exception stack";
     }
 
     if (Count == 0)
