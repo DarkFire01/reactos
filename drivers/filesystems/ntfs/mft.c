@@ -4257,6 +4257,8 @@ NtfsLookupFileAt(PDEVICE_EXTENSION Vcb,
         Status = NtfsFindFileReference(Vcb, CurrentMFTIndex, &Current, &FirstEntry, FALSE, CaseSensitive, &CurrentMFTIndex);
         if (!NT_SUCCESS(Status))
         {
+            if (Status == STATUS_OBJECT_PATH_NOT_FOUND && Remaining.Length == 0)
+                return STATUS_OBJECT_NAME_NOT_FOUND;
             return Status;
         }
 
