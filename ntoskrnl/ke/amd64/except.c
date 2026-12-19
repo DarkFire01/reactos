@@ -626,7 +626,7 @@ KiGeneralProtectionFaultUserMode(
 NTSTATUS
 NTAPI
 KiGeneralProtectionFaultHandler(
-    IN PKTRAP_FRAME TrapFrame)
+    _Inout_ PKTRAP_FRAME TrapFrame)
 {
     PUCHAR Instructions;
 
@@ -661,14 +661,10 @@ KiGeneralProtectionFaultHandler(
         ASSERT(FALSE);
     }
 
-    /* Check for RDMSR/WRMSR */
-    if ((Instructions[0] == 0xF) &&            // 2-byte opcode
-        ((Instructions[1] == 0x30) ||        // RDMSR
-         (Instructions[1] == 0x32)))         // WRMSR
-    {
-        /* Unknown CPU MSR, so raise an access violation */
+    /* Noncanonical addresses and invalid MSR accesses raise #GP(0).
+     * Dispatch at the faulting RIP so the caller's exception handler can run. */
+    if (TrapFrame->ErrorCode == 0)
         return STATUS_ACCESS_VIOLATION;
-    }
 
     ASSERT(FALSE);
     return STATUS_UNSUCCESSFUL;
