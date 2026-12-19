@@ -30,6 +30,8 @@
 #include "ntfs.h"
 
 #include <ntdddisk.h>
+#include <initguid.h>
+#include <diskguid.h>
 
 #define NDEBUG
 #include <debug.h>
@@ -42,9 +44,10 @@
  */
 static
 NTSTATUS
-NtfsHasFileSystem(PDEVICE_OBJECT DeviceToMount)
+NtfsHasFileSystem(
+    _In_ PDEVICE_OBJECT DeviceToMount)
 {
-    PARTITION_INFORMATION PartitionInfo;
+    PARTITION_INFORMATION_EX PartitionInfo;
     DISK_GEOMETRY DiskGeometry;
     ULONG ClusterSize, Size, k;
     PBOOT_SECTOR BootSector;
@@ -68,24 +71,40 @@ NtfsHasFileSystem(PDEVICE_OBJECT DeviceToMount)
 
     if (DiskGeometry.MediaType == FixedMedia)
     {
-        /* We have found a hard disk */
-        Size = sizeof(PARTITION_INFORMATION);
+        Size = sizeof(PartitionInfo);
         Status = NtfsDeviceIoControl(DeviceToMount,
-                                     IOCTL_DISK_GET_PARTITION_INFO,
+                                     IOCTL_DISK_GET_PARTITION_INFO_EX,
                                      NULL,
                                      0,
                                      &PartitionInfo,
                                      &Size,
                                      TRUE);
-        if (!NT_SUCCESS(Status))
+        if (Status == STATUS_INVALID_DEVICE_REQUEST || Status == STATUS_NOT_SUPPORTED)
         {
-            DPRINT1("NtfsDeviceIoControl() failed (Status %lx)\n", Status);
-            return Status;
-        }
+            PARTITION_INFORMATION Legacy;
 
-        if (PartitionInfo.PartitionType != PARTITION_IFS)
+            Size = sizeof(Legacy);
+            Status = NtfsDeviceIoControl(DeviceToMount,
+                                         IOCTL_DISK_GET_PARTITION_INFO,
+                                         NULL,
+                                         0,
+                                         &Legacy,
+                                         &Size,
+                                         TRUE);
+            if (!NT_SUCCESS(Status) || Size < sizeof(Legacy) ||
+                Legacy.PartitionType != PARTITION_IFS)
+            {
+                return STATUS_UNRECOGNIZED_VOLUME;
+            }
+        }
+        else if (!NT_SUCCESS(Status))
+            return Status;
+        else if (Size < sizeof(PartitionInfo) ||
+                 !((PartitionInfo.PartitionStyle == PARTITION_STYLE_MBR &&
+                    PartitionInfo.Mbr.PartitionType == PARTITION_IFS) ||
+                   (PartitionInfo.PartitionStyle == PARTITION_STYLE_GPT &&
+                    IsEqualGUID(&PartitionInfo.Gpt.PartitionType, &PARTITION_BASIC_DATA_GUID))))
         {
-            DPRINT1("Invalid partition type\n");
             return STATUS_UNRECOGNIZED_VOLUME;
         }
     }
@@ -118,7 +137,7 @@ NtfsHasFileSystem(PDEVICE_OBJECT DeviceToMount)
     /* OEMID: this field must be NTFS */
     if (RtlCompareMemory(BootSector->OEMID, "NTFS    ", 8) != 8)
     {
-        DPRINT1("Failed with NTFS-identifier: [%.8s]\n", BootSector->OEMID);
+        DPRINT("Failed with NTFS-identifier: [%.8s]\n", BootSector->OEMID);
         Status = STATUS_UNRECOGNIZED_VOLUME;
         goto ByeBye;
     }
