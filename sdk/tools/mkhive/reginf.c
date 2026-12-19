@@ -182,7 +182,7 @@ append_multi_sz_value(
                        0,
                        REG_MULTI_SZ,
                        (PUCHAR)Buffer,
-                       Total + sizeof(WCHAR));
+                       Total);
     }
 
 done:
