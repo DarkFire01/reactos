@@ -1231,6 +1231,9 @@ HKLM,"SYSTEM\CurrentControlSet\Control\Keyboard Layout\DosKeybIDs","00020408",2,
 ; Lsa
 HKLM,"SYSTEM\CurrentControlSet\Control\Lsa","Authentication Packages",0x00010000,"msv1_0"
 HKLM,"SYSTEM\CurrentControlSet\Control\Lsa","EveryoneIncludesAnonymous",0x00010001,0
+HKLM,"SYSTEM\CurrentControlSet\Control\Lsa","Security Packages",0x00010000,"tspkg"
+HKLM,"SYSTEM\CurrentControlSet\Control\Lsa\CredSSP",,0x00000012
+HKLM,"SYSTEM\CurrentControlSet\Control\LsaInformation","UACInstalled",0x00010001,1
 HKLM,"SYSTEM\CurrentControlSet\Control\Lsa\FipsAlgorithmPolicy","Enabled",0x00010001,0
 
 ; Kerberos
@@ -2164,7 +2167,7 @@ HKLM,"SYSTEM\CurrentControlSet\Control\Windows","NoInteractiveServices",0x000100
 HKLM,"SYSTEM\CurrentControlSet\Control\Windows","ShellErrorMode",0x00010003,0x00000001
 HKLM,"SYSTEM\CurrentControlSet\Control\Windows","SystemDirectory",0x00020002,"%SystemRoot%\system32"
 
-HKLM,"SYSTEM\CurrentControlSet\Control\SecurityProviders","SecurityProviders",2,"schannel.dll"
+HKLM,"SYSTEM\CurrentControlSet\Control\SecurityProviders","SecurityProviders",2,"schannel.dll, credssp.dll"
 HKLM,"SYSTEM\CurrentControlSet\Control\SecurityProviders\SaslProfiles",,0x00000012
 
 ; Service groups
