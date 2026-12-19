@@ -304,35 +304,32 @@ PoRegisterSystemState(
     _In_ EXECUTION_STATE Flags)
 {
     NTSTATUS Status;
-    BOOLEAN AlreadyRegistered = FALSE;
-    PPOP_POWER_REQUEST StateHandleRequest;
+    PPOP_POWER_REQUEST Request = StateHandle;
 
     PAGED_CODE();
 
-    /*
-     * If this was an already registered system state handle then
-     * simply instruct Power Manager to use that handle.
-     */
-    if (StateHandle != NULL)
+    if (Flags & ~(ES_CONTINUOUS | ES_SYSTEM_REQUIRED | ES_DISPLAY_REQUIRED | ES_USER_PRESENT))
+        return NULL;
+
+    if (Flags && !(Flags & ES_CONTINUOUS))
     {
-        StateHandleRequest = (PPOP_POWER_REQUEST)StateHandle;
-        AlreadyRegistered = TRUE;
+        PoSetSystemState(Flags);
+        return NULL;
     }
 
-    /* Invoke the power request private API to do the deed for us */
     Status = PopRegisterPowerRequest(NULL,
                                      RegisterLegacyRequest,
-                                     AlreadyRegistered,
-                                     Flags,
+                                     Request == NULL,
+                                     Flags | ES_CONTINUOUS,
                                      NULL,
-                                     &StateHandleRequest);
+                                     &Request);
     if (!NT_SUCCESS(Status))
     {
         DPRINT1("Failed to register a system state with the Power Manager (Status 0x%lx)\n", Status);
         return NULL;
     }
 
-    return (PVOID)StateHandleRequest;
+    return Request;
 }
 
 /**
@@ -1206,7 +1203,6 @@ PoDeletePowerRequest(
     PowerRequestObject = (PPOP_POWER_REQUEST)PowerRequest;
     ASSERT(PowerRequestObject->Legacy == FALSE);
 
-    /* Invoke the close procedure on this object so that it can go away */
     ObDereferenceObject(PowerRequestObject);
 }
 

@@ -565,6 +565,57 @@ NtInitiatePowerAction(
     return Status;
 }
 
+static
+NTSTATUS
+NTAPI
+PopQuerySystemExecutionState(
+    _In_opt_ PVOID InputBuffer,
+    _In_ ULONG InputBufferLength,
+    _Out_writes_bytes_opt_(OutputBufferLength) PVOID OutputBuffer,
+    _In_ ULONG OutputBufferLength,
+    _In_ KPROCESSOR_MODE PreviousMode)
+{
+    EXECUTION_STATE State = 0;
+    KLOCK_QUEUE_HANDLE LockHandle;
+    PLIST_ENTRY Entry;
+    PPOP_POWER_REQUEST Request;
+
+    if ((InputBuffer && InputBufferLength) || !OutputBuffer || !OutputBufferLength)
+        return STATUS_INVALID_PARAMETER;
+    if (OutputBufferLength < sizeof(State))
+        return STATUS_BUFFER_TOO_SMALL;
+
+    PopAcquirePowerRequestLock(&LockHandle);
+    for (Entry = PopPowerRequestsList.Flink; Entry != &PopPowerRequestsList; Entry = Entry->Flink)
+    {
+        Request = CONTAINING_RECORD(Entry, POP_POWER_REQUEST, Link);
+        if (Request->Terminate)
+            continue;
+
+        if (Request->ActiveRequests.ActiveSystemRequiredRequests)
+            State |= ES_SYSTEM_REQUIRED;
+        if (Request->ActiveRequests.ActiveDisplayRequiredRequests)
+            State |= ES_DISPLAY_REQUIRED;
+        if (State == (ES_SYSTEM_REQUIRED | ES_DISPLAY_REQUIRED))
+            break;
+    }
+    PopReleasePowerRequestLock(&LockHandle);
+
+    _SEH2_TRY
+    {
+        if (PreviousMode != KernelMode)
+            ProbeForWrite(OutputBuffer, sizeof(State), sizeof(UCHAR));
+        RtlCopyMemory(OutputBuffer, &State, sizeof(State));
+    }
+    _SEH2_EXCEPT(EXCEPTION_EXECUTE_HANDLER)
+    {
+        _SEH2_YIELD(return _SEH2_GetExceptionCode());
+    }
+    _SEH2_END;
+
+    return STATUS_SUCCESS;
+}
+
 /**
  * @brief Answers the PlatformRole query, the FADT preferred profile or a guess from the batteries.
  */
@@ -736,6 +787,9 @@ NtPowerInformation(
     /* Takes an input but changes nothing, so no privilege is needed */
     if (PowerInformationLevel == PowerSettingNotificationName)
         return PopQuerySettingNotificationName(InputBuffer, InputBufferLength, OutputBuffer, OutputBufferLength, PreviousMode);
+
+    if (PowerInformationLevel == SystemExecutionState)
+        return PopQuerySystemExecutionState(InputBuffer, InputBufferLength, OutputBuffer, OutputBufferLength, PreviousMode);
 
     /* Bail out if the caller is doing something special and has no required privilege */
     if (!PopIsCallerPrivileged(PowerInformationLevel, InputBuffer, PreviousMode))
@@ -1397,98 +1451,58 @@ NtSetThreadExecutionState(
     _In_ EXECUTION_STATE esFlags,
     _Out_ EXECUTION_STATE *PreviousFlags)
 {
+    PETHREAD Thread = PsGetCurrentThread();
+    PPOP_POWER_REQUEST PowerRequest = Thread->LegacyPowerObject;
+    EXECUTION_STATE PreviousState = ES_CONTINUOUS;
     NTSTATUS Status;
-    PETHREAD Thread;
-    EXECUTION_STATE PreviousState;
-    PPOP_POWER_REQUEST PowerRequest;
-    KPROCESSOR_MODE PreviousMode = ExGetPreviousMode();
 
-    /* The caller passed ES_USER_PRESENT when it's not even supported (see MSDN documentation) */
-    if (esFlags & ~(ES_CONTINUOUS | ES_USER_PRESENT))
+    if (ExGetPreviousMode() == KernelMode)
+        return STATUS_NOT_SUPPORTED;
+
+    if ((esFlags & ~(ES_CONTINUOUS | ES_SYSTEM_REQUIRED | ES_DISPLAY_REQUIRED | ES_AWAYMODE_REQUIRED)) ||
+        ((esFlags & ES_AWAYMODE_REQUIRED) && !(esFlags & ES_CONTINUOUS)))
     {
-        DPRINT1("ES_USER_PRESENT is not supported when setting a new thread execution state\n");
         return STATUS_INVALID_PARAMETER;
     }
 
-    /*
-     * Probe the output parameter so that we are safe that we can return
-     * the previous execution state of the calling thread.
-     */
-    if (PreviousMode != KernelMode)
-    {
-        _SEH2_TRY
-        {
-            ProbeForWriteUlong(PreviousFlags);
-        }
-        _SEH2_EXCEPT(EXCEPTION_EXECUTE_HANDLER)
-        {
-            _SEH2_YIELD(return _SEH2_GetExceptionCode());
-        }
-        _SEH2_END;
-    }
+    if (PowerRequest)
+        PreviousState |= PowerRequest->LegacyStateFlags;
 
-    /* Cache the current calling thread and check if it has a power request */
-    Thread = PsGetCurrentThread();
-    if (Thread->LegacyPowerObject == NULL)
-    {
-        /*
-         * This thread never had a power request object so that means this is
-         * the first time it actually sets an execution power state. Create a
-         * power request but the legacy one, as we are dealing with legacy
-         * execution state flags here.
-         */
-        Status = PopRegisterPowerRequest(NULL,
-                                         RegisterLegacyRequest,
-                                         TRUE,
-                                         esFlags,
-                                         NULL,
-                                         &PowerRequest);
-        if (!NT_SUCCESS(Status))
-        {
-            DPRINT1("Failed to create a legacy power request object for thread 0x%p (Status 0x%lx)\n", Thread, Status);
-            return Status;
-        }
-
-        /*
-         * As this is the first time this thread has a power request, setup
-         * the state flags to an initial state, typically 0.
-         */
-        Thread->LegacyPowerObject = (PVOID)Thread->LegacyPowerObject;
-        PreviousState = 0UL | ES_CONTINUOUS;
-        goto Exit;
-    }
-
-    /* Cache the previous execution state flags before changing them with newer ones */
-    PowerRequest = (PPOP_POWER_REQUEST)Thread->LegacyPowerObject;
-    PreviousState = PowerRequest->LegacyStateFlags;
-
-    /*
-     * This thread already has a power request, the register helper will
-     * take care of changing its execution state flags.
-     */
-    Status = PopRegisterPowerRequest(NULL,
-                                     RegisterLegacyRequest,
-                                     FALSE,
-                                     esFlags,
-                                     NULL,
-                                     &PowerRequest);
-    if (!NT_SUCCESS(Status))
-    {
-        DPRINT1("Failed to change execution state flags for thread 0x%p and power request 0x%p (Status 0x%lx)\n",
-                Thread, Thread->LegacyPowerObject, Status);
-        return Status;
-    }
-
-Exit:
     _SEH2_TRY
     {
+        ProbeForWriteUlong(PreviousFlags);
         *PreviousFlags = PreviousState;
     }
-    _SEH2_EXCEPT(ExSystemExceptionFilter())
+    _SEH2_EXCEPT(EXCEPTION_EXECUTE_HANDLER)
     {
         _SEH2_YIELD(return _SEH2_GetExceptionCode());
     }
     _SEH2_END;
+
+    /* Activity pulses leave the thread's persistent request intact. */
+    if (!(esFlags & ES_CONTINUOUS))
+    {
+        PoSetSystemState(esFlags);
+        return STATUS_SUCCESS;
+    }
+
+    if (PreviousState == esFlags)
+        return STATUS_SUCCESS;
+
+    if (esFlags == ES_CONTINUOUS)
+    {
+        PoRundownPowerRequestThread(Thread);
+        return STATUS_SUCCESS;
+    }
+
+    Status = PopRegisterPowerRequest(NULL,
+                                     RegisterLegacyRequest,
+                                     PowerRequest == NULL,
+                                     esFlags,
+                                     NULL,
+                                     &PowerRequest);
+    if (NT_SUCCESS(Status))
+        Thread->LegacyPowerObject = PowerRequest;
 
     return Status;
 }

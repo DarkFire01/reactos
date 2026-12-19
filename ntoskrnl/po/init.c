@@ -247,13 +247,12 @@ PopCreatePowerRequestObjectType(VOID)
     ObjectTypeInitializer.Length = sizeof(ObjectTypeInitializer);
     ObjectTypeInitializer.InvalidAttributes = OBJ_OPENLINK;
     ObjectTypeInitializer.SecurityRequired = TRUE;
-    ObjectTypeInitializer.DefaultPagedPoolCharge = sizeof(POP_POWER_REQUEST);
+    ObjectTypeInitializer.DefaultNonPagedPoolCharge = sizeof(POP_POWER_REQUEST);
     ObjectTypeInitializer.GenericMapping = PopPowerRequestGenericMapping;
-    ObjectTypeInitializer.PoolType = PagedPool;
+    ObjectTypeInitializer.PoolType = NonPagedPool;
     ObjectTypeInitializer.ValidAccessMask = STANDARD_RIGHTS_ALL;
     ObjectTypeInitializer.UseDefaultObject = TRUE;
-    ObjectTypeInitializer.CloseProcedure = PopClosePowerRequestObject;
-    ObjectTypeInitializer.DeleteProcedure = NULL;
+    ObjectTypeInitializer.DeleteProcedure = PopDeletePowerRequestObject;
 
     /* Register it with the Object Manager */
     Status = ObCreateObjectType(&Name, &ObjectTypeInitializer, NULL, &PoPowerRequestObjectType);

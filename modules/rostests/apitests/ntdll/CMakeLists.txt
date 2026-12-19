@@ -95,6 +95,7 @@ list(APPEND SOURCE
     NtSetInformationFile.c
     NtSetInformationProcess.c
     NtSetInformationThread.c
+    NtSetThreadExecutionState.c
     NtSetInformationToken.c
     NtSetValueKey.c
     NtSetVolumeInformationFile.c

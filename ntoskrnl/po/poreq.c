@@ -57,136 +57,24 @@ PopStartPowerRequestsReaper(VOID)
                  &PopReapTerminatePowerRequestsDpc);
 }
 
-/**
- * @brief
- * Adjusts the execution state flags of a legacy power request.
- *
- * @param[in] EsFlags
- * The new execution state flags that are to replace the previous
- * ones, provided by the caller.
- *
- * @param[in,out] StateHandle
- * A pointer to a power request state handle of which its execution
- * state flags are to be changed.
- */
 static
-VOID
+EXECUTION_STATE
 PopChangeSystemStateProperties(
-    _In_ EXECUTION_STATE EsFlags,
-    _Inout_ PPOP_POWER_REQUEST *StateHandle)
+    _Inout_ PPOP_POWER_REQUEST Request,
+    _In_ EXECUTION_STATE Flags)
 {
-    ULONG UseCount;
-    BOOLEAN LegacyRequest;
-    EXECUTION_STATE CurrentFlags;
-    PPOP_POWER_REQUEST PowerRequest = *StateHandle;
+    EXECUTION_STATE Added = Flags & ~Request->LegacyStateFlags;
 
-    PAGED_CODE();
-
-    /* The caller should have already held the power request lock */
     POP_ASSERT_POWER_REQUEST_LOCK_THREAD_OWNERSHIP();
+    ASSERT(Request->Legacy);
 
-    /*
-     * We must ensure this is a legacy power request before we
-     * actually mess anything with it.
-     */
-    LegacyRequest = PowerRequest->Legacy;
-    ASSERT(LegacyRequest == TRUE);
-
-    /*
-     * We are changing the state properties of a registered
-     * system state. It is supposed to be used by someone already
-     * and if not then this is a bug.
-     */
-    UseCount = PowerRequest->UseCount;
-    ASSERT(UseCount != 0);
-
-    /* Increase the counter of times this power request is used */
-    InterlockedIncrementUL(&PowerRequest->UseCount);
-
-    /*
-     * Copy the current legacy flags of this power request so we
-     * can determine which power settings this request had before.
-     */
-    CurrentFlags = PowerRequest->LegacyStateFlags | ES_CONTINUOUS;
-
-    /*
-     * Check that the caller wants to clear all the state flags,
-     * in this case we gotta reset all the counters and clear the
-     * current executing flags of this power request.
-     */
-    if ((EsFlags & ES_CONTINUOUS) &&
-        (EsFlags & ES_SYSTEM_REQUIRED) == 0 &&
-        (EsFlags & ES_DISPLAY_REQUIRED) == 0 &&
-        (EsFlags & ES_USER_PRESENT) == 0)
-    {
-        InterlockedExchange((PLONG)&PowerRequest->ActiveRequests.ActiveSystemRequiredRequests, 0);
-        InterlockedExchange((PLONG)&PowerRequest->ActiveRequests.ActiveDisplayRequiredRequests, 0);
-        InterlockedExchange((PLONG)&PowerRequest->LegacyStateFlags, 0);
-        return;
-    }
-
-    /* Overwrite the current state flags with the newer ones */
-    InterlockedExchange((PLONG)&PowerRequest->LegacyStateFlags, EsFlags);
-
-    /*
-     * The caller still wants to keep the system busy, does this
-     * power request had such a state request before?
-     */
-    if (EsFlags & ES_SYSTEM_REQUIRED)
-    {
-        if (CurrentFlags & ES_SYSTEM_REQUIRED)
-        {
-            /*
-             * This power request still preserves this setting, increase
-             * the number of times this request keeps the setting.
-             */
-            InterlockedIncrementUL(&PowerRequest->ActiveRequests.ActiveSystemRequiredRequests);
-        }
-        else
-        {
-            /* Decrease the number of times this power request keeps the setting */
-            InterlockedDecrementUL(&PowerRequest->ActiveRequests.ActiveSystemRequiredRequests);
-        }
-    }
-
-    /*
-     * The caller still wants to keep the display turned ON, does this
-     * power request had such a state request before?
-     */
-    if (EsFlags & ES_DISPLAY_REQUIRED)
-    {
-        if (CurrentFlags & ES_DISPLAY_REQUIRED)
-        {
-            /*
-             * This power request still preserves this setting, increase
-             * the number of times this request keeps the setting.
-             */
-            InterlockedIncrementUL(&PowerRequest->ActiveRequests.ActiveDisplayRequiredRequests);
-        }
-         else
-        {
-            /* Decrease the number of times this power request keeps the setting */
-            InterlockedDecrementUL(&PowerRequest->ActiveRequests.ActiveDisplayRequiredRequests);
-        }
-    }
-
-    /* The caller still indicates that a user is physically present */
-    if (EsFlags & ES_USER_PRESENT)
-    {
-        if (CurrentFlags & ES_USER_PRESENT)
-        {
-            /*
-             * This power request still preserves this setting, increase
-             * the number of times this request keeps the setting.
-             */
-            InterlockedIncrementUL(&PowerRequest->ActiveRequests.ActiveUserPresentRequests);
-        }
-         else
-        {
-            /* Decrease the number of times this power request keeps the setting */
-            InterlockedDecrementUL(&PowerRequest->ActiveRequests.ActiveUserPresentRequests);
-        }
-    }
+    /* A legacy handle owns at most one request for each type. */
+    Request->LegacyStateFlags = Flags;
+    Request->ActiveRequests.ActiveSystemRequiredRequests = !!(Flags & ES_SYSTEM_REQUIRED);
+    Request->ActiveRequests.ActiveDisplayRequiredRequests = !!(Flags & ES_DISPLAY_REQUIRED);
+    Request->ActiveRequests.ActiveAwayModeRequiredRequests = !!(Flags & ES_AWAYMODE_REQUIRED);
+    Request->ActiveRequests.ActiveUserPresentRequests = !!(Flags & ES_USER_PRESENT);
+    return Added & (ES_SYSTEM_REQUIRED | ES_DISPLAY_REQUIRED | ES_USER_PRESENT);
 }
 
 /**
@@ -222,29 +110,20 @@ PopCreatePowerRequestAsLegacy(
     NTSTATUS Status;
     OBJECT_ATTRIBUTES ObjectAttributes;
     KLOCK_QUEUE_HANDLE LockHandle;
-    PPOP_POWER_REQUEST PowerRequestObject;
+    PPOP_POWER_REQUEST Request;
+    EXECUTION_STATE Activity;
 
     PAGED_CODE();
+    ASSERT(EsFlags & ES_CONTINUOUS);
 
-    /*
-     * The caller instructed us this request is NOT a newly registered
-     * power request. Therefore we have to update its power properties.
-     */
     if (!NewRegister)
     {
         PopAcquirePowerRequestLock(&LockHandle);
-        PopChangeSystemStateProperties(EsFlags, Handle);
+        Activity = PopChangeSystemStateProperties(*Handle, EsFlags);
         PopReleasePowerRequestLock(&LockHandle);
+        PopIndicateSystemStateActivity(Activity);
         return STATUS_SUCCESS;
     }
-
-    /*
-     * Before we are going to do anything else, we must
-     * ensure the caller has passed ES_CONTINUOUS in the flags
-     * as per the documentation. The power settings are persistent
-     * with legacy power requests therefore it makes sense.
-     */
-    ASSERT((EsFlags & ES_CONTINUOUS));
 
     /* Setup the object attributes for the power request (default settings) */
     InitializeObjectAttributes(&ObjectAttributes,
@@ -259,77 +138,35 @@ PopCreatePowerRequestAsLegacy(
                             &ObjectAttributes,
                             KernelMode,
                             NULL,
-                            sizeof(POP_POWER_REQUEST),
+                            sizeof(*Request),
                             0,
                             0,
-                            (PVOID *)&PowerRequestObject);
+                            (PVOID *)&Request);
     if (!NT_SUCCESS(Status))
-    {
-        DPRINT1("Failed to create the power request object (Status 0x%lx)\n");
         return Status;
-    }
 
-    /* Count this power request to the global counter */
-    PopTotalKernelPowerRequestsCount++;
-
-    /* Acquire the lock so that we can fill in power properties and initialize it */
-    PopAcquirePowerRequestLock(&LockHandle);
-    RtlZeroMemory(PowerRequestObject, sizeof(POP_POWER_REQUEST));
-
-    /* Insert this request into the global list */
-    InitializeListHead(&PowerRequestObject->Link);
-    InsertTailList(&PopPowerRequestsList, &PowerRequestObject->Link);
-
-    /* Initialize the basic power data to defaults */
-    PowerRequestObject->DeviceRequestor = NULL;
-    PowerRequestObject->UseCount = 1;
-    PowerRequestObject->Legacy = TRUE;
-    PowerRequestObject->Terminate = FALSE;
-    PowerRequestObject->RequestorMode = KernelMode;
-    PowerRequestObject->LegacyStateFlags = EsFlags;
-    PowerRequestObject->Context = NULL;
-    PowerRequestObject->OwnerProcessId = (ExGetPreviousMode() == UserMode) ? PsGetCurrentProcessId() : NULL;
-
-    /* Copy the image filename that created this power request */
-    RtlCopyMemory(PowerRequestObject->ImageFileName,
+    RtlZeroMemory(Request, sizeof(*Request));
+    Request->UseCount = 1;
+    Request->Legacy = TRUE;
+    Request->RequestorMode = ExGetPreviousMode();
+    if (Request->RequestorMode == UserMode)
+        Request->OwnerProcessId = PsGetCurrentProcessId();
+    RtlCopyMemory(Request->ImageFileName,
                   PsGetCurrentProcess()->ImageFileName,
-                  min(sizeof(PowerRequestObject->ImageFileName), sizeof(PsGetCurrentProcess()->ImageFileName)));
+                  min(sizeof(Request->ImageFileName), sizeof(PsGetCurrentProcess()->ImageFileName)));
 
-    /* Default the active request counters */
-    PowerRequestObject->ActiveRequests.ActiveSystemRequiredRequests = 0;
-    PowerRequestObject->ActiveRequests.ActiveDisplayRequiredRequests = 0;
-    PowerRequestObject->ActiveRequests.ActiveAwayModeRequiredRequests = 0;
-    PowerRequestObject->ActiveRequests.ActiveExecutionRequests = 0;
-
-    /*
-     * Now check how does the system should behave based upon
-     * the desired state executions by the caller. Keep the
-     * system busy.
-     */
-    if (EsFlags & ES_SYSTEM_REQUIRED)
-    {
-        PowerRequestObject->ActiveRequests.ActiveSystemRequiredRequests = 1;
-        PopIndicateSystemStateActivity(ES_SYSTEM_REQUIRED);
-    }
-
-    /* Do not dim the display if the caller requests to */
-    if (EsFlags & ES_DISPLAY_REQUIRED)
-    {
-        PowerRequestObject->ActiveRequests.ActiveDisplayRequiredRequests = 1;
-        PopIndicateSystemStateActivity(ES_DISPLAY_REQUIRED);
-    }
-
-    /* A user is physically present */
-    if (EsFlags & ES_USER_PRESENT)
-    {
-        PowerRequestObject->ActiveRequests.ActiveUserPresentRequests = 1;
-        PopIndicateSystemStateActivity(ES_USER_PRESENT);
-    }
-
-    /* Give the registered power request object to caller */
-    *Handle = PowerRequestObject;
+    PopAcquirePowerRequestLock(&LockHandle);
+    if (Request->RequestorMode == UserMode)
+        PopTotalUserPowerRequestsCount++;
+    else
+        PopTotalKernelPowerRequestsCount++;
+    Activity = PopChangeSystemStateProperties(Request, EsFlags);
+    InsertTailList(&PopPowerRequestsList, &Request->Link);
     PopReleasePowerRequestLock(&LockHandle);
-    return Status;
+
+    *Handle = Request;
+    PopIndicateSystemStateActivity(Activity);
+    return STATUS_SUCCESS;
 }
 
 /**
@@ -725,33 +562,18 @@ PopCreatePowerRequestObject(
         return Status;
     }
 
-    /* Count this request accordingly from where is this request coming from */
-    if (PreviousMode == KernelMode)
-    {
-        PopTotalKernelPowerRequestsCount++;
-    }
-    else
-    {
-        PopTotalUserPowerRequestsCount++;
-    }
-
-    /*
-     * If this is the first time a power request of this kind is being created
-     * then we have to activate the reaper terminate mechanism of which it
-     * terminates all of the active power requests but ONLY if the system
-     * is AoAc (aka modern standby) and it's being powered by batteries.
-     */
-    if (IsListEmpty(&PopPowerRequestsList))
-    {
-        if (PopAoAcPresent && PopDefaultPowerPolicy == &PopDcPowerPolicy)
-        {
-            PopStartPowerRequestsReaper();
-            PopReaperTerminateActivated = TRUE;
-        }
-    }
-
-    /* Acquire the lock so that we can fill in power properties and initialize it */
     PopAcquirePowerRequestLock(&LockHandle);
+    if (PreviousMode == KernelMode)
+        PopTotalKernelPowerRequestsCount++;
+    else
+        PopTotalUserPowerRequestsCount++;
+
+    if (IsListEmpty(&PopPowerRequestsList) && PopAoAcPresent && PopDefaultPowerPolicy == &PopDcPowerPolicy)
+    {
+        PopStartPowerRequestsReaper();
+        PopReaperTerminateActivated = TRUE;
+    }
+
     RtlZeroMemory(PowerRequest, sizeof(POP_POWER_REQUEST));
 
     /* Insert this request into the global list */
@@ -901,7 +723,7 @@ PopProcessKeepsSystemAwake(
 
         if (PowerRequest->Legacy)
         {
-            Awake = (PowerRequest->LegacyStateFlags & ES_SYSTEM_REQUIRED) != 0;
+            Awake = (PowerRequest->LegacyStateFlags & (ES_SYSTEM_REQUIRED | ES_AWAYMODE_REQUIRED)) != 0;
         }
         else
         {
@@ -1051,73 +873,31 @@ PopChangePowerRequestProperties(
     return STATUS_SUCCESS;
 }
 
-/**
- * @brief
- * Called by the Object Manager whenever a power request object
- * is to be closed after no longer being used.
- */
+/* Thread and driver requests can reach final deletion without a handle close. */
 VOID
 NTAPI
-PopClosePowerRequestObject(
-    _In_opt_ PEPROCESS Process,
-    _In_ PVOID PowerRequestObject,
-    _In_ ACCESS_MASK GrantedAccess,
-    _In_ ULONG_PTR ProcessHandleCount,
-    _In_ ULONG_PTR SystemHandleCount)
+PopDeletePowerRequestObject(
+    _In_ PVOID Object)
 {
+    PPOP_POWER_REQUEST Request = Object;
     KLOCK_QUEUE_HANDLE LockHandle;
-    PPOP_POWER_REQUEST PowerRequest = (PPOP_POWER_REQUEST)PowerRequestObject;
 
-    /*
-     * Newer power requests MUST NOT have any referenced use counts while
-     * we are within the close procedure. The object is about to go away soon.
-     * We do not care if this is a legacy request because the use count is
-     * served for statistical purposes.
-     */
-    if (!PowerRequest->Legacy)
-    {
-        ASSERT(PowerRequest->UseCount == 0);
-        ASSERT(PowerRequest->ActiveRequests.ActiveSystemRequiredRequests == 0);
-        ASSERT(PowerRequest->ActiveRequests.ActiveDisplayRequiredRequests == 0);
-        ASSERT(PowerRequest->ActiveRequests.ActiveAwayModeRequiredRequests == 0);
-        ASSERT(PowerRequest->ActiveRequests.ActiveExecutionRequests == 0);
-        ASSERT(PowerRequest->ActiveRequests.ActiveUserPresentRequests == 0);
-    }
-
-    /*
-     * Decrement the global power request count accordingly to whom
-     * this object was created by.
-     */
-    if (PowerRequest->RequestorMode == KernelMode)
-    {
-        PopTotalKernelPowerRequestsCount--;
-    }
-    else
-    {
-        PopTotalUserPowerRequestsCount--;
-    }
-
-    /* Delist the power request from the global list */
     PopAcquirePowerRequestLock(&LockHandle);
-    RemoveEntryList(&PowerRequest->Link);
-    PopReleasePowerRequestLock(&LockHandle);
+    RemoveEntryList(&Request->Link);
+    if (Request->RequestorMode == KernelMode)
+        PopTotalKernelPowerRequestsCount -= 1;
+    else
+        PopTotalUserPowerRequestsCount -= 1;
 
-    /*
-     * Deactivate the reaper termiante timer if this was the last power
-     * request so that the reaper doesn't need to be ran needlessly.
-     */
     if (IsListEmpty(&PopPowerRequestsList) && PopReaperTerminateActivated)
     {
         KeCancelTimer(&PopReapTerminatePowerRequestsTimer);
         PopReaperTerminateActivated = FALSE;
     }
+    PopReleasePowerRequestLock(&LockHandle);
 
-    /* If this object comes with a reason context then free it */
-    if (PowerRequest->Context != NULL)
-    {
-        PopReleaseReasonContext(PowerRequest->Context, PowerRequest->RequestorMode);
-        PowerRequest->Context = NULL;
-    }
+    if (Request->Context)
+        PopReleaseReasonContext(Request->Context, Request->RequestorMode);
 }
 
 /**
@@ -1256,8 +1036,8 @@ PoRundownPowerRequestThread(
     ASSERT(PowerRequestObject->Legacy == TRUE);
 
     /* Invoke the Object Manager to delete the power request object */
-    ObDereferenceObject(PowerRequestObject);
     Thread->LegacyPowerObject = NULL;
+    ObDereferenceObject(PowerRequestObject);
 }
 
 /* EOF */
