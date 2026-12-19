@@ -67,7 +67,7 @@ MiCalculatePageCommitment(IN ULONG_PTR StartingAddress,
      * and count the individually decommitted pages.
      * In case it is not, assume the range is not committed and count the individually committed pages.
      */
-    ULONG_PTR CommittedPages = Vad->u.VadFlags.MemCommit ? BYTES_TO_PAGES(EndingAddress - StartingAddress) : 0;
+    ULONG_PTR CommittedPages = Vad->u.VadFlags.MemCommit ? 1 + LastPte - PointerPte : 0;
 
     while (PointerPte <= LastPte)
     {
@@ -84,7 +84,7 @@ MiCalculatePageCommitment(IN ULONG_PTR StartingAddress,
             if (PointerPxe->u.Long == 0)
             {
                 PointerPxe++;
-                PointerPte = MiPxeToPte(PointerPde);
+                PointerPte = MiPxeToPte(PointerPxe);
                 continue;
             }
 
