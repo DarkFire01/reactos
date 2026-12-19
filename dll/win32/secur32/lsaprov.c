@@ -880,6 +880,9 @@ LsapProcessContext(
     if (Expiry != NULL)
         RtlCopyMemory(Expiry, &Out.Expiry, sizeof(*Expiry));
 
+    /* Continue and complete codes from the package go back as they are */
+    Status = CallStatus;
+
 Quit:
     if (!NT_SUCCESS(Status) && !KeepOutput && Allocate && Output != NULL && Reply != NULL)
     {
