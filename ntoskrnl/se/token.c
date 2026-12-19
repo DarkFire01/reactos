@@ -2625,7 +2625,7 @@ SeTokenCanImpersonate(
      * The server may want to obtain identification details of a client
      * instead of impersonating so just give the server a pass.
      */
-    if (ImpersonationLevel < SecurityIdentification)
+    if (ImpersonationLevel < SecurityImpersonation)
     {
         DPRINT("The server doesn't ask for impersonation\n");
         return TRUE;
@@ -2656,6 +2656,15 @@ SeTokenCanImpersonate(
         goto Quit;
     }
 
+    /* Without the privilege a server never acts above its own integrity level */
+    if (SepGetIntegrityRid(SepGetTokenIntegritySid(TokenToImpersonate)) >
+        SepGetIntegrityRid(SepGetTokenIntegritySid(ProcessToken)))
+    {
+        DPRINT1("Cannot impersonate a client above the integrity level of the server!\n");
+        CanImpersonate = FALSE;
+        goto Quit;
+    }
+
     /*
      * Deny impersonation for the server if it wants to impersonate a client
      * beyond what the impersonation level originally permits.
@@ -2681,16 +2690,25 @@ SeTokenCanImpersonate(
         }
 
         /*
-         * Make sure the tokens haven't diverged in terms of restrictions
-         * that is one token is restricted but the other one isn't. If that
-         * would have been the case then the server would have impersonated
-         * a less restricted client thus potentially triggering an elevation,
-         * which is not what we want.
+         * A restricted server may only take on a client that is restricted as
+         * well, and only a write-restricted server takes on a write-restricted one.
+         * An unrestricted server may take on a restricted client.
          */
-        if (SeTokenIsRestricted(ProcessToken) !=
-            SeTokenIsRestricted(TokenToImpersonate))
+        if (SeTokenIsRestricted(ProcessToken) &&
+            (!SeTokenIsRestricted(TokenToImpersonate) ||
+             (SeTokenIsWriteRestricted(TokenToImpersonate) &&
+              !SeTokenIsWriteRestricted(ProcessToken))))
         {
             DPRINT1("Attempting to impersonate a less restricted client token, bail out!\n");
+            CanImpersonate = FALSE;
+            goto Quit;
+        }
+
+        /* A client of another session is only taken on when it is not in session 0 */
+        if (ProcessToken->SessionId != TokenToImpersonate->SessionId &&
+            TokenToImpersonate->SessionId == 0)
+        {
+            DPRINT1("Cannot impersonate a session 0 client from another session!\n");
             CanImpersonate = FALSE;
             goto Quit;
         }
