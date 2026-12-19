@@ -1413,6 +1413,59 @@ TestExistingMessage(
 
 static
 VOID
+TestConnectionPortCallback(
+    _In_ HANDLE Client,
+    _In_ HANDLE ServerPort,
+    _In_ HANDLE ServerComm)
+{
+    TEST_MESSAGE Message;
+    ATTRIBUTE_BUFFER Buffer;
+    PALPC_MESSAGE_ATTRIBUTES Attributes;
+    PALPC_CONTEXT_ATTR Context;
+    NTSTATUS Status;
+    ULONG Sequence;
+
+    Status = SendText(Client, 0, "first", NULL);
+    ok_ntstatus(Status, STATUS_SUCCESS);
+    Attributes = PrepareAttributes(&Buffer, ALPC_MESSAGE_CONTEXT_ATTRIBUTE);
+    Status = ReceiveWithAttributes(ServerPort, &Message, Attributes, 2000);
+    ok_ntstatus(Status, STATUS_SUCCESS);
+    if (Status != STATUS_SUCCESS)
+        return;
+
+    Context = GetAttribute(Attributes, ALPC_MESSAGE_CONTEXT_ATTRIBUTE);
+    ok(Context->PortContext == ServerComm, "First context %p\n", Context->PortContext);
+    Sequence = Context->Sequence;
+
+    /* A callback sent through the listener still belongs to the accepted connection. */
+    Status = SendOnMessage(ServerPort, 0, &Message, "command", NULL);
+    ok_ntstatus(Status, STATUS_SUCCESS);
+    Status = ReceiveMessage(Client, &Message, 2000);
+    ok_ntstatus(Status, STATUS_SUCCESS);
+    if (Status != STATUS_SUCCESS)
+        return;
+
+    Status = SendOnMessage(Client, 0, &Message, "next", NULL);
+    ok_ntstatus(Status, STATUS_SUCCESS);
+    Attributes = PrepareAttributes(&Buffer, ALPC_MESSAGE_CONTEXT_ATTRIBUTE);
+    Status = ReceiveWithAttributes(ServerPort, &Message, Attributes, 2000);
+    ok_ntstatus(Status, STATUS_SUCCESS);
+    if (Status != STATUS_SUCCESS)
+        return;
+
+    ok_eq_hex(Attributes->ValidAttributes, ALPC_MESSAGE_CONTEXT_ATTRIBUTE);
+    Context = GetAttribute(Attributes, ALPC_MESSAGE_CONTEXT_ATTRIBUTE);
+    ok(Context->PortContext == ServerComm, "Callback context %p, expected %p\n",
+       Context->PortContext, ServerComm);
+    ok_eq_ulong(Context->Sequence, Sequence + 1);
+    Status = SendOnMessage(ServerPort, ALPC_MSGFLG_RELEASE_MESSAGE, &Message, "done", NULL);
+    ok_ntstatus(Status, STATUS_SUCCESS);
+    Status = ReceiveMessage(Client, &Message, 2000);
+    ok_ntstatus(Status, STATUS_SUCCESS);
+}
+
+static
+VOID
 TestDirectAttribute(
     _In_ HANDLE Client,
     _In_ HANDLE ServerPort,
@@ -2494,6 +2547,7 @@ TestAttributes(
     TestSecurityContexts(Client, ServerPort, ServerComm);
     TestSections(Client, ServerPort, ServerComm);
     TestExistingMessage(Client, ServerPort, ServerComm);
+    TestConnectionPortCallback(Client, ServerPort, ServerComm);
     TestDirectAttribute(Client, ServerPort, ServerComm);
     TestHandleAttribute(ServerPort, Client);
 
@@ -3080,17 +3134,10 @@ TestPortReferences(
     ReceiveMessage(ServerPort, &Message, 200);
 }
 
-typedef struct _SYNC_SENDER
-{
-    HANDLE Port;
-    NTSTATUS Status;
-    TEST_MESSAGE Reply;
-} SYNC_SENDER, *PSYNC_SENDER;
-
 static
 DWORD
 WINAPI
-SyncSenderThread(
+BlockedSenderThread(
     _In_ PVOID Parameter)
 {
     PSYNC_SENDER Sender = Parameter;
@@ -3153,7 +3200,7 @@ TestServerInformation(
 
     RtlZeroMemory(&Sender, sizeof(Sender));
     Sender.Port = Client;
-    Thread = CreateThread(NULL, 0, SyncSenderThread, &Sender, 0, NULL);
+    Thread = CreateThread(NULL, 0, BlockedSenderThread, &Sender, 0, NULL);
     ok(Thread != NULL, "CreateThread failed\n");
     if (!Thread)
         goto Close;

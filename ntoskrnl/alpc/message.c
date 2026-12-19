@@ -1035,6 +1035,18 @@ AlpcpDeliverReply(
     if (Captured->Header.u1.s1.TotalLength > Requester->PortAttributes.MaxMessageLength)
         return STATUS_BUFFER_TOO_SMALL;
 
+    /* Replies to a listener are queued there but sequenced on the accepted port. */
+    SequencePort = Requester;
+    if (Requester->u1.s1.Type == ALPCP_CONNECTION_PORT && Requester != ReplyPort)
+    {
+        SequencePort = ReplyPort->CommunicationInfo->ServerCommunicationPort;
+        if (!SequencePort || SequencePort->u1.s1.Disconnected)
+        {
+            AlpcpCancelMessage(Message, FreeList);
+            return STATUS_PORT_DISCONNECTED;
+        }
+    }
+
     Status = AlpcpChargeMessageData(Message, Captured->Header.u1.s1.DataLength);
     if (!NT_SUCCESS(Status))
         return Status;
@@ -1045,14 +1057,6 @@ AlpcpDeliverReply(
 
     if ((Captured->Header.u2.s2.Type & 0xFF) == LPC_CONNECTION_REPLY)
         Requester->u1.s1.ConnectionPending = FALSE;
-
-    /* A request a connection port made is answered on behalf of the server port that replies */
-    SequencePort = Requester;
-    if ((Requester->u1.s1.Type == ALPCP_CONNECTION_PORT) &&
-        (ReplyPort->u1.s1.Type == ALPCP_SERVER_PORT))
-    {
-        SequencePort = ReplyPort;
-    }
 
     Message->SequenceNo = ++SequencePort->SequenceNo;
     Message->MessageAttributes.PortContext = SequencePort->PortContext;
