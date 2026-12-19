@@ -331,7 +331,7 @@ AssignDriveLetters(
                 continue;
             PartEntry->Volume->Info.DriveLetter = UNICODE_NULL;
 
-            if (PartEntry->IsPartitioned &&
+            if (PartEntry->IsPartitioned && !IsEfiSystemPartition(PartEntry) &&
                 !IsContainerPartition(PartEntry->PartitionType) &&
                 (IsRecognizedPartition(PartEntry->PartitionType) ||
                  PartEntry->SectorCount.QuadPart != 0LL))
@@ -4706,6 +4706,7 @@ SetMountedDeviceValue(
     WCHAR Buffer[16];
     HANDLE KeyHandle;
     REG_DISK_MOUNT_INFO MountInfo;
+    UCHAR GptId[8 + sizeof(GUID)] = "DMIO:ID:";
 
     /* Ignore no letter */
     if (!Letter)
@@ -4740,16 +4741,18 @@ SetMountedDeviceValue(
         return FALSE;
     }
 
-    /* A GPT disk has no signature of this kind, which leaves the offset alone */
-    MountInfo.Signature = IsGPTPartition(PartEntry)
-                              ? 0 : PartEntry->DiskEntry->LayoutBuffer->Mbr.Signature;
-    MountInfo.StartingOffset = GetPartEntryOffsetInBytes(PartEntry);
-    Status = NtSetValueKey(KeyHandle,
-                           &ValueName,
-                           0,
-                           REG_BINARY,
-                           (PVOID)&MountInfo,
-                           sizeof(MountInfo));
+    /* Match the volume ID returned by partmgr for each partition style. */
+    if (IsGPTPartition(PartEntry))
+    {
+        RtlCopyMemory(GptId + 8, &PartEntry->PartitionIdGuid, sizeof(GUID));
+        Status = NtSetValueKey(KeyHandle, &ValueName, 0, REG_BINARY, GptId, sizeof(GptId));
+    }
+    else
+    {
+        MountInfo.Signature = PartEntry->DiskEntry->LayoutBuffer->Mbr.Signature;
+        MountInfo.StartingOffset = GetPartEntryOffsetInBytes(PartEntry);
+        Status = NtSetValueKey(KeyHandle, &ValueName, 0, REG_BINARY, &MountInfo, sizeof(MountInfo));
+    }
     NtClose(KeyHandle);
     if (!NT_SUCCESS(Status))
     {
