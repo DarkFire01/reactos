@@ -257,15 +257,7 @@ NduReceive(NDIS_HANDLE ProtocolBindingContext,
     /* Free the old buffer */
     ExFreePool(PacketBuffer);
 
-    /* Insert the packet on the adapter's packet list */
-    ExInterlockedInsertTailList(&AdapterContext->PacketList,
-                                &PacketEntry->ListEntry,
-                                &AdapterContext->Spinlock);
-
-    /* Signal the read event */
-    KeSetEvent(&AdapterContext->PacketReadEvent,
-               IO_NETWORK_INCREMENT,
-               FALSE);
+    NduQueuePacket(AdapterContext, PacketEntry);
 
     return NDIS_STATUS_SUCCESS;
 }
@@ -306,12 +298,12 @@ UnbindAdapterByContext(PNDISUIO_ADAPTER_CONTEXT AdapterContext)
 
     DPRINT("Unbinding adapter %wZ\n", &AdapterContext->DeviceName);
 
-    /* FIXME: We don't do anything with outstanding reads */
-
     /* Remove the adapter context from the global list */
     KeAcquireSpinLock(&GlobalAdapterListLock, &OldIrql);
     RemoveEntryList(&AdapterContext->ListEntry);
     KeReleaseSpinLock(&GlobalAdapterListLock, OldIrql);
+
+    NduCancelReads(AdapterContext, NULL);
 
     /* Free the device name string */
     RtlFreeUnicodeString(&AdapterContext->DeviceName);
@@ -400,7 +392,7 @@ BindAdapterByName(PNDIS_STRING DeviceName)
     /* Set up the adapter context */
     RtlZeroMemory(AdapterContext, sizeof(*AdapterContext));
     KeInitializeEvent(&AdapterContext->AsyncEvent, SynchronizationEvent, FALSE);
-    KeInitializeEvent(&AdapterContext->PacketReadEvent, SynchronizationEvent, FALSE);
+    InitializeListHead(&AdapterContext->ReadQueue);
     KeInitializeSpinLock(&AdapterContext->Spinlock);
     InitializeListHead(&AdapterContext->PacketList);
     InitializeListHead(&AdapterContext->OpenEntryList);

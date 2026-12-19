@@ -36,6 +36,7 @@ DriverEntry(PDRIVER_OBJECT DriverObject,
     /* Setup dispatch functions */
     DriverObject->MajorFunction[IRP_MJ_CREATE] = NduDispatchCreate;
     DriverObject->MajorFunction[IRP_MJ_CLOSE] = NduDispatchClose;
+    DriverObject->MajorFunction[IRP_MJ_CLEANUP] = NduDispatchCleanup;
     DriverObject->MajorFunction[IRP_MJ_DEVICE_CONTROL] = NduDispatchDeviceControl;
     DriverObject->MajorFunction[IRP_MJ_READ] = NduDispatchRead;
     DriverObject->MajorFunction[IRP_MJ_WRITE] = NduDispatchWrite;
@@ -58,6 +59,8 @@ DriverEntry(PDRIVER_OBJECT DriverObject,
         DPRINT1("Failed to create device object with status 0x%x\n", Status);
         return Status;
     }
+
+    GlobalDeviceObject->Flags |= DO_BUFFERED_IO;
 
     /* Create a symbolic link into the DOS devices namespace */
     Status = IoCreateSymbolicLink(&DosDeviceName, &NtDeviceName);

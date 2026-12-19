@@ -12,145 +12,177 @@
 #include <debug.h>
 
 static
+NTSTATUS
+NTAPI
+NduCompleteRead(
+    _Inout_ PIRP Irp,
+    _In_ NTSTATUS Status,
+    _In_opt_ PNDISUIO_PACKET_ENTRY Packet)
+{
+    ULONG Length = 0;
+
+    if (Packet != NULL)
+    {
+        Length = IoGetCurrentIrpStackLocation(Irp)->Parameters.Read.Length;
+        Length = min(Length, Packet->PacketLength);
+        RtlCopyMemory(Irp->AssociatedIrp.SystemBuffer, Packet->PacketData, Length);
+        ExFreePool(Packet);
+    }
+
+    Irp->IoStatus.Status = Status;
+    Irp->IoStatus.Information = Length;
+    IoCompleteRequest(Irp, Length ? IO_NETWORK_INCREMENT : IO_NO_INCREMENT);
+    return Status;
+}
+
+static
 VOID
 NTAPI
-ReadIrpCancel(PDEVICE_OBJECT DeviceObject, PIRP Irp)
+ReadIrpCancel(
+    _In_ PDEVICE_OBJECT DeviceObject,
+    _Inout_ PIRP Irp)
 {
-    PIO_STACK_LOCATION IrpSp = IoGetCurrentIrpStackLocation(Irp);
-    PNDISUIO_ADAPTER_CONTEXT AdapterContext = IrpSp->FileObject->FsContext;
-    PNDISUIO_PACKET_ENTRY PacketEntry;
+    UNREFERENCED_PARAMETER(DeviceObject);
 
-    /* Release the cancel spin lock */
+    RemoveEntryList(&Irp->Tail.Overlay.ListEntry);
     IoReleaseCancelSpinLock(Irp->CancelIrql);
+    NduCompleteRead(Irp, STATUS_CANCELLED, NULL);
+}
 
-    /* Indicate a 0-byte packet on the queue to cancel the read */
-    PacketEntry = ExAllocatePool(NonPagedPool, sizeof(NDISUIO_PACKET_ENTRY));
-    if (PacketEntry)
+_Use_decl_annotations_
+VOID
+NTAPI
+NduCancelReads(
+    PNDISUIO_ADAPTER_CONTEXT Adapter,
+    PFILE_OBJECT FileObject)
+{
+    LIST_ENTRY Canceled;
+    PLIST_ENTRY Entry, Next;
+    KIRQL OldIrql;
+    PIRP Irp;
+
+    InitializeListHead(&Canceled);
+    IoAcquireCancelSpinLock(&OldIrql);
+    if (!FileObject)
+        Adapter->Stopping = TRUE;
+
+    for (Entry = Adapter->ReadQueue.Flink; Entry != &Adapter->ReadQueue; Entry = Next)
     {
-        PacketEntry->PacketLength = 0;
+        Next = Entry->Flink;
+        Irp = CONTAINING_RECORD(Entry, IRP, Tail.Overlay.ListEntry);
+        if (FileObject && IoGetCurrentIrpStackLocation(Irp)->FileObject != FileObject)
+            continue;
 
-        ExInterlockedInsertHeadList(&AdapterContext->PacketList,
-                                    &PacketEntry->ListEntry,
-                                    &AdapterContext->Spinlock);
+        IoSetCancelRoutine(Irp, NULL);
+        RemoveEntryList(Entry);
+        InsertTailList(&Canceled, Entry);
+    }
+    IoReleaseCancelSpinLock(OldIrql);
 
-        KeSetEvent(&AdapterContext->PacketReadEvent, IO_NO_INCREMENT, FALSE);
+    while (!IsListEmpty(&Canceled))
+    {
+        Entry = RemoveHeadList(&Canceled);
+        Irp = CONTAINING_RECORD(Entry, IRP, Tail.Overlay.ListEntry);
+        NduCompleteRead(Irp, STATUS_CANCELLED, NULL);
     }
 }
 
+_Use_decl_annotations_
 NTSTATUS
 NTAPI
-NduDispatchRead(PDEVICE_OBJECT DeviceObject,
-                PIRP Irp)
+NduDispatchCleanup(
+    PDEVICE_OBJECT DeviceObject,
+    PIRP Irp)
 {
-    PIO_STACK_LOCATION IrpSp = IoGetCurrentIrpStackLocation(Irp);
-    PNDISUIO_ADAPTER_CONTEXT AdapterContext = IrpSp->FileObject->FsContext;
-    PNDISUIO_OPEN_ENTRY OpenEntry = IrpSp->FileObject->FsContext2;
-    KIRQL OldIrql, OldCancelIrql;
+    PFILE_OBJECT FileObject = IoGetCurrentIrpStackLocation(Irp)->FileObject;
+
+    UNREFERENCED_PARAMETER(DeviceObject);
+    if (FileObject->FsContext)
+        NduCancelReads(FileObject->FsContext, FileObject);
+
+    Irp->IoStatus.Status = STATUS_SUCCESS;
+    Irp->IoStatus.Information = 0;
+    IoCompleteRequest(Irp, IO_NO_INCREMENT);
+    return STATUS_SUCCESS;
+}
+
+_Use_decl_annotations_
+VOID
+NTAPI
+NduQueuePacket(
+    PNDISUIO_ADAPTER_CONTEXT Adapter,
+    PNDISUIO_PACKET_ENTRY Packet)
+{
+    PLIST_ENTRY Entry;
+    PIRP Irp;
+    KIRQL OldIrql;
+
+    IoAcquireCancelSpinLock(&OldIrql);
+    if (Adapter->Stopping)
+    {
+        IoReleaseCancelSpinLock(OldIrql);
+        ExFreePool(Packet);
+        return;
+    }
+
+    if (IsListEmpty(&Adapter->ReadQueue))
+    {
+        InsertTailList(&Adapter->PacketList, &Packet->ListEntry);
+        IoReleaseCancelSpinLock(OldIrql);
+        return;
+    }
+
+    Entry = RemoveHeadList(&Adapter->ReadQueue);
+    Irp = CONTAINING_RECORD(Entry, IRP, Tail.Overlay.ListEntry);
+    IoSetCancelRoutine(Irp, NULL);
+    IoReleaseCancelSpinLock(OldIrql);
+    NduCompleteRead(Irp, STATUS_SUCCESS, Packet);
+}
+
+_Use_decl_annotations_
+NTSTATUS
+NTAPI
+NduDispatchRead(
+    PDEVICE_OBJECT DeviceObject,
+    PIRP Irp)
+{
+    PIO_STACK_LOCATION Stack = IoGetCurrentIrpStackLocation(Irp);
+    PNDISUIO_ADAPTER_CONTEXT Adapter;
+    PNDISUIO_OPEN_ENTRY Open;
+    PNDISUIO_PACKET_ENTRY Packet = NULL;
+    PLIST_ENTRY Entry;
+    KIRQL OldIrql;
     NTSTATUS Status;
-    PLIST_ENTRY ListEntry;
-    PNDISUIO_PACKET_ENTRY PacketEntry = NULL;
-    ULONG BytesCopied = 0;
 
     ASSERT(DeviceObject == GlobalDeviceObject);
 
-    if (OpenEntry->WriteOnly)
+    IoAcquireCancelSpinLock(&OldIrql);
+    Adapter = Stack->FileObject->FsContext;
+    Open = Stack->FileObject->FsContext2;
+    if (!Adapter || Adapter->Stopping || !Open)
+        Status = STATUS_DEVICE_NOT_CONNECTED;
+    else if (Open->WriteOnly)
+        Status = STATUS_INVALID_PARAMETER;
+    else if (Irp->Cancel)
+        Status = STATUS_CANCELLED;
+    else if (Stack->Parameters.Read.Length == 0)
+        Status = STATUS_SUCCESS;
+    else if (!IsListEmpty(&Adapter->PacketList))
     {
-        Irp->IoStatus.Status = STATUS_INVALID_PARAMETER;
-        Irp->IoStatus.Information = 0;
-        IoCompleteRequest(Irp, IO_NO_INCREMENT);
-
-        return STATUS_INVALID_PARAMETER;
-    }
-
-    /* Make the read cancellable */
-    IoAcquireCancelSpinLock(&OldCancelIrql);
-    IoSetCancelRoutine(Irp, ReadIrpCancel);
-    if (Irp->Cancel)
-    {
-        IoReleaseCancelSpinLock(OldCancelIrql);
-
-        /* Indicate a 0 byte read */
-        Irp->IoStatus.Status = STATUS_SUCCESS;
-        Irp->IoStatus.Information = 0;
-        IoCompleteRequest(Irp, IO_NO_INCREMENT);
-
-        return STATUS_SUCCESS;
-    }
-    IoReleaseCancelSpinLock(OldCancelIrql);
-
-    while (TRUE)
-    {
-        KeAcquireSpinLock(&AdapterContext->Spinlock, &OldIrql);
-
-        /* Check if we have a packet */
-        if (IsListEmpty(&AdapterContext->PacketList))
-        {
-            KeReleaseSpinLock(&AdapterContext->Spinlock, OldIrql);
-
-            /* Wait for a packet (in the context of the calling user thread) */
-            Status = KeWaitForSingleObject(&AdapterContext->PacketReadEvent,
-                                           UserRequest,
-                                           UserMode,
-                                           TRUE,
-                                           NULL);
-            if (Status != STATUS_SUCCESS)
-            {
-                /* Remove the cancel routine */
-                IoAcquireCancelSpinLock(&OldCancelIrql);
-                IoSetCancelRoutine(Irp, NULL);
-                IoReleaseCancelSpinLock(OldCancelIrql);
-
-                break;
-            }
-        }
-        else
-        {
-            /* Remove the cancel routine */
-            IoAcquireCancelSpinLock(&OldCancelIrql);
-            IoSetCancelRoutine(Irp, NULL);
-            IoReleaseCancelSpinLock(OldCancelIrql);
-
-            /* Remove the first packet in the list */
-            ListEntry = RemoveHeadList(&AdapterContext->PacketList);
-            PacketEntry = CONTAINING_RECORD(ListEntry, NDISUIO_PACKET_ENTRY, ListEntry);
-
-            /* Release the adapter lock */
-            KeReleaseSpinLock(&AdapterContext->Spinlock, OldIrql);
-
-            /* And we're done with this loop */
-            Status = STATUS_SUCCESS;
-            break;
-        }
-    }
-
-    /* Check if we got a packet */
-    if (PacketEntry != NULL)
-    {
-        /* Find the right amount of bytes to copy */
-        BytesCopied = PacketEntry->PacketLength;
-        if (BytesCopied > IrpSp->Parameters.Read.Length)
-            BytesCopied = IrpSp->Parameters.Read.Length;
-
-        /* Copy the packet */
-        RtlCopyMemory(Irp->AssociatedIrp.SystemBuffer,
-                      &PacketEntry->PacketData[0],
-                      BytesCopied);
-
-        /* Free the packet entry */
-        ExFreePool(PacketEntry);
+        Entry = RemoveHeadList(&Adapter->PacketList);
+        Packet = CONTAINING_RECORD(Entry, NDISUIO_PACKET_ENTRY, ListEntry);
+        Status = STATUS_SUCCESS;
     }
     else
     {
-        /* Something failed */
-        BytesCopied = 0;
+        IoMarkIrpPending(Irp);
+        IoSetCancelRoutine(Irp, ReadIrpCancel);
+        InsertTailList(&Adapter->ReadQueue, &Irp->Tail.Overlay.ListEntry);
+        IoReleaseCancelSpinLock(OldIrql);
+        return STATUS_PENDING;
     }
-
-    /* Complete the IRP */
-    Irp->IoStatus.Status = Status;
-    Irp->IoStatus.Information = BytesCopied;
-    IoCompleteRequest(Irp, IO_NETWORK_INCREMENT);
-
-    return Status;
+    IoReleaseCancelSpinLock(OldIrql);
+    return NduCompleteRead(Irp, Status, Packet);
 }
 
 NTSTATUS

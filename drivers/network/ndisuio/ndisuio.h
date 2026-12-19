@@ -33,9 +33,10 @@ typedef struct _NDISUIO_ADAPTER_CONTEXT
     NDIS_HANDLE PacketPoolHandle;
     NDIS_HANDLE BufferPoolHandle;
 
-    /* Receive packet list */
+    /* The cancel spin lock protects both receive queues. */
     LIST_ENTRY PacketList;
-    KEVENT PacketReadEvent;
+    LIST_ENTRY ReadQueue;
+    BOOLEAN Stopping;
 
     /* Mac options */
     ULONG MacOptions;
@@ -203,10 +204,25 @@ NduUnbindAdapter(PNDIS_STATUS Status,
                  NDIS_HANDLE UnbindContext);
 
 /* readwrite.c */
+DRIVER_DISPATCH NduDispatchCleanup;
+
+VOID
+NTAPI
+NduQueuePacket(
+    _Inout_ PNDISUIO_ADAPTER_CONTEXT Adapter,
+    _In_ PNDISUIO_PACKET_ENTRY Packet);
+
+VOID
+NTAPI
+NduCancelReads(
+    _Inout_ PNDISUIO_ADAPTER_CONTEXT Adapter,
+    _In_opt_ PFILE_OBJECT FileObject);
+
 NTSTATUS
 NTAPI
-NduDispatchRead(PDEVICE_OBJECT DeviceObject,
-                PIRP Irp);
+NduDispatchRead(
+    _In_ PDEVICE_OBJECT DeviceObject,
+    _Inout_ PIRP Irp);
 
 NTSTATUS
 NTAPI
