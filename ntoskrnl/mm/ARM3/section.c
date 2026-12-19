@@ -2877,6 +2877,10 @@ MiRemoveMappedPtes(IN PVOID BaseAddress,
     PMMPDE PointerPde, SystemMapPde;
     PMMPFN Pfn1, Pfn2;
     MMPTE PteContents;
+#ifdef _M_AMD64
+    PMMPTE ValidPte = NULL;
+    BOOLEAN Multiple = FALSE;
+#endif
     KIRQL OldIrql;
     DPRINT("Removing mapped view at: 0x%p\n", BaseAddress);
 
@@ -2884,13 +2888,16 @@ MiRemoveMappedPtes(IN PVOID BaseAddress,
 
     /* Get the PTE and loop each one */
     PointerPte = MiAddressToPte(BaseAddress);
-    //FirstPte = PointerPte;
     while (NumberOfPtes)
     {
         /* Check if the PTE is already valid */
         PteContents = *PointerPte;
         if (PteContents.u.Hard.Valid == 1)
         {
+#ifdef _M_AMD64
+            Multiple = (ValidPte != NULL);
+            ValidPte = PointerPte;
+#endif
             /* Get the PFN entry */
             Pfn1 = MiGetPfnEntry(PFN_FROM_PTE(&PteContents));
 
@@ -2943,8 +2950,15 @@ MiRemoveMappedPtes(IN PVOID BaseAddress,
         NumberOfPtes--;
     }
 
-    /* System space views are mapped in every address space */
+    /* Prototype entries never installed a translation. */
+#ifdef _M_AMD64
+    if (Multiple)
+        KeFlushEntireTb(TRUE, TRUE);
+    else if (ValidPte)
+        KeInvalidateTlbEntry(MiPteToAddress(ValidPte));
+#else
     KeFlushEntireTb(TRUE, TRUE);
+#endif
 
     /* Acquire the PFN lock */
     OldIrql = MiAcquirePfnLock();
