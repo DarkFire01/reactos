@@ -2919,7 +2919,7 @@ FinishDlgProc(
 BOOL LoadSetupData(
     IN OUT PSETUPDATA pSetupData)
 {
-    pSetupData->PartitionList = CreatePartitionList();
+    pSetupData->PartitionList = CreateSetupPartitionList(&pSetupData->USetupData.SourceRootPath);
     if (!pSetupData->PartitionList)
     {
         DPRINT1("Could not enumerate available disks; failing installation\n");

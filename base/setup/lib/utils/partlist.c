@@ -8,6 +8,8 @@
 
 #include "precomp.h"
 #include <ntddscsi.h>
+#include <ntddstor.h>
+#include <ntddvol.h>
 #include <mountdev.h> // For IOCTL_MOUNTDEV_QUERY_DEVICE_NAME
 #include <initguid.h>
 #include <diskguid.h> // For the GPT partition type GUIDs
@@ -17,6 +19,7 @@
 #include "volutil.h"
 #include "fsrec.h" // For FileSystemToMBRPartitionType()
 #include "devutils.h"
+#include "filesup.h"
 
 #include "registry.h"
 
@@ -1814,14 +1817,112 @@ UpdateHwDiskNumbers(
 }
 
 static
+STORAGE_BUS_TYPE
+GetDiskBusType(
+    _In_ HANDLE FileHandle)
+{
+    STORAGE_PROPERTY_QUERY Query = {StorageDeviceProperty, PropertyStandardQuery};
+    ULONG Buffer[256];
+    PSTORAGE_DEVICE_DESCRIPTOR Descriptor = (PSTORAGE_DEVICE_DESCRIPTOR)Buffer;
+    IO_STATUS_BLOCK Iosb;
+    NTSTATUS Status;
+
+    Status = NtDeviceIoControlFile(FileHandle, NULL, NULL, NULL, &Iosb,
+                                   IOCTL_STORAGE_QUERY_PROPERTY,
+                                   &Query, sizeof(Query),
+                                   Buffer, sizeof(Buffer));
+    if (!NT_SUCCESS(Status) ||
+        Iosb.Information < RTL_SIZEOF_THROUGH_FIELD(STORAGE_DEVICE_DESCRIPTOR, BusType))
+    {
+        return BusTypeUnknown;
+    }
+    if (Descriptor->RemovableMedia && Descriptor->BusType != BusTypeUsb)
+        return BusTypeUnknown;
+    return Descriptor->BusType;
+}
+
+static
+BOOLEAN
+HasBlankDiskHeaders(
+    _In_ HANDLE FileHandle)
+{
+    GET_LENGTH_INFORMATION Length;
+    IO_STATUS_BLOCK Iosb;
+    LARGE_INTEGER Offset;
+    NTSTATUS Status;
+    PVOID Buffer;
+    ULONG Size = 1024 * 1024;
+    BOOLEAN Blank = FALSE;
+
+    Status = NtDeviceIoControlFile(FileHandle, NULL, NULL, NULL, &Iosb,
+                                   IOCTL_DISK_GET_LENGTH_INFO, NULL, 0,
+                                   &Length, sizeof(Length));
+    if (!NT_SUCCESS(Status) || Iosb.Information < sizeof(Length) || Length.Length.QuadPart < 2 * Size)
+        return FALSE;
+
+    Buffer = RtlAllocateHeap(ProcessHeap, 0, Size);
+    if (!Buffer)
+        return FALSE;
+
+    /* Reject signatures at either end, including a surviving backup GPT. */
+    Offset.QuadPart = 0;
+    for (;;)
+    {
+        Status = NtReadFile(FileHandle, NULL, NULL, NULL, &Iosb, Buffer, Size, &Offset, NULL);
+        if (!NT_SUCCESS(Status) || Iosb.Information != Size ||
+            RtlCompareMemoryUlong(Buffer, Size, 0) != Size)
+        {
+            break;
+        }
+        if (Offset.QuadPart != 0)
+        {
+            Blank = TRUE;
+            break;
+        }
+        Offset.QuadPart = Length.Length.QuadPart - Size;
+    }
+    RtlFreeHeap(ProcessHeap, 0, Buffer);
+    return Blank;
+}
+
+static
+BOOLEAN
+ContainsSetupMedia(
+    _In_ PDISKENTRY DiskEntry)
+{
+    ULONG Index;
+    WCHAR Path[MAX_PATH];
+    PPARTITION_INFORMATION_EX Entry;
+
+    /* A RAM boot can hide the original volume behind a virtual CD drive. */
+    for (Index = 0; Index < DiskEntry->LayoutBuffer->PartitionCount; ++Index)
+    {
+        Entry = GetLayoutEntry(DiskEntry, Index);
+        if (Entry->PartitionNumber == 0)
+            continue;
+
+        RtlStringCchPrintfW(Path, ARRAYSIZE(Path),
+                            L"\\Device\\Harddisk%lu\\Partition%lu\\EFI\\BsdNet\\uefildr.efi",
+                            DiskEntry->DiskNumber, Entry->PartitionNumber);
+        if (DoesFileExist(NULL, Path))
+            return TRUE;
+    }
+
+    return FALSE;
+}
+
+static
 VOID
 AddDiskToList(
-    IN HANDLE FileHandle,
-    IN ULONG DiskNumber,
-    IN PPARTLIST List)
+    _In_ HANDLE FileHandle,
+    _In_ ULONG DiskNumber,
+    _Inout_ PPARTLIST List,
+    _In_ BOOLEAN VirtualSource)
 {
     DISK_GEOMETRY DiskGeometry;
     SCSI_ADDRESS ScsiAddress;
+    STORAGE_BUS_TYPE BusType;
+    BOOLEAN RawMedia;
     PDISKENTRY DiskEntry;
     IO_STATUS_BLOCK Iosb;
     NTSTATUS Status;
@@ -1854,6 +1955,13 @@ AddDiskToList(
     if (DiskGeometry.MediaType != FixedMedia &&
         DiskGeometry.MediaType != RemovableMedia)
     {
+        return;
+    }
+
+    BusType = GetDiskBusType(FileHandle);
+    if (VirtualSource && (DiskGeometry.MediaType == RemovableMedia || BusType == BusTypeUsb))
+    {
+        DPRINT1("Skipping possible setup media on disk %lu\n", DiskNumber);
         return;
     }
 
@@ -1995,6 +2103,7 @@ AddDiskToList(
         DiskEntry->DiskStyle = PARTITION_STYLE_MBR;
     }
 
+    RawMedia = DiskEntry->DiskStyle == PARTITION_STYLE_RAW;
     /* Free the MBR sector buffer */
     RtlFreeHeap(ProcessHeap, 0, Mbr);
 
@@ -2094,9 +2203,6 @@ AddDiskToList(
     InitializeListHead(&DiskEntry->PrimaryPartListHead);
     InitializeListHead(&DiskEntry->LogicalPartListHead);
 
-    InsertAscendingList(&List->DiskListHead, DiskEntry, DISKENTRY, ListEntry, DiskNumber);
-
-
     /*
      * We now retrieve the disk partition layout
      */
@@ -2110,7 +2216,7 @@ AddDiskToList(
     if (DiskEntry->LayoutBuffer == NULL)
     {
         DPRINT1("Failed to allocate the disk layout buffer!\n");
-        return;
+        goto SkipDisk;
     }
 
     /* Keep looping while the drive layout buffer is too small */
@@ -2133,7 +2239,7 @@ AddDiskToList(
         if (Status != STATUS_BUFFER_TOO_SMALL)
         {
             DPRINT1("NtDeviceIoControlFile() failed (Status: 0x%08lx)\n", Status);
-            return;
+            goto SkipDisk;
         }
 
         LayoutBufferSize += 4 * sizeof(PARTITION_INFORMATION_EX);
@@ -2144,11 +2250,19 @@ AddDiskToList(
         if (NewLayoutBuffer == NULL)
         {
             DPRINT1("Failed to reallocate the disk layout buffer!\n");
-            return;
+            goto SkipDisk;
         }
 
         DiskEntry->LayoutBuffer = NewLayoutBuffer;
     }
+
+    if (ContainsSetupMedia(DiskEntry))
+    {
+        DPRINT1("Skipping setup media on disk %lu\n", DiskNumber);
+        goto SkipDisk;
+    }
+
+    InsertAscendingList(&List->DiskListHead, DiskEntry, DISKENTRY, ListEntry, DiskNumber);
 
     /*
      * The style the driver reports is the authoritative one: it read the
@@ -2192,9 +2306,20 @@ AddDiskToList(
         DPRINT1("No valid partition table found! Use megabyte (%lu Sectors) alignment!\n", (1024 * 1024) / DiskEntry->BytesPerSector);
     }
 
+    if (List->TargetDiskCount == 1 && DiskEntry->MediaType == FixedMedia &&
+        (BusType == BusTypeAta || BusType == BusTypeSata || BusType == BusTypeNvme))
+    {
+        List->SingleInternalDisk = DiskEntry;
+    }
+
     if (DiskEntry->LayoutBuffer->PartitionCount == 0)
     {
         DiskEntry->NewDisk = TRUE;
+        DPRINT1("Empty disk %lu, bus %u, driver %wZ\n", DiskNumber, BusType, &DiskEntry->DriverName);
+        if (RawMedia && List->SingleInternalDisk == DiskEntry && HasBlankDiskHeaders(FileHandle))
+        {
+            List->BlankInternalDisk = DiskEntry;
+        }
 
         /*
          * The style has to be settled before the free space is worked out,
@@ -2236,6 +2361,15 @@ AddDiskToList(
     }
 
     ScanForUnpartitionedDiskSpace(DiskEntry);
+    return;
+
+SkipDisk:
+    if (DiskEntry->BiosFound)
+        BiosDiskEntry->DiskEntry = NULL;
+    RtlFreeUnicodeString(&DiskEntry->DriverName);
+    if (DiskEntry->LayoutBuffer)
+        RtlFreeHeap(ProcessHeap, 0, DiskEntry->LayoutBuffer);
+    RtlFreeHeap(ProcessHeap, 0, DiskEntry);
 }
 
 /*
@@ -2366,9 +2500,59 @@ GetActiveDiskPartition(
     return ActivePartition;
 }
 
+static
+BOOLEAN
+GetSetupSourceDisk(
+    _In_ PCUNICODE_STRING SourceRootPath,
+    _Out_ PULONG DiskNumber)
+{
+    static const UNICODE_STRING CdRom = RTL_CONSTANT_STRING(L"\\Device\\CdRom");
+    static const UNICODE_STRING RamDisk = RTL_CONSTANT_STRING(L"\\Device\\Ramdisk");
+    STORAGE_DEVICE_NUMBER Number;
+    VOLUME_DISK_EXTENTS Extents;
+    IO_STATUS_BLOCK Iosb;
+    NTSTATUS Status;
+    HANDLE Device;
+
+    *DiskNumber = MAXULONG;
+    if (RtlPrefixUnicodeString(&CdRom, SourceRootPath, TRUE) ||
+        RtlPrefixUnicodeString(&RamDisk, SourceRootPath, TRUE))
+    {
+        return TRUE;
+    }
+
+    Status = pOpenDevice_UStr(SourceRootPath, &Device);
+    if (!NT_SUCCESS(Status))
+        return FALSE;
+
+    Status = NtDeviceIoControlFile(Device, NULL, NULL, NULL, &Iosb,
+                                   IOCTL_STORAGE_GET_DEVICE_NUMBER,
+                                   NULL, 0, &Number, sizeof(Number));
+    if (NT_SUCCESS(Status) && Iosb.Information >= sizeof(Number) &&
+        Number.DeviceType == FILE_DEVICE_DISK && Number.DeviceNumber != MAXULONG)
+    {
+        *DiskNumber = Number.DeviceNumber;
+    }
+    else
+    {
+        Status = NtDeviceIoControlFile(Device, NULL, NULL, NULL, &Iosb,
+                                       IOCTL_VOLUME_GET_VOLUME_DISK_EXTENTS,
+                                       NULL, 0, &Extents, sizeof(Extents));
+        if (NT_SUCCESS(Status) && Iosb.Information >= sizeof(Extents) &&
+            Extents.NumberOfDiskExtents == 1)
+        {
+            *DiskNumber = Extents.Extents[0].DiskNumber;
+        }
+    }
+
+    NtClose(Device);
+    return *DiskNumber != MAXULONG;
+}
+
 PPARTLIST
 NTAPI
-CreatePartitionList(VOID)
+CreateSetupPartitionList(
+    _In_ PCUNICODE_STRING SourceRootPath)
 {
     PPARTLIST List;
     PDISKENTRY SystemDisk;
@@ -2378,9 +2562,16 @@ CreatePartitionList(VOID)
     ULONG ReturnSize;
     NTSTATUS Status;
     ULONG DiskNumber;
+    ULONG SourceDisk;
     HANDLE FileHandle;
     UNICODE_STRING Name;
     WCHAR Buffer[MAX_PATH];
+
+    if (!GetSetupSourceDisk(SourceRootPath, &SourceDisk))
+    {
+        DPRINT1("Cannot identify the setup disk for '%wZ'\n", SourceRootPath);
+        return NULL;
+    }
 
     List = (PPARTLIST)RtlAllocateHeap(ProcessHeap,
                                       0,
@@ -2413,8 +2604,18 @@ CreatePartitionList(VOID)
         return NULL;
     }
 
+    /* Count disks before filtering inaccessible volumes and other setup media. */
+    List->TargetDiskCount = Sdi.NumberOfDisks - (SourceDisk < Sdi.NumberOfDisks ? 1 : 0);
+    List->BlankInternalDisk = NULL;
+    List->SingleInternalDisk = NULL;
     for (DiskNumber = 0; DiskNumber < Sdi.NumberOfDisks; DiskNumber++)
     {
+        if (DiskNumber == SourceDisk)
+        {
+            DPRINT1("Skipping setup source disk %lu\n", DiskNumber);
+            continue;
+        }
+
         RtlStringCchPrintfW(Buffer, ARRAYSIZE(Buffer),
                             L"\\Device\\Harddisk%lu\\Partition0",
                             DiskNumber);
@@ -2434,7 +2635,7 @@ CreatePartitionList(VOID)
                             FILE_SYNCHRONOUS_IO_NONALERT);
         if (NT_SUCCESS(Status))
         {
-            AddDiskToList(FileHandle, DiskNumber, List);
+            AddDiskToList(FileHandle, DiskNumber, List, SourceDisk == MAXULONG);
             NtClose(FileHandle);
         }
     }
@@ -3133,6 +3334,99 @@ IsDiskEmpty(
     }
 
     return TRUE;
+}
+
+PPARTENTRY
+SelectUnattendedPartition(
+    _In_ PPARTLIST List,
+    _In_ LONG DiskNumber,
+    _In_ LONG PartitionNumber,
+    _In_ BOOLEAN AutoPartition,
+    _In_opt_z_ PCWSTR ReinstallId)
+{
+    PDISKENTRY Disk;
+    PPARTENTRY Part;
+    PLIST_ENTRY Entry;
+
+    if (DiskNumber == SETUP_SINGLE_MARKED_DISK)
+    {
+        WCHAR Marker[MAX_PATH];
+
+        Disk = List->SingleInternalDisk;
+        if (!IsUefiBoot() || AutoPartition || !Disk || List->TargetDiskCount != 1 ||
+            !ReinstallId || wcslen(ReinstallId) != 32 || PartitionNumber <= 0)
+        {
+            return NULL;
+        }
+
+        Part = GetPartition(Disk, PartitionNumber);
+        if (!Part || !Part->IsPartitioned || !Part->Volume || !IsGPTPartition(Part) ||
+            !IsEqualGUID(&Part->PartitionTypeGuid, &PARTITION_BASIC_DATA_GUID))
+        {
+            return NULL;
+        }
+
+        /* Formatting the selected volume removes this one-time marker. */
+        if (!NT_SUCCESS(RtlStringCchPrintfW(Marker, ARRAYSIZE(Marker),
+                                            L"\\Device\\Harddisk%lu\\Partition%ld\\Reinstall-%s.tag",
+                                            Disk->DiskNumber, PartitionNumber, ReinstallId)) ||
+            !DoesFileExist(NULL, Marker))
+        {
+            DPRINT1("Missing reinstall marker on disk %lu partition %ld\n", Disk->DiskNumber, PartitionNumber);
+            return NULL;
+        }
+        DPRINT1("Selected marked internal disk %lu partition %ld\n", Disk->DiskNumber, PartitionNumber);
+        return Part;
+    }
+
+    if (DiskNumber == SETUP_SINGLE_BLANK_DISK)
+    {
+        Disk = List->BlankInternalDisk;
+        if (!IsUefiBoot() || !AutoPartition || PartitionNumber != 2 ||
+            List->TargetDiskCount != 1 || !Disk || !Disk->NewDisk || !IsDiskEmpty(Disk))
+        {
+            DPRINT1("Setup requires one blank internal disk, found %lu potential targets\n", List->TargetDiskCount);
+            return NULL;
+        }
+        DiskNumber = Disk->DiskNumber;
+        DPRINT1("Selected blank internal disk %lu\n", Disk->DiskNumber);
+    }
+    if (DiskNumber < 0 || PartitionNumber <= 0)
+        return NULL;
+
+    Disk = GetDiskByNumber(List, DiskNumber);
+    if (!Disk || Disk->MediaType != FixedMedia)
+        return NULL;
+
+    Part = GetPartition(Disk, PartitionNumber);
+    if (Part)
+    {
+        if (!Part->IsPartitioned || !Part->Volume || IsEfiSystemPartition(Part))
+            return NULL;
+
+        if (IsGPTPartition(Part))
+            return IsEqualGUID(&Part->PartitionTypeGuid, &PARTITION_BASIC_DATA_GUID) ? Part : NULL;
+
+        return IsRecognizedPartition(Part->PartitionType) ? Part : NULL;
+    }
+
+    /* Automatic creation is only safe on an empty target. */
+    if (!AutoPartition || !IsDiskEmpty(Disk) ||
+        (PartitionNumber != 1 && !(IsUefiBoot() && PartitionNumber == 2)))
+    {
+        return NULL;
+    }
+
+    for (Entry = Disk->PrimaryPartListHead.Flink;
+         Entry != &Disk->PrimaryPartListHead;
+         Entry = Entry->Flink)
+    {
+        Part = CONTAINING_RECORD(Entry, PARTENTRY, ListEntry);
+        if (!Part->IsPartitioned)
+            return Part;
+    }
+
+    return NULL;
 }
 
 /**
@@ -3924,39 +4218,22 @@ GetSystemPartitionReserve(
     _In_ PPARTLIST List,
     _In_ PPARTENTRY PartEntry)
 {
-    PLIST_ENTRY DiskListEntry, PartListEntry;
-    PDISKENTRY DiskEntry;
+    PLIST_ENTRY PartListEntry;
+    PDISKENTRY DiskEntry = PartEntry->DiskEntry;
     PPARTENTRY Current;
 
-    /* Only a UEFI firmware wants a partition of its own */
+    ASSERT(DiskEntry->PartList == List);
     if (!IsUefiBoot())
         return 0ULL;
 
-    /* An existing one anywhere is reused, so nothing has to be kept */
-    for (DiskListEntry = List->DiskListHead.Flink;
-         DiskListEntry != &List->DiskListHead;
-         DiskListEntry = DiskListEntry->Flink)
-    {
-        DiskEntry = CONTAINING_RECORD(DiskListEntry, DISKENTRY, ListEntry);
-
-        for (PartListEntry = DiskEntry->PrimaryPartListHead.Flink;
-             PartListEntry != &DiskEntry->PrimaryPartListHead;
-             PartListEntry = PartListEntry->Flink)
-        {
-            Current = CONTAINING_RECORD(PartListEntry, PARTENTRY, ListEntry);
-
-            if (IsEfiSystemPartition(Current))
-                return 0ULL;
-        }
-    }
-
-    /* Nor does it, as long as some other free space on the disk can take one */
-    DiskEntry = PartEntry->DiskEntry;
     for (PartListEntry = DiskEntry->PrimaryPartListHead.Flink;
          PartListEntry != &DiskEntry->PrimaryPartListHead;
          PartListEntry = PartListEntry->Flink)
     {
         Current = CONTAINING_RECORD(PartListEntry, PARTENTRY, ListEntry);
+
+        if (IsEfiSystemPartition(Current))
+            return 0ULL;
 
         if ((Current != PartEntry) && !Current->IsPartitioned &&
             (GetPartEntrySizeInBytes(Current) >= EFI_SYSTEM_PARTITION_SIZE))
@@ -3968,87 +4245,38 @@ GetSystemPartitionReserve(
     return EFI_SYSTEM_PARTITION_SIZE;
 }
 
-/**
- * @brief   Finds the partition a UEFI firmware would start the system from.
- *
- * A system installed under UEFI needs an EFI system partition to put its
- * loader on. One that already exists is reused, wherever it is, because the
- * firmware reads whichever it finds; a disk given as the preferred one is
- * looked at first so that the loader lands beside the installation when
- * there is a choice.
- *
- * @param[in]   List
- * The partition list to search.
- *
- * @param[in]   PreferredDisk
- * The disk to look at before the others, usually the one being installed to.
- *
- * @return  The system partition, free space it can be created in, or NULL.
- **/
 PPARTENTRY
 FindEfiSystemPartition(
     _In_ PPARTLIST List,
     _In_opt_ PDISKENTRY PreferredDisk)
 {
-    PLIST_ENTRY DiskListEntry, PartListEntry;
-    PDISKENTRY DiskEntry;
-    PPARTENTRY PartEntry;
+    PLIST_ENTRY DiskEntry, Entry;
+    PDISKENTRY Disk;
+    PPARTENTRY Part;
     PPARTENTRY FreeRegion = NULL;
-    ULONG Pass;
 
-    /* The preferred disk first, then all of them */
-    for (Pass = 0; Pass < 2; ++Pass)
+    for (DiskEntry = List->DiskListHead.Flink;
+         DiskEntry != &List->DiskListHead;
+         DiskEntry = DiskEntry->Flink)
     {
-        for (DiskListEntry = List->DiskListHead.Flink;
-             DiskListEntry != &List->DiskListHead;
-             DiskListEntry = DiskListEntry->Flink)
+        Disk = CONTAINING_RECORD(DiskEntry, DISKENTRY, ListEntry);
+        if ((PreferredDisk && Disk != PreferredDisk) || Disk->MediaType != FixedMedia)
+            continue;
+
+        for (Entry = Disk->PrimaryPartListHead.Flink;
+             Entry != &Disk->PrimaryPartListHead;
+             Entry = Entry->Flink)
         {
-            DiskEntry = CONTAINING_RECORD(DiskListEntry, DISKENTRY, ListEntry);
+            Part = CONTAINING_RECORD(Entry, PARTENTRY, ListEntry);
+            if (IsEfiSystemPartition(Part))
+                return Part;
 
-            if ((Pass == 0) && (DiskEntry != PreferredDisk))
-                continue;
-            if ((Pass == 1) && (DiskEntry == PreferredDisk))
-                continue;
-
-            /*
-             * Only fixed disks are considered. Whether the BIOS enumerated
-             * the disk says nothing here, since a UEFI firmware reads disks
-             * through drivers of its own and never through INT 13h.
-             */
-            if (DiskEntry->MediaType != FixedMedia)
-                continue;
-
-            for (PartListEntry = DiskEntry->PrimaryPartListHead.Flink;
-                 PartListEntry != &DiskEntry->PrimaryPartListHead;
-                 PartListEntry = PartListEntry->Flink)
+            if (!FreeRegion && !Part->IsPartitioned &&
+                GetPartEntrySizeInBytes(Part) >= EFI_SYSTEM_PARTITION_SIZE)
             {
-                PartEntry = CONTAINING_RECORD(PartListEntry, PARTENTRY, ListEntry);
-
-                if (IsEfiSystemPartition(PartEntry))
-                {
-                    DPRINT1("Found an EFI system partition %lu on disk %lu\n",
-                            PartEntry->PartitionNumber, DiskEntry->DiskNumber);
-                    return PartEntry;
-                }
-
-                /* Remember the first free region large enough to hold one */
-                if (!FreeRegion && !PartEntry->IsPartitioned &&
-                    (GetPartEntrySizeInBytes(PartEntry) >= EFI_SYSTEM_PARTITION_SIZE))
-                {
-                    FreeRegion = PartEntry;
-                }
+                FreeRegion = Part;
             }
         }
-    }
-
-    if (FreeRegion)
-    {
-        DPRINT1("No EFI system partition yet, using free space on disk %lu\n",
-                FreeRegion->DiskEntry->DiskNumber);
-    }
-    else
-    {
-        DPRINT1("No EFI system partition and nowhere to put one\n");
     }
 
     return FreeRegion;

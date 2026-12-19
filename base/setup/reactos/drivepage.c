@@ -1701,7 +1701,7 @@ PrepareEfiSystemPartition(
         {
             return DisplayMessage(hwndDlg, MB_ICONINFORMATION | MB_OKCANCEL,
                                   L"EFI system partition",
-                                  L"No disk has an EFI system partition yet. Setup will create\n"
+                                  L"This disk has no EFI system partition yet. Setup will create\n"
                                   L"a 100 MB one in the unpartitioned space of disk %lu.\n"
                                   L"\nClick on OK to continue."
                                   L"\nClick on CANCEL to go back to the partitions list.",
@@ -1710,14 +1710,14 @@ PrepareEfiSystemPartition(
 
         return DisplayMessage(hwndDlg, MB_ICONWARNING | MB_OKCANCEL,
                               L"EFI system partition",
-                              L"No disk has an EFI system partition, and there is no\n"
+                              L"This disk has no EFI system partition, and there is no\n"
                               L"unpartitioned space of 100 MB to create one in.\n"
                               L"The computer may not be able to start ReactOS.\n"
                               L"\nClick on OK to continue anyway."
                               L"\nClick on CANCEL to go back to the partitions list.") == IDOK;
     }
 
-    /* None anywhere yet, so it comes out of the front of the selected free space */
+    /* Reserve space for the loader on the selected disk. */
     if (GetPartEntrySizeInBytes(PartEntry) <= EFI_SYSTEM_PARTITION_SIZE)
     {
         DisplayMessage(hwndDlg, MB_ICONERROR | MB_OK, NULL,
@@ -1730,7 +1730,7 @@ PrepareEfiSystemPartition(
         DisplayMessage(hwndDlg, MB_ICONQUESTION | MB_YESNO,
                        L"EFI system partition",
                        L"This computer starts through UEFI and needs an EFI system partition,\n"
-                       L"which none of the disks have yet.\n"
+                       L"which this disk does not have yet.\n"
                        L"\nCreate a 100 MB EFI system partition at the start of the selected space?") != IDYES)
     {
         return FALSE;
@@ -2360,70 +2360,26 @@ DisableWizNext:
                      * only when the user selects a valid partition. */
                     PropSheet_SetWizButtons(GetParent(hwndDlg), PSWIZB_BACK);
 
-                    /* In unattended mode, switch directly to the next page.
-                     * TODO: *UNLESS* there are inconsistencies in the data,
-                     * in which case we should stay on the page! */
-                    if (pSetupData->bUnattend) do
+                    if (pSetupData->bUnattend)
                     {
                         PPARTENTRY CurrentPartition;
 
-                        /* If DestinationDiskNumber or DestinationPartitionNumber are invalid
-                         * (see below), don't select the partition and show the list instead */
-                        if (pSetupData->USetupData.DestinationDiskNumber == -1 ||
-                            pSetupData->USetupData.DestinationPartitionNumber == -1)
-                        {
-                            break;
-                        }
-
-                        /* Determine the selected installation disk & partition */
-                        CurrentPartition = SelectPartition(pSetupData->PartitionList,
-                                                           pSetupData->USetupData.DestinationDiskNumber,
-                                                           pSetupData->USetupData.DestinationPartitionNumber);
-
-                        /* Now reset DestinationDiskNumber and DestinationPartitionNumber
-                         * to *invalid* values, so that if the corresponding partition is
-                         * determined to be invalid by the code below or in CreateInstallPartition,
-                         * we don't reselect it when SelectPartitionPage() is called again */
+                        CurrentPartition = SelectUnattendedPartition(pSetupData->PartitionList,
+                                                                      pSetupData->USetupData.DestinationDiskNumber,
+                                                                      pSetupData->USetupData.DestinationPartitionNumber,
+                                                                      pSetupData->USetupData.AutoPartition != 0,
+                                                                      pSetupData->USetupData.ReinstallId);
                         pSetupData->USetupData.DestinationDiskNumber = -1;
                         pSetupData->USetupData.DestinationPartitionNumber = -1;
-
-                        // FIXME: Here and in the AutoPartition case below, the CurrentPartition
-                        // may actually be unsuitable (MBR-extended, non-simple volume...).
-                        // More checks need to be made here!
-                        //
-                        // NOTE: We don't check for CurrentPartition->Volume in case
-                        // the partition doesn't contain a recognized volume/none exists.
-                        // We also don't check whether IsPartitioned is TRUE, because if
-                        // the partition is still empty space, we'll try to partition it.
-                        if (CurrentPartition && !IsContainerPartition(CurrentPartition->PartitionType))
-                            goto CreateInstallPartition;
-
-                        if (pSetupData->USetupData.AutoPartition)
-                        {
-                            /* Use whatever selected partition (or the first one) in the list */
-                            PPARTITEM PartItem;
-                            hList = GetDlgItem(hwndDlg, IDC_PARTITION);
-                            PartItem = GetSelectedPartition(hList, NULL);
-                            if (!PartItem)
-                                PartItem = FindPartitionItem(hList, NULL, NULL);
-                            if (PartItem)
-                                CurrentPartition = PartItem->PartEntry;
-
-                            // TODO: Do more checks, and loop until we find a valid partition.
-                            goto CreateInstallPartition;
-                        }
-                        break;
-
-CreateInstallPartition:
-                        /* Select the install partition and if success,
-                         * proceed with the installation */
-                        if (SelectInstallPartition(pSetupData, hwndDlg, CurrentPartition))
+                        if (CurrentPartition && SelectInstallPartition(pSetupData, hwndDlg, CurrentPartition))
                         {
                             SetWindowLongPtrW(hwndDlg, DWLP_MSGRESULT, -1);
                             return TRUE;
                         }
-                        /* Halt the installation and display the page */
-                    } while (0);
+
+                        pSetupData->bUnattend = FALSE;
+                        CancelUnattendedSetup(&pSetupData->USetupData);
+                    }
                     break;
                 }
 

@@ -128,6 +128,7 @@ typedef struct _USETUP_DATA
     UNICODE_STRING InstallPath;
 
     LONG DestinationDiskNumber;
+    WCHAR ReinstallId[33];
     LONG DestinationPartitionNumber;
 
     LONG BootLoaderLocation;
@@ -172,6 +173,11 @@ BOOLEAN
 NTAPI
 CheckUnattendedSetup(
     IN OUT PUSETUP_DATA pSetupData);
+
+VOID
+NTAPI
+CancelUnattendedSetup(
+    _Inout_ PUSETUP_DATA SetupData);
 
 VOID
 NTAPI

@@ -199,6 +199,10 @@ typedef struct _PARTLIST
     LIST_ENTRY VolumesList;               ///< List of active volumes
     LIST_ENTRY PendingUnmountVolumesList; ///< List of volumes to unmount
 
+    ULONG TargetDiskCount;
+    PDISKENTRY SingleInternalDisk;
+    PDISKENTRY BlankInternalDisk;
+
 } PARTLIST, *PPARTLIST;
 
 #define PARTITION_TBL_SIZE  4
@@ -346,7 +350,8 @@ IsPartitionActive(
 
 PPARTLIST
 NTAPI
-CreatePartitionList(VOID);
+CreateSetupPartitionList(
+    _In_ PCUNICODE_STRING SourceRootPath);
 
 VOID
 NTAPI
@@ -385,6 +390,17 @@ SelectPartition(
     _In_ PPARTLIST List,
     _In_ ULONG DiskNumber,
     _In_ ULONG PartitionNumber);
+
+#define SETUP_SINGLE_BLANK_DISK (-2)
+#define SETUP_SINGLE_MARKED_DISK (-3)
+
+PPARTENTRY
+SelectUnattendedPartition(
+    _In_ PPARTLIST List,
+    _In_ LONG DiskNumber,
+    _In_ LONG PartitionNumber,
+    _In_ BOOLEAN AutoPartition,
+    _In_opt_z_ PCWSTR ReinstallId);
 
 PPARTENTRY
 NTAPI

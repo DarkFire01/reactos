@@ -41,6 +41,7 @@ AutoPartition = 1
 ; Choose default file system type.
 ; 0 - FAT
 ; 1 - BtrFS
+; 2 - NTFS
 FsType = 0
 
 ; Choose if RAPPS can download optional components during setup.

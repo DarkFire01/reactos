@@ -451,6 +451,8 @@ typedef enum _STORAGE_BUS_TYPE {
   BusTypeMmc,
   BusTypeVirtual,
   BusTypeFileBackedVirtual,
+  BusTypeSpaces,
+  BusTypeNvme,
   BusTypeMax,
   BusTypeMaxReserved = 0x7F
 } STORAGE_BUS_TYPE, *PSTORAGE_BUS_TYPE;

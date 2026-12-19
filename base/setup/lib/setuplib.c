@@ -102,6 +102,7 @@ GetUnattendInfPath(
     static BOOLEAN UnattendInfLookedUp = FALSE;
     NTSTATUS Status;
     USHORT Types;
+    WCHAR LoaderPath[MAX_PATH];
 
     /* If the unattend.inf file has already been looked for, return
      * its cached path if it was found, or fail otherwise. */
@@ -119,6 +120,12 @@ GetUnattendInfPath(
     {
         return NT_SUCCESS(RtlStringCchCopyW(InfPath, cch, UnattendInfPath));
     }
+
+    /* Portable media must not pick up an answer file from another disk. */
+    Status = CombinePaths(LoaderPath, ARRAYSIZE(LoaderPath), 2,
+                          pSetupData->SourceRootPath.Buffer, L"EFI\\BsdNet\\uefildr.efi");
+    if (NT_SUCCESS(Status) && DoesFileExist(NULL, LoaderPath))
+        goto Quit;
 
     /*
      * The default unattend.inf file does not exist, or does not enable an
@@ -159,6 +166,41 @@ Quit:
     if (*UnattendInfPath)
         return NT_SUCCESS(RtlStringCchCopyW(InfPath, cch, UnattendInfPath));
     return FALSE;
+}
+
+static
+BOOLEAN
+ReadUnattendNumber(
+    _In_ PINFCONTEXT Context,
+    _Out_ PLONG Number)
+{
+    PCWSTR Text, Digit;
+    LONG Value = 0;
+
+    /* The native INF integer parser accepts a nonnumeric field as disk zero. */
+    if (SpInfGetFieldCount(Context) != 1 || !INF_GetDataField(Context, 1, &Text))
+        return FALSE;
+
+    for (Digit = Text; *Digit; ++Digit)
+    {
+        if (*Digit < L'0' || *Digit > L'9' ||
+            Value > (MAXLONG - (*Digit - L'0')) / 10)
+        {
+            break;
+        }
+
+        Value = Value * 10 + (*Digit - L'0');
+    }
+
+    if (Digit == Text || *Digit)
+    {
+        INF_FreeData(Text);
+        return FALSE;
+    }
+
+    INF_FreeData(Text);
+    *Number = Value;
+    return TRUE;
 }
 
 BOOLEAN
@@ -245,13 +287,36 @@ CheckUnattendedSetup(
         goto Quit;
     }
 
-    if (!SpInfGetIntField(&Context, 1, &IntValue))
+    if (SpInfGetFieldCount(&Context) == 1 &&
+        !CompareInfFirstLineString(UnattendInf, L"Unattend", L"DestinationDiskNumber", L"SingleBlankInternal"))
     {
-        DPRINT("SpInfGetIntField() failed for key 'DestinationDiskNumber'\n");
+        pSetupData->DestinationDiskNumber = SETUP_SINGLE_BLANK_DISK;
+    }
+    else if (SpInfGetFieldCount(&Context) == 1 &&
+             !CompareInfFirstLineString(UnattendInf, L"Unattend", L"DestinationDiskNumber", L"SingleMarkedInternal"))
+    {
+        if (!SpInfFindFirstLine(UnattendInf, L"Unattend", L"ReinstallId", &Context) ||
+            SpInfGetFieldCount(&Context) != 1 ||
+            !INF_GetData(&Context, NULL, &Value))
+        {
+            goto Quit;
+        }
+
+        if (wcslen(Value) != ARRAYSIZE(pSetupData->ReinstallId) - 1 ||
+            wcsspn(Value, L"0123456789abcdefABCDEF") != wcslen(Value))
+        {
+            INF_FreeData(Value);
+            goto Quit;
+        }
+        RtlStringCchCopyW(pSetupData->ReinstallId, ARRAYSIZE(pSetupData->ReinstallId), Value);
+        INF_FreeData(Value);
+        pSetupData->DestinationDiskNumber = SETUP_SINGLE_MARKED_DISK;
+    }
+    else if (!ReadUnattendNumber(&Context, &pSetupData->DestinationDiskNumber))
+    {
+        DPRINT1("Invalid DestinationDiskNumber\n");
         goto Quit;
     }
-
-    pSetupData->DestinationDiskNumber = (LONG)IntValue;
 
     /* Search for 'DestinationPartitionNumber' */
     if (!SpInfFindFirstLine(UnattendInf, L"Unattend", L"DestinationPartitionNumber", &Context))
@@ -260,13 +325,12 @@ CheckUnattendedSetup(
         goto Quit;
     }
 
-    if (!SpInfGetIntField(&Context, 1, &IntValue))
+    if (!ReadUnattendNumber(&Context, &pSetupData->DestinationPartitionNumber) ||
+        pSetupData->DestinationPartitionNumber == 0)
     {
-        DPRINT("SpInfGetIntField() failed for key 'DestinationPartitionNumber'\n");
+        DPRINT1("Invalid DestinationPartitionNumber\n");
         goto Quit;
     }
-
-    pSetupData->DestinationPartitionNumber = (LONG)IntValue;
 
     /* Search for 'InstallationDirectory' (optional) */
     if (SpInfFindFirstLine(UnattendInf, L"Unattend", L"InstallationDirectory", &Context))
@@ -297,15 +361,23 @@ CheckUnattendedSetup(
     /* Search for 'FormatPartition' (optional) */
     if (SpInfFindFirstLine(UnattendInf, L"Unattend", L"FormatPartition", &Context))
     {
-        if (SpInfGetIntField(&Context, 1, &IntValue))
-            pSetupData->FormatPartition = IntValue;
+        if (!ReadUnattendNumber(&Context, &pSetupData->FormatPartition) ||
+            pSetupData->FormatPartition > 1)
+        {
+            CancelUnattendedSetup(pSetupData);
+            goto Quit;
+        }
     }
 
     /* Search for 'AutoPartition' (optional) */
     if (SpInfFindFirstLine(UnattendInf, L"Unattend", L"AutoPartition", &Context))
     {
-        if (SpInfGetIntField(&Context, 1, &IntValue))
-            pSetupData->AutoPartition = IntValue;
+        if (!ReadUnattendNumber(&Context, &pSetupData->AutoPartition) ||
+            pSetupData->AutoPartition > 1)
+        {
+            CancelUnattendedSetup(pSetupData);
+            goto Quit;
+        }
     }
 
     /* Search for 'LocaleID' (optional) */
@@ -331,6 +403,16 @@ CheckUnattendedSetup(
 Quit:
     SpInfCloseInfFile(UnattendInf);
     return IsUnattendedSetup;
+}
+
+VOID
+NTAPI
+CancelUnattendedSetup(
+    _Inout_ PUSETUP_DATA SetupData)
+{
+    IsUnattendedSetup = FALSE;
+    SetupData->FormatPartition = 0;
+    SetupData->AutoPartition = 0;
 }
 
 VOID
@@ -963,6 +1045,19 @@ InitSystemPartition(
             SystemPartition = FindEfiSystemPartition(PartitionList,
                                                      InstallPartition->DiskEntry);
 
+            if (SystemPartition && SystemPartition->IsPartitioned && !SystemPartition->New)
+            {
+                PVOLENTRY Volume = SystemPartition->Volume;
+
+                if (!Volume || Volume->FormatState != Formatted ||
+                    (_wcsicmp(Volume->Info.FileSystem, L"FAT") != 0 &&
+                     _wcsicmp(Volume->Info.FileSystem, L"FAT32") != 0))
+                {
+                    DPRINT1("Cannot reuse the existing EFI system partition\n");
+                    return FALSE;
+                }
+            }
+
             /* With no room for a system partition, the install partition has to do */
             if (!SystemPartition && CanUefiBootFromPartition(InstallPartition))
             {
@@ -981,7 +1076,7 @@ InitSystemPartition(
         /* Use the original system partition as the old active partition hint */
         OldActivePart = PartitionList->SystemPartition;
 
-        if ( SystemPartition && PartitionList->SystemPartition &&
+        if (!IsUefi && SystemPartition && PartitionList->SystemPartition &&
             (SystemPartition != PartitionList->SystemPartition) )
         {
             DPRINT1("We are using a different system partition!!\n");
@@ -1035,18 +1130,15 @@ InitSystemPartition(
          * formatted later with default parameters */
         // FIXME: Don't use the whole empty space, but a minimal size
         // specified from the TXTSETUP.SIF or unattended setup.
-        CreatePartition(PartitionList,
-                        SystemPartition,
-                        SizeBytes,
-                        PartitionInfo);
-        ASSERT(SystemPartition->IsPartitioned);
+        if (!CreatePartition(PartitionList, SystemPartition, SizeBytes, PartitionInfo))
+            return FALSE;
     }
 
     /* Set it as such */
     if (!SetActivePartition(PartitionList, SystemPartition, OldActivePart))
     {
         DPRINT1("SetActivePartition(0x%p) failed?!\n", SystemPartition);
-        ASSERT(FALSE);
+        return FALSE;
     }
 
     /*

@@ -26,7 +26,7 @@
 @ stdcall SetCurrentListEntry(ptr ptr)
 
 ;; partlist
-@ stdcall CreatePartitionList()
+@ stdcall CreateSetupPartitionList(ptr)
 @ stdcall CreatePartition(ptr ptr int64 ptr)
 @ stdcall DeletePartition(ptr ptr ptr)
 @ stdcall DestroyPartitionList(ptr)
@@ -44,6 +44,7 @@
 @ cdecl FindEfiSystemPartition(ptr ptr)
 @ cdecl IsUefiBoot()
 @ cdecl SelectPartition(ptr long long)
+@ cdecl SelectUnattendedPartition(ptr long long long ptr)
 
 ;; partinfo
 @ stdcall LookupPartitionTypeString(long ptr)
@@ -66,6 +67,7 @@
 
 ;; setuplib
 @ stdcall CheckUnattendedSetup(ptr)
+@ stdcall CancelUnattendedSetup(ptr)
 @ stdcall FinishSetup(ptr)
 @ stdcall IsValidInstallDirectory(wstr)
 @ stdcall InitDestinationPaths(ptr wstr ptr)

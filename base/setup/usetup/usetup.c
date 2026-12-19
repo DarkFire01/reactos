@@ -950,7 +950,7 @@ UpgradeRepairPage(PINPUT_RECORD Ir)
 /*** HACK!! ***/
     if (PartitionList == NULL)
     {
-        PartitionList = CreatePartitionList();
+        PartitionList = CreateSetupPartitionList(&USetupData.SourceRootPath);
         if (PartitionList == NULL)
         {
             /* FIXME: show an error dialog */
@@ -1558,7 +1558,7 @@ SelectPartitionPage(PINPUT_RECORD Ir)
 
     if (PartitionList == NULL)
     {
-        PartitionList = CreatePartitionList();
+        PartitionList = CreateSetupPartitionList(&USetupData.SourceRootPath);
         if (PartitionList == NULL)
         {
             MUIDisplayError(ERROR_DRIVE_INFORMATION, Ir, POPUP_WAIT_ENTER);
@@ -1601,46 +1601,22 @@ SelectPartitionPage(PINPUT_RECORD Ir)
                         yScreen - 3);
     DrawPartitionList(&ListUi);
 
-    if (IsUnattendedSetup) do
+    if (IsUnattendedSetup)
     {
-        /* If DestinationDiskNumber or DestinationPartitionNumber are invalid
-         * (see below), don't select the partition and show the list instead */
-        if (USetupData.DestinationDiskNumber == -1 ||
-            USetupData.DestinationPartitionNumber == -1)
-        {
-            break;
-        }
-
-        /* Determine the selected installation disk & partition */
-        CurrentPartition = SelectPartition(PartitionList,
-                                           USetupData.DestinationDiskNumber,
-                                           USetupData.DestinationPartitionNumber);
-
-        /* Now reset DestinationDiskNumber and DestinationPartitionNumber
-         * to *invalid* values, so that if the corresponding partition is
-         * determined to be invalid by the code below or in CreateInstallPartition,
-         * we don't reselect it when SelectPartitionPage() is called again */
+        CurrentPartition = SelectUnattendedPartition(PartitionList,
+                                                      USetupData.DestinationDiskNumber,
+                                                      USetupData.DestinationPartitionNumber,
+                                                      USetupData.AutoPartition != 0,
+                                                      USetupData.ReinstallId);
         USetupData.DestinationDiskNumber = -1;
         USetupData.DestinationPartitionNumber = -1;
-
-        // FIXME: Here and in the AutoPartition case below, the CurrentPartition
-        // may actually be unsuitable (MBR-extended, non-simple volume...).
-        // More checks need to be made here!
-        //
-        // NOTE: We don't check for CurrentPartition->Volume in case
-        // the partition doesn't contain a recognized volume/none exists.
-        // We also don't check whether IsPartitioned is TRUE, because if
-        // the partition is still empty space, we'll try to partition it.
-        if (CurrentPartition && !IsContainerPartition(CurrentPartition->PartitionType))
+        if (CurrentPartition)
             goto CreateInstallPartition;
 
-        if (USetupData.AutoPartition)
-        {
-            CurrentPartition = ListUi.CurrentPartition;
-            // TODO: Do more checks, and loop until we find a valid partition.
-            goto CreateInstallPartition;
-        }
-    } while (0);
+        DPRINT1("Unattended target unavailable, switching to manual selection\n");
+        IsUnattendedSetup = FALSE;
+        CancelUnattendedSetup(&USetupData);
+    }
 
     while (TRUE)
     {
@@ -1823,17 +1799,19 @@ CreateInstallPartition:
         {
             PPARTENTRY FreeEntry;
 
-            if (GetPartEntrySizeInBytes(CurrentPartition) <= Reserved)
+            if (GetPartEntrySizeInBytes(CurrentPartition) <= Reserved ||
+                !IsMediumLargeEnough(GetPartEntrySizeInBytes(CurrentPartition) - Reserved))
             {
                 MUIDisplayError(ERROR_INSUFFICIENT_PARTITION_SIZE, Ir, POPUP_WAIT_ANY_KEY,
                                 (ULONG)RoundingDivide(Reserved, MB));
                 return SELECT_PARTITION_PAGE;
             }
 
-            CreatePartition(PartitionList,
-                            CurrentPartition,
-                            Reserved,
-                            PARTITION_SYSTEM);
+            if (!CreatePartition(PartitionList, CurrentPartition, Reserved, PARTITION_SYSTEM))
+            {
+                MUIDisplayError(ERROR_WRITE_PTABLE, Ir, POPUP_WAIT_ENTER);
+                return SELECT_PARTITION_PAGE;
+            }
 
             /* Carry on in what is left of the region */
             FreeEntry = GetAdjUnpartitionedEntry(CurrentPartition, TRUE);
@@ -1855,11 +1833,11 @@ CreateInstallPartition:
 
         /* Automatically create the partition on the empty space;
          * it will be formatted later with default parameters */
-        CreatePartition(PartitionList,
-                        CurrentPartition,
-                        SizeBytes,
-                        0);
-        ASSERT(CurrentPartition->IsPartitioned);
+        if (!CreatePartition(PartitionList, CurrentPartition, SizeBytes, 0))
+        {
+            MUIDisplayError(ERROR_WRITE_PTABLE, Ir, POPUP_WAIT_ENTER);
+            return SELECT_PARTITION_PAGE;
+        }
         if (CurrentPartition->Volume)
             CurrentPartition->Volume->New |= VOLUME_NEW_AUTOCREATE;
     }
@@ -2474,7 +2452,8 @@ Restart:
 
     ASSERT(!FileSystemList);
 
-    if (IsUnattendedSetup)
+    /* A separate EFI system partition must remain FAT. */
+    if (IsUnattendedSetup && Volume == InstallVolume)
     {
         /* In unattended mode, preselect the file system */
         switch (USetupData.FsType)
@@ -2482,6 +2461,10 @@ Restart:
             /* 1 is for BtrFS */
             case 1:
                 DefaultFs = L"BTRFS";
+                break;
+
+            case 2:
+                DefaultFs = L"NTFS";
                 break;
 
             /* If we don't understand input, default to FAT */
