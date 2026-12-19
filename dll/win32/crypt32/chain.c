@@ -117,6 +117,10 @@ HCERTCHAINENGINE CRYPT_CreateChainEngine(HCERTSTORE root, DWORD system_store, co
     CertificateChainEngine *engine;
     HCERTSTORE worldStores[4];
 
+#ifdef __REACTOS__
+    /* The engine only reads its stores, so callers without write access still get them */
+    system_store |= CERT_STORE_MAXIMUM_ALLOWED_FLAG;
+#endif
     if(!root) {
         if(config->cbSize >= sizeof(CERT_CHAIN_ENGINE_CONFIG) && config->hExclusiveRoot)
             root = CertDuplicateStore(config->hExclusiveRoot);

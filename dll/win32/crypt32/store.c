@@ -494,6 +494,17 @@ static WINECRYPT_CERTSTORE *CRYPT_SysRegOpenStoreW(HCRYPTPROV hCryptProv,
                 rc = ERROR_FILE_EXISTS;
             }
         }
+#ifdef __REACTOS__
+        /* Maximum allowed drops to a read-only open when the key denies write */
+        if (rc == ERROR_ACCESS_DENIED &&
+            (dwFlags & CERT_STORE_MAXIMUM_ALLOWED_FLAG) &&
+            !(dwFlags & (CERT_STORE_READONLY_FLAG | CERT_STORE_CREATE_NEW_FLAG)))
+        {
+            rc = RegOpenKeyExW(root, storePath, 0, KEY_READ, &key);
+            if (!rc)
+                dwFlags |= CERT_STORE_READONLY_FLAG;
+        }
+#endif
         if (!rc)
         {
             store = CRYPT_RegOpenStore(hCryptProv, dwFlags, key);
@@ -534,6 +545,66 @@ static WINECRYPT_CERTSTORE *CRYPT_SysRegOpenStoreA(HCRYPTPROV hCryptProv,
     }
     return ret;
 }
+
+#ifdef __REACTOS__
+/**
+ * @brief Adds the physical stores that sit next to .Default in a system store.
+ *
+ * Local machine Root also carries the AuthRoot registry store. Current user
+ * stores other than My carry the local machine store, always opened read-only.
+ */
+static
+VOID
+CRYPT_SysAddPhysicalStores(
+    _In_ HCERTSTORE Collection,
+    _In_ DWORD Flags,
+    _In_ LPCWSTR StoreName)
+{
+    HCERTSTORE Physical;
+    DWORD Location;
+    DWORD OpenFlags;
+
+    Location = Flags & CERT_SYSTEM_STORE_LOCATION_MASK;
+    OpenFlags = Flags & ~(CERT_STORE_CREATE_NEW_FLAG | CERT_STORE_DELETE_FLAG);
+
+    if (Location == CERT_SYSTEM_STORE_LOCAL_MACHINE &&
+        !lstrcmpiW(StoreName, L"Root"))
+    {
+        Physical = CertOpenStore(CERT_STORE_PROV_SYSTEM_REGISTRY_W,
+                                 0,
+                                 0,
+                                 OpenFlags,
+                                 L"AuthRoot");
+        if (Physical)
+        {
+            CertAddStoreToCollection(Collection,
+                                     Physical,
+                                     (OpenFlags & CERT_STORE_READONLY_FLAG) ?
+                                         0 : CERT_PHYSICAL_STORE_ADD_ENABLE_FLAG,
+                                     0);
+            CertCloseStore(Physical, 0);
+        }
+        return;
+    }
+
+    if (Location != CERT_SYSTEM_STORE_CURRENT_USER ||
+        !lstrcmpiW(StoreName, L"My"))
+    {
+        return;
+    }
+
+    Physical = CertOpenStore(CERT_STORE_PROV_SYSTEM_W,
+                             0,
+                             0,
+                             CERT_SYSTEM_STORE_LOCAL_MACHINE | CERT_STORE_READONLY_FLAG,
+                             StoreName);
+    if (Physical)
+    {
+        CertAddStoreToCollection(Collection, Physical, 0, 0);
+        CertCloseStore(Physical, 0);
+    }
+}
+#endif
 
 static WINECRYPT_CERTSTORE *CRYPT_SysOpenStoreW(HCRYPTPROV hCryptProv,
  DWORD dwFlags, const void *pvPara)
@@ -581,6 +652,9 @@ static WINECRYPT_CERTSTORE *CRYPT_SysOpenStoreW(HCRYPTPROV hCryptProv,
              dwFlags & CERT_STORE_READONLY_FLAG ? 0 :
              CERT_PHYSICAL_STORE_ADD_ENABLE_FLAG, 0);
             CertCloseStore(regStore, 0);
+#ifdef __REACTOS__
+            CRYPT_SysAddPhysicalStores(store, dwFlags, pvPara);
+#else
             /* CERT_SYSTEM_STORE_CURRENT_USER returns both the HKCU and HKLM
              * stores.
              */
@@ -599,6 +673,7 @@ static WINECRYPT_CERTSTORE *CRYPT_SysOpenStoreW(HCRYPTPROV hCryptProv,
                     CertCloseStore(regStore, 0);
                 }
             }
+#endif
             /* System store doesn't need crypto provider, so close it */
             if (hCryptProv && !(dwFlags & CERT_STORE_NO_CRYPT_RELEASE_FLAG))
                 CryptReleaseContext(hCryptProv, 0);
