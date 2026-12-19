@@ -1455,6 +1455,14 @@ file_ref* create_fileref(device_extension* Vcb);
 NTSTATUS open_fileref_by_inode(_Requires_exclusive_lock_held_(_Curr_->fcb_lock) device_extension* Vcb, root* subvol, uint64_t inode, file_ref** pfr, PIRP Irp);
 
 // in fsctl.c
+NTSTATUS
+NTAPI
+ZeroTruncatedSector(
+    _Inout_ fcb *File,
+    _In_ uint64_t End,
+    _In_opt_ PIRP Irp,
+    _Inout_ PLIST_ENTRY Rollback);
+
 NTSTATUS fsctl_request(PDEVICE_OBJECT DeviceObject, PIRP* Pirp, uint32_t type);
 void do_unlock_volume(device_extension* Vcb);
 void trim_whole_device(device* dev);

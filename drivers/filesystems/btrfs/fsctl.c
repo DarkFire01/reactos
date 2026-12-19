@@ -1808,14 +1808,23 @@ end:
     return Status;
 }
 
-static NTSTATUS zero_data(device_extension* Vcb, fcb* fcb, uint64_t start, uint64_t length, PIRP Irp, LIST_ENTRY* rollback) {
+static
+NTSTATUS
+NTAPI
+ZeroExtentRange(
+    _Inout_ device_extension *Vcb,
+    _Inout_ fcb *fcb,
+    _In_ uint64_t start,
+    _In_ uint64_t length,
+    _In_opt_ PIRP Irp,
+    _Inout_ PLIST_ENTRY rollback,
+    _In_ bool make_inline)
+{
     NTSTATUS Status;
-    bool make_inline, compress;
+    bool compress;
     uint64_t start_data, end_data;
     ULONG buf_head;
     uint8_t* data;
-
-    make_inline = fcb->inode_item.st_size <= Vcb->options.max_inline || fcb_is_inline(fcb);
 
     if (!make_inline)
         compress = write_fcb_compressed(fcb);
@@ -1903,6 +1912,54 @@ static NTSTATUS zero_data(device_extension* Vcb, fcb* fcb, uint64_t start, uint6
             ERR("do_write_file returned %08lx\n", Status);
             return Status;
         }
+    }
+
+    return STATUS_SUCCESS;
+}
+
+static
+NTSTATUS
+NTAPI
+zero_data(
+    _Inout_ device_extension *Vcb,
+    _Inout_ fcb *File,
+    _In_ uint64_t Start,
+    _In_ uint64_t Length,
+    _In_opt_ PIRP Irp,
+    _Inout_ PLIST_ENTRY Rollback)
+{
+    return ZeroExtentRange(Vcb, File, Start, Length, Irp, Rollback,
+                           File->inode_item.st_size <= Vcb->options.max_inline || fcb_is_inline(File));
+}
+
+NTSTATUS
+NTAPI
+ZeroTruncatedSector(
+    _Inout_ fcb *File,
+    _In_ uint64_t End,
+    _In_opt_ PIRP Irp,
+    _Inout_ PLIST_ENTRY Rollback)
+{
+    uint64_t Limit = sector_align(End, File->Vcb->superblock.sector_size);
+    PLIST_ENTRY Entry;
+
+    if (End == Limit)
+        return STATUS_SUCCESS;
+
+    /* Holes and unwritten extents already read as zeros. */
+    for (Entry = File->extents.Flink; Entry != &File->extents; Entry = Entry->Flink)
+    {
+        extent *Ext = CONTAINING_RECORD(Entry, extent, list_entry);
+        EXTENT_DATA2 *Data;
+
+        if (Ext->ignore || Ext->extent_data.type != EXTENT_TYPE_REGULAR)
+            continue;
+        if (Ext->offset > End)
+            break;
+
+        Data = (EXTENT_DATA2 *)Ext->extent_data.data;
+        if (Data->size && End - Ext->offset < Data->num_bytes)
+            return ZeroExtentRange(File->Vcb, File, End, Limit - End, Irp, Rollback, false);
     }
 
     return STATUS_SUCCESS;

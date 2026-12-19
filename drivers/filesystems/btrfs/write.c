@@ -3312,6 +3312,10 @@ NTSTATUS truncate_file(fcb* fcb, uint64_t end, PIRP Irp, LIST_ENTRY* rollback) {
         return STATUS_SUCCESS;
     }
 
+    Status = ZeroTruncatedSector(fcb, end, Irp, rollback);
+    if (!NT_SUCCESS(Status))
+        return Status;
+
     Status = excise_extents(fcb->Vcb, fcb, sector_align(end, fcb->Vcb->superblock.sector_size),
                             sector_align(fcb->inode_item.st_size, fcb->Vcb->superblock.sector_size), Irp, rollback);
     if (!NT_SUCCESS(Status)) {
