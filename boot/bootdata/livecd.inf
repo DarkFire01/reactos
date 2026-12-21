@@ -7,6 +7,14 @@ HKLM,"SOFTWARE\Microsoft\Windows\CurrentVersion\Explorer\Shell Folders"
 
 [AddReg]
 
+; The live browser runs directly from the system directory.
+HKCR,"Applications\iexplore.exe\shell\open\command","",0x00020000,"""%SystemRoot%\iexplore.exe"" ""%1"""
+HKCR,"htmlfile\shell\open\command","",0x00020000,"""%SystemRoot%\iexplore.exe"" ""%1"""
+HKCR,"http\shell\open\command","",0x00020000,"""%SystemRoot%\iexplore.exe"" ""%1"""
+HKCR,"https\shell\open\command","",0x00020000,"""%SystemRoot%\iexplore.exe"" ""%1"""
+HKCR,"ftp\shell\open\command","",0x00020000,"""%SystemRoot%\iexplore.exe"" ""%1"""
+HKCR,"gopher\shell\open\command","",0x00020000,"""%SystemRoot%\iexplore.exe"" ""%1"""
+
 ; Input Methods
 HKCU,"Control Panel\Input Method","EnableHexNumpad",0x00000000,"1"
 
