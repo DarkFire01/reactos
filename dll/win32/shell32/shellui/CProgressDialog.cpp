@@ -141,9 +141,11 @@ void CProgressDialog::update_dialog(DWORD dwUpdate)
 void CProgressDialog::end_dialog()
 {
     SendMessageW(this->hwnd, WM_DLG_DESTROY, 0, 0);
-    /* native doesn't re-enable the window? */
     if (this->hwndDisabledParent)
+    {
         EnableWindow(this->hwndDisabledParent, TRUE);
+        this->hwndDisabledParent = NULL;
+    }
     this->hwnd = NULL;
 }
 
@@ -307,7 +309,7 @@ HRESULT WINAPI CProgressDialog::StartProgressDialog(HWND hwndParent, IUnknown *p
     if (hwndParent && (dwFlags & PROGDLG_MODAL))
     {
         HWND hwndDisable = GetAncestor(hwndParent, GA_ROOT);
-        if (EnableWindow(hwndDisable, FALSE))
+        if (hwndDisable && !EnableWindow(hwndDisable, FALSE))
             this->hwndDisabledParent = hwndDisable;
     }
 
