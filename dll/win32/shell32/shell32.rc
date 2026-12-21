@@ -26,10 +26,13 @@
 
 #include "shell32_version.rc"
 
+#include "dialogs/orbitfile_res.h"
+#include "dialogs/orbitfile.rc"
 #include "dialogs/orbitprop_res.h"
 #include "dialogs/orbitprop.rc"
 #include "dialogs/orbitopen_res.h"
 #include "dialogs/orbitopen.rc"
+
 LANGUAGE LANG_NEUTRAL, SUBLANG_NEUTRAL
 
 IDA_SHELLVIEW ACCELERATORS

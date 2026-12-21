@@ -9,6 +9,7 @@
  */
 
 #include <precomp.h>
+#include "../dialogs/orbitfile.h"
 
 WINE_DEFAULT_DEBUG_CHANNEL (shell);
 
@@ -623,9 +624,9 @@ CFSFolder::~CFSFolder()
 static const shvheader GenericSFHeader[] = {
     {IDS_SHV_COLUMN_NAME, SHCOLSTATE_TYPE_STR | SHCOLSTATE_ONBYDEFAULT, LVCFMT_LEFT, 18},
     {IDS_SHV_COLUMN_SIZE, SHCOLSTATE_TYPE_INT | SHCOLSTATE_ONBYDEFAULT, LVCFMT_RIGHT, 10},
-    {IDS_SHV_COLUMN_TYPE, SHCOLSTATE_TYPE_STR | SHCOLSTATE_ONBYDEFAULT, LVCFMT_LEFT, 10},
-    {IDS_SHV_COLUMN_MODIFIED, SHCOLSTATE_TYPE_DATE | SHCOLSTATE_ONBYDEFAULT, LVCFMT_LEFT, 15},
-    {IDS_SHV_COLUMN_ATTRIBUTES, SHCOLSTATE_TYPE_STR | SHCOLSTATE_ONBYDEFAULT, LVCFMT_LEFT, 8},
+    {IDS_SHV_COLUMN_TYPE, SHCOLSTATE_TYPE_STR | SHCOLSTATE_ONBYDEFAULT, LVCFMT_LEFT, 20},
+    {IDS_SHV_COLUMN_MODIFIED, SHCOLSTATE_TYPE_DATE | SHCOLSTATE_ONBYDEFAULT, LVCFMT_LEFT, 30},
+    {IDS_SHV_COLUMN_ATTRIBUTES, SHCOLSTATE_TYPE_STR | SHCOLSTATE_ONBYDEFAULT, LVCFMT_LEFT, 16},
     {IDS_SHV_COLUMN_COMMENTS, SHCOLSTATE_TYPE_STR | SHCOLSTATE_SLOW, LVCFMT_LEFT, 10},  // We don't currently support comments but CRegFolder does
 };
 
@@ -1637,6 +1638,13 @@ HRESULT WINAPI CFSFolder::SetNameOf(
     }
     else
     {
+        if (hwndOwner && !bIsFolder && *PathFindExtensionW(szSrc) &&
+            lstrcmpiW(PathFindExtensionW(szSrc), PathFindExtensionW(szDest)))
+        {
+            OrbitTransfer ui(hwndOwner, 1);
+            if (ui.Enabled() && !ui.ConfirmRename(szSrc, szDest))
+                return HRESULT_FROM_WIN32(ERROR_CANCELLED);
+        }
         hr = SHELL_SingleFileOperation(hwndOwner, FO_RENAME, szSrc, szDest, FOF_SILENT | FOF_ALLOWUNDO, NULL);
         if (SUCCEEDED(hr) && pPidlOut)
             hr = ParseDisplayName(hwndOwner, NULL, PathFindFileNameW(szDest), NULL, pPidlOut, NULL);

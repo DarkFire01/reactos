@@ -21,6 +21,8 @@ typedef struct _FILEOP_REQUEST
     IFileOperationProgressSink *pSink;
 } FILEOP_REQUEST, *PFILEOP_REQUEST;
 
+class OrbitTransfer;
+
 class CFileOperation :
     public CComCoClass<CFileOperation, &CLSID_FileOperation>,
     public CComObjectRootEx<CComMultiThreadModelNoCS>,
@@ -73,7 +75,9 @@ private:
 
     HRESULT _PerformRequest(
         _In_ const FILEOP_REQUEST *pReq,
-        _Out_ BOOL *pfSkipped);
+        _Out_ BOOL *pfSkipped,
+        _Inout_ OrbitTransfer &Ui,
+        _In_ UINT Index);
 
 public:
     CFileOperation();

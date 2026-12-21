@@ -33,6 +33,7 @@ list(APPEND SOURCE
     changenotify.cpp
     debughlp.cpp
     dialogs/dialogs.cpp
+    dialogs/orbitfile.cpp
     dialogs/orbitprop.cpp
     dialogs/drive.cpp
     dialogs/drvdefext.cpp

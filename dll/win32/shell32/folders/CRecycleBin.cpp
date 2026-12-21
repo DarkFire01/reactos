@@ -21,6 +21,7 @@
  */
 
 #include <precomp.h>
+#include "../dialogs/orbitfile.h"
 
 #include <mmsystem.h>
 #include <ntquery.h>
@@ -1326,7 +1327,7 @@ HRESULT WINAPI SHEmptyRecycleBinA(HWND hwnd, LPCSTR pszRootPath, DWORD dwFlags)
 
 HRESULT WINAPI SHEmptyRecycleBinW(HWND hwnd, LPCWSTR pszRootPath, DWORD dwFlags)
 {
-    WCHAR szBuffer[MAX_PATH];
+    WCHAR szBuffer[MAX_PATH] = {};
     DWORD count;
     LONG ret;
     IShellFolder *pDesktop, *pRecycleBin;
@@ -1378,7 +1379,13 @@ HRESULT WINAPI SHEmptyRecycleBinW(HWND hwnd, LPCWSTR pszRootPath, DWORD dwFlags)
         }
         pRecycleBin->Release();
 
-        switch (count)
+        OrbitTransfer ui(hwnd, 1);
+        if (count && ui.Enabled())
+        {
+            if (!ui.Delete(count == 1 ? szBuffer : NULL, count, FALSE, FALSE))
+                return S_OK;
+        }
+        else switch (count)
         {
             case 0:
                 /* no files, don't need confirmation */

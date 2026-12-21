@@ -23,6 +23,8 @@
  */
 
 #include "precomp.h"
+#include "dialogs/orbitfile.h"
+#include "dialogs/orbitfile_res.h"
 
 WINE_DEFAULT_DEBUG_CHANNEL(shell);
 
@@ -49,6 +51,12 @@ typedef struct
     void *CallerCallbackData;
     HWND hWndOwner;
     BOOL bHasDisplayedError;
+    OrbitTransfer *Ui;
+    DWORD ItemCount;
+    DWORD FirstError;
+    PWSTR ResultPath;
+    BOOL Replace;
+    UINT Skipped;
 } FILE_OPERATION;
 
 #define ERROR_SHELL_INTERNAL_FILE_NOT_FOUND 1026
@@ -79,6 +87,7 @@ static DWORD SHNotifyRemoveDirectoryW(LPCWSTR path);
 static DWORD SHNotifyDeleteFileW(FILE_OPERATION *op, LPCWSTR path);
 static DWORD SHNotifyMoveFileW(FILE_OPERATION *op, LPCWSTR src, LPCWSTR dest, BOOL isdir);
 static DWORD SHNotifyCopyFileW(FILE_OPERATION *op, LPCWSTR src, LPCWSTR dest, BOOL bFailIfExists);
+static BOOL CopyReplacement(_Inout_ FILE_OPERATION *Op, _In_ PCWSTR Source, _In_ PCWSTR Destination);
 static DWORD SHFindAttrW(LPCWSTR pName, BOOL fileOnly);
 static HRESULT copy_files(FILE_OPERATION *op, BOOL multiDest, const FILE_LIST *flFrom, FILE_LIST *flTo);
 static DWORD move_files(FILE_OPERATION *op, BOOL multiDest, const FILE_LIST *flFrom, const FILE_LIST *flTo);
@@ -108,6 +117,44 @@ static BOOL CanShowFileOpErrorUI(const SHFILEOPSTRUCTW &fos)
     if ((fos.fFlags & FOF_SILENT) && !fos.hwnd)
         return FALSE;
     return !(fos.fFlags & FOF_NOERRORUI);
+}
+
+static BOOL
+CanContinue(
+    _Inout_ FILE_OPERATION *Op)
+{
+    if (Op->Ui && !Op->Ui->CanProceed())
+        Op->bCancelled = TRUE;
+    return !Op->bCancelled && !Op->FirstError;
+}
+
+static int
+TransferError(
+    _Inout_ FILE_OPERATION *Op,
+    _In_ DWORD Error,
+    _In_ PCWSTR Path)
+{
+    if (Error == ERROR_CANCELLED || !CanContinue(Op))
+    {
+        Op->bCancelled = TRUE;
+        return IDCANCEL;
+    }
+    if (Op->Ui && CanShowFileOpErrorUI(*Op->req))
+    {
+        int choice = Op->Ui->Failure(Op->req->wFunc, Error, Path, TRUE, Op->bManyItems);
+        if (choice == IDYES)
+            return IDYES;
+        Op->req->fAnyOperationsAborted = TRUE;
+        if (choice == IDNO)
+        {
+            Op->Skipped++;
+            return IDNO;
+        }
+        Op->bHasDisplayedError = TRUE;
+        Op->bCancelled = TRUE;
+    }
+    Op->FirstError = Error;
+    return IDCANCEL;
 }
 
 static void HandleDesktopIniOp(PCWSTR Path)
@@ -374,6 +421,17 @@ static BOOL SHELL_ConfirmDialogW(HWND hWnd, int nKindOfDialog, LPCWSTR szDir, FI
 
 BOOL SHELL_ConfirmYesNoW(HWND hWnd, int nKindOfDialog, LPCWSTR szDir)
 {
+    if (nKindOfDialog == ASK_DELETE_FILE || nKindOfDialog == ASK_DELETE_FOLDER ||
+        nKindOfDialog == ASK_DELETE_MULTIPLE_ITEM)
+    {
+        OrbitTransfer ui(hWnd, 1);
+        if (ui.Enabled())
+        {
+            if (nKindOfDialog == ASK_DELETE_MULTIPLE_ITEM)
+                return ui.Delete(NULL, StrToIntW(szDir), FALSE, FALSE);
+            return ui.Delete(szDir, 1, FALSE, FALSE);
+        }
+    }
     return SHELL_ConfirmDialogW(hWnd, nKindOfDialog, szDir, NULL);
 }
 
@@ -444,13 +502,18 @@ BOOL SHELL_DeleteDirectoryW(FILE_OPERATION *op, LPCWSTR pszDir, BOOL bShowUI)
     WCHAR   szTemp[MAX_PATH];
 
     /* Make sure the directory exists before eventually prompting the user */
-    PathCombineW(szTemp, pszDir, L"*");
+    UINT skipped = op->Skipped;
+    if (!CanContinue(op) || !PathCombineW(szTemp, pszDir, L"*"))
+        return FALSE;
     hFind = FindFirstFileW(szTemp, &wfd);
     if (hFind == INVALID_HANDLE_VALUE)
       return FALSE;
 
     if (FAILED(FileOpCallback(op, FOCE_PREDELETEITEM, pszDir, NULL, wfd.dwFileAttributes)))
+    {
+        FindClose(hFind);
         return FALSE;
+    }
 
     if (!bShowUI || (ret = SHELL_ConfirmDialogW(op->hWndOwner, ASK_DELETE_FOLDER, pszDir, NULL)))
     {
@@ -458,20 +521,39 @@ BOOL SHELL_DeleteDirectoryW(FILE_OPERATION *op, LPCWSTR pszDir, BOOL bShowUI)
         {
             if (IsDotDir(wfd.cFileName))
                 continue;
-            PathCombineW(szTemp, pszDir, wfd.cFileName);
-            if (FILE_ATTRIBUTE_DIRECTORY & wfd.dwFileAttributes)
+            if (!PathCombineW(szTemp, pszDir, wfd.cFileName))
+            {
+                op->FirstError = ERROR_FILENAME_EXCED_RANGE;
+                ret = FALSE;
+                break;
+            }
+            if ((wfd.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) &&
+                (wfd.dwFileAttributes & FILE_ATTRIBUTE_REPARSE_POINT))
+            {
+                ret = SHNotifyRemoveDirectoryW(szTemp) == ERROR_SUCCESS;
+            }
+            else if (FILE_ATTRIBUTE_DIRECTORY & wfd.dwFileAttributes)
                 ret = SHELL_DeleteDirectoryW(op, szTemp, FALSE);
             else
                 ret = (SHNotifyDeleteFileW(op, szTemp) == ERROR_SUCCESS);
 
             if (op->progress != NULL)
                 op->bCancelled |= op->progress->HasUserCancelled();
-        } while (ret && FindNextFileW(hFind, &wfd) && !op->bCancelled);
+        } while (ret && CanContinue(op) && FindNextFileW(hFind, &wfd));
     }
+    DWORD error = ret ? ERROR_SUCCESS : GetLastError();
     FindClose(hFind);
-    if (ret)
-        ret = (SHNotifyRemoveDirectoryW(pszDir) == ERROR_SUCCESS);
-    FileOpCallback(op, FOCE_POSTDELETEITEM, pszDir, NULL, wfd.dwFileAttributes, ret ? S_OK : E_FAIL);
+    if (ret && CanContinue(op) && skipped == op->Skipped)
+    {
+        do
+        {
+            error = SHNotifyRemoveDirectoryW(pszDir);
+        } while (error && op->Ui && TransferError(op, error, pszDir) == IDYES);
+        ret = !error || skipped != op->Skipped;
+    }
+    FileOpCallback(op, FOCE_POSTDELETEITEM, pszDir, NULL, FILE_ATTRIBUTE_DIRECTORY,
+                   ret && skipped == op->Skipped && !op->bCancelled ? S_OK : E_FAIL);
+    SetLastError(error);
     return ret;
 }
 
@@ -580,6 +662,8 @@ static void _SetOperationTitle(FILE_OPERATION *op) {
 }
 
 static void _SetOperationTexts(FILE_OPERATION *op, LPCWSTR src, LPCWSTR dest) {
+    if (op->Ui && src)
+        op->Ui->Item(src, dest);
     if (op->progress == NULL || src == NULL)
         return;
     LPWSTR fileSpecS, pathSpecS, fileSpecD, pathSpecD;
@@ -641,6 +725,11 @@ DWORD CALLBACK SHCopyProgressRoutine(
     LPVOID lpData
 ) {
     FILE_OPERATION *op = (FILE_OPERATION *) lpData;
+    if (op->Ui)
+    {
+        op->Ui->Update(TotalBytesTransferred.QuadPart);
+        return CanContinue(op) ? PROGRESS_CONTINUE : PROGRESS_CANCEL;
+    }
 
     if (op->progress) {
         /*
@@ -660,7 +749,7 @@ DWORD CALLBACK SHCopyProgressRoutine(
         op->bCancelled = op->progress->HasUserCancelled();
     }
 
-    return 0;
+    return op->bCancelled ? PROGRESS_CANCEL : PROGRESS_CONTINUE;
 }
 
 
@@ -697,28 +786,44 @@ static DWORD SHNotifyDeleteFileW(FILE_OPERATION *op, LPCWSTR path)
     }
     UINT attrib = hFile != INVALID_HANDLE_VALUE ? wfd.dwFileAttributes : 0;
     BOOL aborted = FAILED(FileOpCallback(op, FOCE_PREDELETEITEM, path, NULL, attrib));
-    FindClose(hFile);
-    if (aborted)
+    if (hFile != INVALID_HANDLE_VALUE)
+        FindClose(hFile);
+    if (aborted || !CanContinue(op))
         return ERROR_CANCELLED;
 
-    ret = DeleteFileW(path);
-    if (!ret)
+    DWORD error;
+    do
     {
-      /* File may be write protected or a system file */
-      DWORD dwAttr = GetFileAttributesW(path);
-      if (IsAttrib(dwAttr, FILE_ATTRIBUTE_READONLY | FILE_ATTRIBUTE_SYSTEM))
-        if (SetFileAttributesW(path, dwAttr & ~(FILE_ATTRIBUTE_READONLY | FILE_ATTRIBUTE_SYSTEM)))
+        ret = DeleteFileW(path);
+        error = ret ? ERROR_SUCCESS : GetLastError();
+        if (error == ERROR_ACCESS_DENIED && IsAttrib(attrib, FILE_ATTRIBUTE_READONLY | FILE_ATTRIBUTE_SYSTEM) &&
+            SetFileAttributesW(path, attrib & ~(FILE_ATTRIBUTE_READONLY | FILE_ATTRIBUTE_SYSTEM)))
+        {
             ret = DeleteFileW(path);
-    }
+            error = ret ? ERROR_SUCCESS : GetLastError();
+            if (!ret)
+                SetFileAttributesW(path, attrib);
+        }
+        if (!error || !op->Ui)
+            break;
+        int choice = TransferError(op, error, path);
+        if (choice == IDNO)
+            error = ERROR_SUCCESS;
+        if (choice != IDYES)
+            break;
+    } while (CanContinue(op));
+
     FileOpCallback(op, FOCE_POSTDELETEITEM, path, NULL, attrib, ret ? S_OK : E_FAIL);
+    if (!error && op->Ui)
+        op->Ui->Finish(FileSize.QuadPart, FALSE);
     if (ret)
     {
-        // Bit of a hack to make the progress bar move. We don't have progress inside the file, so inform when done.
-        SHCopyProgressRoutine(FileSize, FileSize, FileSize, FileSize, 0, CALLBACK_STREAM_SWITCH, NULL, NULL, op);
+        if (op->progress)
+            SHCopyProgressRoutine(FileSize, FileSize, FileSize, FileSize, 0, CALLBACK_STREAM_SWITCH, NULL, NULL, op);
         SHChangeNotify(SHCNE_DELETE, SHCNF_PATHW, path, NULL);
-        return ERROR_SUCCESS;
     }
-    return GetLastError();
+    SetLastError(error);
+    return error;
 }
 
 /************************************************************************
@@ -804,14 +909,17 @@ static DWORD SHNotifyMoveFileW(FILE_OPERATION *op, LPCWSTR src, LPCWSTR dest, BO
     if (FAILED(FileOpCallback(op, IsRen ? FOCE_PRERENAMEITEM : FOCE_PREMOVEITEM, src, dest, attrib)))
         return ERROR_CANCELLED;
 
-    ret = MoveFileWithProgressW(src, dest, SHCopyProgressRoutine, op, MOVEFILE_REPLACE_EXISTING);
-
-    /* MOVEFILE_REPLACE_EXISTING fails with dirs, so try MoveFile */
-    if (!ret)
+    DWORD flags = !op->Ui || op->Replace ? MOVEFILE_REPLACE_EXISTING : 0;
+    if (!IsRen && !isdir && op->Ui && !op->Replace)
+        flags |= MOVEFILE_COPY_ALLOWED;
+    ret = MoveFileWithProgressW(src, dest, SHCopyProgressRoutine, op, flags);
+    if (!ret && op->Ui && op->Replace && !IsRen && !isdir && GetLastError() == ERROR_NOT_SAME_DEVICE)
+        ret = CopyReplacement(op, src, dest) && DeleteFileW(src);
+    if (!ret && !op->Ui && !op->bCancelled)
         ret = MoveFileW(src, dest);
     DWORD LastError = GetLastError();
 
-    if (!ret)
+    if (!ret && !op->bCancelled && !op->Ui)
     {
         DWORD dwAttr = SHFindAttrW(dest, FALSE);
         if (INVALID_FILE_ATTRIBUTES == dwAttr)
@@ -843,7 +951,7 @@ static DWORD SHNotifyMoveFileW(FILE_OPERATION *op, LPCWSTR src, LPCWSTR dest, BO
         }
         return ERROR_SUCCESS;
     }
-    return CheckForError(op, LastError, src);
+    return op->Ui ? LastError : CheckForError(op, LastError, src);
 }
 
 static BOOL SHIsCdRom(LPCWSTR path)
@@ -859,6 +967,31 @@ static BOOL SHIsCdRom(LPCWSTR path)
     tmp[0] = path[0];
 
     return GetDriveTypeW(tmp) == DRIVE_CDROM;
+}
+
+/* Commit replacements only after the last cancellable write. */
+static BOOL
+CopyReplacement(
+    _Inout_ FILE_OPERATION *Op,
+    _In_ PCWSTR Source,
+    _In_ PCWSTR Destination)
+{
+    WCHAR folder[MAX_PATH], temporary[MAX_PATH];
+    StringCchCopyW(folder, ARRAYSIZE(folder), Destination);
+    if (!PathRemoveFileSpecW(folder) || !GetTempFileNameW(folder, L"ROS", 0, temporary))
+        return FALSE;
+
+    if (CopyFileExW(Source, temporary, SHCopyProgressRoutine, Op, &Op->bCancelled, 0) &&
+        CanContinue(Op) && MoveFileExW(temporary, Destination, MOVEFILE_REPLACE_EXISTING))
+    {
+        return TRUE;
+    }
+
+    DWORD error = Op->bCancelled ? ERROR_CANCELLED : GetLastError();
+    SetFileAttributesW(temporary, FILE_ATTRIBUTE_NORMAL);
+    DeleteFileW(temporary);
+    SetLastError(error);
+    return FALSE;
 }
 
 /************************************************************************
@@ -889,21 +1022,16 @@ static DWORD SHNotifyCopyFileW(FILE_OPERATION *op, LPCWSTR src, LPCWSTR dest, BO
     if (FAILED(FileOpCallback(op, FOCE_PRECOPYITEM, src, dest, attribs)))
         return ERROR_CANCELLED;
 
-    if (IsAttrib(attribs, FILE_ATTRIBUTE_READONLY))
-        SetFileAttributesW(dest, attribs & ~FILE_ATTRIBUTE_READONLY);
-
-    if (GetFileAttributesW(dest) & FILE_ATTRIBUTE_READONLY)
+    if (op->Ui && !bFailIfExists)
+        ret = CopyReplacement(op, src, dest);
+    else
     {
-        SetFileAttributesW(dest, attribs & ~FILE_ATTRIBUTE_READONLY);
-        if (GetFileAttributesW(dest) & FILE_ATTRIBUTE_READONLY)
-        {
-            TRACE("[shell32, SHNotifyCopyFileW] STILL SHIT\n");
-        }
+        if (!bFailIfExists && IsAttrib(attribs, FILE_ATTRIBUTE_READONLY))
+            SetFileAttributesW(dest, attribs & ~FILE_ATTRIBUTE_READONLY);
+        ret = CopyFileExW(src, dest, SHCopyProgressRoutine, op, &op->bCancelled,
+                          bFailIfExists ? COPY_FILE_FAIL_IF_EXISTS : 0);
     }
-
-    ret = CopyFileExW(src, dest, SHCopyProgressRoutine, op, &op->bCancelled, bFailIfExists);
     const DWORD error = ret ? 0 : GetLastError();
-    ERR("FILECOPY %ls -> %ls error %lu\n", src, dest, error);
     FileOpCallback(op, FOCE_POSTCOPYITEM, src, dest, attribs, HRESULT_FROM_WIN32(error));
     if (!error)
     {
@@ -918,7 +1046,7 @@ static DWORD SHNotifyCopyFileW(FILE_OPERATION *op, LPCWSTR src, LPCWSTR dest, BO
         SHChangeNotify(SHCNE_CREATE, SHCNF_PATHW, dest, NULL);
         return ERROR_SUCCESS;
     }
-    return CheckForError(op, error, src);
+    return op->Ui ? error : CheckForError(op, error, src);
 }
 
 /*************************************************************************
@@ -1395,32 +1523,230 @@ static void destroy_file_list(FILE_LIST *flList)
     HeapFree(GetProcessHeap(), 0, flList->feFiles);
 }
 
-static CStringW try_find_new_name(LPCWSTR szDestPath)
+static CStringW
+try_find_new_name(
+    _In_ PCWSTR Path)
 {
-    CStringW mask(szDestPath);
-    CStringW ext(PathFindExtensionW(szDestPath));
-
-    // cut off extension before inserting a "new file" mask
-    if (!ext.IsEmpty())
-    {
-        mask = mask.Left(mask.GetLength() - ext.GetLength());
-    }
-    mask += L" (%d)" + ext;
-
-    CStringW newName;
-
-    // trying to find new file name
+    CStringW base(Path), name;
+    PCWSTR ext = PathIsDirectoryW(Path) ? L"" : PathFindExtensionW(Path);
+    base = base.Left(base.GetLength() - lstrlenW(ext));
     for (int i = 1; i < NEW_FILENAME_ON_COPY_TRIES; i++)
     {
-        newName.Format(mask, i);
+        name.Format(L"%s (%d)%s", (PCWSTR)base, i, ext);
+        if (name.GetLength() < MAX_PATH && !PathFileExistsW(name))
+            return name;
+    }
+    return CStringW();
+}
 
-        if (!PathFileExistsW(newName))
-        {
-            return newName;
-        }
+static BOOL
+ResolveTarget(
+    _Inout_ FILE_OPERATION *Op,
+    _In_ PCWSTR Source,
+    _Inout_ CStringW &Target,
+    _In_ BOOL Folder)
+{
+    Op->Replace = FALSE;
+    if (!CanContinue(Op))
+        return FALSE;
+    Op->Ui->Item(Source, Target);
+    if (!PathFileExistsW(Target))
+        return TRUE;
+
+    CStringW alternative = try_find_new_name(Target);
+    int choice;
+    if (Op->req->fFlags & FOF_RENAMEONCOLLISION)
+        choice = IDC_OP_ALTERNATE;
+    else if (Folder != !!PathIsDirectoryW(Target) || !lstrcmpiW(Source, Target))
+    {
+        Op->FirstError = !lstrcmpiW(Source, Target) ? DE_SAMEFILE : ERROR_ALREADY_EXISTS;
+        return FALSE;
+    }
+    else if (Op->req->fFlags & FOF_NOCONFIRMATION)
+        choice = IDYES;
+    else
+    {
+        choice = Op->Ui->Conflict(Op->req->wFunc, Source, Target,
+                                  alternative.IsEmpty() ? NULL : (PCWSTR)alternative,
+                                  Folder, Op->bManyItems);
     }
 
-    return CStringW();
+    switch (choice)
+    {
+        case IDYES:
+            Op->Replace = TRUE;
+            return TRUE;
+        case IDC_OP_ALTERNATE:
+            if (alternative.IsEmpty())
+            {
+                Op->FirstError = ERROR_ALREADY_EXISTS;
+                return FALSE;
+            }
+            Target = alternative;
+            if (Op->ResultPath)
+                StringCchCopyW(Op->ResultPath, MAX_PATH, Target);
+            return TRUE;
+        case IDNO:
+            Op->Skipped++;
+            Op->req->fAnyOperationsAborted = TRUE;
+            return FALSE;
+        default:
+            Op->bCancelled = TRUE;
+            return FALSE;
+    }
+}
+
+static BOOL
+TransferFile(
+    _Inout_ FILE_OPERATION *Op,
+    _In_ PCWSTR Source,
+    _In_ PCWSTR Destination)
+{
+    WIN32_FILE_ATTRIBUTE_DATA info = {};
+    GetFileAttributesExW(Source, GetFileExInfoStandard, &info);
+    ULONGLONG size = ((ULONGLONG)info.nFileSizeHigh << 32) | info.nFileSizeLow;
+    CStringW target(Destination);
+    BOOL success = FALSE;
+
+    if (ResolveTarget(Op, Source, target, FALSE))
+    {
+        while (CanContinue(Op))
+        {
+            DWORD error = Op->req->wFunc == FO_MOVE ?
+                          SHNotifyMoveFileW(Op, Source, target, FALSE) :
+                          SHNotifyCopyFileW(Op, Source, target, !Op->Replace);
+            if (!error)
+            {
+                success = TRUE;
+                break;
+            }
+            if (TransferError(Op, error, Source) != IDYES)
+                break;
+        }
+    }
+    Op->Ui->Finish(size, success);
+    return CanContinue(Op);
+}
+
+static void
+TransferDirectory(
+    _Inout_ FILE_OPERATION *Op,
+    _In_ PCWSTR Source,
+    _In_ PCWSTR Destination)
+{
+    CStringW target(Destination);
+    if (!ResolveTarget(Op, Source, target, TRUE))
+        return;
+
+    BOOL move = Op->req->wFunc == FO_MOVE;
+    BOOL merge = Op->Replace;
+    UINT skipped = Op->Skipped;
+    Op->Ui->Item(Source, target);
+    if (move && !merge && PathIsSameRootW(Source, target))
+    {
+        while (CanContinue(Op))
+        {
+            DWORD error = SHNotifyMoveFileW(Op, Source, target, TRUE);
+            if (!error || TransferError(Op, error, Source) != IDYES)
+                return;
+        }
+        return;
+    }
+
+    DWORD attributes = GetFileAttributesW(Source);
+    if (attributes != INVALID_FILE_ATTRIBUTES && (attributes & FILE_ATTRIBUTE_REPARSE_POINT))
+    {
+        Op->FirstError = ERROR_NOT_SUPPORTED;
+        return;
+    }
+    WCHAR pattern[MAX_PATH + 1] = {}, folder[MAX_PATH + 1] = {};
+    if (!PathCombineW(pattern, Source, L"*") ||
+        FAILED(StringCchCopyW(folder, MAX_PATH, target)))
+    {
+        Op->FirstError = ERROR_FILENAME_EXCED_RANGE;
+        return;
+    }
+    if (move && FAILED(FileOpCallback(Op, FOCE_PREMOVEITEM, Source, folder, FILE_ATTRIBUTE_DIRECTORY)))
+    {
+        Op->bCancelled = TRUE;
+        return;
+    }
+
+    DWORD error = ERROR_SUCCESS;
+    if (!merge)
+    {
+        do
+        {
+            error = SHNotifyCreateDirectoryW(folder, NULL);
+        } while (error && TransferError(Op, error, folder) == IDYES);
+    }
+    if (!error && CanContinue(Op))
+    {
+        FILE_LIST from = {}, to = {};
+        PWSTR result = Op->ResultPath;
+        Op->ResultPath = NULL;
+        error = parse_file_list(&from, pattern);
+        if (!error)
+            error = parse_file_list(&to, folder);
+        if (!error && from.dwNumFiles)
+            error = move ? move_files(Op, FALSE, &from, &to) : copy_files(Op, FALSE, &from, &to);
+        Op->ResultPath = result;
+        destroy_file_list(&from);
+        destroy_file_list(&to);
+        if (!error && move && skipped == Op->Skipped && CanContinue(Op))
+        {
+            do
+            {
+                error = SHNotifyRemoveDirectoryW(Source);
+            } while (error && TransferError(Op, error, Source) == IDYES);
+        }
+    }
+    if (error && !Op->FirstError && skipped == Op->Skipped)
+        Op->FirstError = error;
+    if (move)
+        FileOpCallback(Op, FOCE_POSTMOVEITEM, Source, folder, FILE_ATTRIBUTE_DIRECTORY,
+                       !error && skipped == Op->Skipped && !Op->bCancelled ? S_OK : E_FAIL);
+}
+
+static void
+TransferEntry(
+    _Inout_ FILE_OPERATION *Op,
+    _In_ const FILE_ENTRY *Entry,
+    _In_ const FILE_ENTRY *Destination,
+    _In_ BOOL IntoDirectory)
+{
+    BOOL folder = IsAttribDir(Entry->attributes);
+    if (folder && ((Op->req->fFlags & FOF_FILESONLY && Entry->bFromWildcard) ||
+                   IsDotDir(Entry->szFilename)))
+    {
+        return;
+    }
+
+    WCHAR combined[MAX_PATH];
+    PCWSTR path = Destination->szFullPath;
+    if (IntoDirectory && !Op->ResultPath)
+    {
+        if (!PathCombineW(combined, path, Entry->szFilename))
+        {
+            Op->FirstError = ERROR_FILENAME_EXCED_RANGE;
+            return;
+        }
+        if (!PathFileExistsW(path))
+        {
+            DWORD error;
+            do
+            {
+                error = SHNotifyCreateDirectoryW(path, NULL);
+            } while (error && TransferError(Op, error, path) == IDYES);
+            if (error)
+                return;
+        }
+        path = combined;
+    }
+    if (folder)
+        TransferDirectory(Op, Entry->szFullPath, path);
+    else
+        TransferFile(Op, Entry->szFullPath, path);
 }
 
 static void copy_dir_to_dir(FILE_OPERATION *op, const FILE_ENTRY *feFrom, LPCWSTR szDestPath)
@@ -1608,6 +1934,8 @@ static HRESULT copy_files(FILE_OPERATION *op, BOOL multiDest, const FILE_LIST *f
 
     for (i = 0; i < flFrom->dwNumFiles; i++)
     {
+        if (!CanContinue(op))
+            return ERROR_CANCELLED;
         entryToCopy = &flFrom->feFiles[i];
 
         if ((multiDest) &&
@@ -1623,6 +1951,13 @@ static HRESULT copy_files(FILE_OPERATION *op, BOOL multiDest, const FILE_LIST *f
         }
 
         create_dest_dirs(fileDest->szDirectory);
+
+        if (op->Ui)
+        {
+            TransferEntry(op, entryToCopy, fileDest, IsAttribDir(fileDest->attributes) ||
+                          (flFrom->dwNumFiles > 1 && flTo->dwNumFiles == 1));
+            continue;
+        }
 
         if (!lstrcmpiW(entryToCopy->szFullPath, fileDest->szFullPath))
         {
@@ -1662,8 +1997,15 @@ static HRESULT copy_files(FILE_OPERATION *op, BOOL multiDest, const FILE_LIST *f
     return ERROR_SUCCESS;
 }
 
-static BOOL confirm_delete_list(HWND hWnd, DWORD fFlags, BOOL fTrash, const FILE_LIST *flFrom)
+static BOOL confirm_delete_list(FILE_OPERATION *op, DWORD fFlags, BOOL fTrash, const FILE_LIST *flFrom)
 {
+    HWND hWnd = op->hWndOwner;
+    if (op->Ui)
+    {
+        PCWSTR path = flFrom->dwNumFiles == 1 ? flFrom->feFiles[0].szFullPath : NULL;
+        return op->Ui->Delete(path, flFrom->dwNumFiles, fTrash, FALSE);
+    }
+
     if (flFrom->dwNumFiles > 1)
     {
         WCHAR tmp[8];
@@ -1702,7 +2044,7 @@ static HRESULT delete_files(FILE_OPERATION *op, const FILE_LIST *flFrom)
     if (bTrash && SHELL_GetSetting(SSF_NOCONFIRMRECYCLE, fNoConfirmRecycle))
         confirm = FALSE;
     if (confirm || (!bTrash && op->req->fFlags & FOF_WANTNUKEWARNING))
-        if (!confirm_delete_list(op->hWndOwner, op->req->fFlags, bTrash, flFrom))
+        if (!confirm_delete_list(op, op->req->fFlags, bTrash, flFrom))
         {
             op->req->fAnyOperationsAborted = TRUE;
             return 0;
@@ -1723,8 +2065,12 @@ static HRESULT delete_files(FILE_OPERATION *op, const FILE_LIST *flFrom)
 
     for (i = 0; i < flFrom->dwNumFiles; i++)
     {
+        if (!CanContinue(op))
+            return ERROR_CANCELLED;
         bPathExists = TRUE;
         fileEntry = &flFrom->feFiles[i];
+        if (op->Ui)
+            op->Ui->Item(fileEntry->szFullPath, NULL);
 
         if (!IsAttribFile(fileEntry->attributes) &&
             (op->req->fFlags & FOF_FILESONLY && fileEntry->bFromWildcard))
@@ -1737,12 +2083,17 @@ static HRESULT delete_files(FILE_OPERATION *op, const FILE_LIST *flFrom)
             {
                 UINT event = IsAttribFile(fileEntry->attributes) ? SHCNE_DELETE : SHCNE_RMDIR;
                 SHChangeNotify(event, SHCNF_PATHW, fileEntry->szFullPath, NULL);
+                if (op->Ui)
+                    op->Ui->Finish(0, FALSE);
                 continue;
             }
 
             /* Note: Windows silently deletes the file in such a situation, we show a dialog */
             if (!(op->req->fFlags & FOF_NOCONFIRMATION) || (op->req->fFlags & FOF_WANTNUKEWARNING))
-                bDelete = SHELL_ConfirmDialogW(op->hWndOwner, ASK_CANT_TRASH_ITEM, fileEntry->szFullPath, NULL);
+            {
+                bDelete = op->Ui ? op->Ui->Delete(fileEntry->szFullPath, 1, FALSE, TRUE) :
+                          SHELL_ConfirmDialogW(op->hWndOwner, ASK_CANT_TRASH_ITEM, fileEntry->szFullPath, NULL);
+            }
             else
                 bDelete = TRUE;
 
@@ -1756,6 +2107,8 @@ static HRESULT delete_files(FILE_OPERATION *op, const FILE_LIST *flFrom)
         /* delete the file or directory */
         if (IsAttribFile(fileEntry->attributes))
             bPathExists = (ERROR_SUCCESS == SHNotifyDeleteFileW(op, fileEntry->szFullPath));
+        else if (fileEntry->attributes & FILE_ATTRIBUTE_REPARSE_POINT)
+            bPathExists = (ERROR_SUCCESS == SHNotifyRemoveDirectoryW(fileEntry->szFullPath));
         else
             bPathExists = SHELL_DeleteDirectoryW(op, fileEntry->szFullPath, FALSE);
 
@@ -1902,6 +2255,8 @@ static DWORD move_files(FILE_OPERATION *op, BOOL multiDest, const FILE_LIST *flF
     fileDest = &flTo->feFiles[0];
     for (i = 0; i < flFrom->dwNumFiles; i++)
     {
+        if (!CanContinue(op))
+            return ERROR_CANCELLED;
         entryToMove = &flFrom->feFiles[i];
 
         if (!PathFileExistsW(fileDest->szDirectory))
@@ -1918,6 +2273,13 @@ static DWORD move_files(FILE_OPERATION *op, BOOL multiDest, const FILE_LIST *flF
                 flTo->feFiles[i].bExists = TRUE;
                 flTo->feFiles[i].attributes = FILE_ATTRIBUTE_DIRECTORY;
             }
+        }
+
+        if (op->Ui)
+        {
+            TransferEntry(op, entryToMove, fileDest, IsAttribDir(fileDest->attributes) ||
+                          (flFrom->dwNumFiles > 1 && flTo->dwNumFiles == 1));
+            continue;
         }
 
         if ((flFrom->dwNumFiles > 1 && flTo->dwNumFiles == 1) ||
@@ -1980,7 +2342,12 @@ static HRESULT rename_files(FILE_OPERATION *op,  const FILE_LIST *flFrom, const 
     if (feTo->bExists)
         return ERROR_ALREADY_EXISTS;
 
-    return SHNotifyMoveFileW(op, feFrom->szFullPath, feTo->szFullPath, IsAttribDir(feFrom->attributes));
+    DWORD error;
+    do
+    {
+        error = SHNotifyMoveFileW(op, feFrom->szFullPath, feTo->szFullPath, IsAttribDir(feFrom->attributes));
+    } while (error && op->Ui && TransferError(op, error, feFrom->szFullPath) == IDYES);
+    return error;
 }
 
 /* alert the user if an unsupported flag is used */
@@ -2020,10 +2387,8 @@ validate_operation(FILE_OPERATION &op, FILE_LIST *flFrom, FILE_LIST *flTo)
             feFrom = &flFrom->feFiles[i];
             StringCbCopyW(szFrom, sizeof(szFrom), feFrom->szFullPath);
             StringCbCopyW(szTo, sizeof(szTo), feTo->szFullPath);
-            if (IsAttribDir(feTo->attributes))
-            {
-                PathAppendW(szTo, feFrom->szFilename);
-            }
+            if (!op.ResultPath && IsAttribDir(feTo->attributes) && !PathAppendW(szTo, feFrom->szFilename))
+                return ERROR_FILENAME_EXCED_RANGE;
 
             // same path?
             if (lstrcmpiW(szFrom, szTo) == 0 &&
@@ -2031,6 +2396,8 @@ validate_operation(FILE_OPERATION &op, FILE_LIST *flFrom, FILE_LIST *flTo)
             {
                 if (CanShowFileOpErrorUI(*lpFileOp))
                 {
+                    if (op.Ui)
+                        return DE_SAMEFILE;
                     if (wFunc == FO_MOVE)
                     {
                         strTitle.LoadStringW(IDS_MOVEERRORTITLE);
@@ -2068,6 +2435,8 @@ validate_operation(FILE_OPERATION &op, FILE_LIST *flFrom, FILE_LIST *flTo)
                     {
                         if (CanShowFileOpErrorUI(*lpFileOp))
                         {
+                            if (op.Ui)
+                                return DE_DESTSUBTREE;
                             if (wFunc == FO_MOVE)
                             {
                                 strTitle.LoadStringW(IDS_MOVEERRORTITLE);
@@ -2092,7 +2461,14 @@ validate_operation(FILE_OPERATION &op, FILE_LIST *flFrom, FILE_LIST *flTo)
     return ERROR_SUCCESS;
 }
 
-int SHELL32_FileOperation(LPSHFILEOPSTRUCTW lpFileOp, FILEOPCALLBACK Callback, void *CallerData)
+static int
+RunFileOperation(
+    _Inout_ LPSHFILEOPSTRUCTW lpFileOp,
+    _In_opt_ FILEOPCALLBACK Callback,
+    _In_opt_ void *CallerData,
+    _Inout_ OrbitTransfer &Ui,
+    _In_ UINT Index,
+    _Inout_opt_ PWSTR ResultPath)
 {
     FILE_OPERATION op;
     FILE_LIST flFrom, flTo;
@@ -2125,9 +2501,11 @@ int SHELL32_FileOperation(LPSHFILEOPSTRUCTW lpFileOp, FILEOPCALLBACK Callback, v
 
     ZeroMemory(&op, sizeof(op));
     op.req = lpFileOp;
+    op.Ui = Ui.Enabled() ? &Ui : NULL;
+    op.ResultPath = op.Ui ? ResultPath : NULL;
     op.totalSize.QuadPart = 0ull;
     op.completedSize.QuadPart = 0ull;
-    op.bManyItems = (flFrom.dwNumFiles > 1);
+    op.bManyItems = flFrom.dwNumFiles > 1 || (op.Ui && flFrom.bAnyDirectories);
     op.Callback = Callback;
     op.CallerCallbackData = CallerData;
     op.hWndOwner = GetAncestor(lpFileOp->hwnd, GA_ROOT);
@@ -2136,17 +2514,36 @@ int SHELL32_FileOperation(LPSHFILEOPSTRUCTW lpFileOp, FILEOPCALLBACK Callback, v
     if (ret)
         goto cleanup;
 
-    if (lpFileOp->wFunc != FO_RENAME && !(lpFileOp->fFlags & FOF_SILENT)) {
-        ret = CoCreateInstance(CLSID_ProgressDialog,
-                               NULL,
-                               CLSCTX_INPROC_SERVER,
-                               IID_PPV_ARG(IProgressDialog, &op.progress));
-        if (FAILED(ret))
-            goto cleanup;
+    if (lpFileOp->wFunc != FO_RENAME && !(lpFileOp->fFlags & FOF_SILENT))
+    {
+        if (op.Ui)
+        {
+            Ui.Begin(lpFileOp->wFunc, Index);
+            if (lpFileOp->wFunc == FO_DELETE && (lpFileOp->fFlags & FOF_ALLOWUNDO) &&
+                flFrom.dwNumFiles && TRASH_CanTrashFile(flFrom.feFiles[0].szFullPath))
+                op.ItemCount = flFrom.dwNumFiles;
+            else
+                _FileOpCountManager(&op, &flFrom);
+            Ui.Ready(op.totalSize.QuadPart, op.ItemCount);
+            if (!CanContinue(&op))
+            {
+                ret = ERROR_CANCELLED;
+                goto cleanup;
+            }
+        }
+        else
+        {
+            ret = CoCreateInstance(CLSID_ProgressDialog,
+                                   NULL,
+                                   CLSCTX_INPROC_SERVER,
+                                   IID_PPV_ARG(IProgressDialog, &op.progress));
+            if (FAILED(ret))
+                goto cleanup;
 
-        op.progress->StartProgressDialog(op.hWndOwner, NULL, PROGDLG_NORMAL & PROGDLG_AUTOTIME, NULL);
-        _SetOperationTitle(&op);
-        _FileOpCountManager(&op, &flFrom);
+            op.progress->StartProgressDialog(op.hWndOwner, NULL, PROGDLG_NORMAL & PROGDLG_AUTOTIME, NULL);
+            _SetOperationTitle(&op);
+            _FileOpCountManager(&op, &flFrom);
+        }
     }
 
     FileOpCallback(&op, FOCE_STARTOPERATIONS, NULL, NULL, 0);
@@ -2183,7 +2580,11 @@ cleanup:
     else if (lpFileOp->fFlags & FOF_ALLOWUNDO)
         SHUpdateRecycleBinIcon();
 
-    if (ret == ERROR_CANCELLED)
+    if (op.FirstError)
+        ret = op.FirstError;
+    else if (op.bCancelled)
+        ret = ERROR_CANCELLED;
+    if (op.bCancelled || ret == ERROR_CANCELLED)
         lpFileOp->fAnyOperationsAborted = TRUE;
     if (ret == ERROR_SHELL_INTERNAL_FILE_NOT_FOUND && LOBYTE(GetVersion()) >= 6)
         ret = ERROR_FILE_NOT_FOUND;
@@ -2192,13 +2593,31 @@ cleanup:
     TRACE("SHFO FINISHOPERATIONS %#x (%d)\n", hr, ret);
     FileOpCallback(&op, FOCE_FINISHOPERATIONS, NULL, NULL, 0, hr);
 
-    if (FAILED(hr) && CanShowFileOpErrorUI(*op.req) && !op.bHasDisplayedError)
-        SHELL_ErrorBox(op.hWndOwner, hr);
+    if (FAILED(hr) && CanShowFileOpErrorUI(*op.req) && !op.bHasDisplayedError &&
+        ret != ERROR_CANCELLED && ret != DE_OPCANCELLED)
+    {
+        if (op.Ui)
+            Ui.Failure(lpFileOp->wFunc, ret, lpFileOp->pFrom, FALSE, FALSE);
+        else
+            SHELL_ErrorBox(op.hWndOwner, hr);
+    }
 
     if (SUCCEEDED(hrInit))
         CoUninitialize();
 
     return ret;
+}
+
+int
+SHELL32_FileOperation(
+    _Inout_ LPSHFILEOPSTRUCTW lpFileOp,
+    _In_opt_ FILEOPCALLBACK Callback,
+    _In_opt_ void *CallerData)
+{
+    if (!lpFileOp)
+        return ERROR_INVALID_PARAMETER;
+    OrbitTransfer ui(GetAncestor(lpFileOp->hwnd, GA_ROOT), 1);
+    return RunFileOperation(lpFileOp, Callback, CallerData, ui, 0, NULL);
 }
 
 /*************************************************************************
@@ -2508,6 +2927,8 @@ _FileOpCountManager(FILE_OPERATION *op, const FILE_LIST *from)
 
     for (UINT i = 0; i < from->dwNumFiles; i++)
     {
+        if (!CanContinue(op))
+            break;
         entryToCount = &from->feFiles[i];
 
         WCHAR theFileName[MAX_PATH];
@@ -2529,6 +2950,8 @@ _FileOpCount(FILE_OPERATION *op, LPWSTR pwszBuf, BOOL bFolder, DWORD *ticks)
         return FALSE;
 
     if (bFolder) {
+        if (cchFilenameMax < 3)
+            return FALSE;
         *(pwszFilename++) = '\\';
         --cchFilenameMax;
         /* Find all files, FIXME: shouldn't be "*"? */
@@ -2551,8 +2974,13 @@ _FileOpCount(FILE_OPERATION *op, LPWSTR pwszBuf, BOOL bFolder, DWORD *ticks)
             if (!wcscmp(wfd.cFileName, L".") || !wcscmp(wfd.cFileName, L".."))
                 continue;
 
-            StringCchCopyW(pwszFilename, cchFilenameMax, wfd.cFileName);
-            _FileOpCount(op, pwszBuf, TRUE, ticks);
+            if (!(wfd.dwFileAttributes & FILE_ATTRIBUTE_REPARSE_POINT) &&
+                SUCCEEDED(StringCchCopyW(pwszFilename, cchFilenameMax, wfd.cFileName)))
+            {
+                _FileOpCount(op, pwszBuf, TRUE, ticks);
+                if (op->bCancelled)
+                    break;
+            }
         }
         else
         {
@@ -2560,6 +2988,7 @@ _FileOpCount(FILE_OPERATION *op, LPWSTR pwszBuf, BOOL bFolder, DWORD *ticks)
             FileSize.u.LowPart  = wfd.nFileSizeLow;
             FileSize.u.HighPart = wfd.nFileSizeHigh;
             op->totalSize.QuadPart += FileSize.QuadPart;
+            op->ItemCount++;
         }
         if (GetTickCount() - *ticks > (DWORD) 500)
         {
@@ -2567,7 +2996,7 @@ _FileOpCount(FILE_OPERATION *op, LPWSTR pwszBuf, BOOL bFolder, DWORD *ticks)
             if (op->progress != NULL)
                 op->bCancelled = op->progress->HasUserCancelled();
 
-            if (op->bCancelled)
+            if (!CanContinue(op))
                 break;
             *ticks = GetTickCount();
         }
@@ -2990,7 +3419,9 @@ CFileOperation::_CreateNewItem(
 HRESULT
 CFileOperation::_PerformRequest(
     _In_ const FILEOP_REQUEST *pReq,
-    _Out_ BOOL *pfSkipped)
+    _Out_ BOOL *pfSkipped,
+    _Inout_ OrbitTransfer &Ui,
+    _In_ UINT Index)
 {
     WCHAR szSource[MAX_PATH], szDest[MAX_PATH], szTarget[MAX_PATH];
     WCHAR szFrom[MAX_PATH + 1], szTo[MAX_PATH + 1];
@@ -3046,7 +3477,17 @@ CFileOperation::_PerformRequest(
 
     if (pReq->uKind == FILEOP_KIND_NEWITEM)
     {
-        hr = _CreateNewItem(pReq, szTarget);
+        for (;;)
+        {
+            hr = _CreateNewItem(pReq, szTarget);
+            if (SUCCEEDED(hr) || !Ui.Enabled() || (m_dwFlags & FOF_NOERRORUI))
+                break;
+            int choice = Ui.Failure(0, HRESULT_CODE(hr), szTarget, TRUE, FALSE);
+            if (choice == IDNO)
+                *pfSkipped = TRUE;
+            if (choice != IDYES)
+                break;
+        }
     }
     else
     {
@@ -3077,7 +3518,7 @@ CFileOperation::_PerformRequest(
                 break;
         }
 
-        nResult = SHFileOperationW(&fos);
+        nResult = RunFileOperation(&fos, NULL, NULL, Ui, Index, szTarget);
         if (fos.fAnyOperationsAborted || nResult == DE_OPCANCELLED || nResult == ERROR_CANCELLED)
         {
             m_fAnyAborted = TRUE;
@@ -3338,6 +3779,8 @@ CFileOperation::PerformOperations()
     if (!m_cRequests)
         return E_UNEXPECTED;
 
+    OrbitTransfer ui(m_hwndOwner, m_cRequests);
+
     for (j = 0; j < m_cSinks; j++)
     {
         if (m_rgSinks[j])
@@ -3351,7 +3794,13 @@ CFileOperation::PerformOperations()
 
     for (i = 0; i < m_cRequests; i++)
     {
-        hrItem = _PerformRequest(&m_rgRequests[i], &fSkipped);
+        hrItem = _PerformRequest(&m_rgRequests[i], &fSkipped, ui, i);
+        if (!ui.CanProceed())
+        {
+            m_fAnyAborted = TRUE;
+            hr = HRESULT_FROM_WIN32(ERROR_CANCELLED);
+            break;
+        }
 
         /* Without early failure a skipped or failed item only marks the run as aborted */
         if (FAILED(hrItem))

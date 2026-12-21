@@ -1,0 +1,122 @@
+/* Orbit file operations */
+LANGUAGE LANG_ENGLISH, SUBLANG_ENGLISH_US
+
+IDD_ORBIT_TRANSFER DIALOGEX 0, 0, 312, 190
+STYLE DS_SHELLFONT | DS_CENTER | WS_POPUP | WS_CAPTION | WS_SYSMENU | WS_MINIMIZEBOX | WS_CLIPCHILDREN
+EXSTYLE WS_EX_APPWINDOW
+FONT 9, "Source Sans Pro"
+BEGIN
+    LTEXT "", IDC_OP_HEADING, 12, 8, 288, 17, SS_NOPREFIX | SS_ENDELLIPSIS
+    LTEXT "", IDC_OP_ROUTE, 12, 28, 288, 12, SS_NOPREFIX | SS_PATHELLIPSIS
+    CONTROL "", IDC_OP_METER, "Static", SS_OWNERDRAW, 12, 43, 288, 11
+    LTEXT "", IDC_OP_ITEM, 12, 59, 288, 12, SS_NOPREFIX | SS_PATHELLIPSIS
+    CONTROL "", IDC_OP_GRAPH, "Static", SS_OWNERDRAW, 12, 76, 288, 34
+    LTEXT "Time remaining", IDC_OP_ETA_LABEL, 12, 115, 85, 11
+    LTEXT "", IDC_OP_ETA, 100, 115, 200, 11, SS_NOPREFIX | SS_ENDELLIPSIS
+    LTEXT "Items remaining", IDC_OP_LEFT_LABEL, 12, 128, 85, 11
+    LTEXT "", IDC_OP_LEFT, 100, 128, 200, 11, SS_NOPREFIX | SS_ENDELLIPSIS
+    LTEXT "Speed", IDC_OP_SPEED_LABEL, 12, 141, 85, 11
+    LTEXT "", IDC_OP_SPEED, 100, 141, 200, 11, SS_NOPREFIX | SS_ENDELLIPSIS
+    PUSHBUTTON "Fewer &details", IDC_OP_DETAILS, 12, 165, 76, 16
+    PUSHBUTTON "&Pause", IDC_OP_PAUSE, 178, 165, 58, 16
+    PUSHBUTTON "Cancel", IDCANCEL, 242, 165, 58, 16
+END
+
+IDD_ORBIT_CONFLICT DIALOGEX 0, 0, 320, 182
+STYLE DS_SHELLFONT | DS_CENTER | DS_MODALFRAME | WS_POPUP | WS_CAPTION | WS_SYSMENU
+FONT 9, "Source Sans Pro"
+BEGIN
+    LTEXT "", IDC_OP_HEADING, 12, 9, 296, 16, SS_NOPREFIX | SS_ENDELLIPSIS
+    CONTROL "", IDYES, "Button", BS_OWNERDRAW | WS_TABSTOP, 8, 24, 304, 43
+    CONTROL "", IDNO, "Button", BS_OWNERDRAW | WS_TABSTOP, 8, 68, 304, 43
+    CONTROL "", IDC_OP_ALTERNATE, "Button", BS_OWNERDRAW | WS_TABSTOP, 8, 112, 304, 33
+    AUTOCHECKBOX "Do this for &all remaining conflicts", IDC_OP_ALL, 12, 157, 219, 16
+    DEFPUSHBUTTON "Cancel", IDCANCEL, 250, 157, 58, 16
+END
+
+IDD_ORBIT_QUESTION DIALOGEX 0, 0, 316, 131
+STYLE DS_SHELLFONT | DS_CENTER | DS_MODALFRAME | WS_POPUP | WS_CAPTION | WS_SYSMENU
+FONT 9, "Source Sans Pro"
+BEGIN
+    CONTROL "", IDC_OP_ICON, "Static", SS_OWNERDRAW, 10, 11, 25, 26
+    LTEXT "", IDC_OP_HEADING, 42, 8, 264, 25, SS_NOPREFIX
+    LTEXT "", IDC_OP_ITEM, 42, 35, 264, 13, SS_NOPREFIX | SS_ENDELLIPSIS
+    LTEXT "", IDC_OP_ROUTE, 42, 47, 264, 12, SS_PATHELLIPSIS | SS_NOPREFIX
+    LTEXT "", IDC_OP_INFO, 42, 59, 264, 12, SS_NOPREFIX | SS_ENDELLIPSIS
+    LTEXT "", IDC_OP_HINT, 42, 71, 264, 26, SS_NOPREFIX
+    AUTOCHECKBOX "Apply to &all", IDC_OP_ALL, 10, 106, 99, 16
+    PUSHBUTTON "", IDYES, 112, 106, 67, 16
+    PUSHBUTTON "&Skip", IDNO, 185, 106, 57, 16
+    DEFPUSHBUTTON "Cancel", IDCANCEL, 248, 106, 57, 16
+END
+
+STRINGTABLE
+BEGIN
+    IDS_OP_COPY               "Copying"
+    IDS_OP_MOVE               "Moving"
+    IDS_OP_DELETE             "Deleting"
+    IDS_OP_SCAN               "Preparing files..."
+    IDS_OP_PAUSED             "Paused"
+    IDS_OP_CANCEL             "Canceling..."
+    IDS_OP_DETAILS            "More &details"
+    IDS_OP_LESS               "Fewer &details"
+    IDS_OP_PAUSE              "&Pause"
+    IDS_OP_RESUME             "&Resume"
+    IDS_OP_UNKNOWN            "Calculating..."
+    IDS_OP_ITEMRATE           "%lu.%lu items/s"
+    IDS_OP_RATE               "%s/s"
+    IDS_OP_REMAIN             "%lu (%s)"
+    IDS_OP_TIME               "%lu:%02lu:%02lu"
+    IDS_OP_PERCENT            "%s   %u%%"
+    IDS_OP_ROUTE              "From %s to %s"
+    IDS_OP_FROM               "From %s"
+    IDS_OP_MERGETITLE         "Confirm folder merge"
+    IDS_OP_MERGE              "Merge these folders?"
+    IDS_OP_MERGENOTE          "You will be asked about files with matching names."
+    IDS_OP_MERGEBUTTON        "&Merge"
+    IDS_OP_REPLACE            "Copy and &replace"
+    IDS_OP_MOVEREPLACE        "Move and &replace"
+    IDS_OP_KEEP               "Keep &both files"
+    IDS_OP_DONTCOPY           "&Skip this file"
+    IDS_OP_COPYTITLE          "Copy file"
+    IDS_OP_MOVETITLE          "Move file"
+    IDS_OP_CONFLICT           "A file with this name already exists."
+    IDS_OP_METADATA           "%s   |   Modified %s %s"
+    IDS_OP_RECYCLETITLE       "Move to Recycle Bin"
+    IDS_OP_DELETETITLE        "Delete"
+    IDS_OP_RECYCLENOTE        "Move this item to the Recycle Bin?"
+    IDS_OP_DESTROY            "Permanently delete this item?"
+    IDS_OP_CANTRECYCLE        "This item cannot be recycled. Delete it permanently?"
+    IDS_OP_DELMULTI           "Permanently delete these %lu items?"
+    IDS_OP_TRASHMULTI         "Move these %lu items to the Recycle Bin?"
+    IDS_OP_DELBUTTON          "&Delete"
+    IDS_OP_TRASHBUTTON        "&Move"
+    IDS_OP_PERMANENT          "These items cannot be restored from the Recycle Bin."
+    IDS_OP_RESTORE            "You can restore these items from the Recycle Bin."
+    IDS_OP_RETRY              "&Try again"
+    IDS_OP_RENAME             "Rename"
+    IDS_OP_EXTENSION          "Change the file name extension?"
+    IDS_OP_EXTNOTE            "The file might no longer open in the same program."
+    IDS_OP_CHANGE             "&Change"
+    IDS_OP_INUSE              "File in use"
+    IDS_OP_LOCKED             "Close the file in the other program and try again."
+    IDS_OP_DENIED             "Access denied"
+    IDS_OP_PERMISSION         "You need permission to complete this operation."
+    IDS_OP_FULL               "There is not enough space on the destination drive."
+    IDS_OP_EXISTS             "This name is already in use. Choose another name."
+    IDS_OP_MISSING            "This item is no longer available."
+    IDS_OP_FAILED             "The operation could not be completed."
+    IDS_OP_ERRCODE            "Error 0x%08lX"
+    IDS_OP_SAME               "The source and destination are the same."
+    IDS_OP_SUBTREE            "A folder cannot be placed inside itself."
+    IDS_OP_ALLERROR           "Skip &all similar errors"
+    IDS_OP_PREPARING          "Checking the selected items..."
+    IDS_OP_FILEMETA           "Modified %s %s"
+    IDS_OP_TO                 "To %s"
+    IDS_OP_NEW                "New item"
+    IDS_OP_DELETEFAIL         "Delete item"
+    IDS_OP_CLOSING            "Close"
+    IDS_OP_BATCH              "Item %u of %u"
+    IDS_OP_MULTI              "%lu items"
+    IDS_OP_CALC               "Counting items..."
+END
