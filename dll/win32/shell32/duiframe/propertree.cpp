@@ -7,6 +7,7 @@
 
 #include "precomp.h"
 #include "../shelldark.h"
+#include <ui/orbitdlg.h>
 
 #define PROPERTY_STORE_SPECIFIED 1
 #define PROPERTY_STORE_COMPUTED  2
@@ -1327,17 +1328,20 @@ CProperTreeHost::CreateHWND(
         return NULL;
 
     _RefreshCompColorSetting();
-    if (FAILED(_pnstc->Initialize(hwndParent, NULL,
-                                  NSTCS_HASEXPANDOS | NSTCS_FULLROWSELECT | NSTCS_ROOTHASEXPANDO |
-                                  NSTCS_SHOWSELECTIONALWAYS | NSTCS_NOINFOTIP | NSTCS_FADEINOUTEXPANDOS |
-                                  NSTCS_ALLOWJUNCTIONS)))
+    const BOOL orbit = OrbitDialog::Active();
+    NSTCSTYLE style = NSTCS_HASEXPANDOS | NSTCS_FULLROWSELECT | NSTCS_ROOTHASEXPANDO |
+                      NSTCS_SHOWSELECTIONALWAYS | NSTCS_NOINFOTIP | NSTCS_ALLOWJUNCTIONS;
+    if (!orbit)
+        style |= NSTCS_FADEINOUTEXPANDOS;
+    if (FAILED(_pnstc->Initialize(hwndParent, NULL, style)))
     {
         return NULL;
     }
 
     /* Remote sessions skip the notification throttling */
-    nstcs2 = NSTCS2_SHOWNULLSPACEMENU | NSTCS2_DISPLAYPADDING | NTSCS2_NOSINGLETONAUTOEXPAND |
-             NTSCS2_NEVERINSERTNONENUMERATED;
+    nstcs2 = NSTCS2_SHOWNULLSPACEMENU | NTSCS2_NOSINGLETONAUTOEXPAND | NTSCS2_NEVERINSERTNONENUMERATED;
+    if (!orbit)
+        nstcs2 |= NSTCS2_DISPLAYPADDING;
     if (!GetSystemMetrics(SM_REMOTESESSION))
         nstcs2 |= NSTCS2_INTERRUPTNOTIFICATIONS;
 
@@ -2137,8 +2141,10 @@ CProperTreeHost::_EnsureRootsInitialized()
     if (!fHasSize || _fRootsInitialized || !_punkSite || !_pnstc)
         return;
 
+    const BOOL showAll = ShouldNavPaneShowAllFolders();
+    const BOOL orbit = !showAll && OrbitDialog::Active();
     _pnstc->SetControlStyle2(NSTCS2_DISPLAYPINNEDONLY,
-                             ShouldNavPaneShowAllFolders() ? NSTCS2_DEFAULT : NSTCS2_DISPLAYPINNEDONLY);
+                             (orbit || showAll) ? NSTCS2_DEFAULT : NSTCS2_DISPLAYPINNEDONLY);
 
     pv = GetValue(TopMarginProp, PROPERTY_STORE_COMPUTED, NULL);
     int iTopMargin = pv->GetInt();
@@ -2163,7 +2169,7 @@ CProperTreeHost::_EnsureRootsInitialized()
                            _IsAppLocationsExpanded() ? NSTCRS_EXPANDED : NSTCRS_VISIBLE, NULL);
     }
 
-    if (SUCCEEDED(_EnsureFavorites()))
+    if (!orbit && SUCCEEDED(_EnsureFavorites()))
     {
         CNavPaneFavoritesFilter *pFilter = new CNavPaneFavoritesFilter();
 
@@ -2185,12 +2191,27 @@ CProperTreeHost::_EnsureRootsInitialized()
     {
         IShellItem *psi;
 
-        /* With "show all folders" the desktop itself is the root, otherwise its children are */
-        if (SUCCEEDED(SHCreateItemFromIDList(&c_idlDesktopRoot, IID_PPV_ARGS(&psi))))
+        if (orbit)
+        {
+            const int places[] = {CSIDL_PERSONAL, CSIDL_MYPICTURES, CSIDL_MYVIDEO, CSIDL_DRIVES, CSIDL_NETWORK};
+            for (int folder : places)
+            {
+                PIDLIST_ABSOLUTE path = NULL;
+                if (FAILED(SHGetSpecialFolderLocation(NULL, folder, &path)))
+                    continue;
+                if (SUCCEEDED(SHCreateItemFromIDList(path, IID_PPV_ARGS(&psi))))
+                {
+                    _pnstc->AppendRoot(psi, _GetEnumFlags(),
+                                       folder == CSIDL_DRIVES ? NSTCRS_EXPANDED : NSTCRS_VISIBLE, NULL);
+                    psi->Release();
+                }
+                ILFree(path);
+            }
+        }
+        else if (SUCCEEDED(SHCreateItemFromIDList(&c_idlDesktopRoot, IID_PPV_ARGS(&psi))))
         {
             _pnstc->AppendRoot(psi, _GetEnumFlags(),
-                               ShouldNavPaneShowAllFolders() ? NSTCRS_EXPANDED : (NSTCRS_HIDDEN | NSTCRS_EXPANDED),
-                               NULL);
+                               showAll ? NSTCRS_EXPANDED : (NSTCRS_HIDDEN | NSTCRS_EXPANDED), NULL);
             psi->Release();
         }
 
