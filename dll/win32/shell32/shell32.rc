@@ -26,6 +26,8 @@
 
 #include "shell32_version.rc"
 
+#include "dialogs/orbitopen_res.h"
+#include "dialogs/orbitopen.rc"
 LANGUAGE LANG_NEUTRAL, SUBLANG_NEUTRAL
 
 IDA_SHELLVIEW ACCELERATORS

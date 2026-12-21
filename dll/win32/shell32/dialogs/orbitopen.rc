@@ -1,0 +1,29 @@
+LANGUAGE LANG_ENGLISH, SUBLANG_ENGLISH_US
+
+IDD_ORBIT_OPENWITH DIALOGEX 0, 0, 302, 237
+STYLE DS_SHELLFONT | DS_MODALFRAME | DS_CENTER | WS_POPUP | WS_CAPTION | WS_SYSMENU
+CAPTION "Open With"
+FONT 9, "Source Sans Pro"
+BEGIN
+    ICON IDI_SHELL_OPEN_WITH, -1, 11, 10, 23, 23
+    LTEXT "", IDC_OPENWITH_TITLE, 40, 7, 252, 15, SS_NOPREFIX
+    LTEXT "", 14001, 40, 23, 252, 13, SS_NOPREFIX | SS_PATHELLIPSIS
+    CONTROL "", 14002, "SysTreeView32", WS_TABSTOP | WS_BORDER | TVS_FULLROWSELECT | TVS_HASBUTTONS | TVS_LINESATROOT | TVS_SHOWSELALWAYS | TVS_NOTOOLTIPS | TVS_DISABLEDRAGDROP, 10, 40, 282, 145
+    CTEXT "No programs are registered for this type. Click Browse to select a program.", IDC_OPENWITH_EMPTY, 27, 87, 248, 28, NOT WS_VISIBLE
+    AUTOCHECKBOX "&Always use this program to open this kind of file", 14003, 11, 190, 281, 12
+    PUSHBUTTON "&Browse...", 14004, 10, 213, 65, 16
+    DEFPUSHBUTTON "OK", IDOK, 177, 213, 55, 16
+    PUSHBUTTON "Cancel", IDCANCEL, 237, 213, 55, 16
+END
+
+STRINGTABLE
+BEGIN
+    IDS_OPENWITH_CHOOSE    "Choose a program to open this file"
+    IDS_OPENWITH_UNKNOWN   "ReactOS needs a program to open this file"
+    IDS_OPENWITH_PROTOCOL  "Choose a program to open this link"
+    IDS_OPENWITH_SAVEERR   "ReactOS could not save your choice for this file type or protocol."
+    IDS_OPENWITH_INVALID   "Select an executable program (.exe)."
+    IDS_OPENWITH_APPS      "Recommended programs"
+    IDS_OPENWITH_MORE      "Other programs"
+    IDS_OPENWITH_DEFAULT   "Choose the default program"
+END

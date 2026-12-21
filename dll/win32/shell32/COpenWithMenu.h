@@ -37,7 +37,6 @@ class COpenWithMenu :
         HMENU m_hSubMenu;
         COpenWithList *m_pAppList;
 
-        HBITMAP IconToBitmap(HICON hIcon);
         VOID AddChooseProgramItem();
         VOID AddApp(PVOID pApp);
 

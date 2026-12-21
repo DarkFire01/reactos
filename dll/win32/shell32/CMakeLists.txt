@@ -173,7 +173,7 @@ list(APPEND PCH_SKIP_SOURCE
     vista.c
     ${CMAKE_CURRENT_BINARY_DIR}/shell32_stubs.c)
 
-file(GLOB_RECURSE shell32_rc_deps res/*.* duiframe/res/*.* shellui/*.rc)
+file(GLOB_RECURSE shell32_rc_deps res/*.* duiframe/res/*.* shellui/*.rc dialogs/orbitfile.rc dialogs/orbitfile_res.h dialogs/orbitprop.rc dialogs/orbitprop_res.h dialogs/orbitopen.rc dialogs/orbitopen_res.h)
 list(APPEND shell32_rc_deps ${CMAKE_CURRENT_BINARY_DIR}/shell32_shldisp.tlb)
 add_rc_deps(shell32.rc ${shell32_rc_deps})
 

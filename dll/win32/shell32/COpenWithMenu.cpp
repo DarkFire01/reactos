@@ -21,6 +21,10 @@
  */
 
 #include "precomp.h"
+#include "menubitmap.h"
+#include "assocchoice.h"
+#include "dialogs/orbitdialog.h"
+#include "dialogs/orbitopen_res.h"
 
 WINE_DEFAULT_DEBUG_CHANNEL(shell);
 
@@ -148,8 +152,10 @@ class COpenWithList
         struct SApp
         {
             WCHAR wszFilename[MAX_PATH];
-            WCHAR wszCmd[MAX_PATH];
-            //WCHAR wszManufacturer[256];
+        WCHAR wszCmd[2 * MAX_PATH];
+        WCHAR wszProgId[MAX_PATH];
+        WCHAR wszManufacturer[128];
+        BOOL bCurrent;
             WCHAR wszName[256];
             BOOL bHidden;
             BOOL bRecommended;
@@ -162,7 +168,7 @@ class COpenWithList
 
         BOOL Load();
         SApp *Add(LPCWSTR pwszPath);
-        static BOOL SaveApp(SApp *pApp);
+    static HRESULT SaveApp(_Inout_ SApp *App);
         SApp *Find(LPCWSTR pwszFilename);
         static LPCWSTR GetName(SApp *pApp);
         static HICON GetIcon(SApp *pApp);
@@ -170,7 +176,8 @@ class COpenWithList
         static BOOL IsHidden(SApp *pApp);
         inline BOOL IsNoOpen(VOID) { return m_bNoOpen; }
         BOOL LoadRecommended(LPCWSTR pwszFilePath);
-        BOOL SetDefaultHandler(SApp *pApp, LPCWSTR pwszFilename);
+    void LoadChoices(_In_ PCWSTR Name, _In_ BOOL Protocol);
+    static BOOL GetPathFromCmd(LPWSTR pwszAppPath, LPCWSTR pwszCmd);
 
         inline SApp *GetList() { return m_pApp; }
         inline UINT GetCount() { return m_cApp; }
@@ -189,8 +196,7 @@ class COpenWithList
 
         SApp *AddInternal(LPCWSTR pwszFilename);
         static BOOL LoadInfo(SApp *pApp);
-        static BOOL GetPathFromCmd(LPWSTR pwszAppPath, LPCWSTR pwszCmd);
-        BOOL LoadProgIdList(HKEY hKey, LPCWSTR pwszExt);
+    BOOL LoadProgIdList(_In_ HKEY Key);
         static HANDLE OpenMRUList(HKEY hKey);
         BOOL LoadMRUList(HKEY hKey);
         BOOL LoadAppList(HKEY hKey);
@@ -222,7 +228,7 @@ COpenWithList::~COpenWithList()
 BOOL COpenWithList::Load()
 {
     HKEY hKey, hKeyApp;
-    WCHAR wszName[256], wszBuf[100];
+    WCHAR wszName[256], wszBuf[MAX_PATH + 32];
     DWORD i = 0, cchName, dwSize;
     SApp *pApp;
 
@@ -256,7 +262,8 @@ BOOL COpenWithList::Load()
                     }
                     else
                     {
-                        TRACE("App added %ls\n", pApp->wszCmd);
+                        StringCchPrintfW(pApp->wszProgId, _countof(pApp->wszProgId),
+                                         L"Applications\\%s", wszName);
                     }
                 }
                 else
@@ -280,36 +287,57 @@ BOOL COpenWithList::Load()
     return TRUE;
 }
 
-COpenWithList::SApp *COpenWithList::Add(LPCWSTR pwszPath)
+COpenWithList::SApp *
+COpenWithList::Add(
+    _In_ PCWSTR Path)
 {
-    SApp *pApp = AddInternal(PathFindFileNameW(pwszPath));
+    SApp *app = AddInternal(PathFindFileNameW(Path));
+    if (!app)
+        return NULL;
 
-    if (pApp)
+    WCHAR previous[MAX_PATH];
+    if (!GetPathFromCmd(previous, app->wszCmd) || lstrcmpiW(previous, Path))
     {
-        StringCbPrintfW(pApp->wszCmd, sizeof(pApp->wszCmd), L"\"%s\" \"%%1\"", pwszPath);
-        SaveApp(pApp);
+        if (app->hIcon)
+            DestroyIcon(app->hIcon);
+        app->hIcon = NULL;
+        app->wszProgId[0] = app->wszName[0] = app->wszManufacturer[0] = UNICODE_NULL;
+        StringCchPrintfW(app->wszCmd, _countof(app->wszCmd), L"\"%s\" \"%%1\"", Path);
     }
-
-    return pApp;
+    app->bHidden = FALSE;
+    SetRecommended(app);
+    return app;
 }
 
-BOOL COpenWithList::SaveApp(SApp *pApp)
+HRESULT
+COpenWithList::SaveApp(
+    _Inout_ SApp *App)
 {
-    WCHAR wszBuf[256];
-    HKEY hKey;
+    if (App->wszProgId[0])
+        return S_OK;
 
-    StringCbPrintfW(wszBuf, sizeof(wszBuf), L"Applications\\%s\\shell\\open\\command", pApp->wszFilename);
-    if (RegCreateKeyEx(HKEY_CLASSES_ROOT, wszBuf, 0, NULL, 0, KEY_WRITE, NULL, &hKey, NULL) != ERROR_SUCCESS)
+    WCHAR id[MAX_PATH], path[MAX_PATH + 48];
+    if (FAILED(StringCchPrintfW(id, _countof(id), L"Applications\\%s", App->wszFilename)))
+        return E_INVALIDARG;
+
+    /* Two different executables can have the same file name. */
+    HKEY existing;
+    if (!RegOpenKeyExW(HKEY_CLASSES_ROOT, id, 0, KEY_READ, &existing))
     {
-        ERR("RegOpenKeyEx failed\n");
-        return FALSE;
+        RegCloseKey(existing);
+        GUID guid;
+        HRESULT hr = CoCreateGuid(&guid);
+        if (FAILED(hr))
+            return hr;
+        StringFromGUID2(guid, path, _countof(path));
+        StringCchPrintfW(id, _countof(id), L"OpenWith.%s", path);
     }
-
-    if (RegSetValueEx(hKey, L"", 0, REG_SZ, (PBYTE)pApp->wszCmd, (wcslen(pApp->wszCmd)+1)*sizeof(WCHAR)) != ERROR_SUCCESS)
-        ERR("Cannot add app to registry\n");
-
-    RegCloseKey(hKey);
-    return TRUE;
+    StringCchPrintfW(path, _countof(path), L"Software\\Classes\\%s\\shell\\open\\command", id);
+    LSTATUS status = SHSetValueW(HKEY_CURRENT_USER, path, NULL, REG_SZ, App->wszCmd,
+                                 (lstrlenW(App->wszCmd) + 1) * sizeof(WCHAR));
+    if (status != ERROR_SUCCESS)
+        return HRESULT_FROM_WIN32(status);
+    return StringCchCopyW(App->wszProgId, _countof(App->wszProgId), id);
 }
 
 COpenWithList::SApp *COpenWithList::Find(LPCWSTR pwszFilename)
@@ -341,16 +369,19 @@ LPCWSTR COpenWithList::GetName(SApp *pApp)
     return pApp->wszName;
 }
 
-HICON COpenWithList::GetIcon(SApp *pApp)
+HICON
+COpenWithList::GetIcon(
+    _Inout_ SApp *pApp)
 {
     if (!pApp->hIcon)
     {
         WCHAR wszPath[MAX_PATH];
 
-        GetPathFromCmd(wszPath, pApp->wszCmd);
+        if (!GetPathFromCmd(wszPath, pApp->wszCmd))
+            return NULL;
         if (!ExtractIconExW(wszPath, 0, NULL, &pApp->hIcon, 1))
         {
-            SHFILEINFO fi;
+            SHFILEINFO fi = {};
             /* FIXME: Ideally we should include SHGFI_USEFILEATTRIBUTES because we already
             ** know the file has no icons but SHGetFileInfo is broken in that case (CORE-19122).
             ** Without SHGFI_USEFILEATTRIBUTES we needlessly hit the disk again but it will
@@ -366,43 +397,45 @@ HICON COpenWithList::GetIcon(SApp *pApp)
     return pApp->hIcon;
 }
 
-BOOL COpenWithList::Execute(COpenWithList::SApp *pApp, LPCWSTR pwszFilePath)
+BOOL
+COpenWithList::Execute(
+    _Inout_ SApp *pApp,
+    _In_ PCWSTR pwszFilePath)
 {
-    WCHAR wszBuf[256];
-    HKEY hKey;
+    SHELLEXECUTEINFOW sei = {sizeof(sei)};
+    sei.nShow = SW_SHOWNORMAL;
+    WCHAR path[MAX_PATH], argument[MAX_PATH + 2];
 
-    /* Add app to registry if it wasnt there before */
-    SaveApp(pApp);
+    if (pApp->wszProgId[0])
+    {
+        sei.fMask = SEE_MASK_CLASSNAME;
+        sei.lpClass = pApp->wszProgId;
+        sei.lpVerb = L"open";
+        sei.lpFile = pwszFilePath;
+    }
+    else
+    {
+        if (!GetPathFromCmd(path, pApp->wszCmd) ||
+            FAILED(StringCchPrintfW(argument, _countof(argument), L"\"%s\"", pwszFilePath)))
+            return FALSE;
+        sei.lpFile = path;
+        sei.lpParameters = argument;
+    }
+
+    if (!ShellExecuteExW(&sei))
+        return FALSE;
+
     if (!pApp->bMRUList)
         AddAppToMRUList(pApp, pwszFilePath);
 
-    /* Get a handle to the reg key */
-    StringCbPrintfW(wszBuf, sizeof(wszBuf), L"Applications\\%s", pApp->wszFilename);
-    if (RegCreateKeyEx(HKEY_CLASSES_ROOT, wszBuf, 0, NULL, 0, KEY_WRITE, NULL, &hKey, NULL) != ERROR_SUCCESS)
+    WCHAR wszApp[MAX_PATH];
+    if (GetPathFromCmd(wszApp, pApp->wszCmd))
     {
-        ERR("RegOpenKeyEx failed\n");
-        return FALSE;
-    }
-
-    /* Let ShellExecuteExW do the work */
-    SHELLEXECUTEINFOW sei = {sizeof(SHELLEXECUTEINFOW), SEE_MASK_CLASSKEY};
-    sei.nShow = SW_SHOWNORMAL;
-    sei.hkeyClass = hKey;
-    sei.lpFile = pwszFilePath;
-
-    if (ShellExecuteExW(&sei))
-    {
-        /* The document goes in the jump list of the program the user picked */
-        WCHAR wszApp[MAX_PATH];
-
-        if (GetPathFromCmd(wszApp, pApp->wszCmd))
+        PIDLIST_ABSOLUTE pidl = ILCreateFromPathW(pwszFilePath);
+        if (pidl)
         {
-            PIDLIST_ABSOLUTE pidl = ILCreateFromPathW(pwszFilePath);
-            if (pidl)
-            {
-                AddToRecentDocsForApp(pidl, NULL, wszApp);
-                ILFree(pidl);
-            }
+            AddToRecentDocsForApp(pidl, NULL, wszApp);
+            ILFree(pidl);
         }
     }
 
@@ -437,17 +470,19 @@ COpenWithList::SApp *COpenWithList::AddInternal(LPCWSTR pwszFilename)
     if (pApp)
         return pApp;
 
-    /* Create new item */
-    if (!m_pApp)
-        m_pApp = static_cast<SApp *>(HeapAlloc(GetProcessHeap(), HEAP_ZERO_MEMORY, sizeof(m_pApp[0])));
-    else
-        m_pApp = static_cast<SApp *>(HeapReAlloc(GetProcessHeap(), HEAP_ZERO_MEMORY, m_pApp, (m_cApp + 1)*sizeof(m_pApp[0])));
-    if (!m_pApp)
+    if (!*pwszFilename || lstrlenW(pwszFilename) >= MAX_PATH)
+        return NULL;
+
+    SIZE_T bytes = (m_cApp + 1) * sizeof(*m_pApp);
+    PVOID allocation = m_pApp ? HeapReAlloc(GetProcessHeap(), HEAP_ZERO_MEMORY, m_pApp, bytes)
+                             : HeapAlloc(GetProcessHeap(), HEAP_ZERO_MEMORY, bytes);
+    if (!allocation)
     {
         ERR("Allocation failed\n");
         return NULL;
     }
 
+    m_pApp = static_cast<SApp *>(allocation);
     pApp = &m_pApp[m_cApp++];
     wcscpy(pApp->wszFilename, pwszFilename);
     return pApp;
@@ -464,7 +499,8 @@ BOOL COpenWithList::LoadInfo(COpenWithList::SApp *pApp)
     WCHAR wszPath[MAX_PATH];
     BOOL success = FALSE;
 
-    GetPathFromCmd(wszPath, pApp->wszCmd);
+    if (!GetPathFromCmd(wszPath, pApp->wszCmd))
+        return FALSE;
     TRACE("LoadInfo %ls\n", wszPath);
 
     /* query version info size */
@@ -510,11 +546,9 @@ BOOL COpenWithList::LoadInfo(COpenWithList::SApp *pApp)
     else
         ERR("Cannot get app name\n");
 
-    /* Query manufacturer */
-    /*swprintf(wszBuf, L"\\StringFileInfo\\%04x%04x\\CompanyName", wLang, wCode);
-
-    if (VerQueryValueW(pBuf, wszBuf, (LPVOID *)&pResult, &cchLen))
-        StringCchCopyNW(pApp->wszManufacturer, _countof(pApp->wszManufacturer), pResult, cchLen);*/
+    StringCchPrintfW(wszBuf, _countof(wszBuf), L"\\StringFileInfo\\%04x%04x\\CompanyName", wLang, wCode);
+    if (VerQueryValueW(pBuf, wszBuf, (LPVOID *)&pResult, &cchLen) && cchLen > 1)
+        StringCchCopyNW(pApp->wszManufacturer, _countof(pApp->wszManufacturer), pResult, cchLen);
     HeapFree(GetProcessHeap(), 0, pBuf);
     return success;
 }
@@ -531,7 +565,9 @@ BOOL COpenWithList::GetPathFromCmd(LPWSTR pwszAppPath, LPCWSTR pwszCmd)
     SHELL32_GetDllFromRundll32CommandLine(pwszCmd, wszBuf, _countof(wszBuf));
 
     /* Expand env. vars and optionally search for path */
-    ExpandEnvironmentStrings(wszBuf, pwszAppPath, MAX_PATH);
+    DWORD length = ExpandEnvironmentStringsW(wszBuf, pwszAppPath, MAX_PATH);
+    if (!length || length > MAX_PATH)
+        return FALSE;
     if (!PathFileExists(pwszAppPath))
     {
         UINT cch = SearchPathW(NULL, pwszAppPath, NULL, MAX_PATH, pwszAppPath, NULL);
@@ -549,16 +585,14 @@ BOOL COpenWithList::LoadRecommended(LPCWSTR pwszFilePath)
     if (!pwszExt[0])
         return FALSE;
 
-    /* load programs directly associated from HKCU */
-    LoadRecommendedFromHKCU(pwszExt);
-
-    /* load programs associated from HKCR\Extension */
-    LoadRecommendedFromHKCR(pwszExt);
+    LoadChoices(pwszExt, FALSE);
 
     return TRUE;
 }
 
-BOOL COpenWithList::LoadProgIdList(HKEY hKey, LPCWSTR pwszExt)
+BOOL
+COpenWithList::LoadProgIdList(
+    _In_ HKEY hKey)
 {
     HKEY hSubkey, hSubkey2;
     WCHAR wszProgId[256];
@@ -577,7 +611,7 @@ BOOL COpenWithList::LoadProgIdList(HKEY hKey, LPCWSTR pwszExt)
         /* If ProgId exists load it */
         if (RegOpenKeyExW(HKEY_CLASSES_ROOT, wszProgId, 0, KEY_READ, &hSubkey2) == ERROR_SUCCESS)
         {
-            LoadFromProgIdKey(hSubkey2, pwszExt);
+            LoadFromProgIdKey(hSubkey2, wszProgId);
             RegCloseKey(hSubkey2);
         }
     }
@@ -668,9 +702,12 @@ BOOL COpenWithList::LoadAppList(HKEY hKey)
     return TRUE;
 }
 
-VOID COpenWithList::LoadFromProgIdKey(HKEY hKey, LPCWSTR pwszExt)
+VOID
+COpenWithList::LoadFromProgIdKey(
+    _In_ HKEY hKey,
+    _In_ PCWSTR ProgId)
 {
-    WCHAR wszCmd[MAX_PATH], wszPath[MAX_PATH];
+    WCHAR wszCmd[2 * MAX_PATH], wszPath[MAX_PATH];
     DWORD dwSize = 0;
 
     /* Check if NoOpen value exists */
@@ -684,8 +721,8 @@ VOID COpenWithList::LoadFromProgIdKey(HKEY hKey, LPCWSTR pwszExt)
     dwSize = sizeof(wszCmd);
     if (RegGetValueW(hKey, L"shell\\open\\command", NULL, RRF_RT_REG_SZ, NULL, (PVOID)wszCmd, &dwSize) == ERROR_SUCCESS)
     {
-        /* Erase extra arguments */
-        GetPathFromCmd(wszPath, wszCmd);
+        if (!GetPathFromCmd(wszPath, wszCmd) || lstrlenW(ProgId) >= MAX_PATH)
+            return;
 
         /* Add application */
         SApp *pApp = AddInternal(PathFindFileNameW(wszPath));
@@ -693,6 +730,7 @@ VOID COpenWithList::LoadFromProgIdKey(HKEY hKey, LPCWSTR pwszExt)
 
         if (pApp)
         {
+            StringCchCopyW(pApp->wszProgId, _countof(pApp->wszProgId), ProgId);
             StringCbCopyW(pApp->wszCmd, sizeof(pApp->wszCmd), wszCmd);
             SetRecommended(pApp);
         }
@@ -719,7 +757,7 @@ VOID COpenWithList::LoadRecommendedFromHKCR(LPCWSTR pwszExt)
     if (RegGetValueW(hKey, NULL, L"", RRF_RT_REG_SZ, NULL, wszBuf, &dwSize) == ERROR_SUCCESS &&
         RegOpenKeyExW(HKEY_CLASSES_ROOT, wszBuf, 0, KEY_READ, &hSubkey) == ERROR_SUCCESS)
     {
-        LoadFromProgIdKey(hSubkey, pwszExt);
+        LoadFromProgIdKey(hSubkey, wszBuf);
         RegCloseKey(hSubkey);
     }
     else
@@ -729,18 +767,14 @@ VOID COpenWithList::LoadRecommendedFromHKCR(LPCWSTR pwszExt)
     LoadAppList(hKey);
 
     /* Load items from HKCR\Ext\OpenWithProgIDs */
-    if (RegOpenKeyExW(hKey, L"OpenWithProgIDs", 0, KEY_READ, &hSubkey) == ERROR_SUCCESS)
-    {
-        LoadProgIdList(hSubkey, pwszExt);
-        RegCloseKey(hSubkey);
-    }
+    LoadProgIdList(hKey);
 
     /* Load additional items from referenced PerceivedType */
     dwSize = sizeof(wszBuf);
     if (RegGetValueW(hKey, NULL, L"PerceivedType", RRF_RT_REG_SZ, NULL, wszBuf, &dwSize) == ERROR_SUCCESS)
     {
         StringCbPrintfW(wszBuf2, sizeof(wszBuf2), L"SystemFileAssociations\\%s", wszBuf);
-        if (RegOpenKeyExW(HKEY_CLASSES_ROOT, wszBuf2, 0, KEY_READ | KEY_WRITE, &hSubkey) == ERROR_SUCCESS)
+        if (RegOpenKeyExW(HKEY_CLASSES_ROOT, wszBuf2, 0, KEY_READ, &hSubkey) == ERROR_SUCCESS)
         {
             /* Load from OpenWithList key */
             LoadAppList(hSubkey);
@@ -764,7 +798,7 @@ VOID COpenWithList::LoadRecommendedFromHKCU(LPCWSTR pwszExt)
     {
         /* Load MRU and ProgId lists */
         LoadMRUList(hKey);
-        LoadProgIdList(hKey, pwszExt);
+        LoadProgIdList(hKey);
 
         /* Handle "Application" value */
         DWORD cbBuf = sizeof(wszBuf);
@@ -823,458 +857,471 @@ BOOL COpenWithList::AddAppToMRUList(SApp *pApp, LPCWSTR pwszFilename)
     return TRUE;
 }
 
-BOOL COpenWithList::SetDefaultHandler(SApp *pApp, LPCWSTR pwszFilename)
+void
+COpenWithList::LoadChoices(
+    _In_ PCWSTR Name,
+    _In_ BOOL Protocol)
 {
-    HKEY hKey, hSrcKey, hDestKey;
-    WCHAR wszBuf[256];
-
-    TRACE("SetDefaultHandler %ls %ls\n", pApp->wszFilename, pwszFilename);
-
-    /* Extract file extension */
-    LPCWSTR pwszExt = PathFindExtensionW(pwszFilename);
-    if (!pwszExt[0] || !pwszExt[1])
-        return FALSE;
-
-    /* Create file extension key */
-    if (RegCreateKeyExW(HKEY_CLASSES_ROOT, pwszExt, 0, NULL, 0, KEY_READ|KEY_WRITE, NULL, &hKey, NULL) != ERROR_SUCCESS)
+    WCHAR handler[MAX_PATH] = {}, path[2 * MAX_PATH];
+    DWORD size = sizeof(handler);
+    if (!Protocol)
     {
-        ERR("Can't open ext key\n");
-        return FALSE;
-    }
-
-    DWORD dwSize = sizeof(wszBuf);
-    LONG lResult = RegGetValueW(hKey, NULL, L"", RRF_RT_REG_SZ, NULL, wszBuf, &dwSize);
-
-    if (lResult == ERROR_FILE_NOT_FOUND)
-    {
-        /* A new entry was created or the default key is not set: set the prog key id */
-        StringCbPrintfW(wszBuf, sizeof(wszBuf), L"%s_auto_file", pwszExt + 1);
-        if (RegSetValueExW(hKey, L"", 0, REG_SZ, (const BYTE*)wszBuf, (wcslen(wszBuf) + 1) * sizeof(WCHAR)) != ERROR_SUCCESS)
+        LoadRecommendedFromHKCU(Name);
+        LoadRecommendedFromHKCR(Name);
+        for (UINT i = 0; i < m_cApp; ++i)
         {
-            RegCloseKey(hKey);
-            ERR("RegSetValueExW failed\n");
-            return FALSE;
+            SApp *app = m_pApp + i;
+            if (!app->bHidden &&
+                SUCCEEDED(StringCchPrintfW(path, _countof(path), L"%s\\SupportedTypes", app->wszProgId)) &&
+                !SHGetValueW(HKEY_CLASSES_ROOT, path, Name, NULL, NULL, NULL))
+                SetRecommended(app);
         }
     }
-    else if (lResult != ERROR_SUCCESS)
+
+    HKEY registered, key;
+    if (!RegOpenKeyExW(HKEY_LOCAL_MACHINE, L"Software\\RegisteredApplications", 0, KEY_READ, &registered))
     {
-        RegCloseKey(hKey);
-        ERR("RegGetValueExW failed: 0x%08x\n", lResult);
-        return FALSE;
+        for (DWORD i = 0; ; ++i)
+        {
+            WCHAR app[MAX_PATH], id[MAX_PATH];
+            DWORD count = _countof(app), bytes = sizeof(path), type;
+            LSTATUS status = RegEnumValueW(registered, i, app, &count, NULL, &type, (BYTE *)path, &bytes);
+            if (status == ERROR_MORE_DATA)
+                continue;
+            if (status != ERROR_SUCCESS)
+                break;
+            path[_countof(path) - 1] = UNICODE_NULL;
+            if (type != REG_SZ || !bytes ||
+                FAILED(StringCchCatW(path, _countof(path), Protocol ? L"\\URLAssociations" : L"\\FileAssociations")))
+                continue;
+            bytes = sizeof(id);
+            if (!RegGetValueW(HKEY_LOCAL_MACHINE, path, Name, RRF_RT_REG_SZ, NULL, id, &bytes) &&
+                !RegOpenKeyExW(HKEY_CLASSES_ROOT, id, 0, KEY_READ, &key))
+            {
+                LoadFromProgIdKey(key, id);
+                RegCloseKey(key);
+            }
+        }
+        RegCloseKey(registered);
     }
 
-    /* Close file extension key */
-    RegCloseKey(hKey);
-
-    /* Create prog id key */
-    if (RegCreateKeyExW(HKEY_CLASSES_ROOT, wszBuf, 0, NULL, 0, KEY_WRITE, NULL, &hKey, NULL) != ERROR_SUCCESS)
+    if (!SH32_GetUserChoice(Name, Protocol, handler, _countof(handler)))
     {
-        ERR("RegCreateKeyExW failed\n");
-        return FALSE;
+        if (Protocol)
+            StringCchCopyW(handler, _countof(handler), Name);
+        else if (RegGetValueW(HKEY_CLASSES_ROOT, Name, NULL, RRF_RT_REG_SZ, NULL, handler, &size))
+            return;
     }
-
-    /* Check if there already verbs existing for that app */
-    StringCbPrintfW(wszBuf, sizeof(wszBuf), L"Applications\\%s\\shell", pApp->wszFilename);
-    if (RegOpenKeyExW(HKEY_CLASSES_ROOT, wszBuf, 0, KEY_READ, &hSrcKey) != ERROR_SUCCESS)
+    if (*handler && !RegOpenKeyExW(HKEY_CLASSES_ROOT, handler, 0, KEY_READ, &key))
     {
-        ERR("RegOpenKeyExW %ls failed\n", wszBuf);
-        RegCloseKey(hKey);
-        return FALSE;
+        LoadFromProgIdKey(key, handler);
+        RegCloseKey(key);
+        for (UINT i = 0; i < m_cApp; ++i)
+            m_pApp[i].bCurrent = !lstrcmpiW(m_pApp[i].wszProgId, handler);
     }
-
-    /* Open destination key */
-    if (RegCreateKeyExW(hKey, L"shell", 0, NULL, 0, KEY_WRITE, NULL, &hDestKey, NULL) != ERROR_SUCCESS)
-    {
-        ERR("RegCreateKeyExW failed\n");
-        RegCloseKey(hSrcKey);
-        RegCloseKey(hKey);
-        return FALSE;
-    }
-
-    /* Create "DefaultIcon" key */
-    HKEY hDefIconKey;
-    if (RegCreateKeyExW(hKey, L"DefaultIcon", 0, NULL, 0, KEY_WRITE, NULL,
-                        &hDefIconKey, NULL) == ERROR_SUCCESS)
-    {
-        RegSetString(hDefIconKey, NULL, pApp->wszFilename, REG_EXPAND_SZ);
-        RegCloseKey(hDefIconKey);
-        SHChangeNotify(SHCNE_ASSOCCHANGED, SHCNF_FLUSHNOWAIT, NULL, NULL);
-    }
-
-    /* Copy static verbs from Classes\Applications key */
-    /* FIXME: SHCopyKey does not copy the security attributes of the keys */
-    /* FIXME: Windows does not actually copy the verb keys */
-    /* FIXME: Should probably delete any existing DelegateExecute/DropTarget/DDE verb information first */
-    LSTATUS Result = SHCopyKeyW(hSrcKey, NULL, hDestKey, 0);
-#ifdef __REACTOS__
-    // FIXME: When OpenWith is used to set a new default on Windows, the FileExts key
-    // is changed to force this association. ROS does not support this. The best
-    // we can do is to try to set the verb we (incorrectly) copied as the new default.
-    HKEY hAppKey;
-    StringCbPrintfW(wszBuf, sizeof(wszBuf), L"Applications\\%s", pApp->wszFilename);
-    if (Result == ERROR_SUCCESS && !RegOpenKeyExW(HKEY_CLASSES_ROOT, wszBuf, 0, KEY_READ, &hAppKey))
-    {
-        if (HCR_GetDefaultVerbW(hAppKey, NULL, wszBuf, _countof(wszBuf)) && *wszBuf)
-            RegSetString(hDestKey, NULL, wszBuf, REG_SZ);
-        RegCloseKey(hAppKey);
-    }
-#endif // __REACTOS__
-    RegCloseKey(hDestKey);
-    RegCloseKey(hSrcKey);
-    RegCloseKey(hKey);
-
-    if (Result != ERROR_SUCCESS)
-    {
-        ERR("SHCopyKeyW failed\n");
-        return FALSE;
-    }
-
-    return TRUE;
 }
 
 class COpenWithDialog
 {
-    public:
-        COpenWithDialog(const OPENASINFO *pInfo, COpenWithList *pAppList);
-        ~COpenWithDialog();
-        static INT_PTR CALLBACK DialogProc(HWND hwndDlg, UINT uMsg, WPARAM wParam, LPARAM lParam);
-        BOOL IsNoOpen(HWND hwnd);
+    typedef COpenWithList::SApp App;
+    COpenWithList m_Apps;
+    const OPENASINFO &m_Info;
+    PCWSTR m_Name;
+    BOOL m_Protocol;
+    HWND m_Dialog, m_Tree;
+    HFONT m_Title;
+    BOOL m_Orbit;
 
-    private:
-        VOID Init(HWND hwnd);
-        VOID AddApp(COpenWithList::SApp *pApp, BOOL bSelected);
-        VOID Browse();
-        VOID Accept();
-        static INT_PTR CALLBACK NoOpenDlgProc(HWND hwnd, UINT Message, WPARAM wParam, LPARAM lParam);
-        COpenWithList::SApp *GetCurrentApp();
-
-        const OPENASINFO *m_pInfo;
-        COpenWithList *m_pAppList;
-        UINT m_InFlags;
-        BOOL m_bListAllocated;
-        HWND m_hDialog, m_hTreeView;
-        HTREEITEM m_hRecommend;
-        HTREEITEM m_hOther;
-        HIMAGELIST m_hImgList;
-        BOOL m_bNoOpen;
-};
-
-COpenWithDialog::COpenWithDialog(const OPENASINFO *pInfo, COpenWithList *pAppList = NULL):
-    m_pInfo(pInfo), m_pAppList(pAppList), m_hImgList(NULL), m_bNoOpen(FALSE)
-{
-    if (!m_pAppList)
+    App *
+    Selected(VOID)
     {
-        m_pAppList = new COpenWithList;
-        m_bListAllocated = TRUE;
+        TVITEMW item = { TVIF_PARAM };
+        item.hItem = TreeView_GetSelection(m_Tree);
+        if (!item.hItem || !TreeView_GetItem(m_Tree, &item) || !item.lParam)
+            return NULL;
+        return m_Apps.GetList() + item.lParam - 1;
     }
-    else
-        m_bListAllocated = FALSE;
-}
 
-COpenWithDialog::~COpenWithDialog()
-{
-    if (m_bListAllocated && m_pAppList)
-        delete m_pAppList;
-    if (m_hImgList)
-        ImageList_Destroy(m_hImgList);
-}
-
-INT_PTR CALLBACK COpenWithDialog::NoOpenDlgProc(HWND hwnd, UINT Message, WPARAM wParam, LPARAM lParam)
-{
-    switch(Message)
+    HTREEITEM
+    Insert(
+        _In_opt_ HTREEITEM Parent,
+        _In_ PCWSTR Text,
+        _In_ UINT Index)
     {
-        case WM_INITDIALOG:
+        TVINSERTSTRUCTW row = {};
+        row.hParent = Parent;
+        row.hInsertAfter = Parent ? TVI_SORT : TVI_LAST;
+        row.item.mask = TVIF_TEXT | TVIF_PARAM;
+        row.item.pszText = const_cast<PWSTR>(Text);
+        row.item.lParam = Index;
+        return TreeView_InsertItem(m_Tree, &row);
+    }
+
+    void
+    Populate(
+        _In_opt_ App *Browsed)
+    {
+        SendMessageW(m_Tree, WM_SETREDRAW, FALSE, 0);
+        TreeView_DeleteAllItems(m_Tree);
+        HTREEITEM selected = NULL, recommended = NULL;
+        for (int group = 0; group < 2; ++group)
         {
-            return TRUE;
-        }
-        case WM_CLOSE:
-            EndDialog(hwnd, IDNO);
-            break;
-        case WM_COMMAND:
-            switch(LOWORD(wParam))
+            HTREEITEM parent = NULL;
+            for (UINT i = 0; i < m_Apps.GetCount(); ++i)
             {
-                case IDYES:
-                    EndDialog(hwnd, IDYES);
-                break;
-                case IDNO:
-                    EndDialog(hwnd, IDNO);
-                break;
+                App *app = m_Apps.GetList() + i;
+                WCHAR path[MAX_PATH];
+                if (app->bRecommended != !group || (app != Browsed && m_Apps.IsHidden(app)) ||
+                    !m_Apps.GetPathFromCmd(path, app->wszCmd))
+                    continue;
+                PCWSTR name = m_Apps.GetName(app);
+                if (!name)
+                    continue;
+                if (!parent)
+                {
+                    WCHAR title[96];
+                    LoadStringW(shell32_hInstance, group ? IDS_OPENWITH_MORE : IDS_OPENWITH_APPS,
+                                title, _countof(title));
+                    parent = Insert(NULL, title, 0);
+                }
+                HTREEITEM item = Insert(parent, name, i + 1);
+                if (Browsed ? app == Browsed : app->bCurrent)
+                    selected = item;
             }
-        break;
-        default:
-            return FALSE;
-    }
-    return TRUE;
-}
-
-BOOL COpenWithDialog::IsNoOpen(HWND hwnd)
-{
-    /* Only do the actual check if the file type has the 'NoOpen' flag. */
-    if (m_bNoOpen)
-    {
-        int dReturnValue = DialogBox(shell32_hInstance, MAKEINTRESOURCE(IDD_NOOPEN), hwnd, NoOpenDlgProc);
-
-        if (dReturnValue == IDNO)
-            return TRUE;
-        else if (dReturnValue == -1)
-        {
-            ERR("IsNoOpen failed to load dialog box\n");
-            return TRUE;
+            if (!group && parent)
+                recommended = TreeView_GetChild(m_Tree, parent);
+            if (parent && (!group || !recommended))
+                TreeView_Expand(m_Tree, parent, TVE_EXPAND);
         }
+        if (!selected)
+            selected = recommended;
+        TreeView_SelectItem(m_Tree, selected);
+        if (selected)
+            TreeView_EnsureVisible(m_Tree, selected);
+        BOOL empty = !TreeView_GetCount(m_Tree);
+        ShowWindow(m_Tree, empty ? SW_HIDE : SW_SHOW);
+        ShowWindow(GetDlgItem(m_Dialog, IDC_OPENWITH_EMPTY), empty ? SW_SHOW : SW_HIDE);
+        EnableWindow(GetDlgItem(m_Dialog, IDOK), Selected() != NULL);
+        SendMessageW(m_Tree, WM_SETREDRAW, TRUE, 0);
+        InvalidateRect(m_Tree, NULL, TRUE);
     }
 
-    return FALSE;
-}
-
-VOID COpenWithDialog::AddApp(COpenWithList::SApp *pApp, BOOL bSelected)
-{
-    LPCWSTR pwszName = m_pAppList->GetName(pApp);
-    if (!pwszName) return;
-    HICON hIcon = m_pAppList->GetIcon(pApp);
-
-    TRACE("AddApp Cmd %ls Name %ls\n", pApp->wszCmd, pwszName);
-
-    /* Add item to the list */
-    TVINSERTSTRUCT tvins;
-
-    if (pApp->bRecommended)
-        tvins.hParent = tvins.hInsertAfter = m_hRecommend;
-    else
-        tvins.hParent = tvins.hInsertAfter = m_hOther;
-
-    tvins.item.mask = TVIF_TEXT|TVIF_PARAM;
-    tvins.item.pszText = const_cast<LPWSTR>(pwszName);
-    tvins.item.lParam = (LPARAM)pApp;
-
-    if (hIcon)
+    void
+    Init(
+        _In_ HWND Dialog)
     {
-        tvins.item.mask |= TVIF_IMAGE | TVIF_SELECTEDIMAGE;
-        tvins.item.iImage = tvins.item.iSelectedImage = ImageList_AddIcon(m_hImgList, hIcon);
-    }
-
-    HTREEITEM hItem = TreeView_InsertItem(m_hTreeView, &tvins);
-
-    if (bSelected)
-        TreeView_SelectItem(m_hTreeView, hItem);
-}
-
-VOID COpenWithDialog::Browse()
-{
-    WCHAR wszTitle[64];
-    WCHAR wszFilter[256];
-    WCHAR wszPath[MAX_PATH];
-    OPENFILENAMEW ofn;
-
-    /* Initialize OPENFILENAMEW structure */
-    ZeroMemory(&ofn, sizeof(OPENFILENAMEW));
-    ofn.lStructSize  = sizeof(OPENFILENAMEW);
-    ofn.hInstance = shell32_hInstance;
-    ofn.hwndOwner = m_hDialog;
-    ofn.Flags = OFN_EXPLORER | OFN_PATHMUSTEXIST | OFN_FILEMUSTEXIST;
-    ofn.nMaxFile = (sizeof(wszPath) / sizeof(WCHAR));
-    ofn.lpstrFile = wszPath;
-    ofn.lpstrInitialDir = L"%programfiles%";
-
-    /* Init title */
-    if (LoadStringW(shell32_hInstance, IDS_OPEN_WITH, wszTitle, sizeof(wszTitle) / sizeof(WCHAR)))
-    {
-        ofn.lpstrTitle = wszTitle;
-        ofn.nMaxFileTitle = wcslen(wszTitle);
-    }
-
-    /* Init the filter string */
-    if (LoadStringW(shell32_hInstance, IDS_OPEN_WITH_FILTER, wszFilter, sizeof(wszFilter) / sizeof(WCHAR)))
-        ofn.lpstrFilter = wszFilter;
-    ZeroMemory(wszPath, sizeof(wszPath));
-
-    /* Create OpenFile dialog */
-    if (!GetOpenFileNameW(&ofn))
-        return;
-
-    /* Setup context for insert proc */
-    COpenWithList::SApp *pApp = m_pAppList->Add(wszPath);
-    AddApp(pApp, TRUE);
-}
-
-COpenWithList::SApp *COpenWithDialog::GetCurrentApp()
-{
-    TVITEM tvi;
-    tvi.hItem = TreeView_GetSelection(m_hTreeView);
-    if (!tvi.hItem)
-        return NULL;
-
-    tvi.mask = TVIF_PARAM;
-    if (!TreeView_GetItem(m_hTreeView, &tvi))
-        return NULL;
-
-    return (COpenWithList::SApp*)tvi.lParam;
-}
-
-VOID COpenWithDialog::Init(HWND hwnd)
-{
-    TRACE("COpenWithDialog::Init hwnd %p\n", hwnd);
-
-    m_hDialog = hwnd;
-    SetWindowLongPtr(hwnd, DWLP_USER, (LONG_PTR)this);
-
-    UINT fDisallow = 0;
-    PCWSTR pszExt = PathFindExtensionW(m_pInfo->pcszFile);
-    // Don't allow registration for "" nor "." nor ".exe" etc.
-    if (!pszExt || !pszExt[0] || !pszExt[1] || PathIsExeW(m_pInfo->pcszFile))
-        fDisallow |= OAIF_ALLOW_REGISTRATION | OAIF_FORCE_REGISTRATION;
-    if (SHRestricted(REST_NOFILEASSOCIATE))
-        fDisallow |= OAIF_ALLOW_REGISTRATION | OAIF_FORCE_REGISTRATION | OAIF_REGISTER_EXT;
-
-    /* Handle register checkbox */
-    m_InFlags = m_pInfo->oaifInFlags & ~fDisallow;
-    HWND hRegisterCheckbox = GetDlgItem(hwnd, 14003);
-    if (!(m_InFlags & OAIF_ALLOW_REGISTRATION))
-        EnableWindow(hRegisterCheckbox, FALSE);
-    if (m_InFlags & OAIF_FORCE_REGISTRATION)
-        SendMessage(hRegisterCheckbox, BM_SETCHECK, BST_CHECKED, 0);
-    if (m_InFlags & OAIF_HIDE_REGISTRATION)
-        ShowWindow(hRegisterCheckbox, SW_HIDE);
-
-    if (m_pInfo->pcszFile)
-    {
-        WCHAR wszBuf[MAX_PATH];
-        UINT cchBuf;
-
-        /* Add filename to label */
-        cchBuf = GetDlgItemTextW(hwnd, 14001, wszBuf, _countof(wszBuf));
-        StringCchCopyW(wszBuf + cchBuf, _countof(wszBuf) - cchBuf, PathFindFileNameW(m_pInfo->pcszFile));
-        SetDlgItemTextW(hwnd, 14001, wszBuf);
-
-        /* Load applications from registry */
-        m_pAppList->Load();
-        m_pAppList->LoadRecommended(m_pInfo->pcszFile);
-
-        /* Determine if the type of file can be opened directly from the shell */
-        if (m_pAppList->IsNoOpen() != FALSE)
-            m_bNoOpen = TRUE;
-
-        /* Init treeview */
-        m_hTreeView = GetDlgItem(hwnd, 14002);
-        m_hImgList = ImageList_Create(16, 16,  ILC_COLOR32 | ILC_MASK, m_pAppList->GetCount() + 1, m_pAppList->GetCount() + 1);
-        (void)TreeView_SetImageList(m_hTreeView, m_hImgList, TVSIL_NORMAL);
-
-        /* If there are some recommendations add parent nodes: Recommended and Others */
-        UINT cRecommended = m_pAppList->GetRecommendedCount();
-        if (cRecommended > 0)
+        m_Dialog = Dialog;
+        m_Tree = GetDlgItem(Dialog, 14002);
+        OrbitDialog::Attach(Dialog);
+        m_Orbit = OrbitDialog::Active();
+        LOGFONTW font;
+        if (GetObjectW((HFONT)SendMessageW(Dialog, WM_GETFONT, 0, 0), sizeof(font), &font))
         {
-            TVINSERTSTRUCT tvins;
-            HICON hFolderIcon;
+            font.lfHeight = MulDiv(font.lfHeight, 5, 4);
+            m_Title = CreateFontIndirectW(&font);
+            if (m_Title)
+                SendDlgItemMessageW(Dialog, IDC_OPENWITH_TITLE, WM_SETFONT, (WPARAM)m_Title, TRUE);
+        }
 
-            tvins.hParent = tvins.hInsertAfter = TVI_ROOT;
-            tvins.item.mask = TVIF_TEXT|TVIF_STATE|TVIF_IMAGE|TVIF_SELECTEDIMAGE;
-            tvins.item.pszText = (LPWSTR)wszBuf;
-            tvins.item.state = tvins.item.stateMask = TVIS_EXPANDED;
-            hFolderIcon = (HICON)LoadImage(shell32_hInstance, MAKEINTRESOURCE(IDI_SHELL_PROGRAMS_FOLDER), IMAGE_ICON, 0, 0, 0);
-            tvins.item.iImage = tvins.item.iSelectedImage = ImageList_AddIcon(m_hImgList, hFolderIcon);
+        RECT rect = {0, 0, 0, 21};
+        MapDialogRect(Dialog, &rect);
+        TreeView_SetItemHeight(m_Tree, max(rect.bottom, GetSystemMetrics(SM_CYICON) + 4));
+        TreeView_SetIndent(m_Tree, GetSystemMetrics(SM_CXSMICON) + 4);
+        SetWindowTheme(m_Tree, L"Explorer", NULL);
 
-            LoadStringW(shell32_hInstance, IDS_OPEN_WITH_RECOMMENDED, wszBuf, _countof(wszBuf));
-            m_hRecommend = TreeView_InsertItem(m_hTreeView, &tvins);
+        BOOL forced = !!(m_Info.oaifInFlags & OAIF_FORCE_REGISTRATION);
+        UINT prompt = IDS_OPENWITH_CHOOSE;
+        if (m_Protocol)
+            prompt = IDS_OPENWITH_PROTOCOL;
+        else if (forced)
+            prompt = IDS_OPENWITH_DEFAULT;
+        else if (!m_Apps.GetRecommendedCount())
+            prompt = IDS_OPENWITH_UNKNOWN;
+        WCHAR heading[128];
+        LoadStringW(shell32_hInstance, prompt, heading, _countof(heading));
+        SetDlgItemTextW(Dialog, IDC_OPENWITH_TITLE, heading);
+        SetDlgItemTextW(Dialog, 14001, m_Info.pcszFile && !m_Protocol ?
+                        PathFindFileNameW(m_Info.pcszFile) : m_Name);
 
-            LoadStringW(shell32_hInstance, IDS_OPEN_WITH_OTHER, wszBuf, _countof(wszBuf));
-            m_hOther = TreeView_InsertItem(m_hTreeView, &tvins);
+        HWND always = GetDlgItem(Dialog, 14003);
+        if (forced || (m_Info.oaifInFlags & OAIF_HIDE_REGISTRATION) || !CanRegister())
+        {
+            ShowWindow(always, SW_HIDE);
+            RECT area;
+            GetWindowRect(m_Tree, &area);
+            SetWindowPos(m_Tree, NULL, 0, 0, area.right - area.left, area.bottom - area.top + rect.bottom - 6,
+                         SWP_NOMOVE | SWP_NOZORDER | SWP_NOACTIVATE);
+        }
+        Populate(NULL);
+    }
+
+    LRESULT
+    Draw(
+        _In_ NMTVCUSTOMDRAW *Draw)
+    {
+        NMCUSTOMDRAW &item = Draw->nmcd;
+        if (item.dwDrawStage == CDDS_PREPAINT)
+            return CDRF_NOTIFYITEMDRAW;
+        if (item.dwDrawStage != CDDS_ITEMPREPAINT || !item.lItemlParam)
+        {
+            if (item.dwDrawStage == CDDS_ITEMPREPAINT && m_Orbit)
+                Draw->clrText = RGB(14, 88, 151);
+            return CDRF_DODEFAULT;
+        }
+
+        HTREEITEM node = (HTREEITEM)item.dwItemSpec;
+        RECT row;
+        if (!TreeView_GetItemRect(m_Tree, node, &row, FALSE))
+            return CDRF_DODEFAULT;
+        App *app = m_Apps.GetList() + item.lItemlParam - 1;
+        HDC dc = item.hdc;
+        int saved = SaveDC(dc);
+        BOOL selected = node == TreeView_GetSelection(m_Tree);
+        COLORREF text = GetSysColor(selected ? COLOR_HIGHLIGHTTEXT : COLOR_WINDOWTEXT);
+        COLORREF detail = selected ? text : GetSysColor(COLOR_GRAYTEXT);
+        if (m_Orbit)
+        {
+            text = OrbitDialog::Text;
+            detail = RGB(62, 89, 115);
+            FillRect(dc, &row, OrbitDialog::Brush(dc, selected ? RGB(213, 237, 252) : OrbitDialog::Paper));
+            if (selected)
+                FrameRect(dc, &row, OrbitDialog::Brush(dc, RGB(116, 183, 226)));
         }
         else
-            m_hRecommend = m_hOther = TVI_ROOT;
-
-        /* Add all applications */
-        BOOL bNoAppSelected = TRUE;
-        COpenWithList::SApp *pAppList = m_pAppList->GetList();
-        for (UINT i = 0; i < m_pAppList->GetCount(); ++i)
+            FillRect(dc, &row, GetSysColorBrush(selected ? COLOR_HIGHLIGHT : COLOR_WINDOW));
+        int size = GetSystemMetrics(SM_CXICON);
+        row.left += TreeView_GetIndent(m_Tree) + 3;
+        if (!app->hIcon)
         {
-            if (!COpenWithList::IsHidden(&pAppList[i]))
+            WCHAR path[MAX_PATH];
+            if (m_Apps.GetPathFromCmd(path, app->wszCmd))
+                ExtractIconExW(path, 0, &app->hIcon, NULL, 1);
+        }
+        HICON icon = app->hIcon ? app->hIcon : LoadIconW(NULL, IDI_APPLICATION);
+        DrawIconEx(dc, row.left, (row.top + row.bottom - size) / 2, icon, size, size, 0, NULL, DI_NORMAL);
+        row.left += size + 8;
+        row.right -= 6;
+        SetBkMode(dc, TRANSPARENT);
+        SetTextColor(dc, text);
+        RECT line = row;
+        line.bottom = (row.top + row.bottom) / 2;
+        UINT format = DT_SINGLELINE | DT_NOPREFIX | DT_END_ELLIPSIS;
+        PCWSTR subtitle = *app->wszManufacturer ? app->wszManufacturer : app->wszFilename;
+        if (!lstrcmpiW(subtitle, app->wszName))
+        {
+            DrawTextW(dc, app->wszName, -1, &row, format | DT_VCENTER);
+        }
+        else
+        {
+            DrawTextW(dc, app->wszName, -1, &line, format | DT_BOTTOM);
+            row.top = line.bottom;
+            SetTextColor(dc, detail);
+            DrawTextW(dc, subtitle, -1, &row, format);
+        }
+        RestoreDC(dc, saved);
+        return CDRF_SKIPDEFAULT;
+    }
+
+    BOOL
+    CanRegister(VOID) const
+    {
+        if (!(m_Info.oaifInFlags & (OAIF_ALLOW_REGISTRATION | OAIF_FORCE_REGISTRATION)) ||
+            !(m_Info.oaifInFlags & OAIF_REGISTER_EXT) || SHRestricted(REST_NOFILEASSOCIATE) ||
+            !m_Name || !m_Name[0] || !m_Name[1] || StrPBrkW(m_Name, L"\\/:"))
+            return FALSE;
+        if (m_Protocol)
+            return lstrcmpiW(m_Name, L"file") != 0;
+        return *m_Name == L'.' && !PathIsExeW(m_Name) && lstrcmpiW(m_Name, L".lnk") &&
+               lstrcmpiW(m_Name, L".com") && lstrcmpiW(m_Name, L".exe");
+    }
+
+    void
+    Browse(VOID)
+    {
+        WCHAR file[MAX_PATH] = {}, filter[256] = {}, title[64] = {};
+        LoadStringW(shell32_hInstance, IDS_OPEN_WITH_FILTER, filter, _countof(filter));
+        LoadStringW(shell32_hInstance, IDS_OPEN_WITH, title, _countof(title));
+        OPENFILENAMEW ofn = {sizeof(ofn)};
+        ofn.hwndOwner = m_Dialog;
+        ofn.lpstrFile = file;
+        ofn.nMaxFile = _countof(file);
+        ofn.lpstrFilter = filter;
+        ofn.lpstrTitle = title;
+        ofn.Flags = OFN_EXPLORER | OFN_PATHMUSTEXIST | OFN_FILEMUSTEXIST | OFN_NOCHANGEDIR;
+        if (!GetOpenFileNameW(&ofn))
+            return;
+        if (lstrcmpiW(PathFindExtensionW(file), L".exe"))
+        {
+            ShellMessageBoxW(shell32_hInstance, m_Dialog, MAKEINTRESOURCEW(IDS_OPENWITH_INVALID),
+                             MAKEINTRESOURCEW(IDS_OPEN_WITH), MB_ICONWARNING);
+            return;
+        }
+        App *app = m_Apps.Add(file);
+        if (!app)
+            return;
+        Populate(app);
+        SetFocus(m_Tree);
+    }
+
+    void
+    Accept(VOID)
+    {
+        App *app = Selected();
+        if (!app)
+            return;
+        if (CanRegister() && ((m_Info.oaifInFlags & OAIF_FORCE_REGISTRATION) ||
+            IsDlgButtonChecked(m_Dialog, 14003) == BST_CHECKED))
+        {
+            if (FAILED(m_Apps.SaveApp(app)) ||
+                FAILED(SH32_SetUserChoice(m_Name, m_Protocol, app->wszProgId)))
             {
-                if (bNoAppSelected && (pAppList[i].bRecommended || !cRecommended))
-                {
-                    AddApp(&pAppList[i], TRUE);
-                    bNoAppSelected = FALSE;
-                }
-                else
-                    AddApp(&pAppList[i], FALSE);
+                ShellMessageBoxW(shell32_hInstance, m_Dialog, MAKEINTRESOURCEW(IDS_OPENWITH_SAVEERR),
+                                 MAKEINTRESOURCEW(IDS_OPEN_WITH), MB_ICONERROR);
+                return;
             }
         }
+        if ((m_Info.oaifInFlags & OAIF_EXEC) && !m_Apps.Execute(app, m_Info.pcszFile))
+            return;
+        EndDialog(m_Dialog, IDOK);
     }
-}
 
-VOID COpenWithDialog::Accept()
-{
-    COpenWithList::SApp *pApp = GetCurrentApp();
-    if (pApp)
+    static
+    INT_PTR
+    CALLBACK
+    DialogProc(
+        _In_ HWND Dialog,
+        _In_ UINT Message,
+        _In_ WPARAM WParam,
+        _In_ LPARAM LParam)
     {
-        /* Set programm as default handler */
-        if (IsDlgButtonChecked(m_hDialog, 14003) == BST_CHECKED && (m_InFlags & OAIF_REGISTER_EXT))
-            m_pAppList->SetDefaultHandler(pApp, m_pInfo->pcszFile);
-
-        /* Execute program */
-        if (m_InFlags & OAIF_EXEC)
-            m_pAppList->Execute(pApp, m_pInfo->pcszFile);
-
-        EndDialog(m_hDialog, 1);
-    }
-}
-
-INT_PTR CALLBACK COpenWithDialog::DialogProc(HWND hwndDlg, UINT uMsg, WPARAM wParam, LPARAM lParam)
-{
-    COpenWithDialog *pThis = reinterpret_cast<COpenWithDialog *>(GetWindowLongPtr(hwndDlg, DWLP_USER));
-
-    switch(uMsg)
-    {
-        case WM_INITDIALOG:
+        COpenWithDialog *self = (COpenWithDialog *)GetWindowLongPtrW(Dialog, DWLP_USER);
+        if (Message == WM_INITDIALOG)
         {
-            COpenWithDialog *pThis = reinterpret_cast<COpenWithDialog *>(lParam);
-
-            pThis->Init(hwndDlg);
+            SetWindowLongPtrW(Dialog, DWLP_USER, LParam);
+            ((COpenWithDialog *)LParam)->Init(Dialog);
             return TRUE;
         }
-        case WM_COMMAND:
-            switch(LOWORD(wParam))
+        if (!self)
+            return FALSE;
+        if (Message == WM_COMMAND)
+        {
+            switch (LOWORD(WParam))
             {
-                case 14004: /* browse */
-                {
-                    pThis->Browse();
+                case 14004:
+                    self->Browse();
                     return TRUE;
-                }
-                case IDOK: /* ok */
-                {
-                    pThis->Accept();
+                case IDOK:
+                    self->Accept();
                     return TRUE;
-                }
-                case IDCANCEL: /* cancel */
-                    EndDialog(hwndDlg, 0);
+                case IDCANCEL:
+                    EndDialog(Dialog, IDCANCEL);
                     return TRUE;
-                default:
-                    break;
             }
-            break;
-        case WM_NOTIFY:
-             switch (((LPNMHDR)lParam)->code)
-             {
-                case TVN_SELCHANGED:
-                    EnableWindow(GetDlgItem(hwndDlg, IDOK), pThis->GetCurrentApp() ? TRUE : FALSE);
+        }
+        if (Message == WM_NOTIFY && ((NMHDR *)LParam)->idFrom == 14002)
+        {
+            switch (((NMHDR *)LParam)->code)
+            {
+                case NM_CUSTOMDRAW:
+                    SetWindowLongPtrW(Dialog, DWLP_MSGRESULT, self->Draw((NMTVCUSTOMDRAW *)LParam));
+                    return TRUE;
+                case TVN_SELCHANGEDW:
+                case TVN_SELCHANGEDA:
+                    InvalidateRect(self->m_Tree, NULL, FALSE);
+                    EnableWindow(GetDlgItem(Dialog, IDOK), self->Selected() != NULL);
+                    break;
+                case NM_RETURN:
+                    if (self->Selected())
+                        self->Accept();
+                    else
+                        TreeView_Expand(self->m_Tree, TreeView_GetSelection(self->m_Tree), TVE_TOGGLE);
                     break;
                 case NM_DBLCLK:
-                case NM_RETURN:
-                    pThis->Accept();
+                {
+                    TVHITTESTINFO hit = {};
+                    GetCursorPos(&hit.pt);
+                    ScreenToClient(self->m_Tree, &hit.pt);
+                    if (TreeView_HitTest(self->m_Tree, &hit) == TreeView_GetSelection(self->m_Tree))
+                        self->Accept();
                     break;
-             }
-            break;
-        case WM_CLOSE:
-            EndDialog(hwndDlg, 0);
-            return TRUE;
-        default:
-            break;
+                }
+            }
+        }
+        return FALSE;
     }
-    return FALSE;
-}
+
+public:
+    COpenWithDialog(
+        _In_ const OPENASINFO &Info) :
+        m_Info(Info), m_Name(Info.pcszClass), m_Protocol(!!(Info.oaifInFlags & OAIF_URL_PROTOCOL)),
+        m_Dialog(NULL), m_Tree(NULL), m_Title(NULL), m_Orbit(FALSE)
+    {
+    }
+
+    HRESULT
+    Show(
+        _In_opt_ HWND Owner)
+    {
+        WCHAR scheme[MAX_PATH];
+        if (m_Info.pcszFile)
+        {
+            if (!m_Protocol)
+                m_Name = PathFindExtensionW(m_Info.pcszFile);
+            else
+            {
+                PCWSTR colon = StrChrW(m_Info.pcszFile, L':');
+                if (!colon || FAILED(StringCchCopyNW(scheme, _countof(scheme), m_Info.pcszFile,
+                                                     colon - m_Info.pcszFile)))
+                    return E_INVALIDARG;
+                m_Name = scheme;
+            }
+        }
+        if (!m_Name || ((m_Info.oaifInFlags & OAIF_EXEC) && !m_Info.pcszFile))
+            return E_INVALIDARG;
+        if ((m_Info.oaifInFlags & OAIF_FORCE_REGISTRATION) && !CanRegister())
+            return E_ACCESSDENIED;
+
+        if (!m_Protocol)
+            m_Apps.Load();
+        if (*m_Name)
+            m_Apps.LoadChoices(m_Name, m_Protocol);
+        if (m_Apps.IsNoOpen() && (m_Info.oaifInFlags & OAIF_EXEC) &&
+            DialogBoxW(shell32_hInstance, MAKEINTRESOURCEW(IDD_NOOPEN), Owner, NoOpenDlgProc) != IDYES)
+            return HRESULT_FROM_WIN32(ERROR_CANCELLED);
+
+        INT_PTR result = DialogBoxParamW(shell32_hInstance, MAKEINTRESOURCEW(IDD_ORBIT_OPENWITH),
+                                         Owner, DialogProc, (LPARAM)this);
+        if (m_Title)
+            DeleteObject(m_Title);
+        if (result == -1)
+            return E_FAIL;
+        return result == IDOK ? S_OK : HRESULT_FROM_WIN32(ERROR_CANCELLED);
+    }
+
+    static
+    INT_PTR
+    CALLBACK
+    NoOpenDlgProc(
+        _In_ HWND Dialog,
+        _In_ UINT Message,
+        _In_ WPARAM WParam,
+        _In_ LPARAM LParam)
+    {
+        if (Message == WM_CLOSE)
+            EndDialog(Dialog, IDNO);
+        else if (Message == WM_COMMAND && (LOWORD(WParam) == IDYES || LOWORD(WParam) == IDNO))
+            EndDialog(Dialog, LOWORD(WParam));
+        else
+            return FALSE;
+        return TRUE;
+    }
+};
 
 COpenWithMenu::COpenWithMenu()
 {
     m_idCmdFirst = 0;
     m_idCmdLast = 0;
+    m_hSubMenu = NULL;
     m_pAppList = new COpenWithList;
 }
 
@@ -1282,56 +1329,7 @@ COpenWithMenu::~COpenWithMenu()
 {
     TRACE("Destroying COpenWithMenu(%p)\n", this);
 
-    if (m_hSubMenu)
-    {
-        INT Count, Index;
-        MENUITEMINFOW mii;
-
-        /* get item count */
-        Count = GetMenuItemCount(m_hSubMenu);
-        if (Count == -1)
-            return;
-
-        /* setup menuitem info */
-        ZeroMemory(&mii, sizeof(mii));
-        mii.cbSize = sizeof(mii);
-        mii.fMask = MIIM_DATA | MIIM_FTYPE | MIIM_CHECKMARKS;
-
-        for(Index = 0; Index < Count; Index++)
-        {
-            if (GetMenuItemInfoW(m_hSubMenu, Index, TRUE, &mii))
-            {
-                if (mii.hbmpChecked)
-                    DeleteObject(mii.hbmpChecked);
-            }
-        }
-    }
-
-    if (m_pAppList)
-        delete m_pAppList;
-}
-
-HBITMAP COpenWithMenu::IconToBitmap(HICON hIcon)
-{
-    HDC hdc, hdcScr;
-    HBITMAP hbm, hbmOld;
-    RECT rc;
-
-    hdcScr = GetDC(NULL);
-    hdc = CreateCompatibleDC(hdcScr);
-    SetRect(&rc, 0, 0, GetSystemMetrics(SM_CXMENUCHECK), GetSystemMetrics(SM_CYMENUCHECK));
-    hbm = CreateCompatibleBitmap(hdcScr, rc.right, rc.bottom);
-    ReleaseDC(NULL, hdcScr);
-
-    hbmOld = (HBITMAP)SelectObject(hdc, hbm);
-    FillRect(hdc, &rc, (HBRUSH)(COLOR_MENU + 1));
-    if (!DrawIconEx(hdc, 0, 0, hIcon, rc.right, rc.bottom, 0, NULL, DI_NORMAL))
-        ERR("DrawIcon failed: %x\n", GetLastError());
-    SelectObject(hdc, hbmOld);
-
-    DeleteDC(hdc);
-
-    return hbm;
+    delete m_pAppList;
 }
 
 VOID COpenWithMenu::AddChooseProgramItem()
@@ -1362,7 +1360,9 @@ VOID COpenWithMenu::AddChooseProgramItem()
     InsertMenuItemW(m_hSubMenu, -1, TRUE, &mii);
 }
 
-VOID COpenWithMenu::AddApp(PVOID pApp)
+VOID
+COpenWithMenu::AddApp(
+    _In_ PVOID pApp)
 {
     MENUITEMINFOW mii;
     LPCWSTR pwszName = m_pAppList->GetName((COpenWithList::SApp*)pApp);
@@ -1370,18 +1370,17 @@ VOID COpenWithMenu::AddApp(PVOID pApp)
 
     ZeroMemory(&mii, sizeof(mii));
     mii.cbSize = sizeof(mii);
-    mii.fMask = MIIM_ID | MIIM_TYPE | MIIM_STATE | MIIM_DATA;
+    mii.fMask = MIIM_ID | MIIM_STRING | MIIM_STATE | MIIM_DATA;
     mii.fType = MFT_STRING;
     mii.fState = MFS_ENABLED;
     mii.wID = m_idCmdLast;
     mii.dwTypeData = const_cast<LPWSTR>(pwszName);
     mii.dwItemData = (ULONG_PTR)pApp;
 
-    HICON hIcon = m_pAppList->GetIcon((COpenWithList::SApp*)pApp);
-    if (hIcon)
+    if (COpenWithList::GetIcon(static_cast<COpenWithList::SApp*>(pApp)))
     {
-        mii.fMask |= MIIM_CHECKMARKS;
-        mii.hbmpChecked = mii.hbmpUnchecked = IconToBitmap(hIcon);
+        mii.fMask |= MIIM_BITMAP;
+        mii.hbmpItem = HBMMENU_CALLBACK;
     }
 
     if (InsertMenuItemW(m_hSubMenu, -1, TRUE, &mii))
@@ -1432,7 +1431,7 @@ HRESULT WINAPI COpenWithMenu::QueryContextMenu(
             for(UINT i = 0; i < m_pAppList->GetCount(); ++i)
             {
                 COpenWithList::SApp *pApp = m_pAppList->GetList() + i;
-                if (pApp->bRecommended)
+                if (pApp->bRecommended && !m_pAppList->IsHidden(pApp))
                     AddApp(pApp);
             }
 
@@ -1522,13 +1521,41 @@ COpenWithMenu::GetCommandString(UINT_PTR idCmd, UINT uType,
     return E_NOTIMPL;
 }
 
-HRESULT WINAPI COpenWithMenu::HandleMenuMsg(
-    UINT uMsg,
-    WPARAM wParam,
-    LPARAM lParam)
+HRESULT
+WINAPI
+COpenWithMenu::HandleMenuMsg(
+    _In_ UINT uMsg,
+    _In_ WPARAM wParam,
+    _In_ LPARAM lParam)
 {
-    TRACE("This %p uMsg %x\n", this, uMsg);
+    if (!lParam || !m_hSubMenu)
+        return E_NOTIMPL;
 
+    if (uMsg == WM_MEASUREITEM)
+    {
+        MEASUREITEMSTRUCT *measure = reinterpret_cast<MEASUREITEMSTRUCT*>(lParam);
+        if (measure->CtlType != ODT_MENU || measure->itemID < m_idCmdFirst || measure->itemID >= m_idCmdLast)
+            return E_NOTIMPL;
+        ShellMeasureMenuIcon(measure);
+        return S_OK;
+    }
+
+    if (uMsg == WM_DRAWITEM)
+    {
+        const DRAWITEMSTRUCT *draw = reinterpret_cast<const DRAWITEMSTRUCT*>(lParam);
+        if (draw->CtlType != ODT_MENU || (HMENU)draw->hwndItem != m_hSubMenu)
+            return E_NOTIMPL;
+
+        for (UINT i = 0; i < m_pAppList->GetCount(); i++)
+        {
+            const COpenWithList::SApp *app = m_pAppList->GetList() + i;
+            if (draw->itemData == reinterpret_cast<ULONG_PTR>(app) && app->hIcon)
+            {
+                ShellDrawMenuIcon(draw, app->hIcon);
+                return S_OK;
+            }
+        }
+    }
     return E_NOTIMPL;
 }
 
@@ -1591,28 +1618,9 @@ COpenWithMenu::Initialize(PCIDLIST_ABSOLUTE pidlFolder,
 HRESULT WINAPI
 SHOpenWithDialog(HWND hwndParent, const OPENASINFO *poainfo)
 {
-    INT_PTR ret;
-
-    TRACE("SHOpenWithDialog hwndParent %p poainfo %p\n", hwndParent, poainfo);
-
+    if (!poainfo)
+        return E_POINTER;
     InitCommonControls();
-
-    if (poainfo->pcszClass == NULL && poainfo->pcszFile == NULL)
-        return E_FAIL;
-
-    COpenWithDialog pDialog(poainfo);
-
-    if (pDialog.IsNoOpen(hwndParent))
-        return S_OK;
-
-    ret = DialogBoxParamW(shell32_hInstance, MAKEINTRESOURCE(IDD_OPEN_WITH), hwndParent,
-                          COpenWithDialog::DialogProc, (LPARAM)&pDialog);
-
-    if (ret == (INT_PTR)-1)
-    {
-        ERR("Failed to create dialog: %u\n", GetLastError());
-        return E_FAIL;
-    }
-
-    return S_OK;
+    COpenWithDialog dialog(*poainfo);
+    return dialog.Show(hwndParent);
 }
