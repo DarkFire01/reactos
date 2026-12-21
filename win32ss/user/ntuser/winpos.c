@@ -1500,15 +1500,24 @@ WinPosDoOwnedPopups(PWND Window, HWND hWndInsertAfter)
         }
       }
 
-      for (; List[i]; i++)
+      /* Raise owned popups back to front so each gets the explicit topmost request. */
+      BOOL RaiseGroup = (hWndInsertAfter == HWND_TOPMOST);
+      int Step = 1;
+      if (RaiseGroup)
+      {
+          while (List[i] && List[i] != UserHMGetHandle(Window))
+              i++;
+          i -= 1;
+          Step = -1;
+      }
+
+      for (; i >= 0 && List[i] && List[i] != UserHMGetHandle(Window); i += Step)
       {
          PWND Wnd;
          USER_REFERENCE_ENTRY Ref;
+         HWND Popup = List[i];
 
-         if (List[i] == UserHMGetHandle(Window))
-            break;
-
-         if (!(Wnd = ValidateHwndNoErr(List[i])))
+         if (!(Wnd = ValidateHwndNoErr(Popup)))
             continue;
 
          Owner = (Wnd->spwndOwner ? UserHMGetHandle(Wnd->spwndOwner) : NULL);
@@ -1516,12 +1525,13 @@ WinPosDoOwnedPopups(PWND Window, HWND hWndInsertAfter)
          if (Owner != UserHMGetHandle(Window)) continue;
 
          UserRefObjectCo(Wnd, &Ref);
-         TRACE( "moving %p owned by %p after %p\n", List[i], UserHMGetHandle(Window), hWndInsertAfter );
-         co_WinPosSetWindowPos(Wnd, hWndInsertAfter, 0, 0, 0, 0,
+         TRACE( "moving %p owned by %p after %p\n", Popup, UserHMGetHandle(Window), hWndInsertAfter );
+         co_WinPosSetWindowPos(Wnd, RaiseGroup ? HWND_TOPMOST : hWndInsertAfter, 0, 0, 0, 0,
                                SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_NOSENDCHANGING| SWP_DEFERERASE);
 
          UserDerefObjectCo(Wnd);
-         hWndInsertAfter = List[i];
+         if (!RaiseGroup || hWndInsertAfter == HWND_TOPMOST)
+             hWndInsertAfter = Popup;
       }
       ExFreePoolWithTag(List, USERTAG_WINDOWLIST);
    }
@@ -1828,6 +1838,7 @@ co_WinPosSetWindowPos(
    RECTL CopyRect;
    PWND Ancestor;
    BOOL bPointerInWindow, PosChanged = FALSE;
+   BOOL MakeTopmost = FALSE;
    PTHREADINFO pti = PsGetCurrentThreadWin32Thread();
 
    ASSERT_REFS_CO(Window);
@@ -1900,6 +1911,7 @@ co_WinPosSetWindowPos(
    if ( (WinPos.flags & (SWP_NOZORDER | SWP_HIDEWINDOW | SWP_SHOWWINDOW)) != SWP_NOZORDER &&
          Ancestor && UserHMGetHandle(Ancestor) == IntGetDesktopWindow() )
    {
+      MakeTopmost = (WinPos.hwndInsertAfter == HWND_TOPMOST);
       WinPos.hwndInsertAfter = WinPosDoOwnedPopups(Window, WinPos.hwndInsertAfter);
    }
 
@@ -1961,6 +1973,9 @@ co_WinPosSetWindowPos(
    /* Validate link windows. (also take into account shell window in hwndShellWindow) */
    if (!(WinPos.flags & SWP_NOZORDER) && WinPos.hwnd != UserGetShellWindow())
    {
+      /* Owned popups can replace HWND_TOPMOST with the last popup in the group. */
+      if (MakeTopmost)
+          Window->ExStyle |= WS_EX_TOPMOST;
       IntLinkHwnd(Window, WinPos.hwndInsertAfter);
       IntDwmNotifyWinEvent(EVENT_OBJECT_REORDER, Window, OBJID_WINDOW);
    }
