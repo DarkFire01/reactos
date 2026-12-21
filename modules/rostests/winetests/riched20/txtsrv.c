@@ -1454,6 +1454,179 @@ static void test_inplace_active( BOOL active )
     ITextHost_Release( host );
 }
 
+static
+void
+TestTextMarks(
+    _In_ ITextServices *Services)
+{
+    static const IID MarksId = {0x6bda2cdc, 0xd9b3, 0x4310, {0x8f, 0xcb, 0x56, 0x90, 0x30, 0x8c, 0x2e, 0x7c}};
+    IUnknown *Marks, *Second;
+    ITextServices *Parent;
+    HRESULT Status;
+
+    Status = ITextServices_QueryInterface(Services, &MarksId, (void **)&Marks);
+    if (Status == E_NOINTERFACE)
+    {
+        win_skip("This RichEdit version has no text marks\n");
+        return;
+    }
+    ok(Status == S_OK, "Text mark query returned %#lx\n", Status);
+    if (FAILED(Status))
+        return;
+
+    ok(Marks != (IUnknown *)Services, "Expected a separate mark interface\n");
+    Status = ITextServices_QueryInterface(Services, &MarksId, (void **)&Second);
+    ok(Status == S_OK, "Repeated query returned %#lx\n", Status);
+    if (SUCCEEDED(Status))
+    {
+        ok(Marks == Second, "Repeated query changed the mark container\n");
+        IUnknown_Release(Second);
+    }
+    Status = IUnknown_QueryInterface(Marks, pIID_ITextServices, (void **)&Parent);
+    ok(Status == S_OK, "Parent query returned %#lx\n", Status);
+    if (SUCCEEDED(Status))
+    {
+        ok(Parent == Services, "Unexpected text service owner\n");
+        ITextServices_Release(Parent);
+    }
+    IUnknown_Release(Marks);
+}
+
+static
+void
+TestHostDpi(
+    _In_ ITextServices *Services,
+    _In_ HDC Dc)
+{
+    static const UINT Dpi[] = {96, 144, 96};
+    LONG Width, Height, InitialWidth = 0, InitialHeight = 0;
+    SIZEL Extent;
+    LRESULT Result;
+    HRESULT Status;
+    UINT Index;
+
+    for (Index = 0; Index < RTL_NUMBER_OF(Dpi); ++Index)
+    {
+        Result = 0;
+        Status = ITextServices_TxSendMessage(Services, WM_USER + 328, Dpi[Index], Dpi[Index], &Result);
+        if (!Index && Status == S_FALSE)
+        {
+            win_skip("This RichEdit version does not support host DPI changes\n");
+            return;
+        }
+        ok(Status == S_OK && Result == 1, "DPI %u returned %#lx, %Id\n", Dpi[Index], Status, Result);
+        Width = 500;
+        Height = 200;
+        Extent.cx = MulDiv(Width, 2540, Dpi[Index]);
+        Extent.cy = MulDiv(Height, 2540, Dpi[Index]);
+        Status = ITextServices_TxGetNaturalSize(Services, DVASPECT_CONTENT, Dc, NULL, NULL,
+                                                 TXTNS_FITTOCONTENT, &Extent, &Width, &Height);
+        ok(Status == S_OK, "Measurement returned %#lx\n", Status);
+        if (!Index)
+        {
+            InitialWidth = Width;
+            InitialHeight = Height;
+        }
+        else if (Dpi[Index] == Dpi[0])
+        {
+            ok(Width == InitialWidth && Height == InitialHeight,
+               "DPI reset produced %ld by %ld, expected %ld by %ld\n", Width, Height, InitialWidth, InitialHeight);
+        }
+        else
+        {
+            ok(Width > InitialWidth && Height > InitialHeight,
+               "Expected a larger text extent at %u DPI, got %ld by %ld\n", Dpi[Index], Width, Height);
+        }
+    }
+    Status = ITextServices_TxSendMessage(Services, WM_USER + 328, 0, 0, &Result);
+    ok(Status == E_INVALIDARG && !Result, "Zero DPI returned %#lx, %Id\n", Status, Result);
+}
+
+static
+void
+TestShutdownTextServices(VOID)
+{
+    HMODULE Module = LoadLibraryW(L"msftedit.dll");
+    PCreateTextServices Saved = pCreateTextServices;
+    PShutdownTextServices Shutdown;
+    const IID *Services2Id;
+    ITextServices *Services2;
+    ITextServices *Services;
+    ITextHost *Host;
+    SIZEL Extent = {-1, -1};
+    LONG Width, Height, EmptyWidth;
+    HDC Dc;
+    HRESULT Status;
+    ULONG Count;
+
+    if (!Module)
+    {
+        win_skip("msftedit.dll is unavailable\n");
+        return;
+    }
+    Shutdown = (PShutdownTextServices)GetProcAddress(Module, "ShutdownTextServices");
+    pCreateTextServices = (PCreateTextServices)GetProcAddress(Module, "CreateTextServices");
+    if (!Shutdown || !pCreateTextServices)
+        win_skip("Missing text service exports\n");
+    else if (init_texthost(&Services, &Host))
+    {
+        Services2Id = (const IID *)GetProcAddress(Module, "IID_ITextServices2");
+        if (Services2Id)
+        {
+            TestTextMarks(Services);
+            Status = ITextServices_QueryInterface(Services, Services2Id, (void **)&Services2);
+            ok(Status == S_OK, "ITextServices2 returned %#lx\n", Status);
+            if (SUCCEEDED(Status))
+            {
+                ok(Services2 == Services, "Expected the same text service pointer\n");
+                ITextServices_Release(Services2);
+            }
+        }
+
+        Dc = CreateCompatibleDC(NULL);
+        ok(Dc != NULL, "Could not create a measurement DC\n");
+        if (Dc)
+        {
+            Width = 500;
+            Height = 200;
+            Status = ITextServices_TxGetNaturalSize(Services, DVASPECT_CONTENT, Dc, NULL, NULL,
+                                                     TXTNS_FITTOCONTENT, &Extent, &Width, &Height);
+            ok(Status == S_OK, "Empty text measurement returned %#lx\n", Status);
+            EmptyWidth = Width;
+            Status = ITextServices_TxSetText(Services, L"Terminal");
+            ok(Status == S_OK, "TxSetText returned %#lx\n", Status);
+            Width = 500;
+            Height = 200;
+            Status = ITextServices_TxGetNaturalSize(Services, DVASPECT_CONTENT, Dc, NULL, NULL,
+                                                     TXTNS_FITTOCONTENT, &Extent, &Width, &Height);
+            ok(Status == S_OK, "Text measurement returned %#lx\n", Status);
+            ok(Width > EmptyWidth, "Width changed from %ld to %ld\n", EmptyWidth, Width);
+            if (Services2Id)
+                TestHostDpi(Services, Dc);
+            DeleteDC(Dc);
+        }
+
+        Status = Shutdown(NULL);
+        ok(Status == E_INVALIDARG, "NULL returned %#lx\n", Status);
+        Status = Shutdown((IUnknown *)Host);
+        ok(Status == E_INVALIDARG, "Host returned %#lx\n", Status);
+
+        ITextServices_AddRef(Services);
+        Status = Shutdown((IUnknown *)Services);
+        ok(Status == S_OK, "Shutdown returned %#lx\n", Status);
+        Count = ITextServices_AddRef(Services);
+        ok(Count == 2, "Expected one retained reference before AddRef, got %lu after\n", Count);
+        ITextServices_Release(Services);
+        Status = Shutdown((IUnknown *)Services);
+        ok(Status == E_INVALIDARG, "Repeated shutdown returned %#lx\n", Status);
+        if (ITextServices_Release(Services) == 1)
+            ITextServices_Release(Services);
+        ITextHost_Release(Host);
+    }
+    pCreateTextServices = Saved;
+    FreeLibrary(Module);
+}
+
 START_TEST( txtsrv )
 {
     ITextServices *txtserv;
@@ -1492,5 +1665,6 @@ START_TEST( txtsrv )
         test_inplace_active(TRUE);
         test_inplace_active(FALSE);
     }
+    TestShutdownTextServices();
     if (wrapperCodeMem) VirtualFree(wrapperCodeMem, 0, MEM_RELEASE);
 }
