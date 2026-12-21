@@ -21,6 +21,7 @@
  */
 
 #include "precomp.h"
+#include <uxtheme.h>
 
 WINE_DEFAULT_DEBUG_CHANNEL(shell_notify);
 
@@ -213,19 +214,39 @@ BOOL WINAPI Shell_NotifyIconW(DWORD dwMessage, PNOTIFYICONDATAW pnid)
     return ret;
 }
 
-/*************************************************************************
- * Shell_NotifyIconGetRect            [SHELL32.@]
- *
- * Where a notification icon sits on screen, so a caller can put a balloon or
- * a flyout beside it. This was a raising stub, and Teams asks for it while
- * placing its own notification window.
- *
- * The tray is another process and there is no request to ask it for the rect
- * of one icon, so this reports that the icon was not found. E_FAIL is what
- * Windows returns for an icon the tray does not have, and it is the case
- * every caller already handles - a caller that gets it falls back to placing
- * its window by the cursor or the work area, which is the right outcome here.
- */
+/* The tray returns two signed coordinates in each reply. */
+static
+BOOL
+QueryTrayIcon(
+    _In_ HWND Tray,
+    _In_ const NOTIFYICONIDENTIFIER *Icon,
+    _In_ REFGUID Item,
+    _In_ DWORD Request,
+    _Out_ DWORD_PTR *Result)
+{
+    struct
+    {
+        DWORD Signature;
+        DWORD Request;
+        DWORD Size;
+        DWORD Reserved;
+        DWORD Window;
+        UINT Id;
+        GUID Item;
+    } Query = {};
+
+    Query.Signature = NI_NOTIFY_SIG;
+    Query.Request = Request;
+    Query.Size = sizeof(Query) - 2 * sizeof(DWORD);
+    Query.Window = HandleToUlong(Icon->hWnd);
+    Query.Id = Icon->uID;
+    Query.Item = Item;
+
+    COPYDATASTRUCT Data = { 3, sizeof(Query), &Query };
+    return SendMessageTimeoutW(Tray, WM_COPYDATA, (WPARAM)Icon->hWnd, (LPARAM)&Data,
+                               SMTO_BLOCK | SMTO_ABORTIFHUNG, 7000, Result) != 0;
+}
+
 EXTERN_C
 HRESULT WINAPI
 Shell_NotifyIconGetRect(
@@ -234,12 +255,48 @@ Shell_NotifyIconGetRect(
 {
     TRACE("Shell_NotifyIconGetRect(%p, %p)\n", identifier, iconLocation);
 
-    if (identifier == NULL || iconLocation == NULL)
-        return E_INVALIDARG;
+    static const GUID Chevron =
+        { 0x964b6542, 0xbbad, 0x44ee, { 0x84, 0x8a, 0x3a, 0x95, 0xd8, 0x59, 0x51, 0xea } };
+    static const GUID TaskbarOffset =
+        { 0x964b6543, 0xbbad, 0x44ee, { 0x84, 0x8a, 0x3a, 0x95, 0xd8, 0x59, 0x51, 0xea } };
+    enum { QueryPosition = 1, QuerySize = 2 };
 
+    if (!identifier || !iconLocation)
+        return E_POINTER;
+
+    SetRectEmpty(iconLocation);
     if (identifier->cbSize != sizeof(*identifier))
         return E_INVALIDARG;
 
-    SetRectEmpty(iconLocation);
-    return E_FAIL;
+    if (IsEqualGUID(identifier->guidItem, TaskbarOffset))
+    {
+        if (IsCompositionActive())
+        {
+            HDC Dc = GetDC(NULL);
+            int Dpi = Dc ? GetDeviceCaps(Dc, LOGPIXELSX) : 96;
+            if (Dc)
+                ReleaseDC(NULL, Dc);
+            iconLocation->right = iconLocation->bottom = MulDiv(8, Dpi, 96);
+        }
+        return S_OK;
+    }
+
+    HWND Tray = FindWindowW(L"Shell_TrayWnd", NULL);
+    DWORD_PTR Size, Position;
+    if (!Tray || !QueryTrayIcon(Tray, identifier, identifier->guidItem, QuerySize, &Size))
+        return E_FAIL;
+
+    const bool Hidden = (DWORD)Size == MAXDWORD;
+    if (Hidden && (IsEqualGUID(identifier->guidItem, Chevron) ||
+                   !QueryTrayIcon(Tray, identifier, Chevron, QuerySize, &Size)))
+        return E_FAIL;
+
+    if ((SHORT)LOWORD(Size) <= 0 || (SHORT)HIWORD(Size) <= 0 ||
+        !QueryTrayIcon(Tray, identifier, Hidden ? Chevron : identifier->guidItem, QueryPosition, &Position))
+        return E_FAIL;
+
+    LONG X = (SHORT)LOWORD(Position);
+    LONG Y = (SHORT)HIWORD(Position);
+    SetRect(iconLocation, X, Y, X + LOWORD(Size), Y + HIWORD(Size));
+    return Hidden ? S_FALSE : S_OK;
 }
