@@ -64,7 +64,8 @@ NpSetPipeInfo(IN PNP_FCB Fcb,
         Ccb->ReadMode[NamedPipeEnd] = Buffer->ReadMode & 0xFF;
         Ccb->CompletionMode[NamedPipeEnd] = Buffer->CompletionMode & 0xFF;
 
-        NpCheckForNotify(Fcb->ParentDcb, FALSE, List);
+        if (Fcb->FullName.Length)
+            NpCheckForNotify(Fcb->ParentDcb, FALSE, List);
         Status = STATUS_SUCCESS;
     }
     else

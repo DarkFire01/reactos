@@ -195,11 +195,15 @@ NpSetListeningPipeState(IN PNP_CCB Ccb,
     {
         case FILE_PIPE_DISCONNECTED_STATE:
 
-            Status = NpCancelWaiter(&NpVcb->WaitQueue,
-                                    &Ccb->Fcb->FullName,
-                                    STATUS_SUCCESS,
-                                    List);
-            if (!NT_SUCCESS(Status)) return Status;
+            if (Ccb->Fcb->FullName.Length)
+            {
+                Status = NpCancelWaiter(&NpVcb->WaitQueue,
+                                        &Ccb->Fcb->FullName,
+                                        STATUS_SUCCESS,
+                                        List);
+                if (!NT_SUCCESS(Status))
+                    return Status;
+            }
 
         //
         // Drop down on purpose

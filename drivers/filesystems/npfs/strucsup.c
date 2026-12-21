@@ -69,22 +69,24 @@ NpDeleteFcb(IN PNP_FCB Fcb,
     Dcb = Fcb->ParentDcb;
     if (Fcb->CurrentInstances) NpBugCheck(0, 0, 0);
 
-    NpCancelWaiter(&NpVcb->WaitQueue,
-                   &Fcb->FullName,
-                   STATUS_OBJECT_NAME_NOT_FOUND,
-                   ListEntry);
-
-    RemoveEntryList(&Fcb->DcbEntry);
+    if (Fcb->FullName.Length)
+    {
+        NpCancelWaiter(&NpVcb->WaitQueue,
+                       &Fcb->FullName,
+                       STATUS_OBJECT_NAME_NOT_FOUND,
+                       ListEntry);
+        RemoveEntryList(&Fcb->DcbEntry);
+        RtlRemoveUnicodePrefix(&NpVcb->PrefixTable, &Fcb->PrefixTableEntry);
+        ExFreePool(Fcb->FullName.Buffer);
+        NpCheckForNotify(Dcb, TRUE, ListEntry);
+    }
 
     if (Fcb->SecurityDescriptor)
     {
         ObDereferenceSecurityDescriptor(Fcb->SecurityDescriptor, 1);
     }
 
-    RtlRemoveUnicodePrefix(&NpVcb->PrefixTable, &Fcb->PrefixTableEntry);
-    ExFreePool(Fcb->FullName.Buffer);
     ExFreePool(Fcb);
-    NpCheckForNotify(Dcb, TRUE, ListEntry);
 }
 
 VOID
@@ -107,7 +109,8 @@ NpDeleteCcb(IN PNP_CCB Ccb,
                                 Ccb->NonPagedCcb->EventBuffer[FILE_PIPE_SERVER_END]);
         NpUninitializeDataQueue(&Ccb->DataQueue[FILE_PIPE_INBOUND]);
         NpUninitializeDataQueue(&Ccb->DataQueue[FILE_PIPE_OUTBOUND]);
-        NpCheckForNotify(Ccb->Fcb->ParentDcb, FALSE, ListEntry);
+        if (Ccb->Fcb->FullName.Length)
+            NpCheckForNotify(Ccb->Fcb->ParentDcb, FALSE, ListEntry);
         ExDeleteResourceLite(&Ccb->NonPagedCcb->Lock);
         NpUninitializeSecurity(Ccb);
         if (Ccb->ClientSession)
@@ -224,13 +227,13 @@ NpCreateFcb(IN PNP_DCB Dcb,
     Length = PipeName->Length;
     MaximumLength = Length + sizeof(UNICODE_NULL);
 
-    if ((Length < sizeof(WCHAR)) || (MaximumLength < Length))
+    if ((Length % sizeof(WCHAR)) || (MaximumLength < Length))
     {
         return STATUS_INVALID_PARAMETER;
     }
 
     RootPipe = FALSE;
-    if (PipeName->Buffer[0] != OBJ_NAME_PATH_SEPARATOR)
+    if (Length && PipeName->Buffer[0] != OBJ_NAME_PATH_SEPARATOR)
     {
         Length += sizeof(OBJ_NAME_PATH_SEPARATOR);
         MaximumLength += sizeof(OBJ_NAME_PATH_SEPARATOR);
@@ -250,6 +253,16 @@ NpCreateFcb(IN PNP_DCB Dcb,
     Fcb->NodeType = NPFS_NTC_FCB;
     Fcb->ParentDcb = Dcb;
     InitializeListHead(&Fcb->CcbList);
+    Fcb->NamedPipeConfiguration = NamedPipeConfiguration;
+    Fcb->NamedPipeType = NamedPipeType;
+
+    /* Unnamed pipes are reached only through a handle, never through the directory. */
+    if (!Length)
+    {
+        RtlInitUnicodeString(&Fcb->FullName, L"");
+        *NewFcb = Fcb;
+        return STATUS_SUCCESS;
+    }
 
     NameBuffer = ExAllocatePoolWithTag(PagedPool,
                                        MaximumLength,
@@ -293,8 +306,6 @@ NpCreateFcb(IN PNP_DCB Dcb,
         NpBugCheck(0, 0, 0);
     }
 
-    Fcb->NamedPipeConfiguration = NamedPipeConfiguration;
-    Fcb->NamedPipeType = NamedPipeType;
     *NewFcb = Fcb;
     return STATUS_SUCCESS;
 }

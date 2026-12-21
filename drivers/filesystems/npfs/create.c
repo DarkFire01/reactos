@@ -791,7 +791,8 @@ NpCreateNewNamedPipe(IN PNP_DCB Dcb,
     NpSetFileObject(FileObject, Ccb, Ccb->NonPagedCcb, TRUE);
     Ccb->FileObject[FILE_PIPE_SERVER_END] = FileObject;
 
-    NpCheckForNotify(Dcb, TRUE, List);
+    if (PipeName.Length)
+        NpCheckForNotify(Dcb, TRUE, List);
 
     IoStatus->Status = STATUS_SUCCESS;
     IoStatus->Information = FILE_CREATED;
@@ -847,21 +848,22 @@ NpFsdCreateNamedPipe(IN PDEVICE_OBJECT DeviceObject,
         Fcb = (PNP_FCB)((ULONG_PTR)RelatedFileObject->FsContext & ~1);
         if (!(Fcb) ||
             (Fcb->NodeType != NPFS_NTC_ROOT_DCB) ||
-            (FileName.Length < sizeof(WCHAR)) ||
-            (FileName.Buffer[0] == OBJ_NAME_PATH_SEPARATOR))
+            (FileName.Length && (FileName.Length < sizeof(WCHAR) ||
+                                 FileName.Buffer[0] == OBJ_NAME_PATH_SEPARATOR)))
         {
             IoStatus.Status = STATUS_OBJECT_NAME_INVALID;
             goto Quickie;
         }
 
-        IoStatus.Status = NpFindRelativePrefix(RelatedFileObject->FsContext,
-                                               &FileName,
-                                               TRUE,
-                                               &Prefix,
-                                               &Fcb);
-        if (!NT_SUCCESS(IoStatus.Status))
+        if (FileName.Length)
         {
-            goto Quickie;
+            IoStatus.Status = NpFindRelativePrefix((PNP_DCB)Fcb,
+                                                   &FileName,
+                                                   TRUE,
+                                                   &Prefix,
+                                                   &Fcb);
+            if (!NT_SUCCESS(IoStatus.Status))
+                goto Quickie;
         }
     }
     else
@@ -876,7 +878,7 @@ NpFsdCreateNamedPipe(IN PDEVICE_OBJECT DeviceObject,
         Fcb = NpFindPrefix(&FileName, 1, &Prefix);
     }
 
-    if (Prefix.Length)
+    if (!FileName.Length || Prefix.Length)
     {
         /* A pipe under a protected prefix needs FILE_ADD_FILE on it */
         if (Fcb->NodeType == NPFS_NTC_PREFIX)
