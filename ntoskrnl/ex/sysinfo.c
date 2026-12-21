@@ -1089,9 +1089,6 @@ ExpQuerySystemProcessInformation(
     {
         /* scan the process list */
 
-        PSYSTEM_PROCESS_INFORMATION Spi
-            = (PSYSTEM_PROCESS_INFORMATION) Buffer;
-
         *ReqSize = sizeof(SYSTEM_PROCESS_INFORMATION);
 
         /* Check for overflow */
@@ -1100,12 +1097,9 @@ ExpQuerySystemProcessInformation(
             Overflow = TRUE;
         }
 
-        /* Zero user's buffer */
-        if (!Overflow) RtlZeroMemory(Spi, Size);
-
         SystemProcess = PsIdleProcess;
         Process = SystemProcess;
-        Current = (PUCHAR) Spi;
+        Current = Buffer;
 
         do
         {
@@ -1123,6 +1117,9 @@ ExpQuerySystemProcessInformation(
 
                 ThreadsCount = 0;
                 ThreadInfo = ThreadInformation;
+                /* The process holds the times of threads that already exited. */
+                TotalKernel = Process->Pcb.KernelTime;
+                TotalUser = Process->Pcb.UserTime;
 
                 for (CurrentEntry = Process->Pcb.ThreadListHead.Flink;
                      CurrentEntry != &Process->Pcb.ThreadListHead;
@@ -1132,9 +1129,14 @@ ExpQuerySystemProcessInformation(
 
                     if (!Overflow && ThreadsCount < ThreadCapacity)
                     {
+                        ULONG KernelTicks = CurrentThread->Tcb.KernelTime;
+                        ULONG UserTicks = CurrentThread->Tcb.UserTime;
+
+                        TotalKernel += KernelTicks;
+                        TotalUser += UserTicks;
                         RtlZeroMemory(ThreadInfo, ThreadInfoSize);
-                        ThreadInfo->KernelTime.QuadPart = UInt32x32To64(CurrentThread->Tcb.KernelTime, KeMaximumIncrement);
-                        ThreadInfo->UserTime.QuadPart = UInt32x32To64(CurrentThread->Tcb.UserTime, KeMaximumIncrement);
+                        ThreadInfo->KernelTime.QuadPart = UInt32x32To64(KernelTicks, KeMaximumIncrement);
+                        ThreadInfo->UserTime.QuadPart = UInt32x32To64(UserTicks, KeMaximumIncrement);
                         ThreadInfo->CreateTime.QuadPart = CurrentThread->CreateTime.QuadPart;
                         ThreadInfo->WaitTime = CurrentThread->Tcb.WaitTime;
                         ThreadInfo->StartAddress = (PVOID) CurrentThread->StartAddress;
@@ -1184,8 +1186,6 @@ ExpQuerySystemProcessInformation(
                 !(Process->ActiveThreads) &&
                 (ThreadsCount == 0))
             {
-                DPRINT1("Process %p (%s:%p) is a zombie\n",
-                        Process, Process->ImageFileName, Process->UniqueProcessId);
                 CurrentSize = 0;
                 ImageNameMaximumLength = 0;
 
@@ -1243,6 +1243,7 @@ ExpQuerySystemProcessInformation(
             if (!Overflow)
             {
                 SpiLast = SpiCurrent;
+                RtlZeroMemory(SpiCurrent, sizeof(*SpiCurrent));
                 SpiCurrent->NextEntryOffset = CurrentSize + ImageNameMaximumLength; // relative offset to the beginning of the next structure
                 SpiCurrent->NumberOfThreads = ThreadsCount;
                 SpiCurrent->CreateTime = Process->CreateTime;
@@ -1251,6 +1252,8 @@ ExpQuerySystemProcessInformation(
                 OutputImageName.Length = ImageNameLength;
                 OutputImageName.MaximumLength = ImageNameMaximumLength;
                 OutputImageName.Buffer = (PWCHAR)(Current + CurrentSize);
+                if (ImageNameMaximumLength)
+                    RtlZeroMemory(OutputImageName.Buffer, ImageNameMaximumLength);
 
                 /* Copy name to the end of the struct */
                 if (Process == PsIdleProcess)
@@ -1300,8 +1303,6 @@ ExpQuerySystemProcessInformation(
                                   ThreadInfoSize * ThreadsCount);
                 }
 
-                /* Query total user/kernel times of a process */
-                TotalKernel = KeQueryRuntimeProcess(&Process->Pcb, &TotalUser);
                 SpiCurrent->UserTime.QuadPart = UInt32x32To64(TotalUser, KeMaximumIncrement);
                 SpiCurrent->KernelTime.QuadPart = UInt32x32To64(TotalKernel, KeMaximumIncrement);
             }
