@@ -10,8 +10,8 @@
 static
 VOID
 TestProcessList(
-    SYSTEM_INFORMATION_CLASS InfoClass,
-    DWORD ExpectedProcess)
+    _In_ SYSTEM_INFORMATION_CLASS InfoClass,
+    _In_ DWORD ExpectedProcess)
 {
     PSYSTEM_PROCESS_INFORMATION Info;
     PSYSTEM_THREAD_INFORMATION ThreadInfo;
@@ -35,6 +35,7 @@ TestProcessList(
 
     for (;;)
     {
+        ((PUCHAR)Buffer)[Size - 1] = 0xa5;
         Length = 0;
         Status = NtQuerySystemInformation(InfoClass, Buffer, Size, &Length);
         if (Status != STATUS_INFO_LENGTH_MISMATCH)
@@ -79,6 +80,13 @@ TestProcessList(
     if (Length < sizeof(*Info) || Length > Size)
     {
         goto Cleanup;
+    }
+
+    if (Length < Size)
+    {
+        ok(((PUCHAR)Buffer)[Size - 1] == 0xa5,
+           "Class %u wrote past the returned length %lu (buffer size %lu)\n",
+           InfoClass, Length, Size);
     }
 
     for (;;)
