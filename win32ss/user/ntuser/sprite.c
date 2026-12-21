@@ -367,6 +367,14 @@ IntDwmPrepareNewSurface(
     if (Old)
     {
         Fill = IntDwmGetFillColor(Window->pcls->hbrBackground, &Color);
+        /* Standard dialogs paint their own background and have no class brush. */
+        if (!Fill && Window->pcls->atomClassName == gpsi->atomSysClass[ICLS_DIALOG] &&
+            (Window->style & WS_CAPTION) == WS_CAPTION &&
+            !(Window->ExStyle & (WS_EX_LAYERED | WS_EX_TRANSPARENT)))
+        {
+            Color = IntGetSysColor(COLOR_WINDOW);
+            Fill = TRUE;
+        }
     }
     else
     {
