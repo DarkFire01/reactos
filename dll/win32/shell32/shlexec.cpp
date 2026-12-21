@@ -22,6 +22,7 @@
 
 #include "precomp.h"
 #include "assocchoice.h"
+#include "dialogs/orbitdialog.h"
 #include <winbase_undoc.h>
 #include <undocshell.h>
 
@@ -606,6 +607,7 @@ RunAsDlgProc(HWND hwnd, UINT uMsg, WPARAM wParam, LPARAM lParam)
     {
         case WM_INITDIALOG:
         {
+            OrbitDialog::Attach(hwnd);
             SetWindowLongPtrW(hwnd, DWLP_USER, (LPARAM)(pData = (RUNASDLGDATA *)lParam));
             SendDlgItemMessageW(hwnd, IDC_RUNAS_NAME, EM_LIMITTEXT, _countof(pData->NameBuffer)-1, 0);
             SendDlgItemMessageW(hwnd, IDC_RUNAS_PWD, EM_LIMITTEXT, _countof(pData->Password)-1, 0);

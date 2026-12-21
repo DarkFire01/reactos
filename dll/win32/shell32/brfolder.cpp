@@ -9,6 +9,7 @@
 // FIXME: Many flags unimplemented
 
 #include "precomp.h"
+#include "dialogs/orbitdialog.h"
 
 #include <ui/layout.h> // Resizable window
 #include <compat_undoc.h> // RosGetProcessEffectiveVersion
@@ -765,6 +766,8 @@ BrFolder_OnInitDialog(HWND hWnd, BrFolder *info)
     if (lpBrowseInfo->ulFlags & BIF_USENEWUI)
     {
         RECT rcWnd;
+
+        OrbitDialog::Attach(hWnd);
 
         // Resize the treeview if there's not editbox
         if ((lpBrowseInfo->ulFlags & BIF_NEWDIALOGSTYLE) &&

@@ -22,6 +22,7 @@
 
 #include "precomp.h"
 #include <appdark.h>
+#include "orbitdialog.h"
 
 typedef struct
 {
@@ -561,6 +562,7 @@ static INT_PTR CALLBACK RunDlgProc(HWND hwnd, UINT message, WPARAM wParam, LPARA
             SHAutoComplete(hwndEdit, SHACF_FILESYSTEM | SHACF_FILESYS_ONLY | SHACF_URLALL);
 
             AppDarkAttachWindow(hwnd);
+            OrbitDialog::Attach(hwnd);
             SetFocus(hwndCombo);
             return TRUE;
 
