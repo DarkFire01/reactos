@@ -140,13 +140,14 @@ HRESULT CSysTray::ShutdownNetShell()
 HRESULT CSysTray::InitIcons()
 {
     TRACE("Initializing Notification icons...\n");
+    HRESULT result = S_OK;
     for (UINT i = 0; i < g_NumIcons; i++)
     {
         if (this->dwServicesEnabled & g_IconHandlers[i].dwServiceFlag)
         {
             HRESULT hr = g_IconHandlers[i].pfnInit(this);
-            if (FAILED(hr))
-                return hr;
+            if (FAILED(hr) && SUCCEEDED(result))
+                result = hr;
         }
     }
     for (UINT i = 0; i < _countof(g_StandaloneHandlers); ++i)
@@ -154,7 +155,8 @@ HRESULT CSysTray::InitIcons()
         g_StandaloneHandlers[i].pfnInit(this);
     }
 
-    return InitNetShell();
+    HRESULT network = InitNetShell();
+    return FAILED(result) ? result : network;
 }
 
 HRESULT CSysTray::ShutdownIcons()
@@ -180,17 +182,18 @@ HRESULT CSysTray::ShutdownIcons()
 HRESULT CSysTray::UpdateIcons()
 {
     TRACE("Updating Notification icons...\n");
+    HRESULT result = S_OK;
     for (int i = 0; i < g_NumIcons; i++)
     {
         if (this->dwServicesEnabled & g_IconHandlers[i].dwServiceFlag)
         {
             HRESULT hr = g_IconHandlers[i].pfnUpdate(this);
-            if (FAILED(hr))
-                return hr;
+            if (FAILED(hr) && SUCCEEDED(result))
+                result = hr;
         }
     }
 
-    return S_OK;
+    return result;
 }
 
 HRESULT CSysTray::ProcessIconMessage(UINT uMsg, WPARAM wParam, LPARAM lParam, LRESULT &lResult)
@@ -247,6 +250,17 @@ HRESULT CSysTray::NotifyIcon(INT code, UINT uId, HICON hIcon, LPCWSTR szTip, DWO
     nim.hIcon = hIcon;
     nim.uID = uId;
     nim.uCallbackMessage = uId;
+
+    /* Use the system icon identities for Explorer's visibility preferences. */
+    if (uId == ID_ICON_VOLUME || uId == ID_ICON_POWER)
+    {
+        static const GUID Volume =
+            { 0x7820ae73, 0x23e3, 0x4229, { 0x82, 0xc1, 0xe4, 0x1c, 0xb6, 0x7d, 0x5b, 0x9c } };
+        static const GUID Power =
+            { 0x7820ae75, 0x23e3, 0x4229, { 0x82, 0xc1, 0xe4, 0x1c, 0xb6, 0x7d, 0x5b, 0x9c } };
+        nim.uFlags |= NIF_GUID;
+        nim.guidItem = uId == ID_ICON_VOLUME ? Volume : Power;
+    }
     nim.dwState = dwstate;
     nim.dwStateMask = NIS_HIDDEN;
     nim.hWnd = m_hWnd;
@@ -256,6 +270,12 @@ HRESULT CSysTray::NotifyIcon(INT code, UINT uId, HICON hIcon, LPCWSTR szTip, DWO
     else
         nim.szTip[0] = 0;
     BOOL ret = Shell_NotifyIcon(code, &nim);
+    if (ret && code == NIM_ADD && (nim.uFlags & NIF_GUID))
+    {
+        /* The power and volume handlers expect mouse messages for keyboard actions. */
+        nim.uVersion = 0;
+        Shell_NotifyIcon(NIM_SETVERSION, &nim);
+    }
     return ret ? S_OK : E_FAIL;
 }
 
