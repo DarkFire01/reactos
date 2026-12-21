@@ -186,10 +186,31 @@ CDefViewBckgrndMenu::QueryContextMenu(HMENU hMenu, UINT indexMenu, UINT idCmdFir
     hMenuPart = LoadMenuW(shell32_hInstance, L"MENU_002");
     if (hMenuPart)
     {
-        /* Don't show the view submenu for the desktop */
-        if (_bIsDesktopBrowserMenu())
+        HMENU hPopup = GetSubMenu(hMenuPart, 0);
+        HMENU hView = GetSubMenu(hPopup, 0);
+        BOOL desktop = _bIsDesktopBrowserMenu();
+
+        if (GetMenuState(hView, FCIDM_SHVIEW_SHOWICONS, MF_BYCOMMAND) != (UINT)-1)
         {
-            DeleteMenu(hMenuPart, FCIDM_SHVIEW_VIEW, MF_BYCOMMAND);
+            if (desktop)
+            {
+                DeleteMenu(hView, FCIDM_SHVIEW_BIGICON, MF_BYCOMMAND);
+                DeleteMenu(hView, FCIDM_SHVIEW_SMALLICON, MF_BYCOMMAND);
+                DeleteMenu(hView, FCIDM_SHVIEW_LISTVIEW, MF_BYCOMMAND);
+                DeleteMenu(hView, FCIDM_SHVIEW_REPORTVIEW, MF_BYCOMMAND);
+            }
+            else
+            {
+                DeleteMenu(hView, FCIDM_SHVIEW_DESKLARGE, MF_BYCOMMAND);
+                DeleteMenu(hView, FCIDM_SHVIEW_DESKMEDIUM, MF_BYCOMMAND);
+                DeleteMenu(hView, FCIDM_SHVIEW_DESKSMALL, MF_BYCOMMAND);
+                DeleteMenu(hView, FCIDM_SHVIEW_SHOWICONS, MF_BYCOMMAND);
+                DeleteMenu(hView, GetMenuItemCount(hView) - 1, MF_BYPOSITION);
+            }
+        }
+        else if (desktop)
+        {
+            DeleteMenu(hPopup, FCIDM_SHVIEW_VIEW, MF_BYCOMMAND);
         }
 
         /* Disable the paste options if it is not possible */
@@ -200,7 +221,7 @@ CDefViewBckgrndMenu::QueryContextMenu(HMENU hMenu, UINT indexMenu, UINT idCmdFir
         }
 
         /* merge general background context menu in */
-        Shell_MergeMenus(hMenu, GetSubMenu(hMenuPart, 0), indexMenu, 0, idCmdLast, MM_DONTREMOVESEPS | MM_SUBMENUSHAVEIDS | MM_ADDSEPARATOR);
+        Shell_MergeMenus(hMenu, hPopup, indexMenu, 0, idCmdLast, MM_DONTREMOVESEPS | MM_SUBMENUSHAVEIDS | MM_ADDSEPARATOR);
         DestroyMenu(hMenuPart);
     }
     else
@@ -252,6 +273,12 @@ CDefViewBckgrndMenu::InvokeCommand(LPCMINVOKECOMMANDINFO lpcmi)
         }
         WARN("m_folderCM is NULL!\n");
         return E_NOTIMPL;
+    case FCIDM_SHVIEW_DESKLARGE:
+    case FCIDM_SHVIEW_DESKMEDIUM:
+    case FCIDM_SHVIEW_DESKSMALL:
+    case FCIDM_SHVIEW_SHOWICONS:
+    case FCIDM_SHVIEW_SORTASC:
+    case FCIDM_SHVIEW_SORTDESC:
     case FCIDM_SHVIEW_BIGICON:
     case FCIDM_SHVIEW_SMALLICON:
     case FCIDM_SHVIEW_LISTVIEW:

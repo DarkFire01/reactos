@@ -409,6 +409,8 @@ private:
 
     HICON                     m_hMyComputerIcon;
     int                       m_iIconSize = 0;      // Icon size asked for through IFolderView2, 0 when never set
+    HIMAGELIST                m_hDesktopIcons = NULL;
+    HDPA                      m_DesktopImages = NULL;
 
     CStringW                  m_SearchText;         // Text the search box last reported
     CStringW                  m_FilterText;         // Text the search timer applies
@@ -416,6 +418,8 @@ private:
 
     HRESULT _MergeToolbar();
     int _GetIconSize();
+    int GetViewImage(_In_ PCUITEMID_CHILD pidl);
+    HRESULT SetDesktopIconSize(_In_ int size);
     BOOL _Sort(int Col = -1);
     HRESULT _DoFolderViewCB(UINT uMsg, WPARAM wParam, LPARAM lParam);
     HRESULT _GetSnapToGrid();
@@ -476,6 +480,7 @@ public:
     HRESULT FillEditMenu();
     HRESULT FillViewMenu();
     HRESULT FillArrangeAsMenu(HMENU hmenuArrange);
+    void CheckLayoutItems(_In_ HMENU hMenu);
     HRESULT CheckViewMode(HMENU hmenuView);
     LRESULT DoColumnContextMenu(LRESULT lParam);
     HRESULT SelectAndPositionItem(int Idx, UINT fSVSI, POINT *ppt);
@@ -839,6 +844,9 @@ CDefView::~CDefView()
         DestroyViewWindow();
     }
 
+    if (m_hDesktopIcons)
+        ImageList_Destroy(m_hDesktopIcons);
+    DPA_Destroy(m_DesktopImages);
     SHFree(m_apidl);
     DPA_Destroy(m_LoadColumnsList);
     DPA_Destroy(m_ListToFolderColMap);
@@ -1187,6 +1195,13 @@ BOOL CDefView::InitList()
     Shell_GetImageLists(&big_icons, &small_icons);
     m_ListView.SetImageList(big_icons, LVSIL_NORMAL);
     m_ListView.SetImageList(small_icons, LVSIL_SMALL);
+    if (IsDesktop())
+    {
+        int size = m_iIconSize;
+        m_iIconSize = 32;
+        if (size == 48 || size == 96)
+            SetDesktopIconSize(size);
+    }
 
     m_hMenuArrangeModes = CreateMenu();
 
@@ -1514,6 +1529,104 @@ BOOL CDefView::_Sort(int Col)
     return m_ListView.SortItems(ListViewCompareItems, this);
 }
 
+int
+CDefView::GetViewImage(
+    _In_ PCUITEMID_CHILD pidl)
+{
+    int image = SHMapPIDLToSystemImageListIndex(m_pSFParent, pidl, 0);
+    if (!m_hDesktopIcons || image < 0)
+        return image;
+
+    PVOID key = IntToPtr(image + 1);
+    int slot = DPA_GetPtrIndex(m_DesktopImages, key);
+    if (slot >= 0)
+        return slot;
+
+    // Prefer the native resource size. Shortcuts need the system list's overlay.
+    WCHAR path[MAX_PATH];
+    int source;
+    HICON icon = NULL;
+    if (!(GetItemAttributes(pidl, SFGAO_LINK) & SFGAO_LINK) &&
+        SUCCEEDED(SIC_GetSourceOfListIndex(image, path, _countof(path), &source)))
+    {
+        PrivateExtractIconsW(path, source, m_iIconSize, m_iIconSize, &icon, NULL, 1, LR_DEFAULTCOLOR);
+    }
+    if (!icon)
+    {
+        HIMAGELIST normal;
+        Shell_GetImageLists(&normal, NULL);
+        icon = ImageList_GetIcon(normal, image, ILD_TRANSPARENT);
+    }
+    if (!icon)
+        return I_IMAGENONE;
+
+    slot = ImageList_AddIcon(m_hDesktopIcons, icon);
+    DestroyIcon(icon);
+    if (slot < 0)
+        return I_IMAGENONE;
+    if (DPA_InsertPtr(m_DesktopImages, slot, key) < 0)
+    {
+        ImageList_Remove(m_hDesktopIcons, slot);
+        return I_IMAGENONE;
+    }
+    return slot;
+}
+
+HRESULT
+CDefView::SetDesktopIconSize(
+    _In_ int size)
+{
+    if (size == m_iIconSize)
+        return S_OK;
+
+    HIMAGELIST images = NULL;
+    HDPA indices = NULL;
+    if (size != 32)
+    {
+        images = ImageList_Create(size, size, ILC_COLOR32 | ILC_MASK, 8, 8);
+        if (!images)
+            return E_OUTOFMEMORY;
+        indices = DPA_Create(8);
+        if (!indices)
+        {
+            ImageList_Destroy(images);
+            return E_OUTOFMEMORY;
+        }
+    }
+
+    BOOL visible = (m_ListView.GetStyle() & WS_VISIBLE) != 0;
+    if (visible)
+        m_ListView.SetRedraw(FALSE);
+
+    HIMAGELIST previous = m_hDesktopIcons;
+    DPA_Destroy(m_DesktopImages);
+    m_DesktopImages = indices;
+    m_hDesktopIcons = images;
+    m_iIconSize = size;
+    if (!images)
+        Shell_GetImageLists(&images, NULL);
+    m_ListView.SetImageList(images, LVSIL_NORMAL);
+    if (previous)
+        ImageList_Destroy(previous);
+
+    ListView_SetIconSpacing(m_ListView.m_hWnd,
+                            max(GetSystemMetrics(SM_CXICONSPACING), size + 24),
+                            max(GetSystemMetrics(SM_CYICONSPACING), size + 40));
+    LVITEMW item = { LVIF_IMAGE };
+    item.iImage = I_IMAGECALLBACK;
+    int count = m_ListView.GetItemCount();
+    for (item.iItem = 0; item.iItem < count; ++item.iItem)
+        m_ListView.SetItem(&item);
+    m_ListView.Arrange(LVA_DEFAULT);
+    if (visible)
+    {
+        m_ListView.SetRedraw(TRUE);
+        m_ListView.InvalidateRect(NULL, TRUE);
+    }
+    CDefViewDual_FireEvent(m_pShellFolderViewDual, DISPID_ICONSIZECHANGED);
+    return S_OK;
+}
+
 SFGAOF CDefView::GetItemAttributes(PCUITEMID_CHILD pidl, UINT Query)
 {
     SFGAOF Attr = (SFGAOF)Query;
@@ -1641,7 +1754,7 @@ BOOLEAN CDefView::LV_RenameItem(PCUITEMID_CHILD pidlOld, PCUITEMID_CHILD pidlNew
         lvItem.iSubItem = 0;
         lvItem.lParam = reinterpret_cast<LPARAM>(ILClone(pidlNew)); // set item's data
         lvItem.pszText = LPSTR_TEXTCALLBACKW;
-        lvItem.iImage = SHMapPIDLToSystemImageListIndex(m_pSFParent, pidlNew, 0);
+        lvItem.iImage = GetViewImage(pidlNew);
         m_ListView.SetItem(&lvItem);
         m_ListView.Update(nItem);
 
@@ -1665,7 +1778,7 @@ BOOL CDefView::LV_UpdateItem(INT nItem, PCUITEMID_CHILD pidl)
         lvItem.mask = LVIF_IMAGE;
         lvItem.iItem = nItem;
         lvItem.iSubItem = 0;
-        lvItem.iImage = SHMapPIDLToSystemImageListIndex(m_pSFParent, pidl, 0);
+        lvItem.iImage = GetViewImage(pidl);
         lvItem.stateMask = LVIS_CUT;
         if (m_HasCutItems)
         {
@@ -1830,6 +1943,8 @@ HRESULT CDefView::FillList(BOOL IsRefreshCommand)
 
     UpdateListColors();
     m_ListView.SetRedraw(TRUE);
+    if (IsDesktop() && (m_FolderSettings.fFlags & FWF_NOICONS))
+        m_ListView.ShowWindow(SW_HIDE);
 
     if (!(m_FolderSettings.fFlags & FWF_DESKTOP))
     {
@@ -2159,7 +2274,6 @@ HRESULT CDefView::FillViewMenu()
 
 HRESULT CDefView::FillArrangeAsMenu(HMENU hmenuArrange)
 {
-    bool forceMerge = false;
     UINT currentSortId = DVIDM_ARRANGESORT_FIRST + m_sortInfo.ListColumn;
 
     // Make sure the column we currently sort by is in the menu
@@ -2174,48 +2288,55 @@ HRESULT CDefView::FillArrangeAsMenu(HMENU hmenuArrange)
         lvc.pszText = buf;
         lvc.cchTextMax = _countof(buf);
         currentSortId = DVIDM_ARRANGESORT_LAST;
-        forceMerge = true;
         ListView_GetColumn(m_ListView.m_hWnd, m_sortInfo.ListColumn, &lvc);
         AppendMenuItem(m_hMenuArrangeModes, MF_STRING, currentSortId, lvc.pszText, m_sortInfo.ListColumn);
     }
 
-    // Prepend the sort-by items unless they are aleady there
-    if (GetMenuItemID(hmenuArrange, 0) == FCIDM_SHVIEW_AUTOARRANGE || forceMerge)
-    {
+    UINT first = GetMenuItemID(hmenuArrange, 0);
+    if (first == FCIDM_SHVIEW_AUTOARRANGE || first == FCIDM_SHVIEW_SORTASC)
         Shell_MergeMenus(hmenuArrange, m_hMenuArrangeModes, 0, 0, 0xFFFF, MM_ADDSEPARATOR);
-    }
 
     CheckMenuRadioItem(hmenuArrange,
                        DVIDM_ARRANGESORT_FIRST, DVIDM_ARRANGESORT_LAST,
                        currentSortId, MF_BYCOMMAND);
 
-    if (m_FolderSettings.ViewMode == FVM_DETAILS || m_FolderSettings.ViewMode == FVM_LIST)
+    if (GetMenuState(hmenuArrange, FCIDM_SHVIEW_SORTASC, MF_BYCOMMAND) != (UINT)-1)
     {
-        EnableMenuItem(hmenuArrange, FCIDM_SHVIEW_AUTOARRANGE, MF_BYCOMMAND | MF_GRAYED);
-        EnableMenuItem(hmenuArrange, FCIDM_SHVIEW_ALIGNTOGRID, MF_BYCOMMAND | MF_GRAYED);
+        UINT direction = m_sortInfo.Direction < 0 ? FCIDM_SHVIEW_SORTDESC : FCIDM_SHVIEW_SORTASC;
+        CheckMenuRadioItem(hmenuArrange, FCIDM_SHVIEW_SORTASC, FCIDM_SHVIEW_SORTDESC, direction, MF_BYCOMMAND);
     }
     else
-    {
-        EnableMenuItem(hmenuArrange, FCIDM_SHVIEW_AUTOARRANGE, MF_BYCOMMAND);
-        EnableMenuItem(hmenuArrange, FCIDM_SHVIEW_ALIGNTOGRID, MF_BYCOMMAND);
-
-        if (GetAutoArrange() == S_OK)
-            CheckMenuItem(hmenuArrange, FCIDM_SHVIEW_AUTOARRANGE, MF_CHECKED);
-        else
-            CheckMenuItem(hmenuArrange, FCIDM_SHVIEW_AUTOARRANGE, MF_UNCHECKED);
-
-        if (_GetSnapToGrid() == S_OK)
-            CheckMenuItem(hmenuArrange, FCIDM_SHVIEW_ALIGNTOGRID, MF_CHECKED);
-        else
-            CheckMenuItem(hmenuArrange, FCIDM_SHVIEW_ALIGNTOGRID, MF_UNCHECKED);
-    }
-
+        CheckLayoutItems(hmenuArrange);
     return S_OK;
 }
 
-HRESULT CDefView::CheckViewMode(HMENU hmenuView)
+void
+CDefView::CheckLayoutItems(
+    _In_ HMENU hMenu)
 {
-    if (m_FolderSettings.ViewMode >= FVM_FIRST && m_FolderSettings.ViewMode <= FVM_LAST)
+    BOOL icons = m_FolderSettings.ViewMode != FVM_DETAILS && m_FolderSettings.ViewMode != FVM_LIST;
+    EnableMenuItem(hMenu, FCIDM_SHVIEW_AUTOARRANGE, icons ? MF_ENABLED : MF_GRAYED);
+    EnableMenuItem(hMenu, FCIDM_SHVIEW_ALIGNTOGRID, icons ? MF_ENABLED : MF_GRAYED);
+    CheckMenuItem(hMenu, FCIDM_SHVIEW_AUTOARRANGE, icons && GetAutoArrange() == S_OK ? MF_CHECKED : MF_UNCHECKED);
+    CheckMenuItem(hMenu, FCIDM_SHVIEW_ALIGNTOGRID, icons && _GetSnapToGrid() == S_OK ? MF_CHECKED : MF_UNCHECKED);
+}
+
+HRESULT
+CDefView::CheckViewMode(
+    _In_ HMENU hmenuView)
+{
+    if (GetMenuState(hmenuView, FCIDM_SHVIEW_AUTOARRANGE, MF_BYCOMMAND) != (UINT)-1)
+        CheckLayoutItems(hmenuView);
+    if (IsDesktop() && GetMenuState(hmenuView, FCIDM_SHVIEW_SHOWICONS, MF_BYCOMMAND) != (UINT)-1)
+    {
+        int size = _GetIconSize();
+        UINT item = size == 96 ? FCIDM_SHVIEW_DESKLARGE :
+                    size == 48 ? FCIDM_SHVIEW_DESKMEDIUM : FCIDM_SHVIEW_DESKSMALL;
+        CheckMenuRadioItem(hmenuView, FCIDM_SHVIEW_DESKLARGE, FCIDM_SHVIEW_DESKSMALL, item, MF_BYCOMMAND);
+        CheckMenuItem(hmenuView, FCIDM_SHVIEW_SHOWICONS,
+                      (m_FolderSettings.fFlags & FWF_NOICONS) ? MF_UNCHECKED : MF_CHECKED);
+    }
+    else if (m_FolderSettings.ViewMode >= FVM_FIRST && m_FolderSettings.ViewMode <= FVM_LAST)
     {
         UINT iItemFirst = FCIDM_SHVIEW_BIGICON;
         UINT iItemLast = iItemFirst + FVM_LAST - FVM_FIRST;
@@ -2504,7 +2625,7 @@ LRESULT CDefView::OnContextMenu(UINT uMsg, WPARAM wParam, LPARAM lParam, BOOL &b
     if (!m_hContextMenu)
         return E_FAIL;
 
-    if (lParam != ~0) // unless app key (menu key) was pressed
+    if (lParam != ~0 && !(IsDesktop() && (m_FolderSettings.fFlags & FWF_NOICONS)))
     {
         LV_HITTESTINFO hittest = { pt };
         ScreenToClient(&hittest.pt);
@@ -2784,12 +2905,40 @@ LRESULT CDefView::OnCommand(UINT uMsg, WPARAM wParam, LPARAM lParam, BOOL &bHand
     if (dwCmdID >= DVIDM_ARRANGESORT_FIRST && dwCmdID <= DVIDM_ARRANGESORT_LAST)
     {
         UINT listCol = (UINT)GetMenuItemDataById(m_hMenuArrangeModes, dwCmdID);
-        _Sort(listCol);
+        _Sort((int)listCol == m_sortInfo.ListColumn ? -1 : (int)listCol);
         return 0;
     }
 
     switch (dwCmdID)
     {
+        case FCIDM_SHVIEW_SORTASC:
+        case FCIDM_SHVIEW_SORTDESC:
+            m_sortInfo.Direction = dwCmdID == FCIDM_SHVIEW_SORTASC ? 1 : -1;
+            _Sort();
+            break;
+        case FCIDM_SHVIEW_DESKLARGE:
+        case FCIDM_SHVIEW_DESKMEDIUM:
+        case FCIDM_SHVIEW_DESKSMALL:
+            if (IsDesktop())
+            {
+                int size = dwCmdID == FCIDM_SHVIEW_DESKLARGE ? 96 :
+                           dwCmdID == FCIDM_SHVIEW_DESKMEDIUM ? 48 : 32;
+                if (SUCCEEDED(SetDesktopIconSize(size)))
+                    SaveViewState();
+            }
+            break;
+        case FCIDM_SHVIEW_SHOWICONS:
+            if (IsDesktop())
+            {
+                SHELLSTATE state = {};
+                m_FolderSettings.fFlags ^= FWF_NOICONS;
+                state.fHideIcons = !!(m_FolderSettings.fFlags & FWF_NOICONS);
+                SHGetSetSettings(&state, SSF_HIDEICONS, TRUE);
+                m_ListView.SetItemState(-1, 0, LVIS_SELECTED | LVIS_FOCUSED);
+                m_ListView.ShowWindow(state.fHideIcons ? SW_HIDE : SW_SHOWNA);
+                InvalidateRect(NULL, TRUE);
+            }
+            break;
         case FCIDM_SHVIEW_BIGICON:    C_ASSERT(FCIDM_SHVIEW_BIGICON == 0x7029);
         case FCIDM_SHVIEW_SMALLICON:  C_ASSERT(FCIDM_SHVIEW_SMALLICON == 0x702A);
         case FCIDM_SHVIEW_LISTVIEW:   C_ASSERT(FCIDM_SHVIEW_LISTVIEW == 0x702B);
@@ -2981,7 +3130,7 @@ LRESULT CDefView::OnNotify(UINT uMsg, WPARAM wParam, LPARAM lParam, BOOL &bHandl
             }
             if (lpdi->item.mask & LVIF_IMAGE)
             {
-                lpdi->item.iImage = SHMapPIDLToSystemImageListIndex(m_pSFParent, pidl, 0);
+                lpdi->item.iImage = GetViewImage(pidl);
             }
             if (lpdi->item.mask & LVIF_STATE)
             {
@@ -3035,10 +3184,9 @@ LRESULT CDefView::OnNotify(UINT uMsg, WPARAM wParam, LPARAM lParam, BOOL &bHandl
                     ClientToScreen(&m_ptFirstMousePos);
                     ::ClientToListView(m_ListView, &m_ptFirstMousePos);
 
-                    HIMAGELIST big_icons, small_icons;
-                    Shell_GetImageLists(&big_icons, &small_icons);
+                    HIMAGELIST big_icons = ListView_GetImageList(m_ListView, LVSIL_NORMAL);
                     PCUITEMID_CHILD pidl = _PidlByItem(params->iItem);
-                    int iIcon = SHMapPIDLToSystemImageListIndex(m_pSFParent, pidl, 0);
+                    int iIcon = GetViewImage(pidl);
                     POINT ptItem;
                     m_ListView.GetItemPosition(params->iItem, &ptItem);
 
@@ -3230,6 +3378,11 @@ LRESULT CDefView::OnChangeNotify(UINT uMsg, WPARAM wParam, LPARAM lParam, BOOL &
         case SHCNE_MEDIAINSERTED:
         case SHCNE_MEDIAREMOVED:
         case SHCNE_ASSOCCHANGED:
+            if (m_hDesktopIcons)
+            {
+                ImageList_RemoveAll(m_hDesktopIcons);
+                DPA_DeleteAllPtrs(m_DesktopImages);
+            }
             LV_RefreshItems();
             break;
         case SHCNE_UPDATEDIR:
@@ -3600,6 +3753,8 @@ HRESULT CDefView::LoadViewState()
         if (FAILED(hr = SHPropertyBag_ReadDWORD(pPB, L"Mode", &data)))
             goto loadfallback;
         cvs.FolderSettings.ViewMode = data;
+        if (IsDesktop())
+            m_iIconSize = ReadDWORD(pPB, L"IconSize", 32);
         cvs.FolderSettings.fFlags = ReadDWORD(pPB, L"FFlags", FWF_NOGROUPING);
         data = ReadDWORD(pPB, L"Sort", ~0ul);
         cvs.SortColId = data != ~0ul ? (WORD)data : LISTVIEW_SORT_INFO::UNSPECIFIEDCOLUMN;
@@ -3685,6 +3840,8 @@ HRESULT CDefView::SaveViewState(IStream *pStream)
         UINT uViewMode;
         GetCurrentViewMode(&uViewMode);
         hr = SHPropertyBag_WriteDWORD(pPB, L"Mode", uViewMode);
+        if (IsDesktop())
+            SHPropertyBag_WriteDWORD(pPB, L"IconSize", _GetIconSize());
         SHPropertyBag_WriteDWORD(pPB, L"FFlags", m_FolderSettings.fFlags);
         SHPropertyBag_WriteDWORD(pPB, L"Sort", cvs.SortColId);
         SHPropertyBag_WriteDWORD(pPB, L"SortDir", cvs.SortDir);
@@ -4126,6 +4283,8 @@ HRESULT STDMETHODCALLTYPE CDefView::SelectAndPositionItems(UINT cidl, PCUITEMID_
 int
 CDefView::_GetIconSize()
 {
+    if (IsDesktop())
+        return m_iIconSize ? m_iIconSize : 32;
     switch (m_FolderSettings.ViewMode)
     {
         case FVM_ICON:
@@ -4335,6 +4494,9 @@ CDefView::SetViewModeAndIconSize(
 
     if (uViewMode == FVM_AUTO)
         uViewMode = FVM_ICON;
+
+    if (IsDesktop() && uViewMode == FVM_ICON)
+        return SetDesktopIconSize(iImageSize >= 96 ? 96 : iImageSize > 32 ? 48 : 32);
 
     int iOldSize = _GetIconSize();
 

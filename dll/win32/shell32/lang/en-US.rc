@@ -22,17 +22,23 @@ BEGIN
     BEGIN
         POPUP "&View", FCIDM_SHVIEW_VIEW
         BEGIN
-            MENUITEM "Lar&ge Icons", FCIDM_SHVIEW_BIGICON
-            MENUITEM "S&mall Icons", FCIDM_SHVIEW_SMALLICON
+            MENUITEM "Lar&ge icons", FCIDM_SHVIEW_DESKLARGE
+            MENUITEM "&Medium icons", FCIDM_SHVIEW_DESKMEDIUM
+            MENUITEM "&Small icons", FCIDM_SHVIEW_DESKSMALL
+            MENUITEM "Lar&ge icons", FCIDM_SHVIEW_BIGICON
+            MENUITEM "S&mall icons", FCIDM_SHVIEW_SMALLICON
             MENUITEM "&List", FCIDM_SHVIEW_LISTVIEW
             MENUITEM "&Details", FCIDM_SHVIEW_REPORTVIEW
-        END
-        MENUITEM "", -1, MFT_SEPARATOR
-        POPUP "Arrange &Icons By", FCIDM_SHVIEW_ARRANGE
-        BEGIN
             MENUITEM "", -1, MFT_SEPARATOR
-            MENUITEM "&Auto Arrange", FCIDM_SHVIEW_AUTOARRANGE
-            MENUITEM "Align to &Grid", FCIDM_SHVIEW_ALIGNTOGRID
+            MENUITEM "&Auto arrange icons", FCIDM_SHVIEW_AUTOARRANGE
+            MENUITEM "Align icons to gr&id", FCIDM_SHVIEW_ALIGNTOGRID
+            MENUITEM "", -1, MFT_SEPARATOR
+            MENUITEM "Show &desktop icons", FCIDM_SHVIEW_SHOWICONS
+        END
+        POPUP "S&ort by", FCIDM_SHVIEW_ARRANGE
+        BEGIN
+            MENUITEM "&Ascending", FCIDM_SHVIEW_SORTASC
+            MENUITEM "&Descending", FCIDM_SHVIEW_SORTDESC
         END
         MENUITEM "R&efresh", FCIDM_SHVIEW_REFRESH
         MENUITEM "", -1, MFT_SEPARATOR
@@ -932,8 +938,8 @@ BEGIN
     IDS_SHELL_ABOUT_AUTHORS "&Authors"
     IDS_SHELL_ABOUT_BACK "< &Back"
     FCIDM_SHVIEW_NEW "Ne&w" /* A menu item with an ampersand */
-    FCIDM_SHVIEW_NEWFOLDER "New &Folder"
-    FCIDM_SHVIEW_NEWLINK "New &Link"
+    FCIDM_SHVIEW_NEWFOLDER "&Folder"
+    FCIDM_SHVIEW_NEWLINK "&Shortcut"
     IDS_FOLDER_OPTIONS "Folder Options"
     IDS_TASKBAR_OPTIONS "Taskbar and Start Menu"
     IDS_TASKBAR_OPTIONS_INFOTIP "Customize the Start Menu and the taskbar, such as the types of items to be displayed and how they should appear."
@@ -984,6 +990,9 @@ BEGIN
     IDS_ANY_FILE "%s File"
 
     IDS_OPEN_VERB "&Open"
+    IDS_OPEN_NEW_WINDOW_VERB "Open in new &window"
+    IDS_DESKTOP_RESOLUTION "Screen resol&ution"
+    IDS_DESKTOP_PERSONALIZE "Pe&rsonalize"
     IDS_EXPLORE_VERB "E&xplore"
     IDS_RUNAS_VERB "Run as &administrator"
     IDS_RUNASUSER_VERB "Run as different &user"

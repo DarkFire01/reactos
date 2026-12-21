@@ -23,6 +23,7 @@
 #include <precomp.h>
 #include "CFSFolder.h" // Only for CFSFolder::*FSColumn* helpers!
 #include "CSearchFolder.h"
+#include "../menubitmap.h"
 
 WINE_DEFAULT_DEBUG_CHANNEL(shell);
 
@@ -1033,9 +1034,40 @@ HRESULT WINAPI CDesktopFolder::GetCurFolder(PIDLIST_ABSOLUTE * pidl)
     return S_OK;
 }
 
-HRESULT WINAPI CDesktopFolder::CallBack(IShellFolder *psf, HWND hwndOwner, IDataObject *pdtobj, UINT uMsg, WPARAM wParam, LPARAM lParam)
+HRESULT
+WINAPI
+CDesktopFolder::CallBack(
+    _In_ IShellFolder *psf,
+    _In_opt_ HWND hwndOwner,
+    _In_opt_ IDataObject *pdtobj,
+    _In_ UINT uMsg,
+    _In_ WPARAM wParam,
+    _In_ LPARAM lParam)
 {
-    enum { IDC_PROPERTIES };
+    enum { IDC_PROPERTIES, IDC_RESOLUTION };
+
+    if (!pdtobj && uMsg == DFM_WM_MEASUREITEM)
+    {
+        ShellMeasureMenuIcon((MEASUREITEMSTRUCT *)lParam);
+        return S_OK;
+    }
+
+    if (!pdtobj && uMsg == DFM_WM_DRAWITEM)
+    {
+        const DRAWITEMSTRUCT *draw = (const DRAWITEMSTRUCT *)lParam;
+        UINT id = draw->itemID - (UINT)wParam;
+        UINT icon = id == IDC_RESOLUTION ? IDI_SHELL_DISPLAY : IDI_SHELL_DESKTOP;
+        HICON hIcon = (HICON)LoadImageW(shell32_hInstance, MAKEINTRESOURCEW(icon), IMAGE_ICON,
+                                        GetSystemMetrics(SM_CXSMICON), GetSystemMetrics(SM_CYSMICON),
+                                        LR_SHARED);
+        if (hIcon)
+            ShellDrawMenuIcon(draw, hIcon);
+        return S_OK;
+    }
+
+    if (!pdtobj && uMsg == DFM_INVOKECOMMAND && wParam == IDC_RESOLUTION)
+        return SHELL_ExecuteControlPanelCPL(hwndOwner, L"desk.cpl,,@Settings") ? S_OK : E_FAIL;
+
     if (uMsg == DFM_INVOKECOMMAND && wParam == (pdtobj ? DFM_CMD_PROPERTIES : IDC_PROPERTIES))
     {
         if (pdtobj)
@@ -1048,13 +1080,32 @@ HRESULT WINAPI CDesktopFolder::CallBack(IShellFolder *psf, HWND hwndOwner, IData
         }
         return SHELL_ExecuteControlPanelCPL(hwndOwner, L"desk.cpl") ? S_OK : E_FAIL; // Background
     }
-    else if (uMsg == DFM_MERGECONTEXTMENU && !pdtobj) // Add Properties item when called for directory background
+    else if (uMsg == DFM_MERGECONTEXTMENU && !pdtobj)
     {
         QCMINFO *pqcminfo = (QCMINFO *)lParam;
+        UINT first = pqcminfo->idCmdFirst;
+        if (first > pqcminfo->idCmdLast || SHRestricted(REST_NODISPLAYCPL) || SHRestricted(REST_NOCONTROLPANEL))
+            return S_OK;
+
         HMENU hpopup = CreatePopupMenu();
-        _InsertMenuItemW(hpopup, 0, TRUE, IDC_PROPERTIES, MFT_STRING, MAKEINTRESOURCEW(IDS_PROPERTIES), MFS_ENABLED);
-        pqcminfo->idCmdFirst = Shell_MergeMenus(pqcminfo->hmenu, hpopup, pqcminfo->indexMenu, pqcminfo->idCmdFirst, pqcminfo->idCmdLast, MM_ADDSEPARATOR);
+        if (!hpopup)
+            return E_OUTOFMEMORY;
+
+        BOOL resolution = first < pqcminfo->idCmdLast && !SHRestricted(REST_NODISPSETTINGSPG);
+        if (resolution)
+            _InsertMenuItemW(hpopup, 0, TRUE, IDC_RESOLUTION, MFT_STRING,
+                             MAKEINTRESOURCEW(IDS_DESKTOP_RESOLUTION), MFS_ENABLED);
+        _InsertMenuItemW(hpopup, resolution ? 1 : 0, TRUE, IDC_PROPERTIES, MFT_STRING,
+                         MAKEINTRESOURCEW(IDS_DESKTOP_PERSONALIZE), MFS_ENABLED);
+        pqcminfo->idCmdFirst = Shell_MergeMenus(pqcminfo->hmenu, hpopup, pqcminfo->indexMenu,
+                                               first, pqcminfo->idCmdLast, MM_ADDSEPARATOR);
         DestroyMenu(hpopup);
+
+        MENUITEMINFOW info = {sizeof(info)};
+        info.fMask = MIIM_BITMAP;
+        info.hbmpItem = HBMMENU_CALLBACK;
+        for (UINT id = first; id < pqcminfo->idCmdFirst; ++id)
+            SetMenuItemInfoW(pqcminfo->hmenu, id, FALSE, &info);
         return S_OK;
     }
     return SHELL32_DefaultContextMenuCallBack(psf, pdtobj, uMsg);

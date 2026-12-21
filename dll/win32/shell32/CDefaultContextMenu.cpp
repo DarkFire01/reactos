@@ -2012,7 +2012,15 @@ CDefaultContextMenu::HandleMenuMsg2(
         if (PDynamicShellEntry pEntry = GetDynamicEntry(CmdId - m_iIdSHEFirst))
             return SHForwardContextMenuMsg(pEntry->pCM, uMsg, wParam, lParam, plResult, TRUE);
     }
-    // TODO: _DoCallback(DFM_WM_*, ...)
+    if (CmdId >= m_iIdCBFirst && CmdId < m_iIdCBLast &&
+        (uMsg == WM_DRAWITEM || uMsg == WM_MEASUREITEM))
+    {
+        UINT msg = uMsg == WM_DRAWITEM ? DFM_WM_DRAWITEM : DFM_WM_MEASUREITEM;
+        HRESULT hr = _DoCallback(msg, m_iIdQCMFirst + m_iIdCBFirst, (LPVOID)lParam);
+        if (hr == S_OK && plResult)
+            *plResult = TRUE;
+        return hr;
+    }
     return E_FAIL;
 }
 
