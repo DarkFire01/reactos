@@ -19,6 +19,7 @@
  */
 
 #include "precomp.h"
+#include "menubitmap.h"
 
 WINE_DEFAULT_DEBUG_CHANNEL(shell);
 
@@ -356,18 +357,21 @@ CSendToMenu::GetCommandString(UINT_PTR idCmd,
 }
 
 STDMETHODIMP
-CSendToMenu::HandleMenuMsg(UINT uMsg, WPARAM wParam, LPARAM lParam)
+CSendToMenu::HandleMenuMsg(
+    _In_ UINT uMsg,
+    _In_ WPARAM wParam,
+    _In_ LPARAM lParam)
 {
-    return S_OK;
+    return HandleMenuMsg2(uMsg, wParam, lParam, NULL);
 }
 
 STDMETHODIMP
-CSendToMenu::HandleMenuMsg2(UINT uMsg, WPARAM wParam, LPARAM lParam,
-                            LRESULT *plResult)
+CSendToMenu::HandleMenuMsg2(
+    _In_ UINT uMsg,
+    _In_ WPARAM wParam,
+    _In_ LPARAM lParam,
+    _Out_opt_ LRESULT *plResult)
 {
-    UINT cxSmall = GetSystemMetrics(SM_CXSMICON);
-    UINT cySmall = GetSystemMetrics(SM_CYSMICON);
-
     switch (uMsg)
     {
     case WM_MEASUREITEM:
@@ -376,11 +380,7 @@ CSendToMenu::HandleMenuMsg2(UINT uMsg, WPARAM wParam, LPARAM lParam,
             if (!lpmis || lpmis->CtlType != ODT_MENU)
                 break;
 
-            UINT cxMenuCheck = GetSystemMetrics(SM_CXMENUCHECK);
-            if (lpmis->itemWidth < cxMenuCheck)
-                lpmis->itemWidth = cxMenuCheck;
-            if (lpmis->itemHeight < cySmall)
-                lpmis->itemHeight = cySmall;
+            ShellMeasureMenuIcon(lpmis);
 
             if (plResult)
                 *plResult = TRUE;
@@ -399,12 +399,7 @@ CSendToMenu::HandleMenuMsg2(UINT uMsg, WPARAM wParam, LPARAM lParam,
             if (!hIcon)
                 break;
 
-            const RECT& rcItem = lpdis->rcItem;
-            INT x = 4;
-            INT y = lpdis->rcItem.top;
-            y += (rcItem.bottom - rcItem.top - cySmall) / 2;
-            DrawIconEx(lpdis->hDC, x, y, hIcon, cxSmall, cySmall,
-                       0, NULL, DI_NORMAL);
+            ShellDrawMenuIcon(lpdis, hIcon);
 
             if (plResult)
                 *plResult = TRUE;

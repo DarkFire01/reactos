@@ -22,6 +22,7 @@
  */
 
 #include "precomp.h"
+#include "menubitmap.h"
 
 WINE_DEFAULT_DEBUG_CHANNEL(shell);
 
@@ -34,9 +35,7 @@ CNewMenu::CNewMenu() :
     m_idCmdFolder(-1),
     m_idCmdLink(-1),
     m_bCustomIconFolder(FALSE),
-    m_bCustomIconLink(FALSE),
-    m_hIconFolder(NULL),
-    m_hIconLink(NULL)
+    m_hIconFolder(NULL)
 {
 }
 
@@ -46,8 +45,6 @@ CNewMenu::~CNewMenu()
 
     if (m_bCustomIconFolder && m_hIconFolder)
         DestroyIcon(m_hIconFolder);
-    if (m_bCustomIconLink && m_hIconLink)
-        DestroyIcon(m_hIconLink);
     if (m_pidlFolder)
         ILFree(m_pidlFolder);
 }
@@ -80,7 +77,9 @@ void CNewMenu::UnloadAllItems()
     m_pLinkItem = NULL;
 }
 
-CNewMenu::SHELLNEW_ITEM *CNewMenu::LoadItem(LPCWSTR pwszExt)
+CNewMenu::SHELLNEW_ITEM *
+CNewMenu::LoadItem(
+    _In_ LPCWSTR pwszExt)
 {
     HKEY hKey;
     WCHAR wszBuf[MAX_PATH];
@@ -149,24 +148,29 @@ CNewMenu::SHELLNEW_ITEM *CNewMenu::LoadItem(LPCWSTR pwszExt)
             break;
         }
     }
+    DWORD cbIcon = sizeof(wszBuf);
+    if (RegGetValueW(hKey, NULL, L"IconPath", RRF_RT_REG_SZ | RRF_RT_REG_EXPAND_SZ,
+                     NULL, wszBuf, &cbIcon) != ERROR_SUCCESS)
+        wszBuf[0] = UNICODE_NULL;
     RegCloseKey(hKey);
 
-    /* Was any key found? */
     if (!Types[i].pszName)
     {
         free(pData);
         return NULL;
     }
 
-    SHFILEINFOW fi;
-    if (!SHGetFileInfoW(pwszExt, FILE_ATTRIBUTE_NORMAL, &fi, sizeof(fi), SHGFI_USEFILEATTRIBUTES | SHGFI_TYPENAME | SHGFI_ICON | SHGFI_SMALLICON))
+    SHFILEINFOW fi = {};
+    UINT flags = SHGFI_USEFILEATTRIBUTES | SHGFI_TYPENAME | SHGFI_SYSICONINDEX | SHGFI_SMALLICON;
+    HIMAGELIST images = (HIMAGELIST)SHGetFileInfoW(pwszExt, FILE_ATTRIBUTE_NORMAL, &fi, sizeof(fi), flags);
+    if (!images)
     {
         free(pData);
         return NULL;
     }
 
     /* Create new item */
-    SHELLNEW_ITEM *pNewItem = static_cast<SHELLNEW_ITEM *>(HeapAlloc(GetProcessHeap(), HEAP_ZERO_MEMORY, sizeof(SHELLNEW_ITEM)));
+    SHELLNEW_ITEM *pNewItem = static_cast<SHELLNEW_ITEM *>(HeapAlloc(GetProcessHeap(), HEAP_ZERO_MEMORY, sizeof(*pNewItem)));
     if (!pNewItem)
     {
         free(pData);
@@ -179,8 +183,16 @@ CNewMenu::SHELLNEW_ITEM *CNewMenu::LoadItem(LPCWSTR pwszExt)
     pNewItem->cbData = pData ? cbData : 0;
     pNewItem->pwszExt = _wcsdup(pwszExt);
     pNewItem->pwszDesc = _wcsdup(fi.szTypeName);
-    if (fi.hIcon)
-        pNewItem->hIcon = fi.hIcon;
+
+    int image = -1;
+    if (wszBuf[0])
+    {
+        int resource = PathParseIconLocationW(wszBuf);
+        image = SIC_GetIconIndex(wszBuf, resource, 0);
+    }
+    if (image < 0 && !_wcsicmp(pwszExt, L".lnk"))
+        image = SIC_GetIconIndex(swShell32Name, -IDI_SHELL_FILE, GIL_FORSHORTCUT);
+    pNewItem->hIcon = ImageList_GetIcon(images, image < 0 ? fi.iIcon : image, ILD_TRANSPARENT);
 
     return pNewItem;
 }
@@ -722,7 +734,11 @@ CNewMenu::HandleMenuMsg(UINT uMsg, WPARAM wParam, LPARAM lParam)
 
 HRESULT
 WINAPI
-CNewMenu::HandleMenuMsg2(UINT uMsg, WPARAM wParam, LPARAM lParam, LRESULT *plResult)
+CNewMenu::HandleMenuMsg2(
+    _In_ UINT uMsg,
+    _In_ WPARAM wParam,
+    _In_ LPARAM lParam,
+    _Out_opt_ LRESULT *plResult)
 {
     switch (uMsg)
     {
@@ -732,10 +748,7 @@ CNewMenu::HandleMenuMsg2(UINT uMsg, WPARAM wParam, LPARAM lParam, LRESULT *plRes
             if (!lpmis || lpmis->CtlType != ODT_MENU)
                 break;
 
-            if (lpmis->itemWidth < (UINT)GetSystemMetrics(SM_CXMENUCHECK))
-                lpmis->itemWidth = GetSystemMetrics(SM_CXMENUCHECK);
-            if (lpmis->itemHeight < 16)
-                lpmis->itemHeight = 16;
+            ShellMeasureMenuIcon(lpmis);
 
             if (plResult)
                 *plResult = TRUE;
@@ -750,13 +763,7 @@ CNewMenu::HandleMenuMsg2(UINT uMsg, WPARAM wParam, LPARAM lParam, LRESULT *plRes
             DWORD id = lpdis->itemID;
             HICON hIcon = NULL;
             if (id == m_idCmdFolder)
-            {
                 hIcon = m_hIconFolder;
-            }
-            else if (id == m_idCmdLink)
-            {
-                hIcon = m_hIconLink;
-            }
             else
             {
                 SHELLNEW_ITEM *pItem = FindItemFromIdOffset(id - m_idCmdFirst);
@@ -767,13 +774,7 @@ CNewMenu::HandleMenuMsg2(UINT uMsg, WPARAM wParam, LPARAM lParam, LRESULT *plRes
             if (!hIcon)
                 break;
 
-            DrawIconEx(lpdis->hDC,
-                       2,
-                       lpdis->rcItem.top + (lpdis->rcItem.bottom - lpdis->rcItem.top - 16) / 2,
-                       hIcon,
-                       16,
-                       16,
-                       0, NULL, DI_NORMAL);
+            ShellDrawMenuIcon(lpdis, hIcon);
 
             if(plResult)
                 *plResult = TRUE;
@@ -783,9 +784,12 @@ CNewMenu::HandleMenuMsg2(UINT uMsg, WPARAM wParam, LPARAM lParam, LRESULT *plRes
     return S_OK;
 }
 
-HRESULT WINAPI
-CNewMenu::Initialize(PCIDLIST_ABSOLUTE pidlFolder,
-                     IDataObject *pdtobj, HKEY hkeyProgID)
+HRESULT
+WINAPI
+CNewMenu::Initialize(
+    _In_opt_ PCIDLIST_ABSOLUTE pidlFolder,
+    _In_opt_ IDataObject *pdtobj,
+    _In_opt_ HKEY hkeyProgID)
 {
     const INT cx = GetSystemMetrics(SM_CXSMICON), cy = GetSystemMetrics(SM_CYSMICON);
     WCHAR wszIconPath[MAX_PATH];
@@ -793,25 +797,14 @@ CNewMenu::Initialize(PCIDLIST_ABSOLUTE pidlFolder,
 
     m_pidlFolder = ILClone(pidlFolder);
 
-    /* Load folder and shortcut icons */
     if (HLM_GetIconW(IDI_SHELL_FOLDER - 1, wszIconPath, _countof(wszIconPath), &icon_idx))
     {
-        ::ExtractIconExW(wszIconPath, icon_idx, &m_hIconFolder, NULL, 1);
+        ::ExtractIconExW(wszIconPath, icon_idx, NULL, &m_hIconFolder, 1);
         m_bCustomIconFolder = TRUE;
     }
     else
     {
         m_hIconFolder = (HICON)LoadImage(shell32_hInstance, MAKEINTRESOURCE(IDI_SHELL_FOLDER), IMAGE_ICON, cx, cy, LR_SHARED);
-    }
-
-    if (HLM_GetIconW(IDI_SHELL_SHORTCUT - 1, wszIconPath, _countof(wszIconPath), &icon_idx))
-    {
-        ::ExtractIconExW(wszIconPath, icon_idx, &m_hIconLink, NULL, 1);
-        m_bCustomIconLink = TRUE;
-    }
-    else
-    {
-        m_hIconLink = (HICON)LoadImage(shell32_hInstance, MAKEINTRESOURCE(IDI_SHELL_SHORTCUT), IMAGE_ICON, cx, cy, LR_SHARED);
     }
 
     return S_OK;

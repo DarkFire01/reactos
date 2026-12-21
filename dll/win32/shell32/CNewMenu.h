@@ -59,10 +59,10 @@ private:
     CComPtr<IUnknown> m_pSite;
     HMENU m_hSubMenu;
     UINT m_idCmdFirst, m_idCmdFolder, m_idCmdLink;
-    BOOL m_bCustomIconFolder, m_bCustomIconLink;
-    HICON m_hIconFolder, m_hIconLink;
+    BOOL m_bCustomIconFolder;
+    HICON m_hIconFolder;
 
-    SHELLNEW_ITEM *LoadItem(LPCWSTR pwszExt);
+    SHELLNEW_ITEM *LoadItem(_In_ LPCWSTR pwszExt);
     void UnloadItem(SHELLNEW_ITEM *pItem);
     void UnloadAllItems();
     BOOL CacheItems();
