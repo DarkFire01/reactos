@@ -18,6 +18,20 @@
 PIRP IopDeadIrp;
 RESERVE_IRP_ALLOCATOR IopReserveIrpAllocator;
 
+/* The IRP extension owns the completion work item until the last canceler returns. */
+#define IOP_IRP_FILE_QUEUED 0x40
+
+typedef struct _IOP_FILE_REQUEST
+{
+    IOP_IRP_EXTENSION Extension;
+    WORK_QUEUE_ITEM WorkItem;
+    SINGLE_LIST_ENTRY CancelEntry;
+    PIRP Irp;
+    PEPROCESS Process;
+    LONG References;
+    BOOLEAN CancelRequested;
+} IOP_FILE_REQUEST, *PIOP_FILE_REQUEST;
+
 /* qcsubsys dependency query, PIL requests are matched by device type */
 static const ULONG IopWatchedIoctls[] = { 0x00212030 };
 #define IOP_WATCH_PIL_DEVICE_TYPE 0x9C41
@@ -725,6 +739,147 @@ IopCompleteRequest(IN PKAPC Apc,
         /* Free the IRP as well */
         IoFreeIrp(Irp);
     }
+}
+
+static
+VOID
+NTAPI
+IopFinishFileRequest(
+    _In_ PVOID Context)
+{
+    PIOP_FILE_REQUEST Request = Context;
+    PEPROCESS Process = Request->Process;
+    PIRP Irp = Request->Irp;
+    PETHREAD Thread = Irp->Tail.Overlay.Thread;
+    PFILE_OBJECT FileObject = Irp->Tail.Overlay.OriginalFileObject;
+    PKNORMAL_ROUTINE Routine = NULL;
+    PVOID NormalContext = NULL, Data = NULL;
+    BOOLEAN Attach = Process != PsGetCurrentProcess();
+    KAPC_STATE State;
+    KIRQL OldIrql;
+
+    Irp->Tail.Overlay.IrpExtension = NULL;
+    Irp->AllocationFlags &= ~IOP_IRP_FILE_QUEUED;
+    ExFreePoolWithTag(Request, TAG_IRP);
+
+    /* The issuing process owns both the notification buffer and the IOSB. */
+    if (ExAcquireRundownProtection(&Process->RundownProtect))
+    {
+        if (Attach)
+            KeStackAttachProcess(&Process->Pcb, &State);
+
+        KeRaiseIrql(APC_LEVEL, &OldIrql);
+        IopCompleteRequest(&Irp->Tail.Apc, &Routine, &NormalContext, (PVOID *)&FileObject, &Data);
+        KeLowerIrql(OldIrql);
+
+        if (Attach)
+            KeUnstackDetachProcess(&State);
+        ExReleaseRundownProtection(&Process->RundownProtect);
+    }
+    else
+    {
+        IopCleanupIrp(Irp, FileObject);
+    }
+
+    ObDereferenceObjectDeferDelete(Thread);
+    ObDereferenceObjectDeferDelete(Process);
+}
+
+static
+VOID
+IopReleaseFileRequest(
+    _Inout_ PIOP_FILE_REQUEST Request)
+{
+    if (InterlockedDecrement(&Request->References) != 0)
+        return;
+
+    if (KeGetCurrentIrql() <= APC_LEVEL && PsGetCurrentProcess() == Request->Process)
+        IopFinishFileRequest(Request);
+    else
+        ExQueueWorkItem(&Request->WorkItem, CriticalWorkQueue);
+}
+
+NTSTATUS
+NTAPI
+IopSubmitFileRequest(
+    _In_ PDEVICE_OBJECT DeviceObject,
+    _In_ PFILE_OBJECT FileObject,
+    _Inout_ PIRP Irp)
+{
+    PIOP_FILE_REQUEST Request;
+    KIRQL OldIrql;
+
+    ASSERT(!Irp->Tail.Overlay.IrpExtension);
+    ASSERT(!Irp->UserEvent && !Irp->Overlay.AsynchronousParameters.UserApcRoutine);
+    Request = ExAllocatePoolZero(NonPagedPool, sizeof(*Request), TAG_IRP);
+    if (!Request)
+    {
+        IoFreeIrp(Irp);
+        return IopCleanupFailedIrp(FileObject, NULL, NULL);
+    }
+
+    Request->Irp = Irp;
+    Request->Process = PsGetCurrentProcess();
+    Request->References = 1;
+    ExInitializeWorkItem(&Request->WorkItem, IopFinishFileRequest, Request);
+    ObReferenceObject(Request->Process);
+    ObReferenceObject(Irp->Tail.Overlay.Thread);
+    Irp->Tail.Overlay.IrpExtension = &Request->Extension;
+    Irp->AllocationFlags |= IOP_IRP_FILE_QUEUED;
+
+    KeAcquireSpinLock(&FileObject->IrpListLock, &OldIrql);
+    InsertTailList(&FileObject->IrpList, &Irp->ThreadListEntry);
+    KeReleaseSpinLock(&FileObject->IrpListLock, OldIrql);
+
+    IopUpdateOperationCount(IopOtherTransfer);
+    return IoCallDriver(DeviceObject, Irp);
+}
+
+BOOLEAN
+NTAPI
+IopCancelFileRequests(
+    _In_ PFILE_OBJECT FileObject,
+    _In_opt_ PETHREAD Thread,
+    _In_opt_ PIO_STATUS_BLOCK UserIosb)
+{
+    SINGLE_LIST_ENTRY Pending = { NULL };
+    PIOP_FILE_REQUEST Request;
+    PLIST_ENTRY Entry;
+    PIRP Irp;
+    KIRQL OldIrql;
+    BOOLEAN Found = FALSE;
+
+    /* Pin matching IRPs so the driver's cancel routine can run without the file lock. */
+    KeAcquireSpinLock(&FileObject->IrpListLock, &OldIrql);
+    for (Entry = FileObject->IrpList.Flink; Entry != &FileObject->IrpList; Entry = Entry->Flink)
+    {
+        Irp = CONTAINING_RECORD(Entry, IRP, ThreadListEntry);
+        Request = Irp->Tail.Overlay.IrpExtension;
+        if (Request->Process != PsGetCurrentProcess() ||
+            (Thread && Thread != Irp->Tail.Overlay.Thread) ||
+            (UserIosb && UserIosb != Irp->UserIosb))
+        {
+            continue;
+        }
+
+        Found = TRUE;
+        if (Request->CancelRequested)
+            continue;
+
+        Request->CancelRequested = TRUE;
+        InterlockedIncrement(&Request->References);
+        PushEntryList(&Pending, &Request->CancelEntry);
+    }
+    KeReleaseSpinLock(&FileObject->IrpListLock, OldIrql);
+
+    while (Pending.Next)
+    {
+        PSINGLE_LIST_ENTRY Link = PopEntryList(&Pending);
+        Request = CONTAINING_RECORD(Link, IOP_FILE_REQUEST, CancelEntry);
+        IoCancelIrp(Request->Irp);
+        IopReleaseFileRequest(Request);
+    }
+    return Found;
 }
 
 BOOLEAN
@@ -1796,6 +1951,19 @@ IofCompleteRequest(IN PIRP Irp,
     /* Get the thread and file object */
     Thread = Irp->Tail.Overlay.Thread;
     FileObject = Irp->Tail.Overlay.OriginalFileObject;
+
+    if (Irp->AllocationFlags & IOP_IRP_FILE_QUEUED)
+    {
+        PIOP_FILE_REQUEST Request = Irp->Tail.Overlay.IrpExtension;
+        KIRQL OldIrql;
+
+        KeAcquireSpinLock(&FileObject->IrpListLock, &OldIrql);
+        RemoveEntryList(&Irp->ThreadListEntry);
+        InitializeListHead(&Irp->ThreadListEntry);
+        KeReleaseSpinLock(&FileObject->IrpListLock, OldIrql);
+        IopReleaseFileRequest(Request);
+        return;
+    }
 
     /* Make sure the IRP isn't canceled */
     if (!Irp->Cancel)

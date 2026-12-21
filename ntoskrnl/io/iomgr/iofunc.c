@@ -1782,6 +1782,14 @@ NtNotifyChangeDirectoryFile(IN HANDLE FileHandle,
     IoStack->Parameters.NotifyDirectory.Length = BufferSize;
     if (WatchTree) IoStack->Flags = SL_WATCH_TREE;
 
+    /* A port can receive directory changes after the issuing thread exits. */
+    if (PreviousMode == UserMode && !LockedForSync && !Event && !ApcRoutine &&
+        ApcContext && FileObject->CompletionContext &&
+        !(FileObject->Flags & FO_QUEUE_IRP_TO_THREAD))
+    {
+        return IopSubmitFileRequest(DeviceObject, FileObject, Irp);
+    }
+
     /* Perform the call */
     return IopPerformSynchronousRequest(DeviceObject,
                                         Irp,

@@ -1290,6 +1290,20 @@ IopMarkSessionDeviceStack(
 //
 NTSTATUS
 NTAPI
+IopSubmitFileRequest(
+    _In_ PDEVICE_OBJECT DeviceObject,
+    _In_ PFILE_OBJECT FileObject,
+    _Inout_ PIRP Irp);
+
+BOOLEAN
+NTAPI
+IopCancelFileRequests(
+    _In_ PFILE_OBJECT FileObject,
+    _In_opt_ PETHREAD Thread,
+    _In_opt_ PIO_STATUS_BLOCK UserIosb);
+
+NTSTATUS
+NTAPI
 IopCleanupFailedIrp(
     IN PFILE_OBJECT FileObject,
     IN PKEVENT EventObject,

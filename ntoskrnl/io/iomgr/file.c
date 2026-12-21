@@ -1066,6 +1066,8 @@ IopParseDevice(IN PVOID ParseObject,
         /* Setup the file header */
         FileObject->Type = IO_TYPE_FILE;
         FileObject->Size = sizeof(FILE_OBJECT);
+        KeInitializeSpinLock(&FileObject->IrpListLock);
+        InitializeListHead(&FileObject->IrpList);
         FileObject->RelatedFileObject = OpenPacket->RelatedFileObject;
         FileObject->DeviceObject = OriginalDeviceObject;
 
@@ -3650,6 +3652,8 @@ IoCreateStreamFileObjectEx(IN PFILE_OBJECT FileObject OPTIONAL,
     CreatedFileObject->Type = IO_TYPE_FILE;
     CreatedFileObject->Size = sizeof(FILE_OBJECT);
     CreatedFileObject->Flags = FO_STREAM_FILE;
+    KeInitializeSpinLock(&CreatedFileObject->IrpListLock);
+    InitializeListHead(&CreatedFileObject->IrpList);
 
     /* Initialize the wait event */
     KeInitializeEvent(&CreatedFileObject->Event, SynchronizationEvent, FALSE);
@@ -3747,6 +3751,8 @@ IoCreateStreamFileObjectLite(IN PFILE_OBJECT FileObject OPTIONAL,
     CreatedFileObject->Type = IO_TYPE_FILE;
     CreatedFileObject->Size = sizeof(FILE_OBJECT);
     CreatedFileObject->Flags = FO_STREAM_FILE;
+    KeInitializeSpinLock(&CreatedFileObject->IrpListLock);
+    InitializeListHead(&CreatedFileObject->IrpList);
 
     /* Initialize the wait event */
     KeInitializeEvent(&CreatedFileObject->Event, SynchronizationEvent, FALSE);
@@ -4650,6 +4656,8 @@ NtCancelIoFile(IN HANDLE FileHandle,
                                        NULL);
     if (!NT_SUCCESS(Status)) return Status;
 
+    IopCancelFileRequests(FileObject, PsGetCurrentThread(), NULL);
+
     /* IRP cancellations are synchronized at APC_LEVEL. */
     KeRaiseIrql(APC_LEVEL, &OldIrql);
 
@@ -4867,7 +4875,7 @@ NtCancelIoFileEx(
     /* The request pointer is only compared, never dereferenced */
     Request.FileObject = FileObject;
     Request.UserIosb = IoRequestToCancel;
-    Request.Found = FALSE;
+    Request.Found = IopCancelFileRequests(FileObject, NULL, IoRequestToCancel);
     Request.Outstanding = 1;
     KeInitializeEvent(&Request.Done, NotificationEvent, FALSE);
 
