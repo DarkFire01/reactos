@@ -6207,6 +6207,59 @@ static const struct uia_lookup_id uia_control_type_lookup_ids[] = {
     { &AppBar_Control_GUID,       UIA_AppBarControlTypeId },
 };
 
+static
+void
+TestCustomIdentifiers(VOID)
+{
+    struct UIAutomationPropertyInfo Property =
+    {
+        {0x771ae2b4, 0x4073, 0x4146, {0xa8, 0x53, 0x38, 0x1d, 0x32, 0x44, 0x52, 0x13}},
+        L"TestCustomProperty",
+        UIAutomationType_Bool
+    };
+    struct UIAutomationEventInfo Event;
+    IUIAutomationRegistrar *Registrar;
+    PROPERTYID Id, Second;
+    EVENTID EventId;
+    HRESULT Status;
+
+    Status = CoInitializeEx(NULL, COINIT_MULTITHREADED);
+    ok(SUCCEEDED(Status), "CoInitializeEx returned %#lx\n", Status);
+    if (FAILED(Status))
+        return;
+
+    Status = CoCreateInstance(&CLSID_CUIAutomationRegistrar, NULL, CLSCTX_INPROC_SERVER,
+                              &IID_IUIAutomationRegistrar, (void **)&Registrar);
+    if (Status == REGDB_E_CLASSNOTREG)
+        win_skip("UI Automation registrar is unavailable\n");
+    else
+        ok(Status == S_OK, "Creating the registrar returned %#lx\n", Status);
+    if (FAILED(Status))
+    {
+        CoUninitialize();
+        return;
+    }
+
+    Status = IUIAutomationRegistrar_RegisterProperty(Registrar, &Property, &Id);
+    ok(Status == S_OK && Id, "RegisterProperty returned %#lx, id %d\n", Status, Id);
+    Property.pProgrammaticName = L"RenamedProperty";
+    Status = IUIAutomationRegistrar_RegisterProperty(Registrar, &Property, &Second);
+    ok(Status == S_OK && Second == Id, "Duplicate registration returned %#lx, id %d\n", Status, Second);
+    Property.type = UIAutomationType_Int;
+    Status = IUIAutomationRegistrar_RegisterProperty(Registrar, &Property, &Second);
+    ok(Status == E_INVALIDARG && !Second, "Type conflict returned %#lx, id %d\n", Status, Second);
+
+    Event.guid = Property.guid;
+    Event.pProgrammaticName = L"TestCustomEvent";
+    Status = IUIAutomationRegistrar_RegisterEvent(Registrar, &Event, &EventId);
+    ok(Status == S_OK && EventId == Id, "RegisterEvent returned %#lx, id %d\n", Status, EventId);
+    IUIAutomationRegistrar_Release(Registrar);
+
+    ok(UiaLookupId(AutomationIdentifierType_Property, &Property.guid) == Id, "Lost custom property\n");
+    ok(UiaLookupId(AutomationIdentifierType_Event, &Event.guid) == EventId, "Lost custom event\n");
+    CoUninitialize();
+}
+
 static void test_UiaLookupId(void)
 {
     static const struct {
@@ -18685,6 +18738,7 @@ START_TEST(uiautomation)
     test_UiaHostProviderFromHwnd();
     test_uia_reserved_value_ifaces();
     test_UiaLookupId();
+    TestCustomIdentifiers();
     test_UiaNodeFromProvider();
     test_UiaGetPropertyValue();
     test_UiaGetRuntimeId();
