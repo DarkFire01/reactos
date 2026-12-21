@@ -25,12 +25,18 @@
 #include "assert.h"
 
 extern HMODULE huia_module;
+HRESULT UiaCreateRegistrar(_COM_Outptr_ IUnknown **Object);
+void UiaReleaseIdentifiers(_In_ BOOL ProcessExit);
+const struct uia_prop_info *UiaCustomProperty(_In_opt_ const GUID *Guid, _In_ PROPERTYID Id);
+const struct uia_event_info *UiaCustomEvent(_In_opt_ const GUID *Guid, _In_ EVENTID Id);
+const struct uia_pattern_info *UiaCustomPattern(_In_opt_ const GUID *Guid, _In_ PATTERNID Id);
 
 enum uia_prop_type {
     PROP_TYPE_UNKNOWN,
     PROP_TYPE_ELEM_PROP,
     PROP_TYPE_SPECIAL,
     PROP_TYPE_PATTERN_PROP,
+    PROP_TYPE_PATTERN_AVAILABLE,
 };
 
 /*

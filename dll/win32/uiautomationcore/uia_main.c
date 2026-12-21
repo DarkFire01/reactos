@@ -395,6 +395,9 @@ BOOL WINAPI DllMain(HINSTANCE hinst, DWORD reason, void *reserved)
         DisableThreadLibraryCalls(hinst);
         huia_module = hinst;
         break;
+    case DLL_PROCESS_DETACH:
+        UiaReleaseIdentifiers(reserved != NULL);
+        break;
 
     default:
         break;
@@ -467,6 +470,8 @@ static HRESULT WINAPI uia_cf_CreateInstance(IClassFactory *iface, IUnknown *pout
         hr = create_uia_iface(&obj, FALSE);
     else if (IsEqualGUID(cf->clsid, &CLSID_CUIAutomation8))
         hr = create_uia_iface(&obj, TRUE);
+    else if (IsEqualGUID(cf->clsid, &CLSID_CUIAutomationRegistrar))
+        hr = UiaCreateRegistrar(&obj);
     else
         return E_NOINTERFACE;
 
@@ -520,8 +525,15 @@ HRESULT WINAPI DllGetClassObject(REFCLSID clsid, REFIID riid, void **ppv)
 {
     TRACE("(%s, %s, %p)\n", debugstr_guid(clsid), debugstr_guid(riid), ppv);
 
-    if (IsEqualGUID(clsid, &CLSID_CUIAutomation) || IsEqualGUID(clsid, &CLSID_CUIAutomation8))
-        return create_uia_cf(clsid, riid, ppv);
+    if (!ppv)
+        return E_POINTER;
+    *ppv = NULL;
+    if (IsEqualGUID(clsid, &CLSID_CUIAutomation))
+        return create_uia_cf(&CLSID_CUIAutomation, riid, ppv);
+    if (IsEqualGUID(clsid, &CLSID_CUIAutomation8))
+        return create_uia_cf(&CLSID_CUIAutomation8, riid, ppv);
+    if (IsEqualGUID(clsid, &CLSID_CUIAutomationRegistrar))
+        return create_uia_cf(&CLSID_CUIAutomationRegistrar, riid, ppv);
 
     return CLASS_E_CLASSNOTAVAILABLE;
 }

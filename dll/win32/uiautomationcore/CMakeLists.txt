@@ -12,16 +12,17 @@ list(APPEND SOURCE
     uia_ids.c
     uia_main.c
     uia_provider.c
+    uia_registrar.c
     uia_utils.c
     ${CMAKE_CURRENT_BINARY_DIR}/uiautomationcore_stubs.c
     ${CMAKE_CURRENT_BINARY_DIR}/uiautomationcore.def)
 
 add_idl_headers(uiautomationcore_idlheader uia_classes_client.idl uia_classes_core.idl uia_classes.idl)
 add_library(uiautomationcore SHARED ${SOURCE})
-set_module_type(uiautomationcore win32dll ENTRYPOINT 0)
+set_module_type(uiautomationcore win32dll ENTRYPOINT DllMain 12)
 add_idl_reg_scripts(uiautomationcore regtypelib uia_classes_client.idl uia_classes_core.idl uia_classes.idl)
 target_link_libraries(uiautomationcore wine wine_dll_register uuid)
 add_dependencies(uiautomationcore psdk uiautomationcore_idlheader)
-add_importlibs(uiautomationcore shlwapi oleaut32 ole32 oleacc combase user32 ucrtbase kernelbase ntdll)
+add_importlibs(uiautomationcore shlwapi oleaut32 ole32 oleacc combase user32 ucrtbase kernelbase ntdll kernel32)
 add_cd_file(TARGET uiautomationcore DESTINATION reactos/system32 FOR all)
 set_wine_module_FIXME(uiautomationcore)

@@ -1749,6 +1749,18 @@ static HRESULT WINAPI uia_provider_get_prop_val(IWineUiaProvider *iface,
     case PROP_TYPE_PATTERN_PROP:
         return uia_provider_get_pattern_prop_val(prov, prop_info, ret_val);
 
+    case PROP_TYPE_PATTERN_AVAILABLE:
+    {
+        IUnknown *Pattern = NULL;
+        HRESULT Status;
+
+        Status = IRawElementProviderSimple_GetPatternProvider(prov->elprov, prop_info->pattern_id, &Pattern);
+        variant_init_bool(ret_val, SUCCEEDED(Status) && Pattern != NULL);
+        if (Pattern)
+            IUnknown_Release(Pattern);
+        return S_OK;
+    }
+
     default:
         break;
     }

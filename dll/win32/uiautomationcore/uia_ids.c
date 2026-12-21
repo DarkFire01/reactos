@@ -326,13 +326,13 @@ static const struct uia_prop_info *uia_prop_info_from_guid(const GUID *guid)
             uia_property_guid_compare)))
         return prop;
 
-    return NULL;
+    return UiaCustomProperty(guid, 0);
 }
 
 const struct uia_prop_info *uia_prop_info_from_id(PROPERTYID prop_id)
 {
     if ((prop_id < PROP_ID_MIN) || (prop_id >= PROP_ID_MAX))
-        return NULL;
+        return UiaCustomProperty(NULL, prop_id);
 
     return &default_uia_properties[prop_id_idx[prop_id - PROP_ID_MIN]];
 }
@@ -432,13 +432,13 @@ static const struct uia_event_info *uia_event_info_from_guid(const GUID *guid)
             uia_event_guid_compare)))
         return event;
 
-    return NULL;
+    return UiaCustomEvent(guid, 0);
 }
 
 const struct uia_event_info *uia_event_info_from_id(EVENTID event_id)
 {
     if ((event_id < EVENT_ID_MIN) || (event_id >= EVENT_ID_MAX))
-        return NULL;
+        return UiaCustomEvent(NULL, event_id);
 
     return &default_uia_events[event_id_idx[event_id - EVENT_ID_MIN]];
 }
@@ -534,13 +534,13 @@ static const struct uia_pattern_info *uia_pattern_info_from_guid(const GUID *gui
             uia_pattern_guid_compare)))
         return pattern;
 
-    return NULL;
+    return UiaCustomPattern(guid, 0);
 }
 
 const struct uia_pattern_info *uia_pattern_info_from_id(PATTERNID pattern_id)
 {
     if ((pattern_id < PATTERN_ID_MIN) || (pattern_id >= PATTERN_ID_MAX))
-        return NULL;
+        return UiaCustomPattern(NULL, pattern_id);
 
     return &default_uia_patterns[pattern_id_idx[pattern_id - PATTERN_ID_MIN]];
 }
