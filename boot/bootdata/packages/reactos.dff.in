@@ -121,6 +121,8 @@ Signature = "$Windows NT$"
 98 = SystemApps
 99 = SystemApps\ShellExperienceHost_cw5n1h2txyewy
 100 = system32\drivers\UMDF
+101 = Resources\Themes\Orbit
+102 = Resources\Themes\Orbit\Shell\NormalColor
 
 .InfEnd
 

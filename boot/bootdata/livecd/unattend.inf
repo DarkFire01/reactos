@@ -13,4 +13,4 @@ LocaleID = 409
 ; Default visual style; set DefaultThemesOff = yes for the classic theme.
 [Shell]
 DefaultThemesOff = no
-CustomDefaultThemeFile = "%WINDIR%\Resources\Themes\Horizon\Horizon.msstyles"
+CustomDefaultThemeFile = "%WINDIR%\Resources\Themes\Orbit\Orbit.msstyles"
