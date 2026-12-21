@@ -1102,10 +1102,22 @@ BOOL wrap_marked_paras_dc( ME_TextEditor *editor, HDC hdc, BOOL invalidate )
 
 BOOL ME_WrapMarkedParagraphs( ME_TextEditor *editor )
 {
-    HDC hdc = ITextHost_TxGetDC( editor->texthost );
-    BOOL ret = wrap_marked_paras_dc( editor, hdc, TRUE );
-    ITextHost_TxReleaseDC( editor->texthost, hdc );
-    return ret;
+    HDC HostDc = ITextHost_TxGetDC(editor->texthost);
+    HDC Dc = HostDc;
+    BOOL Wrapped;
+
+    /* A windowless host can change text before it has a drawing surface. */
+    if (!Dc)
+        Dc = CreateCompatibleDC(NULL);
+    if (!Dc)
+        return FALSE;
+
+    Wrapped = wrap_marked_paras_dc(editor, Dc, TRUE);
+    if (HostDc)
+        ITextHost_TxReleaseDC(editor->texthost, HostDc);
+    else
+        DeleteDC(Dc);
+    return Wrapped;
 }
 
 void para_range_invalidate( ME_TextEditor *editor, ME_Paragraph *start_para,
