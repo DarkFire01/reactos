@@ -955,6 +955,7 @@ private:
     RECT _rcBrowser;
     HBRUSH _hbrDarkField;
     BOOL _fDarkControls;
+    BOOL _fOrbit;
 
     /* Shell objects */
     IExplorerBrowser *_peb;

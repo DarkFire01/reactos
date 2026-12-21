@@ -11,6 +11,7 @@
 #include <strsafe.h>
 #include <uxtheme.h>
 #include <appdark.h>
+#include <ui/orbitdlg.h>
 #include <windowsx.h>
 
 WINE_DEFAULT_DEBUG_CHANNEL(commdlg);
@@ -1320,6 +1321,11 @@ CFileOpenSave::_DlgProc(
             return TRUE;
         }
 
+        case WM_THEMECHANGED:
+            _fOrbit = OrbitDialog::Active();
+            InvalidateRect(_hwnd, NULL, TRUE);
+            break;
+
         case WM_ERASEBKGND:
             _PaintBackground((HDC)wParam);
             SetWindowLongPtrW(_hwnd, DWLP_MSGRESULT, TRUE);
@@ -1382,6 +1388,8 @@ CFileOpenSave::_DlgProc(
 
         case WM_CTLCOLORSTATIC:
         case WM_CTLCOLORBTN:
+            if (_fOrbit && !_fDarkControls)
+                return (INT_PTR)OrbitDialog::Brush((HDC)wParam, OrbitDialog::Panel);
             SetBkMode((HDC)wParam, TRANSPARENT);
             if (_fDarkControls)
                 SetTextColor((HDC)wParam, AppDarkGetSysColor(COLOR_WINDOWTEXT));
@@ -1443,6 +1451,7 @@ CFileOpenSave::_OnInitDialog()
     RECT rcWindow, rcClient;
     int cxFrame, cyFrame;
 
+    _fOrbit = OrbitDialog::Active();
     _hfont = (HFONT)SendMessageW(_hwnd, WM_GETFONT, 0, 0);
     {
         HDC hdc = GetDC(_hwnd);
@@ -1474,7 +1483,8 @@ CFileOpenSave::_OnInitDialog()
         }
     }
     _hwndGrip = CreateWindowExW(0, WC_SCROLLBARW, NULL,
-                                WS_CHILD | WS_VISIBLE | WS_CLIPSIBLINGS | SBS_SIZEBOX | SBS_SIZEBOXBOTTOMRIGHTALIGN,
+                                WS_CHILD | WS_VISIBLE | WS_CLIPSIBLINGS | SBS_SIZEBOXBOTTOMRIGHTALIGN |
+                                (_fOrbit ? SBS_SIZEGRIP : SBS_SIZEBOX),
                                 0, 0, GetSystemMetrics(SM_CXVSCROLL), GetSystemMetrics(SM_CYHSCROLL),
                                 _hwnd, (HMENU)IDC_ITEMDLG_GRIP, COMDLG32_hInstance, NULL);
 
@@ -1802,7 +1812,7 @@ CFileOpenSave::_ComputeDefaultSize(
     MONITORINFO mi = { sizeof(mi) };
     int cxMon, cyMon;
 
-    psize->cx = _Scale(CX_DEFAULT_WIDTH);
+    psize->cx = _Scale(_fOrbit ? 784 : CX_DEFAULT_WIDTH);
     psize->cy = _Scale(CY_DEFAULT_HEIGHT);
     if (!GetMonitorInfoW(hmon, &mi))
         return;
@@ -1875,7 +1885,7 @@ CFileOpenSave::_Layout()
 
     SetRect(&_rcBrowser, 0, yBrowserTop, cx, yBrowserBottom);
     if (_cxNavPane < 0)
-        _cxNavPane = _Scale(CX_NAVPANE);
+        _cxNavPane = _Scale(_fOrbit ? 192 : CX_NAVPANE);
     _cxNavPane = max(0, min(_cxNavPane, cx / 2));
 
     hdwp = BeginDeferWindowPos(16);
@@ -1964,7 +1974,7 @@ CFileOpenSave::_Layout()
     if (!_fSave)
     {
         int xCombo = max(cx / 5, _Scale(100));
-        int cxType = cx / 5;
+        int cxType = _fOrbit ? min(cx / 3, _Scale(205)) : cx / 5;
         int xType = cx - _Scale(CX_MARGIN) - cxType;
         int xNameRight = fShowType ? xType - _Scale(CX_BUTTON_GAP) : cx - _Scale(CX_MARGIN);
         RECT rcLabel = { 0 };
@@ -2090,7 +2100,15 @@ CFileOpenSave::_PaintBackground(
     RECT rc, rcBand;
 
     GetClientRect(_hwnd, &rc);
-    FillRect(hdc, &rc, AppDarkGetSysColorBrush(COLOR_3DFACE));
+    if (_fOrbit && !_fDarkControls)
+    {
+        int saved = SaveDC(hdc);
+        FillRect(hdc, &rc, OrbitDialog::Brush(hdc, OrbitDialog::Paper));
+        OrbitDialog::Footer(hdc, rc, _rcBrowser.bottom);
+        RestoreDC(hdc, saved);
+    }
+    else
+        FillRect(hdc, &rc, AppDarkGetSysColorBrush(COLOR_3DFACE));
 
     if (_fMini || IsRectEmpty(&_rcBrowser) || !_hwndCmdBar)
         return;
@@ -2157,6 +2175,7 @@ CFileOpenSave::_OnSettingChange(
 {
     HWND hwndView = NULL;
 
+    _fOrbit = OrbitDialog::Active();
     if (!AppDarkOnSettingChange(_hwnd, lParam))
         return;
 
