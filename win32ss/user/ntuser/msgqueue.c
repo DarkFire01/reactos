@@ -1545,12 +1545,19 @@ MsqPostMessage(PTHREADINFO pti,
    return TRUE;
 }
 
-VOID FASTCALL
-MsqPostQuitMessage(PTHREADINFO pti, ULONG ExitCode)
+VOID
+FASTCALL
+MsqPostQuitMessage(
+    _Inout_ PTHREADINFO pti,
+    _In_ ULONG ExitCode)
 {
-   pti->QuitPosted = TRUE;
-   pti->exitCode = ExitCode;
-   MsqWakeQueue(pti, QS_POSTMESSAGE|QS_ALLPOSTMESSAGE, TRUE);
+    /* Reposting updates the exit code of the one pending quit message. */
+    if (pti->QuitPosted)
+        ClearMsgBitsMask(pti, QS_POSTMESSAGE);
+
+    pti->QuitPosted = TRUE;
+    pti->exitCode = ExitCode;
+    MsqWakeQueue(pti, QS_POSTMESSAGE | QS_ALLPOSTMESSAGE, TRUE);
 }
 
 /***********************************************************************
