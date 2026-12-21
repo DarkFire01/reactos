@@ -3061,11 +3061,11 @@ typedef struct _USER_MESSAGE_PUMP_ADDRESSES {
 DWORD
 WINAPI
 RealMsgWaitForMultipleObjectsEx(
-  DWORD nCount,
-  CONST HANDLE *pHandles,
-  DWORD dwMilliseconds,
-  DWORD dwWakeMask,
-  DWORD dwFlags);
+    _In_ DWORD nCount,
+    _In_reads_opt_(nCount) const HANDLE *pHandles,
+    _In_ DWORD dwMilliseconds,
+    _In_ DWORD dwWakeMask,
+    _In_ DWORD dwFlags);
 
 typedef BOOL (WINAPI * MESSAGEPUMPHOOKPROC)(BOOL Unregistering,PUSER_MESSAGE_PUMP_ADDRESSES MessagePumpAddresses);
 
@@ -3175,21 +3175,23 @@ DWORD WINAPI GetQueueStatus(UINT flags)
  * @implemented
  */
 
-DWORD WINAPI
+DWORD
+WINAPI
 RealMsgWaitForMultipleObjectsEx(
-   DWORD nCount,
-   const HANDLE *pHandles,
-   DWORD dwMilliseconds,
-   DWORD dwWakeMask,
-   DWORD dwFlags)
+    _In_ DWORD nCount,
+    _In_reads_opt_(nCount) const HANDLE *pHandles,
+    _In_ DWORD dwMilliseconds,
+    _In_ DWORD dwWakeMask,
+    _In_ DWORD dwFlags)
 {
-   LPHANDLE RealHandles;
+   HANDLE RealHandles[MAXIMUM_WAIT_OBJECTS];
    HANDLE MessageQueueHandle;
    DWORD Result;
    PCLIENTINFO pci;
    PCLIENTTHREADINFO pcti;
 
-   if (dwFlags & ~(MWMO_WAITALL | MWMO_ALERTABLE | MWMO_INPUTAVAILABLE))
+   if (nCount >= MAXIMUM_WAIT_OBJECTS ||
+       (dwFlags & ~(MWMO_WAITALL | MWMO_ALERTABLE | MWMO_INPUTAVAILABLE)))
    {
       SetLastError(ERROR_INVALID_PARAMETER);
       return WAIT_FAILED;
@@ -3204,7 +3206,6 @@ RealMsgWaitForMultipleObjectsEx(
       if ( (pcti->fsChangeBits & LOWORD(dwWakeMask)) ||
            ( (dwFlags & MWMO_INPUTAVAILABLE) && (pcti->fsWakeBits & LOWORD(dwWakeMask)) ) )
       {
-         //FIXME("Return Chg 0x%x Wake 0x%x Mask 0x%x nCnt %d\n",pcti->fsChangeBits, pcti->fsWakeBits, dwWakeMask, nCount);
          return nCount;
       }
    }
@@ -3216,18 +3217,9 @@ RealMsgWaitForMultipleObjectsEx(
       return WAIT_FAILED;
    }
 
-   RealHandles = HeapAlloc(GetProcessHeap(), 0, (nCount + 1) * sizeof(HANDLE));
-   if (RealHandles == NULL)
-   {
-      NtUserxMsqClearWakeMask();
-      SetLastError(ERROR_NOT_ENOUGH_MEMORY);
-      return WAIT_FAILED;
-   }
-
-   RtlCopyMemory(RealHandles, pHandles, nCount * sizeof(HANDLE));
+   if (nCount)
+      RtlCopyMemory(RealHandles, pHandles, nCount * sizeof(*pHandles));
    RealHandles[nCount] = MessageQueueHandle;
-
-   //FIXME("1 Chg 0x%x Wake 0x%x Mask 0x%x nCnt %d\n",pcti->fsChangeBits, pcti->fsWakeBits, dwWakeMask, nCount);
 
    Result = WaitForMultipleObjectsEx( nCount + 1,
                                       RealHandles,
@@ -3235,15 +3227,11 @@ RealMsgWaitForMultipleObjectsEx(
                                       dwMilliseconds,
                                       dwFlags & MWMO_ALERTABLE );
 
-   //FIXME("2 Chg 0x%x Wake 0x%x Mask 0x%x nCnt %d\n",pcti->fsChangeBits, pcti->fsWakeBits, dwWakeMask, nCount);
-
-   HeapFree(GetProcessHeap(), 0, RealHandles);
    NtUserxMsqClearWakeMask();
 
    // wine hack! MSDN: If dwMilliseconds is zero,,specified objects are not signaled; it always returns immediately.
    if (!Result && !nCount && !dwMilliseconds) Result = WAIT_TIMEOUT;
 
-   //FIXME("Result 0X%x\n",Result);
    return Result;
 }
 
