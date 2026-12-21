@@ -458,12 +458,8 @@ CPinStore::ReplacePidl(
         DSA_DeleteItem(m_hdsa, iFrom);
         hr = Save(pList);
 
-        if (szBackup[0])
-        {
-            DeleteFileW(szBackup);
-            if (pidlBackup)
-                PinSendChangeNotify(SHCNE_DELETE, pidlBackup);
-        }
+        if (SUCCEEDED(hr) && szBackup[0] && DeleteFileW(szBackup) && pidlBackup)
+            PinSendChangeNotify(SHCNE_DELETE, pidlBackup);
         ILFree(pidlBackup);
         return hr;
     }
@@ -644,7 +640,7 @@ CPinLinkFolder::IsBackupLink(
     if (FAILED(hr))
         return hr;
 
-    hr = (ILIsParent(pidlFolder, pidl, FALSE) || ILIsParentByPath(pidlFolder, pidl, TRUE)) ? S_OK : S_FALSE;
+    hr = (ILIsParent(pidlFolder, pidl, TRUE) || ILIsParentByPath(pidlFolder, pidl, TRUE)) ? S_OK : S_FALSE;
     ILFree(pidlFolder);
     return hr;
 }
