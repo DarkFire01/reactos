@@ -156,6 +156,7 @@ DECLARE_WND_CLASS_EX(szProgmanClassName, CS_DBLCLKS, COLOR_DESKTOP)
 BEGIN_MSG_MAP(CBaseBar)
     MESSAGE_HANDLER(WM_ERASEBKGND, OnEraseBkgnd)
     MESSAGE_HANDLER(WM_SIZE, OnSize)
+    MESSAGE_HANDLER(WM_DISPLAYCHANGE, OnSize)
     MESSAGE_HANDLER(WM_SYSCOLORCHANGE, OnSettingChange)
     MESSAGE_HANDLER(WM_SETTINGCHANGE, OnSettingChange)
     MESSAGE_HANDLER(WM_CLOSE, OnClose)
@@ -226,28 +227,32 @@ BOOL CALLBACK MonitorEnumProc(
 
 HRESULT CDesktopBrowser::_Resize()
 {
-    RECT rcNewSize;
+    /* The wallpaper extends under appbars. Only the icons use the work area. */
+    RECT screen;
+    screen.left = GetSystemMetrics(SM_XVIRTUALSCREEN);
+    screen.top = GetSystemMetrics(SM_YVIRTUALSCREEN);
+    screen.right = screen.left + GetSystemMetrics(SM_CXVIRTUALSCREEN);
+    screen.bottom = screen.top + GetSystemMetrics(SM_CYVIRTUALSCREEN);
+
+    RECT view = screen;
+#ifdef MULTIMONITOR_SUPPORT
+    const BOOL multiple = GetSystemMetrics(SM_CMONITORS) > 1;
+    if (!multiple)
+#endif
+    {
+        RECT work;
+        if (SystemParametersInfoW(SPI_GETWORKAREA, 0, &work, 0) && !IsRectEmpty(&work))
+            view = work;
+    }
+
+    ::MoveWindow(m_hWnd, screen.left, screen.top,
+                 screen.right - screen.left, screen.bottom - screen.top, FALSE);
+    ::MoveWindow(m_hWndShellView, view.left - screen.left, view.top - screen.top,
+                 view.right - view.left, view.bottom - view.top, FALSE);
+    ::RedrawWindow(m_hWnd, NULL, NULL, RDW_ERASE | RDW_INVALIDATE | RDW_ALLCHILDREN);
 
 #ifdef MULTIMONITOR_SUPPORT
-
-    UINT cMonitors = GetSystemMetrics(SM_CMONITORS);
-    if (cMonitors == 1)
-    {
-        SystemParametersInfoW(SPI_GETWORKAREA, 0, &rcNewSize, 0);
-    }
-    else
-    {
-        SetRect(&rcNewSize,
-                GetSystemMetrics(SM_XVIRTUALSCREEN),
-                GetSystemMetrics(SM_YVIRTUALSCREEN),
-                GetSystemMetrics(SM_XVIRTUALSCREEN) + GetSystemMetrics(SM_CXVIRTUALSCREEN),
-                GetSystemMetrics(SM_YVIRTUALSCREEN) + GetSystemMetrics(SM_CYVIRTUALSCREEN));
-    }
-
-    ::MoveWindow(m_hWnd, rcNewSize.left, rcNewSize.top, rcNewSize.right - rcNewSize.left, rcNewSize.bottom - rcNewSize.top, TRUE);
-    ::MoveWindow(m_hWndShellView, 0, 0, rcNewSize.right - rcNewSize.left, rcNewSize.bottom - rcNewSize.top, TRUE);
-
-    if (cMonitors != 1)
+    if (multiple)
     {
         CAtlList<RECT> list;
         EnumDisplayMonitors(NULL, NULL, MonitorEnumProc, (LPARAM)&list);
@@ -260,11 +265,6 @@ HRESULT CDesktopBrowser::_Resize()
 
         ::SendMessageW(hwndListView, LVM_SETWORKAREAS , i, (LPARAM)prcWorkAreas);
     }
-
-#else
-     SystemParametersInfoW(SPI_GETWORKAREA, 0, &rcNewSize, 0);
-    ::MoveWindow(m_hWnd, rcNewSize.left, rcNewSize.top, rcNewSize.right - rcNewSize.left, rcNewSize.bottom - rcNewSize.top, TRUE);
-    ::MoveWindow(m_hWndShellView, 0, 0, rcNewSize.right - rcNewSize.left, rcNewSize.bottom - rcNewSize.top, TRUE);
 
 #endif
     return S_OK;
@@ -317,7 +317,7 @@ HRESULT CDesktopBrowser::Initialize(IShellDesktopTray *ShellDesk)
 #if 1
     /* A Windows8+ specific hack */
     ::ShowWindow(m_hWndShellView, SW_SHOW);
-    ::ShowWindow(hwndListView, SW_SHOW);
+    ::ShowWindow(hwndListView, fHideIcons ? SW_HIDE : SW_SHOWNA);
 #endif
     ShowWindow(SW_SHOW);
     UpdateWindow();
@@ -709,18 +709,39 @@ LRESULT CDesktopBrowser::OnCommand(UINT uMsg, WPARAM wParam, LPARAM lParam, BOOL
 
 LRESULT CDesktopBrowser::OnEraseBkgnd(UINT uMsg, WPARAM wParam, LPARAM lParam, BOOL &bHandled)
 {
-    return (LRESULT)PaintDesktop((HDC)wParam);
+    HDC hdc = (HDC)wParam;
+    if (!m_hWndShellView || WindowFromDC(hdc) == m_hWnd)
+        return PaintDesktop(hdc);
+
+    /* A top or left appbar offsets the DC forwarded by the icon view. */
+    POINT origin = {};
+    ::MapWindowPoints(m_hWnd, m_hWndShellView, &origin, 1);
+    POINT saved;
+    if ((!origin.x && !origin.y) || !OffsetViewportOrgEx(hdc, origin.x, origin.y, &saved))
+        return PaintDesktop(hdc);
+
+    BOOL painted = PaintDesktop(hdc);
+    SetViewportOrgEx(hdc, saved.x, saved.y, NULL);
+    return painted;
 }
 
 LRESULT CDesktopBrowser::OnSize(UINT uMsg, WPARAM wParam, LPARAM lParam, BOOL &bHandled)
 {
+    if (uMsg == WM_DISPLAYCHANGE)
+    {
+        if (m_hWndShellView)
+            _Resize();
+        return 0;
+    }
+
     if (wParam == SIZE_MINIMIZED)
     {
         /* Hey, we're the desktop!!! */
         ::ShowWindow(m_hWnd, SW_RESTORE);
     }
 
-    ::InvalidateRect(m_hWndShellView, NULL, TRUE);
+    if (m_hWndShellView)
+        ::InvalidateRect(m_hWndShellView, NULL, TRUE);
 
     return 0;
 }
@@ -741,10 +762,10 @@ LRESULT CDesktopBrowser::OnSettingChange(UINT uMsg, WPARAM wParam, LPARAM lParam
         ::SendMessageW(m_hWndShellView, uMsg, wParam, lParam);
     }
 
-    if (uMsg == WM_SETTINGCHANGE && wParam == SPI_SETWORKAREA && m_hWndShellView != NULL)
-    {
+    if (uMsg == WM_SETTINGCHANGE && wParam == SPI_SETWORKAREA && m_hWndShellView)
         _Resize();
-    }
+    else
+        ::InvalidateRect(m_hWnd, NULL, TRUE);
 
     return 0;
 }
