@@ -654,6 +654,33 @@ static struct mui_res
     {'M','U','I',0,0}, {RT_STRING}, {0}, {0}, {'e','n','-','U','S',0}
 };
 
+static
+void
+TestMuiString(
+    _In_z_ const WCHAR *Path)
+{
+    HMODULE Module;
+    HRSRC Entry;
+    WCHAR *Data;
+
+    Module = LoadLibraryExW(Path, NULL, LOAD_LIBRARY_AS_DATAFILE);
+    ok(!!Module, "LoadLibraryExW failed with %lu\n", GetLastError());
+    if (!Module)
+        return;
+
+    Entry = FindResourceExW(Module, MAKEINTRESOURCEW(RT_STRING), MAKEINTRESOURCEW(1), 0);
+    ok(!!Entry, "No string resource, error %lu\n", GetLastError());
+    if (Entry)
+    {
+        Data = LockResource(LoadResource(Module, Entry));
+        ok(Data && SizeofResource(Module, Entry) == 19 * sizeof(*Data) &&
+           Data[0] == 3 && !memcmp(Data + 1, L"abc", 3 * sizeof(*Data)), "Unexpected string table\n");
+        ok(FindResourceExW(Module, MAKEINTRESOURCEW(RT_STRING), MAKEINTRESOURCEW(1), 0x409) == Entry,
+           "Language specific lookup returned a different entry\n");
+    }
+    FreeLibrary(Module);
+}
+
 static void test_mui(void)
 {
 #if defined(__REACTOS__) && DLL_EXPORT_VERSION < 0x600
@@ -661,6 +688,7 @@ static void test_mui(void)
 #else
     static const WCHAR ln_dll[] = L"test_mui.dll";
     static const WCHAR en_dll[] = L"en-US\\test_mui.dll.mui";
+    WCHAR Strings[19] = {3, 'a', 'b', 'c'};
     static const BYTE zeros[16] = { 0 };
     BYTE buf[1024];
     FILEMUIINFO *info = (FILEMUIINFO *)buf;
@@ -790,6 +818,9 @@ static void test_mui(void)
 
     res = BeginUpdateResourceW( en_dll, TRUE );
     ok( res != NULL, "BeginUpdateResourceW failed: %ld\n", GetLastError() );
+    r = UpdateResourceW(res, MAKEINTRESOURCEW(RT_STRING), MAKEINTRESOURCEW(1), 0x409,
+                        Strings, sizeof(Strings));
+    ok(r, "Updating string table failed with %lu\n", GetLastError());
     r = UpdateResourceW( res, L"MUI", MAKEINTRESOURCEW(1), 0, &en_mui_res, sizeof(en_mui_res) );
     ok( r, "UpdateResource failed: %ld\n", GetLastError() );
     r = EndUpdateResourceW( res, FALSE );
@@ -833,6 +864,7 @@ static void test_mui(void)
     }
 #endif
 
+    TestMuiString(ln_dll);
     DeleteFileW( ln_dll );
     DeleteFileW( en_dll );
     RemoveDirectoryW( L"en-US" );
