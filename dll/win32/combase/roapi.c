@@ -296,7 +296,6 @@ HRESULT WINAPI RoActivateInstance(HSTRING classid, IInspectable **instance)
 struct agile_reference
 {
     IAgileReference IAgileReference_iface;
-    enum AgileReferenceOptions option;
     IStream *marshal_stream;
     CRITICAL_SECTION cs;
     IUnknown *obj;
@@ -392,18 +391,6 @@ static HRESULT WINAPI agile_ref_Resolve(IAgileReference *iface, REFIID riid, voi
         return IUnknown_QueryInterface(impl->obj, riid, obj);
 
     EnterCriticalSection(&impl->cs);
-    if (impl->option == AGILEREFERENCE_DELAYEDMARSHAL && impl->marshal_stream == NULL)
-    {
-        if (FAILED(hr = marshal_object_in_agile_reference(impl, riid, impl->obj)))
-        {
-            LeaveCriticalSection(&impl->cs);
-            return hr;
-        }
-
-        IUnknown_Release(impl->obj);
-        impl->obj = NULL;
-    }
-
     if (SUCCEEDED(hr = IStream_Seek(impl->marshal_stream, zero, STREAM_SEEK_SET, NULL)))
         hr = CoUnmarshalInterface(impl->marshal_stream, riid, obj);
 
@@ -457,7 +444,6 @@ HRESULT WINAPI RoGetAgileReference(enum AgileReferenceOptions option, REFIID rii
         return E_OUTOFMEMORY;
 
     impl->IAgileReference_iface.lpVtbl = &agile_ref_vtbl;
-    impl->option = option;
     impl->ref = 1;
 
     hr = IUnknown_QueryInterface(obj, &IID_IAgileObject, (void **)&unknown);
@@ -466,18 +452,15 @@ HRESULT WINAPI RoGetAgileReference(enum AgileReferenceOptions option, REFIID rii
         impl->obj = unknown;
         impl->agile = TRUE;
     }
-    else if (option == AGILEREFERENCE_DEFAULT)
+    else
     {
-        if (FAILED(hr = marshal_object_in_agile_reference(impl, riid, obj)))
+        /* Keep the identity in its original apartment and defer the interface query until Resolve. */
+        REFIID MarshalId = option == AGILEREFERENCE_DELAYEDMARSHAL ? &IID_IUnknown : riid;
+        if (FAILED(hr = marshal_object_in_agile_reference(impl, MarshalId, obj)))
         {
             free(impl);
             return hr;
         }
-    }
-    else if (option == AGILEREFERENCE_DELAYEDMARSHAL)
-    {
-        impl->obj = obj;
-        IUnknown_AddRef(impl->obj);
     }
 
     InitializeCriticalSection(&impl->cs);
