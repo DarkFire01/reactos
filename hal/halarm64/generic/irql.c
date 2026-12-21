@@ -458,6 +458,24 @@ HalDisableInterrupt(
     return STATUS_SUCCESS;
 }
 
+/* Masks or unmasks one GIC line, its trigger mode and route stay as they were enabled */
+NTSTATUS
+NTAPI
+HalpSetPrimaryLineMask(
+    _In_ ULONG Gsiv,
+    _In_ BOOLEAN Masked)
+{
+    if ((Gsiv < GIC_SGI_COUNT) || (Gsiv > GIC_MAX_INTID))
+        return STATUS_INVALID_PARAMETER;
+
+    if (Masked)
+        HalpGicDisableInterrupt(Gsiv);
+    else
+        HalpGicUnmaskInterrupt(Gsiv);
+
+    return STATUS_SUCCESS;
+}
+
 /* Message signaled interrupts need the GIC ITS */
 NTSTATUS
 NTAPI

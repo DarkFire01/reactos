@@ -462,6 +462,31 @@ HalpGicDisableInterrupt(
 }
 
 /**
+ * @brief Enables a line again without touching its trigger mode or route.
+ */
+VOID
+NTAPI
+HalpGicUnmaskInterrupt(
+    _In_ ULONG IntId)
+{
+    ULONG Cpu;
+
+    if (IntId >= HalpGicLineCount)
+        return;
+
+    /* Private lines of a GICv3 are enabled in the redistributor of their processor */
+    if ((IntId < GIC_SPI_FIRST) && !HalpGicV2)
+    {
+        Cpu = KeGetCurrentProcessorNumber();
+        ASSERT(HalpGicrSgi[Cpu] != NULL);
+        HalpGicWrite(HalpGicrSgi[Cpu], GICR_ISENABLER0, 1 << IntId);
+        return;
+    }
+
+    HalpGicWrite(HalpGicd, GICD_ISENABLER + (IntId / 32) * 4, 1 << (IntId % 32));
+}
+
+/**
  * @brief Sends an SGI to every processor in the target set.
  *
  * ICC_SGI1R_EL1 takes the Aff3, Aff2 and Aff1 of the target cluster and a

@@ -485,19 +485,13 @@ IopPassiveInterruptStub(
 
     UNREFERENCED_PARAMETER(Interrupt);
 
-    if (!Passive->Masked)
+    /* Messages are edges and need no mask */
+    if (!Passive->Masked &&
+        VectorData->Type == InterruptTypeControllerInput &&
+        HalMaskInterrupt &&
+        NT_SUCCESS(HalMaskInterrupt(VectorData->ControllerInput.Gsiv, 0)))
     {
-        /* A secondary line is masked at its pin, the controller's own line keeps serving the others */
-        if (IopIsSecondaryVector(VectorData))
-        {
-            if (HalMaskInterrupt && NT_SUCCESS(HalMaskInterrupt(VectorData->ControllerInput.Gsiv, 0)))
-                Passive->Masked = TRUE;
-        }
-        else
-        {
-            HalDisableSystemInterrupt(VectorData->Vector, VectorData->Irql);
-            Passive->Masked = TRUE;
-        }
+        Passive->Masked = TRUE;
     }
 
     KeInsertQueueDpc(&Passive->Dpc, NULL, NULL);
@@ -552,13 +546,11 @@ IopPassiveInterruptWorker(
         KeSetEvent(&Passive->PassiveLock, IO_NO_INCREMENT, FALSE);
         ASSERT(KeGetCurrentIrql() == PASSIVE_LEVEL);
 
+        /* HalEnableSystemInterrupt would aim the line at this processor, which may not have it connected */
         if (Passive->Masked)
         {
             Passive->Masked = FALSE;
-            if (IopIsSecondaryVector(VectorData))
-                HalUnmaskInterrupt(VectorData->ControllerInput.Gsiv, 0);
-            else
-                HalEnableSystemInterrupt(VectorData->Vector, VectorData->Irql, VectorData->Mode);
+            HalUnmaskInterrupt(VectorData->ControllerInput.Gsiv, 0);
         }
     }
 

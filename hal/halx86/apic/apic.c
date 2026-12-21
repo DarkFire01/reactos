@@ -1616,6 +1616,38 @@ HalDisableInterrupt(
 
 /**
  * @brief
+ * Masks or unmasks an input that has a vector. The rest of its redirection
+ * entry stays, so the line still reaches the processors that connected it.
+ */
+NTSTATUS
+NTAPI
+HalpSetPrimaryLineMask(
+    _In_ ULONG Gsiv,
+    _In_ BOOLEAN Masked)
+{
+    IOAPIC_REDIRECTION_REGISTER ReDirReg;
+    PHALP_IOAPIC_UNIT Unit;
+    NTSTATUS Status = STATUS_INVALID_PARAMETER;
+    KIRQL OldIrql;
+
+    if (!HalpFindIoApicInput(Gsiv, &Unit))
+        return STATUS_INVALID_PARAMETER;
+
+    OldIrql = HalpAcquireVectorLock();
+    if (HalpGsivToVector[Gsiv] != APIC_FREE_VECTOR)
+    {
+        ReDirReg = ApicReadIORedirectionEntry(Gsiv);
+        ReDirReg.Mask = Masked ? 1 : 0;
+        ApicWriteIORedirectionEntry(Gsiv, ReDirReg);
+        Status = STATUS_SUCCESS;
+    }
+    HalpReleaseVectorLock(OldIrql);
+
+    return Status;
+}
+
+/**
+ * @brief
  * Reports the input a vector arrives on and the polarity that input carries.
  * The private dispatch override answers instead when one is installed.
  */

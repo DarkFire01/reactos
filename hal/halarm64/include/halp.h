@@ -433,6 +433,11 @@ HalpGicDisableInterrupt(
 
 VOID
 NTAPI
+HalpGicUnmaskInterrupt(
+    _In_ ULONG IntId);
+
+VOID
+NTAPI
 HalpGicSendSgi(
     _In_ ULONG IntId,
     _In_ KAFFINITY TargetSet);
@@ -627,6 +632,13 @@ NTSTATUS
 NTAPI
 HalpDisableSecondaryLine(
     _In_ ULONG Gsiv);
+
+/* irql.c */
+NTSTATUS
+NTAPI
+HalpSetPrimaryLineMask(
+    _In_ ULONG Gsiv,
+    _In_ BOOLEAN Masked);
 
 /* sysinfo.c */
 NTSTATUS

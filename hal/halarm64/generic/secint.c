@@ -91,6 +91,35 @@ HalpUnmaskSecondaryInterrupt(
 }
 
 /**
+ * @brief Masks a line at the interrupt controller that owns its GSIV.
+ */
+static
+NTSTATUS
+NTAPI
+HalpMaskLine(
+    _In_ ULONG Gsiv,
+    _In_ ULONG Flags)
+{
+    if (HalpIsSecondaryGsiv(Gsiv))
+        return HalpMaskSecondaryInterrupt(Gsiv, Flags);
+
+    return HalpSetPrimaryLineMask(Gsiv, TRUE);
+}
+
+static
+NTSTATUS
+NTAPI
+HalpUnmaskLine(
+    _In_ ULONG Gsiv,
+    _In_ ULONG Flags)
+{
+    if (HalpIsSecondaryGsiv(Gsiv))
+        return HalpUnmaskSecondaryInterrupt(Gsiv, Flags);
+
+    return HalpSetPrimaryLineMask(Gsiv, FALSE);
+}
+
+/**
  * @brief Runs the service routines connected to a secondary GSIV.
  *
  * @param[out] Claimed
@@ -278,8 +307,8 @@ HalpInitializeSecondaryInterrupts(VOID)
     HalpNextSecondaryGsiv = HALP_SECONDARY_GSIV_BASE;
 
     HalSecondaryInterruptQueryPrimaryInformation = HalpSecondaryInterruptQueryPrimaryInformation;
-    HalMaskInterrupt = HalpMaskSecondaryInterrupt;
-    HalUnmaskInterrupt = HalpUnmaskSecondaryInterrupt;
+    HalMaskInterrupt = HalpMaskLine;
+    HalUnmaskInterrupt = HalpUnmaskLine;
     HalIsInterruptTypeSecondary = HalpIsInterruptTypeSecondary;
     HalAllocateGsivForSecondaryInterrupt = HalpAllocateGsivForSecondaryInterrupt;
 }

@@ -489,6 +489,12 @@ NTAPI
 HalpDisableSecondaryLine(
     _In_ PINTERRUPT_VECTOR_DATA VectorData);
 
+NTSTATUS
+NTAPI
+HalpSetPrimaryLineMask(
+    _In_ ULONG Gsiv,
+    _In_ BOOLEAN Masked);
+
 //
 // BIOS Routines
 //

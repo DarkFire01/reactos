@@ -1396,6 +1396,27 @@ HalDisableInterrupt(
     return STATUS_SUCCESS;
 }
 
+/* Masks or unmasks one PIC input, its trigger mode was set when it was enabled */
+NTSTATUS
+NTAPI
+HalpSetPrimaryLineMask(
+    _In_ ULONG Gsiv,
+    _In_ BOOLEAN Masked)
+{
+    UCHAR Vector;
+
+    if (Gsiv >= 16)
+        return STATUS_INVALID_PARAMETER;
+
+    Vector = HalpIrqToVector((UCHAR)Gsiv);
+    if (Masked)
+        HalDisableSystemInterrupt(Vector, HalpVectorToIrql(Vector));
+    else if (!HalEnableSystemInterrupt(Vector, HalpVectorToIrql(Vector), Latched))
+        return STATUS_UNSUCCESSFUL;
+
+    return STATUS_SUCCESS;
+}
+
 /**
  * @brief
  * Reports the IRQ a vector arrives on and the polarity that IRQ carries. The
