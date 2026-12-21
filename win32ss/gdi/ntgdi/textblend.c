@@ -134,13 +134,12 @@ GlyphBlendRect(
 {
     const ULONG cjPixel = pTarget->cjPixel;
     const ULONG cjCoverage = bSubpixel ? 3 : 1;
-    const ULONG RedSubpixel = pTarget->bBgrSubpixels ? 2 : 0;
-    ULONG Solid = 0;
+    const ULONG Red = pTarget->aulShift[0] / 8;
+    const ULONG Green = pTarget->aulShift[1] / 8;
+    const ULONG Blue = pTarget->aulShift[2] / 8;
+    const ULONG RedSubpixel = bSubpixel && pTarget->bBgrSubpixels ? 2 : 0;
+    const ULONG BlueSubpixel = cjCoverage - 1 - RedSubpixel;
     LONG x, y;
-    ULONG i;
-
-    for (i = 0; i < 3; i++)
-        Solid |= (ULONG)pTarget->ajColor[i] << pTarget->aulShift[i];
 
     for (y = prcl->top; y < prcl->bottom; y++)
     {
@@ -149,48 +148,26 @@ GlyphBlendRect(
 
         for (x = prcl->left; x < prcl->right; x++, pjPixel += cjPixel, pjCover += cjCoverage)
         {
-            ULONG Pixel;
-            ULONG Coverage[3];
+            BYTE r = pjCover[RedSubpixel];
+            BYTE g = pjCover[bSubpixel ? 1 : 0];
+            BYTE b = pjCover[BlueSubpixel];
 
-            if (bSubpixel)
-            {
-                Coverage[0] = pjCover[RedSubpixel];
-                Coverage[1] = pjCover[1];
-                Coverage[2] = pjCover[2 - RedSubpixel];
-            }
-            else
-            {
-                Coverage[0] = Coverage[1] = Coverage[2] = pjCover[0];
-            }
-
-            if (!(Coverage[0] | Coverage[1] | Coverage[2]))
+            if (!(r | g | b))
                 continue;
 
-            Pixel = pjPixel[0] | ((ULONG)pjPixel[1] << 8) | ((ULONG)pjPixel[2] << 16);
-            if (cjPixel == 4)
-                Pixel |= (ULONG)pjPixel[3] << 24;
-
-            if ((Coverage[0] & Coverage[1] & Coverage[2]) == 255)
+            /* The channel masks are byte aligned. Leave any fourth byte untouched. */
+            if ((r & g & b) == 255)
             {
-                for (i = 0; i < 3; i++)
-                    Pixel &= ~(0xFFul << pTarget->aulShift[i]);
-                Pixel |= Solid;
+                pjPixel[Red] = pTarget->ajColor[0];
+                pjPixel[Green] = pTarget->ajColor[1];
+                pjPixel[Blue] = pTarget->ajColor[2];
             }
             else
             {
-                for (i = 0; i < 3; i++)
-                {
-                    BYTE Channel = GlyphBlendChannel((BYTE)(Pixel >> pTarget->aulShift[i]),
-                                                     pTarget->ajColor[i], Coverage[i]);
-                    Pixel = (Pixel & ~(0xFFul << pTarget->aulShift[i])) | ((ULONG)Channel << pTarget->aulShift[i]);
-                }
+                pjPixel[Red] = GlyphBlendChannel(pjPixel[Red], pTarget->ajColor[0], r);
+                pjPixel[Green] = GlyphBlendChannel(pjPixel[Green], pTarget->ajColor[1], g);
+                pjPixel[Blue] = GlyphBlendChannel(pjPixel[Blue], pTarget->ajColor[2], b);
             }
-
-            pjPixel[0] = (BYTE)Pixel;
-            pjPixel[1] = (BYTE)(Pixel >> 8);
-            pjPixel[2] = (BYTE)(Pixel >> 16);
-            if (cjPixel == 4)
-                pjPixel[3] = (BYTE)(Pixel >> 24);
         }
         pjCoverage += lCoveragePitch;
     }
