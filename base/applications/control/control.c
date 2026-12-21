@@ -139,7 +139,12 @@ wWinMain(HINSTANCE hInstance,
 
     /* Show the control panel window if no argument or "panel" was passed */
     if (*lpCmdLine == 0 || !_wcsicmp(lpCmdLine, L"panel"))
+    {
+        HRESULT result = OpenControlPanelItem(NULL, NULL);
+        if (SUCCEEDED(result) || result == E_ACCESSDENIED)
+            return SUCCEEDED(result);
         return OpenShellFolder(L"");
+    }
 
     /* Map legacy control panels */
     if (!_wcsicmp(lpCmdLine, L"sticpl.cpl")) lpCmdLine = (LPWSTR) L"scannercamera";
