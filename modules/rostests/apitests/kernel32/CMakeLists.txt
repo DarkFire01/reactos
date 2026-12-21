@@ -41,6 +41,7 @@ list(APPEND SOURCE
     Pipes.c
     PrivMoveFileIdentityW.c
     QueueUserAPC.c
+    ReadDirectoryChangesW.c
     ReadFile.c
     SetComputerNameExW.c
     SetConsoleWindowInfo.c
