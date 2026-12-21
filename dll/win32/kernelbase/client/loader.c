@@ -198,16 +198,55 @@ BasepPackageDirectories(VOID)
                               LOAD_LIBRARY_AS_DATAFILE_EXCLUSIVE | \
                               LOAD_LIBRARY_AS_IMAGE_RESOURCE)
 
-/* A file kept open for a LOAD_LIBRARY_AS_DATAFILE_EXCLUSIVE module until it is freed */
+/* Data files have no loader entry from which to locate their language resources. */
 typedef struct _BASEP_DATAFILE_HANDLE
 {
     LIST_ENTRY Link;
     HMODULE Module;
     HANDLE File;
+    WCHAR Path[ANYSIZE_ARRAY];
 } BASEP_DATAFILE_HANDLE, *PBASEP_DATAFILE_HANDLE;
 
 static LIST_ENTRY BasepDataFileHandles = { &BasepDataFileHandles, &BasepDataFileHandles };
 static RTL_SRWLOCK BasepDataFileLock = RTL_SRWLOCK_INIT;
+
+VOID
+BasepReleaseMuiResources(
+    _In_ HMODULE Module);
+
+BOOL
+BasepGetResourceFileName(
+    _In_ HMODULE Module,
+    _Out_writes_(Capacity) PWSTR Buffer,
+    _In_ DWORD Capacity)
+{
+    PLIST_ENTRY Entry;
+    BOOL Found = FALSE;
+
+    if (!LDR_IS_RESOURCE(Module))
+    {
+        DWORD Length = GetModuleFileNameW(Module, Buffer, Capacity);
+        return Length && Length < Capacity;
+    }
+
+    RtlAcquireSRWLockShared(&BasepDataFileLock);
+    for (Entry = BasepDataFileHandles.Flink; Entry != &BasepDataFileHandles; Entry = Entry->Flink)
+    {
+        PBASEP_DATAFILE_HANDLE Item = CONTAINING_RECORD(Entry, BASEP_DATAFILE_HANDLE, Link);
+        if (Item->Module == Module)
+        {
+            SIZE_T Count = wcslen(Item->Path) + 1;
+            if (Count <= Capacity)
+            {
+                RtlCopyMemory(Buffer, Item->Path, Count * sizeof(*Buffer));
+                Found = TRUE;
+            }
+            break;
+        }
+    }
+    RtlReleaseSRWLockShared(&BasepDataFileLock);
+    return Found;
+}
 
 static
 VOID
@@ -234,7 +273,8 @@ BasepReleaseDataFileHandle(
 
     if (Found)
     {
-        NtClose(Found->File);
+        if (Found->File)
+            NtClose(Found->File);
         RtlFreeHeap(RtlGetProcessHeap(), 0, Found);
     }
 }
@@ -252,6 +292,7 @@ BasepUnloadDataFile(
     if (!RtlImageNtHeader(Base))
         return STATUS_INVALID_IMAGE_FORMAT;
 
+    BasepReleaseMuiResources(Module);
     Status = NtUnmapViewOfSection(NtCurrentProcess(), Base);
     LdrUnloadAlternateResourceModule(Module);
     BasepReleaseDataFileHandle(Module);
@@ -362,31 +403,22 @@ BasepLoadLibraryAsDatafile(
     /* Bit 1 marks an image resource, bit 0 a plain data file */
     *hModule = (HMODULE)((ULONG_PTR)lpBaseAddress | (AsImage ? 2 : 1));
 
-    /* An exclusive data file stays open, so nobody writes it while it is mapped */
-    if (!AsImage && (Flags & LOAD_LIBRARY_AS_DATAFILE_EXCLUSIVE))
+    Tracked = RtlAllocateHeap(RtlGetProcessHeap(), 0, sizeof(*Tracked) + wcslen(FilenameW) * sizeof(WCHAR));
+    if (!Tracked)
     {
-        Tracked = RtlAllocateHeap(RtlGetProcessHeap(), 0, sizeof(*Tracked));
-        if (!Tracked)
-        {
-            NtUnmapViewOfSection(NtCurrentProcess(), lpBaseAddress);
-            NtClose(hFile);
-            *hModule = 0;
-            return STATUS_NO_MEMORY;
-        }
-
-        Tracked->Module = *hModule;
-        Tracked->File = hFile;
-        RtlAcquireSRWLockExclusive(&BasepDataFileLock);
-        InsertHeadList(&BasepDataFileHandles, &Tracked->Link);
-        RtlReleaseSRWLockExclusive(&BasepDataFileLock);
-    }
-    else
-    {
+        NtUnmapViewOfSection(NtCurrentProcess(), lpBaseAddress);
         NtClose(hFile);
+        *hModule = NULL;
+        return STATUS_NO_MEMORY;
     }
-
-    /* Load alternate resource module */
-    //LdrLoadAlternateResourceModule(*hModule, FilenameW);
+    Tracked->Module = *hModule;
+    Tracked->File = !AsImage && (Flags & LOAD_LIBRARY_AS_DATAFILE_EXCLUSIVE) ? hFile : NULL;
+    wcscpy(Tracked->Path, FilenameW);
+    if (!Tracked->File)
+        NtClose(hFile);
+    RtlAcquireSRWLockExclusive(&BasepDataFileLock);
+    InsertHeadList(&BasepDataFileHandles, &Tracked->Link);
+    RtlReleaseSRWLockExclusive(&BasepDataFileLock);
 
     return STATUS_SUCCESS;
 }

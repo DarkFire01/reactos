@@ -1060,6 +1060,224 @@ BOOL WINAPI DECLSPEC_HOTPATCH EnumResourceTypesExW( HMODULE module, ENUMRESTYPEP
 }
 
 
+#ifdef __REACTOS__
+BOOL BasepGetResourceFileName(_In_ HMODULE Module, _Out_writes_(Capacity) WCHAR *Buffer, _In_ DWORD Capacity);
+BOOL BasepGetMuiFallback(_In_ HMODULE Module, _In_ ULONG_PTR Type,
+                         _Out_writes_(LOCALE_NAME_MAX_LENGTH) WCHAR *Language, _Out_writes_bytes_(16) BYTE *Checksum);
+BOOL BasepMatchMuiFile(_In_ HMODULE Module, _In_z_ const WCHAR *Language, _In_reads_bytes_(16) const BYTE *Checksum);
+
+typedef struct _BASE_MUI_VIEW
+{
+    struct list Link;
+    HMODULE Owner;
+    HMODULE File;
+    ULONG_PTR Directory;
+    ULONG Size;
+    WCHAR Language[LOCALE_NAME_MAX_LENGTH];
+} BASE_MUI_VIEW;
+
+static struct list MuiViews = LIST_INIT(MuiViews);
+static RTL_SRWLOCK MuiLock;
+static INIT_ONCE MuiInit = INIT_ONCE_STATIC_INIT;
+
+VOID
+BasepReleaseMuiResources(
+    _In_ HMODULE Module)
+{
+    BASE_MUI_VIEW *View, *Next;
+
+    RtlAcquireSRWLockExclusive(&MuiLock);
+    LIST_FOR_EACH_ENTRY_SAFE(View, Next, &MuiViews, BASE_MUI_VIEW, Link)
+    {
+        if (View->Owner == Module)
+        {
+            list_remove(&View->Link);
+            NtUnmapViewOfSection(GetCurrentProcess(), (void *)((ULONG_PTR)View->File & ~(ULONG_PTR)1));
+            HeapFree(GetProcessHeap(), 0, View);
+        }
+    }
+    RtlReleaseSRWLockExclusive(&MuiLock);
+}
+
+static
+VOID
+CALLBACK
+BasepMuiNotification(
+    _In_ ULONG Reason,
+    _In_ LDR_DLL_NOTIFICATION_DATA *Data,
+    _In_opt_ void *Context)
+{
+    if (Reason == LDR_DLL_NOTIFICATION_REASON_UNLOADED)
+        BasepReleaseMuiResources(Data->Unloaded.DllBase);
+}
+
+static
+BOOL
+CALLBACK
+BasepInitMui(
+    _Inout_ INIT_ONCE *Once,
+    _In_opt_ void *Parameter,
+    _Out_opt_ void **Context)
+{
+    void *Cookie;
+    return !LdrRegisterDllNotification(0, BasepMuiNotification, NULL, &Cookie);
+}
+
+static
+HMODULE
+BasepFindMuiView(
+    _In_ HMODULE Owner,
+    _In_z_ const WCHAR *Language)
+{
+    BASE_MUI_VIEW *View;
+
+    LIST_FOR_EACH_ENTRY(View, &MuiViews, BASE_MUI_VIEW, Link)
+    {
+        if (View->Owner == Owner && !wcsicmp(View->Language, Language))
+            return View->File;
+    }
+    return NULL;
+}
+
+static
+HMODULE
+BasepMapMuiFile(
+    _In_ HMODULE Owner,
+    _In_z_ const WCHAR *Language,
+    _In_reads_bytes_(16) const BYTE *Checksum)
+{
+    WCHAR Path[MAX_PATH], *Name;
+    SIZE_T Length, Count;
+    HANDLE File, Mapping;
+    void *Base;
+    HMODULE Module, Existing;
+    BASE_MUI_VIEW *View;
+    ULONG Size;
+    void *Directory;
+
+    RtlAcquireSRWLockShared(&MuiLock);
+    Existing = BasepFindMuiView(Owner, Language);
+    RtlReleaseSRWLockShared(&MuiLock);
+    if (Existing)
+        return Existing;
+
+    if (!BasepGetResourceFileName(Owner, Path, ARRAY_SIZE(Path)) || !(Name = wcsrchr(Path, '\\')))
+        return NULL;
+    Name++;
+    Length = wcslen(Path);
+    Count = wcslen(Language);
+    if (Length + Count + 6 > ARRAY_SIZE(Path))
+        return NULL;
+    memmove(Name + Count + 1, Name, wcslen(Name) * sizeof(*Name));
+    memcpy(Name, Language, Count * sizeof(*Name));
+    Name[Count] = '\\';
+    memcpy(Path + Length + Count + 1, L".mui", sizeof(L".mui"));
+
+    File = CreateFileW(Path, GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_DELETE, NULL, OPEN_EXISTING, 0, NULL);
+    if (File == INVALID_HANDLE_VALUE)
+        return NULL;
+    Mapping = CreateFileMappingW(File, NULL, PAGE_READONLY, 0, 0, NULL);
+    CloseHandle(File);
+    if (!Mapping)
+        return NULL;
+    Base = MapViewOfFile(Mapping, FILE_MAP_READ, 0, 0, 0);
+    CloseHandle(Mapping);
+    if (!Base)
+        return NULL;
+
+    Module = (HMODULE)((ULONG_PTR)Base | 1);
+    Directory = RtlImageDirectoryEntryToData(Base, FALSE, IMAGE_DIRECTORY_ENTRY_RESOURCE, &Size);
+    if (!Directory || !BasepMatchMuiFile(Module, Language, Checksum))
+    {
+        UnmapViewOfFile(Base);
+        return NULL;
+    }
+
+    View = HeapAlloc(GetProcessHeap(), 0, sizeof(*View));
+    if (!View)
+    {
+        UnmapViewOfFile(Base);
+        return NULL;
+    }
+    View->Owner = Owner;
+    View->File = Module;
+    View->Directory = (ULONG_PTR)Directory;
+    View->Size = Size;
+    memcpy(View->Language, Language, (Count + 1) * sizeof(WCHAR));
+
+    RtlAcquireSRWLockExclusive(&MuiLock);
+    Existing = BasepFindMuiView(Owner, Language);
+    if (!Existing)
+        list_add_head(&MuiViews, &View->Link);
+    RtlReleaseSRWLockExclusive(&MuiLock);
+    if (Existing)
+    {
+        UnmapViewOfFile(Base);
+        HeapFree(GetProcessHeap(), 0, View);
+        return Existing;
+    }
+    return Module;
+}
+
+static
+NTSTATUS
+BasepFindMuiResource(
+    _In_ HMODULE Module,
+    _In_ const LDR_RESOURCE_INFO *Info,
+    _Out_ const IMAGE_RESOURCE_DATA_ENTRY **Entry,
+    _In_ NTSTATUS OriginalStatus)
+{
+    WCHAR Fallback[LOCALE_NAME_MAX_LENGTH], Preferred[LOCALE_NAME_MAX_LENGTH];
+    BYTE Checksum[16];
+    HMODULE File;
+    LANGID Language = (LANGID)Info->Language;
+
+    if (!BasepGetMuiFallback(Module, Info->Type, Fallback, Checksum) ||
+        !InitOnceExecuteOnce(&MuiInit, BasepInitMui, NULL, NULL))
+        return OriginalStatus;
+
+    if (!Language)
+        Language = GetThreadUILanguage();
+    if (Language && LCIDToLocaleName(MAKELCID(Language, SORT_DEFAULT), Preferred, ARRAY_SIZE(Preferred), 0))
+    {
+        File = BasepMapMuiFile(Module, Preferred, Checksum);
+        if (File)
+        {
+            NTSTATUS Status = LdrFindResource_U(File, Info, 3, Entry);
+            if (Status == STATUS_SUCCESS || Info->Language || !wcsicmp(Preferred, Fallback))
+                return Status;
+        }
+        else if (Info->Language || !wcsicmp(Preferred, Fallback))
+            return STATUS_MUI_FILE_NOT_FOUND;
+    }
+    if (!Fallback[0] || Info->Language)
+        return OriginalStatus;
+    File = BasepMapMuiFile(Module, Fallback, Checksum);
+    return File ? LdrFindResource_U(File, Info, 3, Entry) : STATUS_MUI_FILE_NOT_FOUND;
+}
+
+static
+HMODULE
+BasepResourceOwner(
+    _In_ HMODULE Module,
+    _In_ HRSRC Resource)
+{
+    BASE_MUI_VIEW *View;
+
+    RtlAcquireSRWLockShared(&MuiLock);
+    LIST_FOR_EACH_ENTRY(View, &MuiViews, BASE_MUI_VIEW, Link)
+    {
+        if (View->Owner == Module && (ULONG_PTR)Resource - View->Directory < View->Size)
+        {
+            Module = View->File;
+            break;
+        }
+    }
+    RtlReleaseSRWLockShared(&MuiLock);
+    return Module;
+}
+#endif
+
 /**********************************************************************
  *	    FindResourceExW  (kernelbase.@)
  */
@@ -1083,6 +1301,16 @@ HRSRC WINAPI DECLSPEC_HOTPATCH FindResourceExW( HMODULE module, LPCWSTR type, LP
         info.Name = (ULONG_PTR)nameW.Buffer;
         info.Language = lang;
         status = LdrFindResource_U( module, &info, 3, &entry );
+#ifdef __REACTOS__
+        if (status == STATUS_RESOURCE_TYPE_NOT_FOUND || status == STATUS_RESOURCE_NAME_NOT_FOUND ||
+            status == STATUS_RESOURCE_LANG_NOT_FOUND)
+        {
+            DWORD Error = GetLastError();
+            status = BasepFindMuiResource(module, &info, &entry, status);
+            if (status == STATUS_SUCCESS)
+                SetLastError(Error);
+        }
+#endif
     done:
         if (status != STATUS_SUCCESS) SetLastError( RtlNtStatusToDosError(status) );
     }
@@ -1127,6 +1355,9 @@ HGLOBAL WINAPI DECLSPEC_HOTPATCH LoadResource( HINSTANCE module, HRSRC rsrc )
 
     if (!rsrc) return 0;
     if (!module) module = GetModuleHandleW( 0 );
+#ifdef __REACTOS__
+    module = BasepResourceOwner(module, rsrc);
+#endif
     if (!set_ntstatus( LdrAccessResource( module, (IMAGE_RESOURCE_DATA_ENTRY *)rsrc, &ret, NULL )))
         return 0;
     return ret;

@@ -6005,7 +6005,7 @@ struct mui_resource
 
 static BOOL validate_mui_resource(struct mui_resource *mui, DWORD size)
 {
-    if (size >= sizeof(DWORD) && mui->signature != MUI_SIGNATURE)
+    if (size < sizeof(*mui) || mui->signature != MUI_SIGNATURE)
     {
         SetLastError(ERROR_MUI_INVALID_RC_CONFIG);
         return FALSE;
@@ -6025,6 +6025,91 @@ static BOOL validate_mui_resource(struct mui_resource *mui, DWORD size)
     }
     return TRUE;
 }
+
+#ifdef __REACTOS__
+static
+struct mui_resource *
+BasepMuiConfig(
+    _In_ HMODULE Module)
+{
+    LDR_RESOURCE_INFO Info = { (ULONG_PTR)L"MUI", 1, 0 };
+    const IMAGE_RESOURCE_DATA_ENTRY *Entry;
+    void *Data;
+    ULONG Size;
+
+    if (LdrFindResource_U(Module, &Info, 3, &Entry) ||
+        LdrAccessResource(Module, Entry, &Data, &Size) || !Data ||
+        Size < sizeof(struct mui_resource) || !validate_mui_resource(Data, Size))
+        return NULL;
+    return Data;
+}
+
+BOOL
+BasepGetMuiFallback(
+    _In_ HMODULE Module,
+    _In_ ULONG_PTR Type,
+    _Out_writes_(LOCALE_NAME_MAX_LENGTH) WCHAR *Language,
+    _Out_writes_bytes_(16) BYTE *Checksum)
+{
+    struct mui_resource *Config = BasepMuiConfig(Module);
+    const DWORD *Types;
+    const WCHAR *Name;
+    DWORD Count, Index;
+
+    if (!Config || !(Config->file_type & (MUI_FILETYPE_LANGUAGE_NEUTRAL_MAIN >> 1)) ||
+        Type > 0xffff || Config->mui_type_id_off % sizeof(DWORD) ||
+        Config->mui_type_id_size % sizeof(DWORD))
+        return FALSE;
+
+    Types = (const DWORD *)((const BYTE *)Config + Config->mui_type_id_off);
+    Count = Config->mui_type_id_size / sizeof(*Types);
+    for (Index = 0; Index < Count; Index++)
+    {
+        if (Type == Types[Index])
+            break;
+    }
+    if (Index == Count)
+        return FALSE;
+
+    memcpy(Checksum, Config->checksum, sizeof(Config->checksum));
+    Language[0] = 0;
+    Count = Config->fallback_lang_size / sizeof(WCHAR);
+    if (Count)
+    {
+        if (Count > LOCALE_NAME_MAX_LENGTH || Config->fallback_lang_off % sizeof(WCHAR))
+            return FALSE;
+        Name = (const WCHAR *)((const BYTE *)Config + Config->fallback_lang_off);
+        if (Name[Count - 1])
+            return FALSE;
+        for (Index = 0; Index + 1 < Count; Index++)
+        {
+            WCHAR Ch = Name[Index];
+            if (!(Ch >= 'a' && Ch <= 'z') && !(Ch >= 'A' && Ch <= 'Z') &&
+                !(Ch >= '0' && Ch <= '9') && Ch != '-')
+                return FALSE;
+        }
+        memcpy(Language, Name, Count * sizeof(WCHAR));
+    }
+    return TRUE;
+}
+
+BOOL
+BasepMatchMuiFile(
+    _In_ HMODULE Module,
+    _In_z_ const WCHAR *Language,
+    _In_reads_bytes_(16) const BYTE *Checksum)
+{
+    struct mui_resource *Config = BasepMuiConfig(Module);
+    const WCHAR *Name;
+
+    if (!Config || !(Config->file_type & (MUI_FILETYPE_LANGUAGE_NEUTRAL_MUI >> 1)) ||
+        memcmp(Checksum, Config->checksum, sizeof(Config->checksum)) ||
+        Config->lang_off % sizeof(WCHAR) || Config->lang_size != (wcslen(Language) + 1) * sizeof(WCHAR))
+        return FALSE;
+    Name = (const WCHAR *)((const BYTE *)Config + Config->lang_off);
+    return !Name[Config->lang_size / sizeof(WCHAR) - 1] && !wcsicmp(Name, Language);
+}
+#endif
 
 
 /******************************************************************************
