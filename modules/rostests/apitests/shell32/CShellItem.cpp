@@ -166,11 +166,60 @@ static void TestShellItemPropSys()
     ok(hr == S_OK && pv.filetime.dwHighDateTime == fd.ftLastWriteTime.dwHighDateTime, "MDate\n"); // Only checking the high dword to avoid PIDL DOS time resolution
 }
 
+static
+VOID
+TestRelativeName(VOID)
+{
+    typedef HRESULT (WINAPI *PFNCREATE)(IShellItem *, PCWSTR, IBindCtx *, REFIID, void **);
+    PFNCREATE CreateRelative = reinterpret_cast<PFNCREATE>(
+        GetProcAddress(GetModuleHandleW(L"shell32.dll"), "SHCreateItemFromRelativeName"));
+    if (!CreateRelative)
+    {
+        skip("SHCreateItemFromRelativeName is unavailable\n");
+        return;
+    }
+
+    WCHAR Path[MAX_PATH];
+    DWORD Length = GetModuleFileNameW(NULL, Path, _countof(Path));
+    if (!Length || Length >= _countof(Path))
+    {
+        skip("Cannot get the test path\n");
+        return;
+    }
+
+    CComPtr<IShellItem> Parent, Child;
+    CComPtr<IShellItem> File;
+    File.Attach(CreateItem(Path));
+    ok(File.p != NULL, "Cannot open the test executable\n");
+    if (!File)
+        return;
+
+    HRESULT hr = File->GetParent(&Parent);
+    ok_hr(hr, S_OK);
+    if (FAILED(hr))
+        return;
+
+    hr = CreateRelative(Parent, PathFindFileNameW(Path), NULL, IID_PPV_ARG(IShellItem, &Child));
+    ok_hr(hr, S_OK);
+    if (FAILED(hr))
+        return;
+
+    PWSTR Resolved = NULL;
+    hr = Child->GetDisplayName(SIGDN_FILESYSPATH, &Resolved);
+    ok_hr(hr, S_OK);
+    if (SUCCEEDED(hr))
+    {
+        ok(!lstrcmpiW(Path, Resolved), "Expected %ls, got %ls\n", Path, Resolved);
+        CoTaskMemFree(Resolved);
+    }
+}
+
 START_TEST(CShellItem)
 {
     CCoInit ComInit;
 
     TestInterfaces();
     TestGetAttributes();
+    TestRelativeName();
     TestShellItemPropSys();
 }
