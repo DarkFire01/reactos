@@ -157,7 +157,7 @@ typedef BYTE PIDLTYPE;
 
 typedef struct tagPIDLCPanelStruct
 { 
-    BYTE dummy;			/*01 is 0x00 */
+    BYTE appletIndex;		/*01 index within the CPL */
     DWORD iconIdx;		/*02 negative icon ID */
     WORD offsDispName;		/*06*/
     WORD offsComment;		/*08*/

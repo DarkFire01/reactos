@@ -70,6 +70,9 @@ list(APPEND SOURCE
     folders/CNetFolder.cpp
     folders/CFontsFolder.cpp
     folders/CControlPanelFolder.cpp
+    folders/PanelCatalog.cpp
+    folders/PanelTasks.cpp
+    folders/PanelView.cpp
     folders/CRecycleBin.cpp
     folders/CRecycleBinFolderViewCB.cpp
     folders/CRegFolder.cpp
@@ -202,11 +205,11 @@ target_link_libraries(shell32 shellmenu shelldesktop shellui wine uuid recyclebi
 if(DLL_EXPORT_VERSION GREATER_EQUAL 0x600)
     target_link_libraries(shell32 evalcmd)
 endif()
-add_delay_importlibs(shell32 powrprof shdocvw devmgr winspool.drv winmm mpr uxtheme ole32 oleaut32 userenv version fmifs netapi32 secur32 propsys rpcrt4)
+add_delay_importlibs(shell32 powrprof shdocvw devmgr winspool.drv winmm mpr uxtheme ole32 oleaut32 userenv version fmifs netapi32 secur32 propsys rpcrt4 xmllite)
 add_importlibs(shell32 advapi32 gdi32 user32 comctl32 comdlg32 shlwapi shcore msvcrt kernel32 ntdll)
 add_dependencies(shell32 stdole2) # shell32_shldisp.tlb needs stdole2.tlb
 add_pch(shell32 precomp.h "${PCH_SKIP_SOURCE}")
 add_cd_file(TARGET shell32 DESTINATION reactos/system32 FOR all)
 
 # The live image builds its registry from inf files and never runs DllRegisterServer
-add_registry_inf(mergedfolder/startmenu_reg.inf explorerbrowser_reg.inf foldertypes_reg.inf search_reg.inf shellui/shellui_reg.inf shellnav_reg.inf)
+add_registry_inf(mergedfolder/startmenu_reg.inf explorerbrowser_reg.inf foldertypes_reg.inf search_reg.inf shellui/shellui_reg.inf shellnav_reg.inf controlpanel_reg.inf)

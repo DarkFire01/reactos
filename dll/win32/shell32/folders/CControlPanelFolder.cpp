@@ -20,6 +20,41 @@
  */
 
 #include <precomp.h>
+#include "PanelCatalog.h"
+static int
+ReadGroup(
+    _In_ LPCITEMIDLIST Child)
+{
+    if (!Child || Child->mkid.cb != 6 || Child->mkid.abID[0] != 0x72 ||
+        Child->mkid.abID[1] != 'C' || Child->mkid.abID[2] != 'P')
+        return Panel::Legacy;
+    return Panel::Normalize(Child->mkid.abID[3]);
+}
+
+static LPITEMIDLIST
+MakeGroup(
+    _In_ int Id)
+{
+    const BYTE bytes[] = {6, 0, 0x72, 'C', 'P', (BYTE)Id, 0, 0};
+    return ILClone((LPCITEMIDLIST)bytes);
+}
+
+static HRESULT
+CALLBACK
+IncludePanelItem(
+    _In_ void *Context,
+    _In_ LPCITEMIDLIST Child)
+{
+    Panel::Item entry;
+    Panel::Describe(Child, entry);
+    int category = *static_cast<int *>(Context);
+    const PIDLCPanelStruct *data = PanelApplet(Child);
+    PCWSTR label = data ? data->szName + data->offsDispName : NULL;
+    if (!Panel::Allowed(entry, label))
+        return S_FALSE;
+    return category <= 0 || (entry.Groups & (1u << category)) ? S_OK : S_FALSE;
+}
+
 
 WINE_DEFAULT_DEBUG_CHANNEL(shell);
 
@@ -84,15 +119,24 @@ HRESULT WINAPI CControlPanelEnum::Initialize(DWORD dwFlags, IEnumIDList* pRegEnu
     return S_OK;
 }
 
-static const CLSID* IsRegItem(LPCITEMIDLIST pidl)
+const CLSID *
+PanelClass(
+    _In_ LPCITEMIDLIST pidl)
 {
     BYTE type = _ILGetType(pidl);
-    if (type == PT_CONTROLS_OLDREGITEM || type == PT_CONTROLS_NEWREGITEM)
+    if ((type == PT_CONTROLS_OLDREGITEM || type == PT_CONTROLS_NEWREGITEM) &&
+        pidl->mkid.cb >= sizeof(CLSID) + sizeof(pidl->mkid.cb) + 1)
         return (CLSID*)((BYTE*)pidl + (pidl->mkid.cb - sizeof(CLSID)));
     return NULL;
 }
 
-static LPITEMIDLIST _ILCreateCPanelApplet(LPCWSTR pszName, LPCWSTR pszDisplayName, LPCWSTR pszComment, int iIconIdx)
+static LPITEMIDLIST
+_ILCreateCPanelApplet(
+    _In_z_ LPCWSTR pszName,
+    _In_z_ LPCWSTR pszDisplayName,
+    _In_z_ LPCWSTR pszComment,
+    _In_ int iIconIdx,
+    _In_ UINT Index)
 {
     PIDLCPanelStruct *pCP;
     LPITEMIDLIST pidl;
@@ -100,9 +144,9 @@ static LPITEMIDLIST _ILCreateCPanelApplet(LPCWSTR pszName, LPCWSTR pszDisplayNam
     int cchName, cchDisplayName, cchComment, cbData;
 
     /* Calculate lengths of given strings */
-    cchName = wcslen(pszName);
-    cchDisplayName = wcslen(pszDisplayName);
-    cchComment = wcslen(pszComment);
+    cchName = lstrlenW(pszName);
+    cchDisplayName = lstrlenW(pszDisplayName);
+    cchComment = lstrlenW(pszComment);
 
     /* Allocate PIDL */
     cbData = sizeof(pidl->mkid.cb) + sizeof(pData->type) + sizeof(pData->u.cpanel) - sizeof(pData->u.cpanel.szName)
@@ -117,7 +161,7 @@ static LPITEMIDLIST _ILCreateCPanelApplet(LPCWSTR pszName, LPCWSTR pszDisplayNam
     pData->type = PT_CPLAPPLET;
 
     pCP = &pData->u.cpanel;
-    pCP->dummy = 0;
+    pCP->appletIndex = (BYTE)min(Index, 255u);
     pCP->iconIdx = iIconIdx;
     wcscpy(pCP->szName, pszName);
     pCP->offsDispName = cchName + 1;
@@ -133,11 +177,9 @@ static LPITEMIDLIST _ILCreateCPanelApplet(LPCWSTR pszName, LPCWSTR pszDisplayNam
     return pidl;
 }
 
-/**************************************************************************
- *  _ILGetCPanelPointer()
- * gets a pointer to the control panel struct stored in the pidl
- */
-static PIDLCPanelStruct *_ILGetCPanelPointer(LPCITEMIDLIST pidl)
+PIDLCPanelStruct *
+PanelApplet(
+    _In_ LPCITEMIDLIST pidl)
 {
     LPPIDLDATA pdata = _ILGetDataPointer(pidl);
 
@@ -149,7 +191,7 @@ static PIDLCPanelStruct *_ILGetCPanelPointer(LPCITEMIDLIST pidl)
 
 HRESULT CCPLExtractIcon_CreateInstance(IShellFolder * psf, LPCITEMIDLIST pidl, REFIID riid, LPVOID * ppvOut)
 {
-    PIDLCPanelStruct *pData = _ILGetCPanelPointer(pidl);
+    PIDLCPanelStruct *pData = PanelApplet(pidl);
     if (!pData)
         return E_FAIL;
 
@@ -180,7 +222,7 @@ BOOL CControlPanelEnum::RegisterCPanelApp(LPCWSTR wpath)
             LPITEMIDLIST pidl = _ILCreateCPanelApplet(wpath,
                                                       applet->info[i].name,
                                                       applet->info[i].info,
-                                                      iconIdx);
+                                                      iconIdx, i);
 
             if (pidl)
                 AddToEnumList(pidl);
@@ -190,39 +232,29 @@ BOOL CControlPanelEnum::RegisterCPanelApp(LPCWSTR wpath)
     return TRUE;
 }
 
-int CControlPanelEnum::RegisterRegistryCPanelApps(HKEY hkey_root, LPCWSTR szRepPath)
+int
+CControlPanelEnum::RegisterRegistryCPanelApps(
+    _In_ HKEY hkey_root,
+    _In_z_ LPCWSTR szRepPath)
 {
-    WCHAR name[MAX_PATH];
-    WCHAR value[MAX_PATH];
-    HKEY hkey;
-
-    int cnt = 0;
-
-    if (RegOpenKeyW(hkey_root, szRepPath, &hkey) == ERROR_SUCCESS)
+    CRegKey key;
+    if (key.Open(hkey_root, szRepPath, KEY_QUERY_VALUE))
+        return 0;
+    int count = 0;
+    for (DWORD i = 0; ; ++i)
     {
-        int idx = 0;
-
-        for(; ; idx++)
-        {
-            DWORD nameLen = MAX_PATH;
-            DWORD valueLen = MAX_PATH;
-            WCHAR buffer[MAX_PATH];
-
-            if (RegEnumValueW(hkey, idx, name, &nameLen, NULL, NULL, (LPBYTE)&value, &valueLen) != ERROR_SUCCESS)
-                break;
-
-            if (ExpandEnvironmentStringsW(value, buffer, MAX_PATH))
-            {
-                wcscpy(value, buffer);
-            }
-
-            if (RegisterCPanelApp(value))
-                ++cnt;
-        }
-        RegCloseKey(hkey);
+        WCHAR name[MAX_PATH], file[MAX_PATH];
+        DWORD length = ARRAYSIZE(name), bytes = sizeof(file);
+        LONG error = RegEnumValueW(key, i, name, &length, NULL, NULL, NULL, NULL);
+        if (error == ERROR_MORE_DATA)
+            continue;
+        if (error)
+            break;
+        if (RegGetValueW(key, NULL, name, RRF_RT_REG_SZ | RRF_RT_REG_EXPAND_SZ,
+                         NULL, file, &bytes) == ERROR_SUCCESS && file[0] && RegisterCPanelApp(file))
+            ++count;
     }
-
-    return cnt;
+    return count;
 }
 
 /**************************************************************************
@@ -271,7 +303,8 @@ BOOL CControlPanelEnum::CreateCPanelEnumList(DWORD dwFlags)
 
 CControlPanelFolder::CControlPanelFolder()
 {
-    pidlRoot = NULL;    /* absolute pidl */
+    pidlRoot = NULL;
+    m_Category = Panel::Legacy;
 }
 
 CControlPanelFolder::~CControlPanelFolder()
@@ -291,7 +324,58 @@ HRESULT WINAPI CControlPanelFolder::ParseDisplayName(
     PIDLIST_RELATIVE *ppidl,
     DWORD *pdwAttributes)
 {
-    /* We only support parsing guid names */
+    if (!ppidl || !lpszDisplayName)
+        return E_INVALIDARG;
+    *ppidl = NULL;
+    if (m_Category == Panel::Home)
+    {
+        PWSTR end;
+        LONG number = wcstol(lpszDisplayName, &end, 10);
+        int id = Panel::Normalize(number);
+        if (id < 0 || end == lpszDisplayName || (*end && *end != L'\\'))
+            return E_INVALIDARG;
+        *ppidl = MakeGroup(id);
+        if (!*ppidl)
+            return E_OUTOFMEMORY;
+        if (*end && end[1])
+        {
+            HRESULT hr = SHELL32_ParseNextElement(this, hwndOwner, pbc, ppidl, end + 1, pchEaten, pdwAttributes);
+            if (FAILED(hr))
+            {
+                ILFree(*ppidl);
+                *ppidl = NULL;
+            }
+            return hr;
+        }
+        if (pchEaten)
+            *pchEaten = (ULONG)(end - lpszDisplayName);
+        if (pdwAttributes && *pdwAttributes)
+            GetAttributesOf(1, (PCUITEMID_CHILD_ARRAY)ppidl, pdwAttributes);
+        return S_OK;
+    }
+    if (m_Category >= 0 && !wcsncmp(lpszDisplayName, L"::{", 3))
+    {
+        Panel::Item entry;
+        if (SUCCEEDED(Panel::Resolve(lpszDisplayName + 2, entry)) && entry.File[0])
+        {
+            if (!Panel::Allowed(entry, NULL))
+                return E_ACCESSDENIED;
+            CPlApplet *app = Control_LoadApplet(hwndOwner, entry.File, NULL);
+            if (!app)
+                return E_FAIL;
+            if (entry.Index < app->count)
+            {
+                const auto &info = app->info[entry.Index];
+                *ppidl = _ILCreateCPanelApplet(entry.File, info.name, info.info, -info.idIcon, entry.Index);
+            }
+            Control_UnloadApplet(app);
+            if (!*ppidl)
+                return E_FAIL;
+            if (pdwAttributes && *pdwAttributes)
+                *pdwAttributes &= SFGAO_CANLINK;
+            return S_OK;
+        }
+    }
     return m_regFolder->ParseDisplayName(hwndOwner, pbc, lpszDisplayName, pchEaten, ppidl, pdwAttributes);
 }
 
@@ -300,10 +384,39 @@ HRESULT WINAPI CControlPanelFolder::ParseDisplayName(
 */
 HRESULT WINAPI CControlPanelFolder::EnumObjects(HWND hwndOwner, DWORD dwFlags, LPENUMIDLIST *ppEnumIDList)
 {
-    CComPtr<IEnumIDList> pRegEnumerator;
-    m_regFolder->EnumObjects(hwndOwner, dwFlags, &pRegEnumerator);
-
-    return ShellObjectCreatorInit<CControlPanelEnum>(dwFlags, pRegEnumerator, IID_PPV_ARG(IEnumIDList, ppEnumIDList));
+    if (!ppEnumIDList)
+        return E_POINTER;
+    *ppEnumIDList = NULL;
+    if (SHRestricted(REST_NOCONTROLPANEL))
+        return E_ACCESSDENIED;
+    if (m_Category == Panel::Home)
+    {
+        CComPtr<CEnumIDListBase> groups;
+        HRESULT hr = ShellObjectCreator(groups);
+        if (FAILED(hr))
+            return hr;
+        if (dwFlags & SHCONTF_FOLDERS)
+        {
+            for (const auto &group : Panel::Categories)
+            {
+                CComHeapPtr<ITEMIDLIST> item(MakeGroup(group.Id));
+                if (!item || !groups->AddToEnumList(item))
+                    return E_OUTOFMEMORY;
+                item.Detach();
+            }
+        }
+        *ppEnumIDList = groups.Detach();
+        return S_OK;
+    }
+    CComPtr<IEnumIDList> registry, items;
+    m_regFolder->EnumObjects(hwndOwner, dwFlags, &registry);
+    HRESULT hr = ShellObjectCreatorInit<CControlPanelEnum>(dwFlags, registry, IID_PPV_ARG(IEnumIDList, &items));
+    if (FAILED(hr))
+        return hr;
+    if (m_Category > 0 || SHRestricted(REST_DISALLOWCPL) || SHRestricted(REST_RESTRICTCPL))
+        return CEnumIDListBase::CreateInstance(*items, IncludePanelItem, &m_Category, ppEnumIDList);
+    *ppEnumIDList = items.Detach();
+    return S_OK;
 }
 
 /**************************************************************************
@@ -315,6 +428,8 @@ HRESULT WINAPI CControlPanelFolder::BindToObject(
     REFIID riid,
     LPVOID *ppvOut)
 {
+    if (m_Category == Panel::Home && ReadGroup(pidl) >= 0)
+        return SHELL32_BindToSF(pidlRoot, NULL, pidl, &Panel::FolderId, riid, ppvOut);
     return m_regFolder->BindToObject(pidl, pbcReserved, riid, ppvOut);
 }
 
@@ -338,13 +453,15 @@ HRESULT WINAPI CControlPanelFolder::BindToStorage(
 */
 HRESULT WINAPI CControlPanelFolder::CompareIDs(LPARAM lParam, PCUIDLIST_RELATIVE pidl1, PCUIDLIST_RELATIVE pidl2)
 {
+    if (m_Category == Panel::Home)
+        return MAKE_COMPARE_HRESULT(ReadGroup(pidl1) - ReadGroup(pidl2));
     /* Dont use SHELL32_CompareGuidItems because it would cause guid items to come first */
     if (_ILIsSpecialFolder(pidl1) || _ILIsSpecialFolder(pidl2))
     {
         return SHELL32_CompareDetails(this, lParam, pidl1, pidl2);
     }
-    PIDLCPanelStruct *pData1 = _ILGetCPanelPointer(pidl1);
-    PIDLCPanelStruct *pData2 = _ILGetCPanelPointer(pidl2);
+    PIDLCPanelStruct *pData1 = PanelApplet(pidl1);
+    PIDLCPanelStruct *pData2 = PanelApplet(pidl2);
 
     if (!pData1 || !pData2 || LOWORD(lParam) >= CONTROLPANEL_COL_COUNT)
         return E_INVALIDARG;
@@ -386,6 +503,8 @@ HRESULT WINAPI CControlPanelFolder::CreateViewObject(HWND hwndOwner, REFIID riid
             WARN("IContextMenu not implemented\n");
             hr = E_NOTIMPL;
         } else if (IsEqualIID(riid, IID_IShellView)) {
+            if (m_Category != Panel::Legacy)
+                return Panel::CreateView(m_Category, riid, ppvOut);
             SFV_CREATE sfvparams = { sizeof(SFV_CREATE), this , NULL, this };
             hr = SHCreateShellFolderView(&sfvparams, (IShellView**)ppvOut);
         }
@@ -423,7 +542,9 @@ HRESULT WINAPI CControlPanelFolder::GetAttributesOf(UINT cidl, PCUITEMID_CHILD_A
         while(cidl > 0 && *apidl)
         {
             pdump(*apidl);
-            if (_ILIsCPanelStruct(*apidl))
+            if (m_Category == Panel::Home && ReadGroup(*apidl) >= 0)
+                *rgfInOut &= dwControlPanelAttributes;
+            else if (_ILIsCPanelStruct(*apidl))
                 *rgfInOut &= SFGAO_CANLINK;
             else if (_ILIsSpecialFolder(*apidl))
                 m_regFolder->GetAttributesOf(1, apidl, rgfInOut);
@@ -482,7 +603,7 @@ HRESULT WINAPI CControlPanelFolder::GetUIObjectOf(HWND hwndOwner,
         } else if (IsEqualIID(riid, IID_IDataObject) && (cidl >= 1)) {
             hr = IDataObject_Constructor(hwndOwner, pidlRoot, apidl, cidl, TRUE, (IDataObject **)&pObj);
         } else if ((IsEqualIID(riid, IID_IExtractIconA) || IsEqualIID(riid, IID_IExtractIconW)) && (cidl == 1)) {
-            if (_ILGetCPanelPointer(apidl[0]))
+            if (PanelApplet(apidl[0]))
                 hr = CCPLExtractIcon_CreateInstance(this, apidl[0], riid, &pObj);
             else
                 hr = m_regFolder->GetUIObjectOf(hwndOwner, cidl, apidl, riid, prgfInOut, &pObj);
@@ -507,7 +628,21 @@ HRESULT WINAPI CControlPanelFolder::GetDisplayNameOf(PCUITEMID_CHILD pidl, DWORD
     if (!pidl)
         return S_FALSE;
 
-    PIDLCPanelStruct *pCPanel = _ILGetCPanelPointer(pidl);
+    if (m_Category == Panel::Home && ReadGroup(pidl) >= 0)
+    {
+        if (ILGetNext(pidl)->mkid.cb)
+            return SHELL32_GetDisplayNameOfChild(this, pidl, dwFlags, strRet);
+        WCHAR label[128];
+        int id = ReadGroup(pidl);
+        if (!(dwFlags & SHGDN_FORPARSING))
+            LoadStringW(shell32_hInstance, Panel::Title(id), label, ARRAYSIZE(label));
+        else if (dwFlags & SHGDN_INFOLDER)
+            StringCchPrintfW(label, ARRAYSIZE(label), L"%d", id);
+        else
+            StringCchPrintfW(label, ARRAYSIZE(label), L"%s\\%d", Panel::Root, id);
+        return SHSetStrRet(strRet, label);
+    }
+    PIDLCPanelStruct *pCPanel = PanelApplet(pidl);
 
     if (pCPanel)
     {
@@ -575,7 +710,7 @@ HRESULT WINAPI CControlPanelFolder::GetDefaultColumnState(UINT iColumn, DWORD *p
 
 HRESULT WINAPI CControlPanelFolder::GetDetailsEx(PCUITEMID_CHILD pidl, const SHCOLUMNID *pscid, VARIANT *pv)
 {
-    if (IsRegItem(pidl))
+    if (PanelClass(pidl))
         return m_regFolder->GetDetailsEx(pidl, pscid, pv);
     return SH32_GetDetailsOfPKeyAsVariant(this, pidl, pscid, pv, FALSE);
 }
@@ -597,7 +732,7 @@ HRESULT WINAPI CControlPanelFolder::GetDetailsOf(PCUITEMID_CHILD pidl, UINT iCol
     }
     else
     {
-        PIDLCPanelStruct *pCPanel = _ILGetCPanelPointer(pidl);
+        PIDLCPanelStruct *pCPanel = PanelApplet(pidl);
 
         if (!pCPanel)
             return E_FAIL;
@@ -633,7 +768,7 @@ HRESULT WINAPI CControlPanelFolder::GetClassID(CLSID *lpClassId)
 
     if (!lpClassId)
         return E_POINTER;
-    *lpClassId = CLSID_ControlPanel;
+    *lpClassId = m_Category == Panel::Legacy ? CLSID_ControlPanel : Panel::FolderId;
 
     return S_OK;
 }
@@ -649,6 +784,12 @@ HRESULT WINAPI CControlPanelFolder::Initialize(PCIDLIST_ABSOLUTE pidl)
         SHFree((LPVOID)pidlRoot);
 
     pidlRoot = ILClone(pidl);
+    if (!pidlRoot)
+        return E_OUTOFMEMORY;
+    const GUID *first = _ILGetGUIDPointer(pidlRoot);
+    m_Category = Panel::Legacy;
+    if (first && IsEqualGUID(*first, Panel::FolderId))
+        m_Category = ILGetNext(pidlRoot)->mkid.cb ? ReadGroup(ILFindLastID(pidlRoot)) : Panel::Home;
 
     /* Create the inner reg folder */
     REGFOLDERINITDATA RegInit = { static_cast<IShellFolder*>(this), &g_RegFolderInfo };
@@ -737,7 +878,7 @@ HRESULT WINAPI CCPLItemMenu::InvokeCommand(LPCMINVOKECOMMANDINFO lpcmi)
 {
     HRESULT hResult;
 
-    PIDLCPanelStruct *pCPanel = _ILGetCPanelPointer(m_apidl[0]);
+    PIDLCPanelStruct *pCPanel = PanelApplet(m_apidl[0]);
     if(!pCPanel)
         return E_FAIL;
 
@@ -745,15 +886,12 @@ HRESULT WINAPI CCPLItemMenu::InvokeCommand(LPCMINVOKECOMMANDINFO lpcmi)
 
     if (lpcmi->lpVerb == MAKEINTRESOURCEA(0))
     {
-        /* Hardcode the command here; Executing a cpl file would be fine but we also need to run things like console.dll */
-        WCHAR wszParams[MAX_PATH];
-        PCWSTR wszFile = L"rundll32.exe";
-        PCWSTR wszFormat = L"shell32.dll,Control_RunDLL %s,%s";
-
-        wsprintfW(wszParams, wszFormat, pCPanel->szName, pCPanel->szName + pCPanel->offsDispName);
-
-        /* Note: we pass the applet name to Control_RunDLL to distinguish between multiple applets in one .cpl file */
-        ShellExecuteW(NULL, NULL, wszFile, wszParams, NULL, 0);
+        Panel::Item entry;
+        Panel::Describe(m_apidl[0], entry);
+        if (!Panel::Allowed(entry, pCPanel->szName + pCPanel->offsDispName))
+            return E_ACCESSDENIED;
+        entry.Name[0] = 0; /* Classic CPL activation uses the provider's default page. */
+        return Panel::Launch(lpcmi->hwnd, entry, NULL);
     }
     else if (lpcmi->lpVerb == MAKEINTRESOURCEA(1)) //FIXME
     {
@@ -817,135 +955,72 @@ HRESULT WINAPI CCPLItemMenu::HandleMenuMsg(
 * COpenControlPanel
 */
 
-static HRESULT GetParsingName(PCIDLIST_ABSOLUTE pidl, PWSTR*Name)
+HRESULT
+WINAPI
+COpenControlPanel::Open(
+    _In_opt_z_ LPCWSTR pszName,
+    _In_opt_z_ LPCWSTR pszPage,
+    _In_opt_ IUnknown *punkSite)
 {
-    PIDLIST_ABSOLUTE pidlFree = NULL;
-    if (IS_INTRESOURCE(pidl))
+    if (SHRestricted(REST_NOCONTROLPANEL))
+        return E_ACCESSDENIED;
+
+    HWND owner = NULL;
+    if (punkSite)
+        IUnknown_GetWindow(punkSite, &owner);
+    if (pszName)
     {
-        HRESULT hr = SHGetSpecialFolderLocation(NULL, (UINT)(SIZE_T)pidl, &pidlFree);
+        Panel::Item entry;
+        HRESULT hr = Panel::Resolve(pszName, entry);
         if (FAILED(hr))
             return hr;
-        pidl = pidlFree;
+        if (!Panel::Allowed(entry, NULL))
+            return E_ACCESSDENIED;
+        return Panel::Launch(owner, entry, pszPage);
     }
-    HRESULT hr = SHGetNameFromIDList(pidl, SIGDN_DESKTOPABSOLUTEPARSING, Name);
-    ILFree(pidlFree);
-    return hr;
-}
 
-static HRESULT CreateCplAbsoluteParsingPath(LPCWSTR Prefix, LPCWSTR InFolderParse, PWSTR Buf, UINT cchBuf)
-{
-    PWSTR cpfolder;
-    HRESULT hr = GetParsingName((PCIDLIST_ABSOLUTE)CSIDL_CONTROLS, &cpfolder);
-    if (SUCCEEDED(hr))
+    WCHAR path[MAX_PATH];
+    HRESULT hr = GetPath(NULL, path, ARRAYSIZE(path));
+    if (FAILED(hr))
+        return hr;
+    CComHeapPtr<ITEMIDLIST> pidl;
+    hr = SHParseDisplayName(path, NULL, &pidl, 0, NULL);
+    if (FAILED(hr))
+        return hr;
+    CComPtr<IShellBrowser> browser;
+    if (punkSite && SUCCEEDED(IUnknown_QueryService(punkSite, SID_STopLevelBrowser,
+                                                    IID_PPV_ARG(IShellBrowser, &browser))))
     {
-        hr = StringCchPrintfW(Buf, cchBuf, L"%s\\%s%s", cpfolder, Prefix, InFolderParse);
-        SHFree(cpfolder);
+        hr = browser->BrowseObject(pidl, SBSP_ABSOLUTE | SBSP_SAMEBROWSER);
+        if (SUCCEEDED(hr))
+            return hr;
     }
-    return hr;
+    WCHAR args[MAX_PATH];
+    StringCchPrintfW(args, ARRAYSIZE(args), L"/n,%s", path);
+    PCWSTR host = GetShellWindow() ? L"explorer.exe" : L"filebrowser.exe";
+    return (INT_PTR)ShellExecuteW(owner, L"open", host, args, NULL, SW_SHOWNORMAL) > 32 ? S_OK : E_FAIL;
 }
 
-static HRESULT FindExeCplClass(LPCWSTR Canonical, HKEY hKey, BOOL Wow64, LPWSTR clsid)
+HRESULT
+WINAPI
+COpenControlPanel::GetPath(
+    _In_opt_z_ LPCWSTR pszName,
+    _Out_writes_(cchPath) LPWSTR pszPath,
+    _In_ UINT cchPath)
 {
-    HRESULT hr = HRESULT_FROM_WIN32(ERROR_NOT_FOUND);
-    HKEY hNSKey;
-    WCHAR key[MAX_PATH], buf[MAX_PATH];
-    wsprintfW(key, L"Software\\Microsoft\\Windows\\CurrentVersion\\Explorer\\%s\\NameSpace",
-              Wow64 ? L"ControlPanelWOW64" : L"ControlPanel");
-    LSTATUS error = RegOpenKeyExW(hKey, key, 0, KEY_READ, &hNSKey);
-    if (error)
-        return HRESULT_FROM_WIN32(error);
-    for (DWORD i = 0; RegEnumKeyW(hNSKey, i, key, _countof(key)) == ERROR_SUCCESS; ++i)
-    {
-        IID validate;
-        if (SUCCEEDED(IIDFromString(key, &validate)))
-        {
-            wsprintfW(buf, L"CLSID\\%s", key);
-            DWORD cb = sizeof(buf);
-            if (RegGetValueW(HKEY_CLASSES_ROOT, buf, L"System.ApplicationName",
-                             RRF_RT_REG_SZ, NULL, buf, &cb) == ERROR_SUCCESS)
-            {
-                if (!lstrcmpiW(buf, Canonical))
-                {
-                    lstrcpyW(clsid, key);
-                    hr = S_OK;
-                }
-            }
-        }
-    }
-    RegCloseKey(hNSKey);
-    return hr;
-}
-
-static HRESULT FindExeCplClass(LPCWSTR Canonical, LPWSTR clsid)
-{
-    HRESULT hr = E_FAIL;
-    if (FAILED(hr))
-        hr = FindExeCplClass(Canonical, HKEY_CURRENT_USER, FALSE, clsid);
-    if (FAILED(hr))
-        hr = FindExeCplClass(Canonical, HKEY_CURRENT_USER, TRUE, clsid);
-    if (FAILED(hr))
-        hr = FindExeCplClass(Canonical, HKEY_LOCAL_MACHINE, FALSE, clsid);
-    if (FAILED(hr))
-        hr = FindExeCplClass(Canonical, HKEY_LOCAL_MACHINE, TRUE, clsid);
-    return hr;
-}
-
-HRESULT WINAPI COpenControlPanel::Open(LPCWSTR pszName, LPCWSTR pszPage, IUnknown *punkSite)
-{
-    WCHAR path[MAX_PATH], clspath[MAX_PATH];
-    HRESULT hr = S_OK;
-    SHELLEXECUTEINFOW sei = { sizeof(sei), SEE_MASK_FLAG_DDEWAIT };
-    sei.lpFile = path;
-    sei.nShow = SW_SHOW;
+    if (!pszPath || !cchPath)
+        return E_INVALIDARG;
+    pszPath[0] = 0;
     if (!pszName)
-    {
-        GetSystemDirectoryW(path, _countof(path));
-        PathAppendW(path, L"control.exe");
-    }
-    else
-    {
-        LPWSTR clsid = clspath + wsprintfW(clspath, L"CLSID\\");
-        if (SUCCEEDED(hr = FindExeCplClass(pszName, clsid)))
-        {
-            if (SUCCEEDED(hr = CreateCplAbsoluteParsingPath(L"::", clsid, path, _countof(path))))
-            {
-                // NT6 will execute "::{26EE0668-A00A-44D7-9371-BEB064C98683}\0\::{clsid}[\pszPage]"
-                // but we don't support parsing that so we force the class instead.
-                sei.fMask |= SEE_MASK_CLASSNAME;
-                sei.lpClass = clspath;
-            }
-        }
-    }
+        return StringCchPrintfW(pszPath, cchPath, L"%s%s", Panel::Root, Panel::Preferred() == Panel::Home ? L"" : L"\\0");
 
-    if (SUCCEEDED(hr))
-    {
-        DWORD error = ShellExecuteExW(&sei) ? ERROR_SUCCESS : GetLastError();
-        hr = HRESULT_FROM_WIN32(error);
-    }
-    return hr;
-}
-
-HRESULT WINAPI COpenControlPanel::GetPath(LPCWSTR pszName, LPWSTR pszPath, UINT cchPath)
-{
-    HRESULT hr;
-    if (!pszName)
-    {
-        PWSTR cpfolder;
-        if (SUCCEEDED(hr = GetParsingName((PCIDLIST_ABSOLUTE)CSIDL_CONTROLS, &cpfolder)))
-        {
-            hr = StringCchCopyW(pszPath, cchPath, cpfolder);
-            SHFree(cpfolder);
-        }
-    }
-    else
-    {
-        WCHAR clsid[38 + 1];
-        if (SUCCEEDED(hr = FindExeCplClass(pszName, clsid)))
-        {
-            hr = CreateCplAbsoluteParsingPath(L"::", clsid, pszPath, cchPath);
-        }
-    }
-    return hr;
+    Panel::Item entry;
+    HRESULT hr = Panel::Resolve(pszName, entry);
+    if (FAILED(hr))
+        return hr;
+    if (!entry.ClassId[0])
+        return HRESULT_FROM_WIN32(ERROR_NOT_FOUND);
+    return StringCchPrintfW(pszPath, cchPath, L"%s\\%d\\::%s", Panel::Root, entry.Primary, entry.ClassId);
 }
 
 HRESULT
@@ -976,8 +1051,13 @@ COpenControlPanel::GetSite(
     return m_Site->QueryInterface(riid, ppvSite);
 }
 
-HRESULT WINAPI COpenControlPanel::GetCurrentView(CPVIEW *pView)
+HRESULT
+WINAPI
+COpenControlPanel::GetCurrentView(
+    _Out_ CPVIEW *pView)
 {
-    *pView = CPVIEW_CLASSIC;
+    if (!pView)
+        return E_INVALIDARG;
+    *pView = Panel::Preferred() == Panel::Home ? CPVIEW_CATEGORY : CPVIEW_CLASSIC;
     return S_OK;
 }

@@ -34,6 +34,7 @@ class CControlPanelFolder :
         LPITEMIDLIST pidlRoot;  /* absolute pidl */
         int dwAttributes;       /* attributes returned by GetAttributesOf FIXME: use it */
         CComPtr<IShellFolder2> m_regFolder;
+        int m_Category;
 
         HRESULT WINAPI ExecuteFromIdList(LPCITEMIDLIST pidl);
 

@@ -28,6 +28,7 @@
 #include "jumplist/CApplicationLists.h"
 #include "mergedfolder/mergedfolder.h"
 #include "folders/CSearchFolder.h"
+#include "folders/PanelCatalog.h"
 
 WINE_DEFAULT_DEBUG_CHANNEL(shell);
 
@@ -449,6 +450,7 @@ BEGIN_OBJECT_MAP(ObjectMap)
     OBJECT_ENTRY(CLSID_ShellLibrary, CShellLibrary)
     OBJECT_ENTRY(CLSID_DragDropHelper, CDropTargetHelper)
     OBJECT_ENTRY(CLSID_ControlPanel, CControlPanelFolder)
+    OBJECT_ENTRY(Panel::FolderId, CControlPanelFolder)
     OBJECT_ENTRY(CLSID_OpenControlPanel, COpenControlPanel)
     OBJECT_ENTRY(CLSID_MyDocuments, CMyDocsFolder)
     OBJECT_ENTRY(CLSID_NetworkPlaces, CNetFolder)
