@@ -162,6 +162,47 @@ static void TestGetDefaultColumnState()
     }
 }
 
+static void
+TestControlPanelPaths(VOID)
+{
+    CComPtr<IOpenControlPanel> panel;
+    HRESULT hr = CoCreateInstance(CLSID_OpenControlPanel, NULL, CLSCTX_INPROC_SERVER,
+                                  IID_PPV_ARG(IOpenControlPanel, &panel));
+    if (hr == REGDB_E_CLASSNOTREG || hr == E_NOINTERFACE)
+    {
+        skip("IOpenControlPanel unavailable\n");
+        return;
+    }
+    ok(hr == S_OK, "OpenControlPanel creation failed: %#lx\n", hr);
+    if (FAILED(hr))
+        return;
+
+    CPVIEW view;
+    hr = panel->GetCurrentView(&view);
+    ok(hr == S_OK, "GetCurrentView returned %#lx\n", hr);
+    if (FAILED(hr))
+        return;
+    ok(view == CPVIEW_CATEGORY || view == CPVIEW_CLASSIC, "Unexpected view %d\n", view);
+    ok(panel->GetCurrentView(NULL) == E_INVALIDARG, "Expected E_INVALIDARG\n");
+
+    WCHAR path[MAX_PATH];
+    hr = panel->GetPath(NULL, path, ARRAYSIZE(path));
+    ok(hr == S_OK, "GetPath returned %#lx\n", hr);
+    if (SUCCEEDED(hr))
+    {
+        PCWSTR expected = view == CPVIEW_CATEGORY ? L"::{26EE0668-A00A-44D7-9371-BEB064C98683}" :
+                                                    L"::{26EE0668-A00A-44D7-9371-BEB064C98683}\\0";
+        ok(!lstrcmpiW(path, expected), "Unexpected root %ls\n", path);
+        PIDLIST_ABSOLUTE pidl = NULL;
+        SFGAOF attributes = SFGAO_FOLDER;
+        hr = SHParseDisplayName(path, NULL, &pidl, SFGAO_FOLDER, &attributes);
+        ok(hr == S_OK && pidl && (attributes & SFGAO_FOLDER), "Cannot bind %ls: %#lx\n", path, hr);
+        ILFree(pidl);
+    }
+    hr = panel->GetPath(L"ReactOS.Tests.UnregisteredItem", path, ARRAYSIZE(path));
+    ok(FAILED(hr), "Unexpected success for unknown canonical name\n");
+}
+
 START_TEST(ShellFolder)
 {
     CCoInit ComInit;
@@ -169,4 +210,5 @@ START_TEST(ShellFolder)
     TestFolderSearch();
     TestGetDefaultColumn();
     TestGetDefaultColumnState();
+    TestControlPanelPaths();
 }
