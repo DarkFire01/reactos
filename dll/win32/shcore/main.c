@@ -610,10 +610,25 @@ WCHAR** WINAPI CommandLineToArgvW(const WCHAR *cmdline, int *numargs)
     return argv;
 }
 
+/* XAML reads a compiled resource directly while holding its memory stream. */
+static const IID IID_StreamBytes = {0xed3071e9, 0xf556, 0x4c46, {0x92, 0x94, 0x66, 0x40, 0xc8, 0xc7, 0x52, 0x81}};
+
+#undef INTERFACE
+#define INTERFACE IStreamBytes
+DECLARE_INTERFACE_(IStreamBytes, IUnknown)
+{
+    STDMETHOD(QueryInterface)(THIS_ REFIID Iid, void **Object) PURE;
+    STDMETHOD_(ULONG, AddRef)(THIS) PURE;
+    STDMETHOD_(ULONG, Release)(THIS) PURE;
+    STDMETHOD(GetBytes)(THIS_ UINT *Length, const BYTE **Data) PURE;
+};
+#undef INTERFACE
+
 struct shstream
 {
     IStream IStream_iface;
     LONG refcount;
+    IStreamBytes Bytes;
 
     union
     {
@@ -902,9 +917,79 @@ static HRESULT WINAPI shstream_Clone(IStream *iface, IStream **dest)
     return E_NOTIMPL;
 }
 
+static HRESULT
+WINAPI
+MemoryQueryInterface(
+    _In_ IStream *Stream,
+    _In_ REFIID Iid,
+    _Outptr_ void **Object)
+{
+    if (!Object)
+        return E_POINTER;
+    if (!IsEqualIID(Iid, &IID_StreamBytes))
+        return shstream_QueryInterface(Stream, Iid, Object);
+
+    *Object = &impl_from_IStream(Stream)->Bytes;
+    IStream_AddRef(Stream);
+    return S_OK;
+}
+
+static HRESULT
+WINAPI
+BytesQueryInterface(
+    _In_ IStreamBytes *View,
+    _In_ REFIID Iid,
+    _Outptr_ void **Object)
+{
+    struct shstream *Owner = CONTAINING_RECORD(View, struct shstream, Bytes);
+    return IStream_QueryInterface(&Owner->IStream_iface, Iid, Object);
+}
+
+static ULONG
+WINAPI
+BytesAddRef(
+    _In_ IStreamBytes *View)
+{
+    struct shstream *Owner = CONTAINING_RECORD(View, struct shstream, Bytes);
+    return IStream_AddRef(&Owner->IStream_iface);
+}
+
+static ULONG
+WINAPI
+BytesRelease(
+    _In_ IStreamBytes *View)
+{
+    struct shstream *Owner = CONTAINING_RECORD(View, struct shstream, Bytes);
+    return IStream_Release(&Owner->IStream_iface);
+}
+
+static HRESULT
+WINAPI
+BytesGetData(
+    _In_ IStreamBytes *View,
+    _Out_ UINT *Length,
+    _Outptr_result_bytebuffer_(*Length) const BYTE **Data)
+{
+    struct shstream *Owner = CONTAINING_RECORD(View, struct shstream, Bytes);
+    if (!Length || !Data)
+        return E_POINTER;
+
+    *Length = Owner->u.mem.length;
+    *Data = *Length ? Owner->u.mem.buffer : NULL;
+    return *Data ? S_OK : E_UNEXPECTED;
+}
+
+static const IStreamBytesVtbl BytesVtbl =
+{
+    BytesQueryInterface,
+    BytesAddRef,
+    BytesRelease,
+    BytesGetData
+};
+
 static const IStreamVtbl memstreamvtbl =
 {
-    shstream_QueryInterface,
+    MemoryQueryInterface,
     shstream_AddRef,
     memstream_Release,
     memstream_Read,
@@ -928,7 +1013,10 @@ static struct shstream *shstream_create(const IStreamVtbl *vtbl, const BYTE *dat
         data_len = 0;
 
     stream = malloc(sizeof(*stream));
+    if (!stream)
+        return NULL;
     stream->IStream_iface.lpVtbl = vtbl;
+    stream->Bytes.lpVtbl = &BytesVtbl;
     stream->refcount = 1;
     stream->u.mem.buffer = malloc(data_len);
     if (!stream->u.mem.buffer)
