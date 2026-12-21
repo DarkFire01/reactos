@@ -34,6 +34,7 @@ extern "C" {
 #endif
 
 EXTERN_C const IID IID_ITextServices;
+EXTERN_C const IID IID_ITextServices2;
 EXTERN_C const IID IID_ITextHost;
 EXTERN_C const IID IID_ITextHost2;
 
@@ -152,6 +153,21 @@ DECLARE_INTERFACE_(ITextServices,IUnknown)
 
 };
 #undef INTERFACE
+
+#if defined(__cplusplus) && !defined(CINTERFACE)
+struct ID2D1RenderTarget;
+struct ITextServices2 : ITextServices
+{
+    virtual HRESULT __thiscall TxGetNaturalSize2(
+        _In_ DWORD Aspect, _In_opt_ HDC Draw, _In_opt_ HDC Target,
+        _In_opt_ DVTARGETDEVICE *Device, _In_ DWORD Mode, _In_ const SIZEL *Extent,
+        _Inout_ LONG *Width, _Inout_ LONG *Height, _Out_ LONG *Ascent) = 0;
+
+    virtual HRESULT __thiscall TxDrawD2D(
+        _In_ ID2D1RenderTarget *Target, _In_ const RECTL *Bounds,
+        _In_opt_ RECT *Update, _In_ LONG View) = 0;
+};
+#endif
 
 #ifdef COBJMACROS
 /*** IUnknown methods ***/
@@ -444,8 +460,10 @@ DECLARE_INTERFACE_(ITextHost2,ITextHost)
 #endif
 
 HRESULT WINAPI CreateTextServices(IUnknown*,ITextHost*,IUnknown**);
+HRESULT WINAPI ShutdownTextServices(_In_ IUnknown *Object);
 
 typedef HRESULT (WINAPI *PCreateTextServices)(IUnknown*,ITextHost*,IUnknown**);
+typedef HRESULT (WINAPI *PShutdownTextServices)(_In_ IUnknown *Object);
 
 #ifdef __cplusplus
 }

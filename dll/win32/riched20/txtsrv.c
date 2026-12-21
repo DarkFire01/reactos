@@ -30,6 +30,7 @@
 #include "wine/debug.h"
 #include "editstr.h"
 #include "riched20.h"
+#include <d2d1.h>
 
 WINE_DEFAULT_DEBUG_CHANNEL(richedit);
 
@@ -45,7 +46,10 @@ static HRESULT WINAPI ITextServicesImpl_QueryInterface( IUnknown *iface, REFIID 
     TRACE( "(%p)->(%s, %p)\n", iface, debugstr_guid( iid ), obj );
 
     if (IsEqualIID( iid, &IID_IUnknown )) *obj = &services->IUnknown_inner;
-    else if (IsEqualIID( iid, &IID_ITextServices )) *obj = &services->ITextServices_iface;
+    else if (IsEqualIID( iid, &IID_ITextServices ) || IsEqualIID( iid, &IID_ITextServices2 ))
+        *obj = &services->ITextServices_iface;
+    else if (IsEqualIID(iid, &TextMarksId))
+        *obj = &services->Marks;
     else if (IsEqualIID( iid, &IID_IRichEditOle )) *obj= &services->IRichEditOle_iface;
     else if (IsEqualIID( iid, &IID_IDispatch ) ||
              IsEqualIID( iid, &IID_ITextDocument ) ||
@@ -80,6 +84,7 @@ static ULONG WINAPI ITextServicesImpl_Release(IUnknown *iface)
 
     if (!ref)
     {
+        DestroyTextMarks(&services->Marks);
         richole_release_children( services );
         ME_DestroyEditor( services->editor );
         free( services );
@@ -184,10 +189,8 @@ HRESULT __thiscall fnTextSrv_TxDraw( ITextServices *iface, DWORD aspect, LONG in
     if (!dc) return E_FAIL;
 
     if (rewrap)
-    {
         editor_mark_rewrap_all( services->editor );
-        wrap_marked_paras_dc( services->editor, dc, FALSE );
-    }
+    wrap_marked_paras_dc( services->editor, dc, FALSE );
 
     if (!services->editor->bEmulateVersion10 || services->editor->nEventMask & ENM_UPDATE)
         ITextHost_TxNotify( services->editor->texthost, EN_UPDATE, NULL );
@@ -441,10 +444,8 @@ HRESULT __thiscall fnTextSrv_TxGetNaturalSize( ITextServices *iface, DWORD aspec
     if (!dc) return E_FAIL;
 
     if (rewrap)
-    {
         editor_mark_rewrap_all( services->editor );
-        wrap_marked_paras_dc( services->editor, dc, FALSE );
-    }
+    wrap_marked_paras_dc( services->editor, dc, FALSE );
 
     *width = services->editor->nTotalWidth;
     *height = services->editor->nTotalLength;
@@ -696,8 +697,169 @@ const ITextServicesVtbl text_services_stdcall_vtbl =
 
 #endif /* __ASM_USE_THISCALL_WRAPPER */
 
-static const ITextServicesVtbl textservices_vtbl =
+DEFINE_THISCALL_WRAPPER(TextGetNaturalSize2,40)
+HRESULT
+__thiscall
+TextGetNaturalSize2(
+    _In_ ITextServices *Text,
+    _In_ DWORD Aspect,
+    _In_opt_ HDC Draw,
+    _In_opt_ HDC Target,
+    _In_opt_ DVTARGETDEVICE *Device,
+    _In_ DWORD Mode,
+    _In_ const SIZEL *Extent,
+    _Inout_ LONG *Width,
+    _Inout_ LONG *Height,
+    _Out_ LONG *Ascent)
 {
+    ME_TextEditor *Editor = impl_from_ITextServices(Text)->editor;
+    ME_Row *Row;
+    HRESULT Status;
+
+    if (!Extent || !Width || !Height || !Ascent)
+        return E_POINTER;
+    *Ascent = 0;
+    Status = fnTextSrv_TxGetNaturalSize(Text, Aspect, Draw, Target, Device, Mode, Extent, Width, Height);
+    if (FAILED(Status))
+        return Status;
+    Row = para_first_row(editor_first_para(Editor));
+    if (Row)
+        *Ascent = Row->nBaseline;
+    return Status;
+}
+
+/* Draw only the dirty area when the target cannot supply a GDI surface. */
+static
+HRESULT
+DrawTextBitmap(
+    _In_ ITextServices *Text,
+    _In_ ID2D1RenderTarget *Target,
+    _In_ const RECTL *Bounds,
+    _In_opt_ const RECT *Update,
+    _In_ LONG View)
+{
+    ME_TextEditor *Editor = impl_from_ITextServices(Text)->editor;
+    D2D1_BITMAP_PROPERTIES Properties = {{DXGI_FORMAT_B8G8R8A8_UNORM, D2D1_ALPHA_MODE_PREMULTIPLIED}, 96, 96};
+    BITMAPINFO Info = {0};
+    ID2D1Bitmap *Bitmap;
+    D2D1_RECT_F Dest;
+    D2D1_SIZE_U Size;
+    RECT Area = {Bounds->left, Bounds->top, Bounds->right, Bounds->bottom};
+    HGDIOBJ Previous;
+    HBITMAP Dib;
+    HDC Dc;
+    DWORD *Pixels;
+    SIZE_T Count, Index;
+    HRESULT Status = E_OUTOFMEMORY;
+
+    if (IsRectEmpty(&Area) || (Update && !IntersectRect(&Area, &Area, Update)))
+        return S_OK;
+    Size.width = (UINT32)Area.right - (UINT32)Area.left;
+    Size.height = (UINT32)Area.bottom - (UINT32)Area.top;
+    if (Size.width > MAXLONG / sizeof(*Pixels) || Size.height > MAXLONG / (Size.width * sizeof(*Pixels)))
+        return E_INVALIDARG;
+
+    Dc = CreateCompatibleDC(NULL);
+    if (!Dc)
+        return E_OUTOFMEMORY;
+    Info.bmiHeader.biSize = sizeof(Info.bmiHeader);
+    Info.bmiHeader.biWidth = Size.width;
+    Info.bmiHeader.biHeight = -(LONG)Size.height;
+    Info.bmiHeader.biPlanes = 1;
+    Info.bmiHeader.biBitCount = 32;
+    Dib = CreateDIBSection(Dc, &Info, DIB_RGB_COLORS, (void **)&Pixels, NULL, 0);
+    if (!Dib)
+        goto Cleanup;
+    Previous = SelectObject(Dc, Dib);
+    if (!Previous)
+        goto Cleanup;
+
+    Count = (SIZE_T)Size.width * Size.height;
+    memset(Pixels, 0xff, Count * sizeof(*Pixels));
+    SetWindowOrgEx(Dc, Area.left, Area.top, NULL);
+    Status = fnTextSrv_TxDraw(Text, DVASPECT_CONTENT, -1, NULL, NULL, Dc, NULL,
+                              Bounds, NULL, &Area, NULL, 0, View);
+    GdiFlush();
+    SelectObject(Dc, Previous);
+    if (FAILED(Status))
+        goto Cleanup;
+
+    /* GDI clears the reserved byte of the pixels it paints. */
+    for (Index = 0; Index < Count; ++Index)
+    {
+        if (Editor->back_style == TXTBACK_TRANSPARENT && Pixels[Index] == 0xffffffff)
+            Pixels[Index] = 0;
+        else
+            Pixels[Index] |= 0xff000000;
+    }
+    Status = ID2D1RenderTarget_CreateBitmap(Target, Size, Pixels, Size.width * sizeof(*Pixels),
+                                            &Properties, &Bitmap);
+    if (SUCCEEDED(Status))
+    {
+        Dest.left = (FLOAT)Area.left;
+        Dest.top = (FLOAT)Area.top;
+        Dest.right = (FLOAT)Area.right;
+        Dest.bottom = (FLOAT)Area.bottom;
+        ID2D1RenderTarget_DrawBitmap(Target, Bitmap, &Dest, 1.0f, D2D1_BITMAP_INTERPOLATION_MODE_NEAREST_NEIGHBOR, NULL);
+        ID2D1Bitmap_Release(Bitmap);
+    }
+
+Cleanup:
+    if (Dib)
+        DeleteObject(Dib);
+    DeleteDC(Dc);
+    return Status;
+}
+
+DEFINE_THISCALL_WRAPPER(TextDrawD2D,20)
+HRESULT
+__thiscall
+TextDrawD2D(
+    _In_ ITextServices *Text,
+    _In_ ID2D1RenderTarget *Target,
+    _In_ const RECTL *Bounds,
+    _In_opt_ RECT *Update,
+    _In_ LONG View)
+{
+    static const IID InteropId = {0xe0db51c3, 0x6f77, 0x4bae, {0xb3, 0xd5, 0xe4, 0x75, 0x09, 0xb3, 0x58, 0x38}};
+    ID2D1GdiInteropRenderTarget *Interop;
+    HRESULT Status;
+    HDC Dc;
+
+    if (!Target || !Bounds)
+        return E_POINTER;
+    Status = ID2D1RenderTarget_QueryInterface(Target, &InteropId, (void **)&Interop);
+    if (Status == E_NOINTERFACE)
+        return DrawTextBitmap(Text, Target, Bounds, Update, View);
+    if (FAILED(Status))
+        return Status;
+    Status = ID2D1GdiInteropRenderTarget_GetDC(Interop, D2D1_DC_INITIALIZE_MODE_COPY, &Dc);
+    if (Status == D2DERR_TARGET_NOT_GDI_COMPATIBLE || Status == E_NOTIMPL)
+    {
+        ID2D1GdiInteropRenderTarget_Release(Interop);
+        return DrawTextBitmap(Text, Target, Bounds, Update, View);
+    }
+    if (SUCCEEDED(Status))
+    {
+        HRESULT Draw = fnTextSrv_TxDraw(Text, DVASPECT_CONTENT, -1, NULL, NULL, Dc, NULL,
+                                        Bounds, NULL, Update, NULL, 0, View);
+        Status = ID2D1GdiInteropRenderTarget_ReleaseDC(Interop, Update);
+        if (FAILED(Draw))
+            Status = Draw;
+    }
+    ID2D1GdiInteropRenderTarget_Release(Interop);
+    return Status;
+}
+
+static const struct
+{
+    ITextServicesVtbl Base;
+    HRESULT (__thiscall *GetSize)(ITextServices *, DWORD, HDC, HDC, DVTARGETDEVICE *, DWORD,
+                                  const SIZEL *, LONG *, LONG *, LONG *);
+    HRESULT (__thiscall *Draw)(ITextServices *, ID2D1RenderTarget *, const RECTL *, RECT *, LONG);
+} textservices_vtbl =
+{
+  {
     fnTextSrv_QueryInterface,
     fnTextSrv_AddRef,
     fnTextSrv_Release,
@@ -719,6 +881,9 @@ static const ITextServicesVtbl textservices_vtbl =
     THISCALL(fnTextSrv_TxGetDropTarget),
     THISCALL(fnTextSrv_OnTxPropertyBitsChange),
     THISCALL(fnTextSrv_TxGetCachedSize)
+  },
+    THISCALL(TextGetNaturalSize2),
+    THISCALL(TextDrawD2D)
 };
 
 HRESULT create_text_services( IUnknown *outer, ITextHost *text_host, IUnknown **unk, BOOL emulate_10 )
@@ -731,8 +896,9 @@ HRESULT create_text_services( IUnknown *outer, ITextHost *text_host, IUnknown **
     services = malloc( sizeof(*services) );
     if (services == NULL) return E_OUTOFMEMORY;
     services->ref = 1;
+    services->shutdown = FALSE;
     services->IUnknown_inner.lpVtbl = &textservices_inner_vtbl;
-    services->ITextServices_iface.lpVtbl = &textservices_vtbl;
+    services->ITextServices_iface.lpVtbl = &textservices_vtbl.Base;
     services->IRichEditOle_iface.lpVtbl = &re_ole_vtbl;
     services->ITextDocument2Old_iface.lpVtbl = &text_doc2old_vtbl;
     services->editor = ME_MakeEditor( text_host, emulate_10 );
@@ -744,9 +910,35 @@ HRESULT create_text_services( IUnknown *outer, ITextHost *text_host, IUnknown **
     services->text_selection = NULL;
     list_init( &services->rangelist );
     list_init( &services->clientsites );
+    InitializeTextMarks(&services->Marks);
 
     *unk = &services->IUnknown_inner;
     return S_OK;
+}
+
+/* A successful shutdown consumes one caller reference, even through another interface. */
+HRESULT
+WINAPI
+RosShutdownTextServices(
+    _In_ IUnknown *Object)
+{
+    ITextServices *Text;
+    struct text_services *Services;
+    HRESULT Status = E_INVALIDARG;
+
+    if (!Object || FAILED(IUnknown_QueryInterface(Object, &IID_ITextServices, (void **)&Text)))
+        return E_INVALIDARG;
+    if (Text->lpVtbl == &textservices_vtbl.Base)
+    {
+        Services = impl_from_ITextServices(Text);
+        if (!InterlockedExchange(&Services->shutdown, TRUE))
+        {
+            IUnknown_Release(Object);
+            Status = S_OK;
+        }
+    }
+    ITextServices_Release(Text);
+    return Status;
 }
 
 /******************************************************************

@@ -29,7 +29,9 @@ void ME_InitContext(ME_Context *c, ME_TextEditor *editor, HDC hDC)
   c->rcView = editor->rcFormat;
   c->current_style = NULL;
   c->orig_font = NULL;
-  if (hDC) {
+  if (editor->ViewDpi.cx)
+      c->dpi = editor->ViewDpi;
+  else if (hDC) {
       c->dpi.cx = GetDeviceCaps(hDC, LOGPIXELSX);
       c->dpi.cy = GetDeviceCaps(hDC, LOGPIXELSY);
   } else {
@@ -44,5 +46,4 @@ void ME_InitContext(ME_Context *c, ME_TextEditor *editor, HDC hDC)
 void ME_DestroyContext(ME_Context *c)
 {
     select_style( c, NULL );
-    if (c->hDC) ITextHost_TxReleaseDC( c->editor->texthost, c->hDC );
 }

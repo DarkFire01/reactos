@@ -37,6 +37,8 @@
 
 WINE_DEFAULT_DEBUG_CHANNEL(msftedit);
 
+DEFINE_GUID(IID_ITextServices2, 0x8d33f741, 0xcf58, 0x11ce, 0xa8, 0x9d, 0x00, 0xaa, 0x00, 0x6c, 0xad, 0xc5);
+
 /***********************************************************************
  * DllMain.
  */

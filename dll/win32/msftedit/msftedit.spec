@@ -12,3 +12,5 @@
 13 stub RichEditWndProc
 14 stub RichListBoxWndProc
 15 stub RichComboBoxWndProc
+25 extern IID_ITextServices2
+35 stdcall ShutdownTextServices(ptr) riched20.RosShutdownTextServices

@@ -74,6 +74,7 @@ typedef struct tagME_Style
   TEXTMETRICW tm; /* cached font metrics for the style */
   int nRefs; /* reference count */
   SCRIPT_CACHE script_cache;
+  LONG ScriptFontHeight;
   struct list entry;
 } ME_Style;
 
@@ -419,6 +420,11 @@ typedef struct tagME_TextEditor
   ME_Paragraph *last_sel_start_para, *last_sel_end_para;
   ME_FontCacheItem pFontCache[HFONT_CACHE_SIZE];
   int nZoomNumerator, nZoomDenominator;
+  SIZE ViewDpi;
+  DWORD EditStyle;
+  DWORD ExtendedStyle;
+  DWORD LanguageOptions;
+  WORD BidiEffects;
   RECT rcFormat;
   BOOL bWordWrap;
   int nTextLimit;
@@ -482,6 +488,20 @@ struct text_selection
     struct text_services *services;
 };
 
+struct text_marks
+{
+    const struct mark_methods *Methods;
+    struct list Trackers;
+    void *BlobFactory;
+    void *FactoryContext;
+    void *DataFactory;
+    BOOL HasTrackers;
+};
+
+extern const IID TextMarksId;
+void InitializeTextMarks(_Out_ struct text_marks *Marks);
+void DestroyTextMarks(_Inout_ struct text_marks *Marks);
+
 struct text_services
 {
     IUnknown IUnknown_inner;
@@ -490,10 +510,12 @@ struct text_services
     ITextDocument2Old ITextDocument2Old_iface;
     IUnknown *outer_unk;
     LONG ref;
+    LONG shutdown;
     ME_TextEditor *editor;
     struct text_selection *text_selection;
     struct list rangelist;
     struct list clientsites;
+    struct text_marks Marks;
     char spare[256]; /* for bug #12179 */
 };
 

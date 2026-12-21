@@ -16,6 +16,7 @@ list(APPEND SOURCE
     string.c
     style.c
     table.c
+    textmarks.c
     txthost.c
     txtsrv.c
     undo.c

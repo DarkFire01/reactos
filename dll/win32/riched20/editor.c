@@ -2986,6 +2986,11 @@ ME_TextEditor *ME_MakeEditor(ITextHost *texthost, BOOL bEmulateVersion10)
   ITextHost_TxGetScrollBars( ed->texthost, &ed->scrollbars );
   ed->pBuffer = ME_MakeText();
   ed->nZoomNumerator = ed->nZoomDenominator = 0;
+  ed->ViewDpi.cx = ed->ViewDpi.cy = 0;
+  ed->EditStyle = 0;
+  ed->ExtendedStyle = SES_EX_NOTHEMING | SES_EX_HANDLEFRIENDLYURL | SES_EX_NOMATH;
+  ed->LanguageOptions = IMF_AUTOFONT | IMF_AUTOFONTSIZEADJUST | IMF_DUALFONT | 0x100;
+  ed->BidiEffects = 0;
   ed->nAvailWidth = 0; /* wrap to client area */
   list_init( &ed->style_list );
 
@@ -3304,19 +3309,13 @@ LRESULT editor_handle_message( ME_TextEditor *editor, UINT msg, WPARAM wParam,
   UNSUPPORTED_MSG(EM_FINDWORDBREAK)
   UNSUPPORTED_MSG(EM_FMTLINES)
   UNSUPPORTED_MSG(EM_FORMATRANGE)
-  UNSUPPORTED_MSG(EM_GETBIDIOPTIONS)
-  UNSUPPORTED_MSG(EM_GETEDITSTYLE)
   UNSUPPORTED_MSG(EM_GETIMECOMPMODE)
   UNSUPPORTED_MSG(EM_GETIMESTATUS)
   UNSUPPORTED_MSG(EM_SETIMESTATUS)
-  UNSUPPORTED_MSG(EM_GETLANGOPTIONS)
   UNSUPPORTED_MSG(EM_GETREDONAME)
   UNSUPPORTED_MSG(EM_GETTYPOGRAPHYOPTIONS)
   UNSUPPORTED_MSG(EM_GETUNDONAME)
   UNSUPPORTED_MSG(EM_GETWORDBREAKPROCEX)
-  UNSUPPORTED_MSG(EM_SETBIDIOPTIONS)
-  UNSUPPORTED_MSG(EM_SETEDITSTYLE)
-  UNSUPPORTED_MSG(EM_SETLANGOPTIONS)
   UNSUPPORTED_MSG(EM_SETMARGINS)
   UNSUPPORTED_MSG(EM_SETPALETTE)
   UNSUPPORTED_MSG(EM_SETTABSTOPS)
@@ -3324,6 +3323,57 @@ LRESULT editor_handle_message( ME_TextEditor *editor, UINT msg, WPARAM wParam,
   UNSUPPORTED_MSG(EM_SETWORDBREAKPROCEX)
 
 /* Messages specific to Richedit controls */
+
+  case EM_GETEDITSTYLE:
+    return editor->EditStyle;
+  case EM_SETEDITSTYLE:
+    editor->EditStyle = (editor->EditStyle & ~(DWORD)lParam) | (DWORD)(wParam & lParam);
+    return editor->EditStyle;
+  case EM_GETEDITSTYLEEX:
+    return editor->ExtendedStyle;
+  case EM_SETEDITSTYLEEX:
+    editor->ExtendedStyle = (editor->ExtendedStyle & ~(DWORD)lParam) | (DWORD)(wParam & lParam);
+    return editor->ExtendedStyle;
+  case EM_GETLANGOPTIONS:
+    return editor->LanguageOptions;
+  case EM_SETLANGOPTIONS:
+    editor->LanguageOptions = lParam & 0x7fff;
+    return TRUE;
+  case EM_GETBIDIOPTIONS:
+  case EM_SETBIDIOPTIONS:
+  {
+    BIDIOPTIONS *Options = (BIDIOPTIONS *)lParam;
+    const WORD Supported = BOM_NEUTRALOVERRIDE | BOM_CONTEXTREADING | BOM_CONTEXTALIGNMENT | BOM_UNICODEBIDI;
+    WORD Mask;
+
+    if (!Options || Options->cbSize != sizeof(*Options))
+    {
+        *phresult = E_INVALIDARG;
+        return 0;
+    }
+    if (msg == EM_GETBIDIOPTIONS)
+    {
+        Options->wMask = Supported;
+        Options->wEffects = editor->BidiEffects;
+        return 0;
+    }
+    Mask = Options->wMask & Supported;
+    editor->BidiEffects = (editor->BidiEffects & ~Mask) | (Options->wEffects & Mask);
+    return 0;
+  }
+  case WM_USER + 328: /* Windowless RichEdit host DPI */
+    if (!wParam || wParam > MAXLONG || lParam <= 0 || lParam > MAXLONG)
+    {
+        *phresult = E_INVALIDARG;
+        return 0;
+    }
+    if (editor->ViewDpi.cx != (LONG)wParam || editor->ViewDpi.cy != (LONG)lParam)
+    {
+        editor->ViewDpi.cx = (LONG)wParam;
+        editor->ViewDpi.cy = (LONG)lParam;
+        ME_RewrapRepaint(editor);
+    }
+    return TRUE;
 
   case EM_STREAMIN:
    return ME_StreamIn(editor, wParam, (EDITSTREAM*)lParam, TRUE);
