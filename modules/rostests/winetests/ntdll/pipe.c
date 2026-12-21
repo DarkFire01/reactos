@@ -2762,6 +2762,54 @@ static void subtest_empty_name_pipe_operations(HANDLE handle)
     NtClose(event);
 }
 
+static void
+test_unnamed_duplex_pipe(
+    _In_ HANDLE Directory)
+{
+    const ULONG Access = GENERIC_READ | GENERIC_WRITE | SYNCHRONIZE;
+    const ULONG Share = FILE_SHARE_READ | FILE_SHARE_WRITE;
+    UNICODE_STRING Name = {0};
+    OBJECT_ATTRIBUTES Attributes;
+    IO_STATUS_BLOCK IoStatus;
+    LARGE_INTEGER Timeout;
+    FILE_NAME_INFORMATION Info;
+    HANDLE Server, Client;
+    NTSTATUS Status;
+    BYTE Data = 0x61;
+
+    InitializeObjectAttributes(&Attributes, &Name, OBJ_CASE_INSENSITIVE, Directory, NULL);
+    Timeout.QuadPart = -10000000;
+    Status = pNtCreateNamedPipeFile(&Server, Access, &Attributes, &IoStatus, Share, FILE_CREATE,
+                                    0, 0, 0, 0, 1, 131072, 131072, &Timeout);
+    ok(!Status, "Creating the unnamed pipe returned %#lx\n", Status);
+    if (Status)
+        return;
+
+    Status = pNtQueryInformationFile(Server, &IoStatus, &Info, sizeof(Info), FileNameInformation);
+    ok(!Status, "Querying the pipe name returned %#lx\n", Status);
+    if (!Status)
+        ok(!Info.FileNameLength, "Unexpected pipe name length %lu\n", Info.FileNameLength);
+
+    Attributes.RootDirectory = Server;
+    Status = NtCreateFile(&Client, Access, &Attributes, &IoStatus, NULL, 0, Share,
+                          FILE_OPEN, FILE_NON_DIRECTORY_FILE, NULL, 0);
+    ok(!Status, "Opening the client returned %#lx\n", Status);
+    if (!Status)
+    {
+        Status = NtWriteFile(Server, NULL, NULL, NULL, &IoStatus, &Data, 1, NULL, NULL);
+        ok(!Status, "Writing the pipe returned %#lx\n", Status);
+        if (!Status)
+        {
+            Data = 0;
+            Status = NtReadFile(Client, NULL, NULL, NULL, &IoStatus, &Data, 1, NULL, NULL);
+            ok(!Status, "Reading the pipe returned %#lx\n", Status);
+            ok(Data == 0x61, "Unexpected data %#x\n", Data);
+        }
+        CloseHandle(Client);
+    }
+    CloseHandle(Server);
+}
+
 static void test_empty_name(void)
 {
     static const LARGE_INTEGER zero_timeout = {{ 0 }};
@@ -2841,6 +2889,7 @@ static void test_empty_name(void)
     status = wait_pipe(hdirectory, &name, &zero_timeout);
     ok(status == STATUS_OBJECT_NAME_NOT_FOUND, "unexpected status for FSCTL_PIPE_WAIT on \\Device\\NamedPipe\\: %#lx\n", status);
 
+    test_unnamed_duplex_pipe(hdirectory);
     subtest_empty_name_pipe_operations(hdirectory);
 
     name.Buffer = NULL;
