@@ -694,8 +694,10 @@ Microsoft.Terminal.Settings.Model.dll    = 1,WindowsTerminal,,,,,,21,,,,1,21
 Microsoft.Terminal.UI.Markdown.dll       = 1,WindowsTerminal,,,,,,21,,,,1,21
 Microsoft.Terminal.UI.dll                = 1,WindowsTerminal,,,,,,21,,,,1,21
 Microsoft.UI.Xaml.dll                    = 1,WindowsTerminal,,,,,,21,,,,1,21
+CascadiaOFL.txt                          = 1,WindowsTerminal,,,,,,21,,,,1,21
 NOTICE.html                              = 1,WindowsTerminal,,,,,,21,,,,1,21
-OpenConsole.exe                          = 1,WindowsTerminal,,,,,,21,,,,1,21
+; Reserve the bundled COM server for handoff. New tabs use the system console host.
+OpenConsole.exe                          = 1,WindowsTerminal,,,,,,21,,,OpenConsoleHandoff.exe,1,21
 OpenConsoleProxy.dll                     = 1,WindowsTerminal,,,,,,21,,,,1,21
 TerminalApp.dll                          = 1,WindowsTerminal,,,,,,21,,,,1,21
 TerminalConnection.dll                   = 1,WindowsTerminal,,,,,,21,,,,1,21
