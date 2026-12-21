@@ -23,6 +23,7 @@
  */
 
 #include "precomp.h"
+#include "assocchoice.h"
 
 WINE_DEFAULT_DEBUG_CHANNEL(shell);
 
@@ -486,14 +487,18 @@ void AddFSClassKeysToArray(UINT cidl, PCUITEMID_CHILD_ARRAY apidl, HKEY* array, 
         {
             WCHAR wszClass[MAX_PATH], wszSFA[23 + _countof(wszClass)];
             DWORD dwSize = sizeof(wszClass);
+            WCHAR choice[MAX_PATH];
+            BOOL user = SH32_GetUserChoice(extension, FALSE, choice, _countof(choice)) &&
+                        AddClassKeyToArray(choice, array, cKeys) == ERROR_SUCCESS;
             if (RegGetValueW(HKEY_CLASSES_ROOT, extension, NULL, RRF_RT_REG_SZ, NULL, wszClass, &dwSize) != ERROR_SUCCESS ||
-                !*wszClass || AddClassKeyToArray(wszClass, array, cKeys) != ERROR_SUCCESS)
+                !*wszClass || ((!user || lstrcmpiW(choice, wszClass)) &&
+                               AddClassKeyToArray(wszClass, array, cKeys) != ERROR_SUCCESS))
             {
                 // Only add the extension key if the ProgId is not valid
                 AddClassKeyToArray(extension, array, cKeys);
 
                 // "Open With" becomes the default when there are no verbs in the above keys
-                if (cidl == 1)
+                if (!user && cidl == 1)
                     AddClassKeyToArray(L"Unknown", array, cKeys);
             }
 

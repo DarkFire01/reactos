@@ -21,6 +21,7 @@
  */
 
 #include "precomp.h"
+#include "assocchoice.h"
 #include <winbase_undoc.h>
 #include <undocshell.h>
 
@@ -988,27 +989,34 @@ end:
  *              command "WordPad.Document.1\\shell\\open\\command"
  *              Can be NULL
  */
-static UINT SHELL_FindExecutableByVerb(LPCWSTR lpVerb, LPWSTR key, LPWSTR classname, LPWSTR command, LONG commandlen)
+static
+UINT
+SHELL_FindExecutableByVerb(
+    _In_opt_ PCWSTR lpVerb,
+    _Out_writes_opt_(Capacity) PWSTR key,
+    _Inout_updates_(Capacity) PWSTR classname,
+    _In_ size_t Capacity,
+    _Out_writes_bytes_(commandlen) PWSTR command,
+    _In_ LONG commandlen)
 {
     HKEY hkeyClass;
     WCHAR verb[MAX_PATH];
 
     if (RegOpenKeyExW(HKEY_CLASSES_ROOT, classname, 0, KEY_READ, &hkeyClass))
         return SE_ERR_NOASSOC;
-    if (!HCR_GetDefaultVerbW(hkeyClass, lpVerb, verb, ARRAY_SIZE(verb)))
-        return SE_ERR_NOASSOC;
+    BOOL found = HCR_GetDefaultVerbW(hkeyClass, lpVerb, verb, ARRAY_SIZE(verb));
     RegCloseKey(hkeyClass);
-
-    /* Looking for ...buffer\shell\<verb>\command */
-    wcscat(classname, L"\\shell\\"); // FIXME: Use HCR_GetExecuteCommandW or AssocAPI
-    wcscat(classname, verb);
-    wcscat(classname, L"\\command");
+    if (!found || FAILED(StringCchCatW(classname, Capacity, L"\\shell\\")) ||
+        FAILED(StringCchCatW(classname, Capacity, verb)) ||
+        FAILED(StringCchCatW(classname, Capacity, L"\\command")))
+        return SE_ERR_NOASSOC;
 
     if (RegQueryValueW(HKEY_CLASSES_ROOT, classname, command,
                        &commandlen) == ERROR_SUCCESS)
     {
         commandlen /= sizeof(WCHAR);
-        if (key) wcscpy(key, classname);
+        if (key)
+            StringCchCopyW(key, Capacity, classname);
 #if 0
         LPWSTR tmp;
         WCHAR param[256];
@@ -1060,7 +1068,7 @@ static UINT SHELL_FindExecutable(LPCWSTR lpPath, LPCWSTR lpFile, LPCWSTR lpVerb,
                                  LPWSTR lpResult, DWORD resultLen, LPWSTR key, WCHAR **env, LPITEMIDLIST pidl, LPCWSTR args)
 {
     WCHAR *extension = NULL; /* pointer to file extension */
-    WCHAR classname[256];     /* registry name for this file type */
+    WCHAR classname[2 * MAX_PATH + 16];     /* registry name for this file type */
     LONG  classnamelen = sizeof(classname); /* length of above */
     WCHAR command[1024];     /* command from registry */
     WCHAR wBuffer[256];      /* Used to GetProfileString */
@@ -1197,27 +1205,20 @@ static UINT SHELL_FindExecutable(LPCWSTR lpPath, LPCWSTR lpFile, LPCWSTR lpVerb,
             }
         }
 
-        /* Check registry */
-        if (RegQueryValueW(HKEY_CLASSES_ROOT, extension, classname,
-                           &classnamelen) == ERROR_SUCCESS)
+        if ((lpVerb && *lpVerb && lstrcmpiW(lpVerb, L"open")) ||
+            !SH32_GetUserChoice(extension, FALSE, classname, _countof(classname)))
         {
-            classnamelen /= sizeof(WCHAR);
-            if (classnamelen == ARRAY_SIZE(classname))
-                classnamelen--;
-
-            classname[classnamelen] = '\0';
-            TRACE("File type: %s\n", debugstr_w(classname));
-        }
-        else
-        {
-            *classname = '\0';
+            if (RegQueryValueW(HKEY_CLASSES_ROOT, extension, classname, &classnamelen))
+                *classname = UNICODE_NULL;
+            classname[_countof(classname) - 1] = UNICODE_NULL;
         }
     }
 
     if (*classname)
     {
         /* pass the verb string to SHELL_FindExecutableByVerb() */
-        retval = SHELL_FindExecutableByVerb(lpVerb, key, classname, command, sizeof(command));
+        retval = SHELL_FindExecutableByVerb(lpVerb, key, classname, _countof(classname),
+                                            command, sizeof(command));
 
         if (retval > 32)
         {
@@ -1675,6 +1676,11 @@ static HKEY ShellExecute_GetClassKey(const SHELLEXECUTEINFOW *sei)
     }
     PCWSTR ext = PathFindExtensionW(sei->lpFile);
     TRACE("ext = %s\n", debugstr_w(ext));
+    WCHAR handler[MAX_PATH];
+    if ((!sei->lpVerb || !*sei->lpVerb || !lstrcmpiW(sei->lpVerb, L"open")) &&
+        SH32_GetUserChoice(ext, FALSE, handler, _countof(handler)) &&
+        !RegOpenKeyExW(HKEY_CLASSES_ROOT, handler, 0, KEY_READ, &hKey))
+        return hKey;
     if (!StrIsNullOrEmpty(ext) && SUCCEEDED(HCR_GetProgIdKeyOfExtension(ext, &hKey, FALSE)))
         return hKey;
     return NULL;
@@ -2005,7 +2011,8 @@ static UINT_PTR SHELL_execute_class(LPCWSTR wszApplicationName, LPSHELLEXECUTEIN
     }
 
     strcpyW(classname, psei->lpClass);
-    rslt = SHELL_FindExecutableByVerb(psei->lpVerb, NULL, classname, execCmd, sizeof(execCmd));
+    rslt = SHELL_FindExecutableByVerb(psei->lpVerb, NULL, classname, _countof(classname),
+                                      execCmd, sizeof(execCmd));
 
     TRACE("SHELL_FindExecutableByVerb returned %u (%s, %s)\n", (unsigned int)rslt, debugstr_w(classname), debugstr_w(execCmd));
     if (33 > rslt)
@@ -2223,14 +2230,26 @@ static UINT_PTR SHELL_execute_url(LPCWSTR lpFile, LPCWSTR wcmd, LPSHELLEXECUTEIN
         iSize = strlenW(lpFile);
 
     TRACE("Got URL: %s\n", debugstr_w(lpFile));
+    WCHAR protocol[MAX_PATH], handler[MAX_PATH];
+    PCWSTR key = lpFile;
+    if (iSize > 0 && iSize < MAX_PATH && (!psei->lpVerb || !*psei->lpVerb || !lstrcmpiW(psei->lpVerb, L"open")))
+    {
+        StringCchCopyNW(protocol, _countof(protocol), lpFile, iSize);
+        if (SH32_GetUserChoice(protocol, TRUE, handler, _countof(handler)))
+        {
+            key = handler;
+            iSize = lstrlenW(handler);
+        }
+    }
     /* Looking for ...<protocol>\shell\<lpVerb>\command */
     len = iSize + lstrlenW(L"\\shell\\") + lstrlenW(L"\\command") + 1;
     if (psei->lpVerb && *psei->lpVerb)
         len += lstrlenW(psei->lpVerb);
     else
         len += lstrlenW(L"open"); // FIXME: Use HCR_GetExecuteCommandW or AssocAPI
-    lpstrProtocol.Allocate(len);
-    memcpy(lpstrProtocol, lpFile, iSize * sizeof(WCHAR));
+    if (!lpstrProtocol.Allocate(len))
+        return SE_ERR_OOM;
+    memcpy(lpstrProtocol, key, iSize * sizeof(WCHAR));
     lpstrProtocol[iSize] = '\0';
     strcatW(lpstrProtocol, L"\\shell\\");
     strcatW(lpstrProtocol, psei->lpVerb && *psei->lpVerb ? psei->lpVerb : L"open");
@@ -2637,7 +2656,7 @@ static BOOL SHELL_execute(LPSHELLEXECUTEINFOW sei, SHELL_ExecuteW32 execfunc)
     }
 
     /* Else, try to find the executable */
-    WCHAR wszKeyname[256];
+    WCHAR wszKeyname[2 * MAX_PATH + 16];
     CHeapPtr<WCHAR, CLocalAllocator> env;
     wcmd[0] = UNICODE_NULL;
     retval = SHELL_FindExecutable(sei_tmp.lpDirectory, lpFile, sei_tmp.lpVerb, wcmd, wcmdLen, wszKeyname, &env, (LPITEMIDLIST)sei_tmp.lpIDList, sei_tmp.lpParameters);

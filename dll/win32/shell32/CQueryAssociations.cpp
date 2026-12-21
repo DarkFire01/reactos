@@ -7,6 +7,7 @@
  */
 
 #include "precomp.h"
+#include "assocchoice.h"
 #include <shlwapi_undoc.h> // AssocCreateElement
 #include "evalcmd/elements.h" // ASSOCQUERY_*
 #include <evalcmd.h> // SHELL32_CAssocElement_Version
@@ -160,12 +161,7 @@ HRESULT ClassesRegKey::Initialize(ASSOCF fA, PCWSTR pszSource)
         hKey = HKEY_CLASSES_ROOT;
         return S_OK;
     }
-    HKEY hKeyClasses;
-    LONG err = RegOpenKeyExW(HKEY_LOCAL_MACHINE, L"Software\\Classes", 0, KEY_READ, &hKeyClasses);
-    if (err)
-        return HResultFromWin32(err);
-    err = RegOpenKeyExW(hKeyClasses, pszSource, 0, KEY_READ, &hKey);
-    RegCloseKey(hKeyClasses);
+    LONG err = RegOpenKeyExW(HKEY_LOCAL_MACHINE, L"Software\\Classes", 0, KEY_READ, &hKey);
     if (err == ERROR_SUCCESS)
         hKeyClose = hKey;
     return HResultFromWin32(err);
@@ -241,7 +237,12 @@ static HRESULT OpenClassKey(ASSOCF fA, PCWSTR pszSource, HKEY hCR, HKEY hSource,
 
 static HRESULT OpenClassKey(ASSOCF fA, const WCHAR *const pszSource, HKEY *phKey)
 {
-    // TODO: Handle the FileExts key and ASSOCF_NOUSERSETTINGS?
+    WCHAR handler[MAX_PATH];
+    if (!(fA & (ASSOCF_NOUSERSETTINGS | ASSOCF_PER_MACHINE_ONLY)) &&
+        (*pszSource == L'.' || !SHGetValueW(HKEY_CLASSES_ROOT, pszSource, L"URL Protocol", NULL, NULL, NULL)) &&
+        SH32_GetUserChoice(pszSource, *pszSource != L'.', handler, _countof(handler)))
+        return HResultFromWin32(RegOpenKeyExW(HKEY_CLASSES_ROOT, handler, 0, KEY_READ, phKey));
+
     PCWSTR pszSourcePath = pszSource;
     WCHAR buf[100];
     if (*pszSource == L'{')
@@ -392,7 +393,7 @@ HRESULT STDMETHODCALLTYPE CQueryAssociations::Init(
                                     hkeyProgid,
                                     hWnd);
 
-    enum { HANDLEDINITFLAGS = ASSOCF_INIT_BYEXENAME | ASSOCF_INIT_NOREMAPCLSID };
+    enum { HANDLEDINITFLAGS = ASSOCF_INIT_BYEXENAME | ASSOCF_INIT_NOREMAPCLSID | ASSOCF_NOUSERSETTINGS };
     HRESULT hr;
     Reset();
     m_InitFlags = cfFlags;
@@ -442,8 +443,7 @@ HRESULT STDMETHODCALLTYPE CQueryAssociations::Init(
 
         if (m_InitType == '.')
         {
-            if (RegOpenKeyExW(HKEY_CLASSES_ROOT, pszAssoc, 0, KEY_READ, &this->hkeySource))
-                goto done;
+        RegOpenKeyExW(HKEY_CLASSES_ROOT, pszAssoc, 0, KEY_READ, &this->hkeySource);
         }
         else if (m_InitType != '{' && m_InitType != 'A')
         {
@@ -455,7 +455,6 @@ HRESULT STDMETHODCALLTYPE CQueryAssociations::Init(
             this->hkeySource = this->hkeyProgID;
         if (m_InitType == 'A' && !GetClassHandle() && m_AppPath && PathFileExistsW(m_AppPath))
             return S_FALSE;
-done:
         return (!GetClassHandle() && IsNT5()) ? S_FALSE : S_OK;
     }
     else if (hkeyProgid != NULL)
@@ -494,7 +493,7 @@ HRESULT STDMETHODCALLTYPE CQueryAssociations::GetString(
     LPWSTR pszOut,
     DWORD *pcchOut)
 {
-    const ASSOCF unimplemented_flags = ~(ASSOCF_NOTRUNCATE | ASSOCF_IGNOREBASECLASS);
+    const ASSOCF unimplemented_flags = ~(ASSOCF_NOTRUNCATE | ASSOCF_IGNOREBASECLASS | ASSOCF_NOUSERSETTINGS);
     DWORD len = 0;
     HRESULT hr = HRESULT_FROM_WIN32(ERROR_NO_ASSOCIATION);
     WCHAR path[MAX_PATH], *pszResult;

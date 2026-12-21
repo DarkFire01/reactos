@@ -7,6 +7,7 @@
  */
 
 #include "precomp.h"
+#include "assocchoice.h"
 
 WINE_DEFAULT_DEBUG_CHANNEL(shell);
 
@@ -120,6 +121,41 @@ QueryUserChoice(
         hr = RegQueryStringValue(HKEY_CURRENT_USER, strKey, L"Progid", strProgId);
 
     return hr;
+}
+
+BOOL
+SH32_GetUserChoice(
+    _In_ PCWSTR Name,
+    _In_ BOOL Protocol,
+    _Out_writes_(Capacity) PWSTR Handler,
+    _In_ UINT Capacity)
+{
+    CStringW progId;
+    if (!Name || !*Name || StrPBrkW(Name, L"\\/:") ||
+        FAILED(QueryUserChoice(Protocol ? AT_URLPROTOCOL : AT_FILEEXTENSION, Name, progId)))
+        return FALSE;
+
+    CStringW command;
+    if (FAILED(RegQueryStringValue(HKEY_CLASSES_ROOT, progId + L"\\shell\\open\\command", NULL, command)))
+        return FALSE;
+    return SUCCEEDED(StringCchCopyW(Handler, Capacity, progId));
+}
+
+HRESULT
+SH32_SetUserChoice(
+    _In_ PCWSTR Name,
+    _In_ BOOL Protocol,
+    _In_ PCWSTR Handler)
+{
+    if (!Name || !*Name || StrPBrkW(Name, L"\\/:") || !Handler || !*Handler)
+        return E_INVALIDARG;
+
+    CStringW key = GetUserChoiceKey(Protocol ? AT_URLPROTOCOL : AT_FILEEXTENSION, Name);
+    LSTATUS status = SHSetValueW(HKEY_CURRENT_USER, key, L"ProgId", REG_SZ,
+                                  Handler, (lstrlenW(Handler) + 1) * sizeof(*Handler));
+    if (status == ERROR_SUCCESS)
+        SHChangeNotify(SHCNE_ASSOCCHANGED, SHCNF_FLUSHNOWAIT, NULL, NULL);
+    return HRESULT_FROM_WIN32(status);
 }
 
 /* The machine-wide default, which is what applies with no user choice made */
@@ -530,24 +566,11 @@ CApplicationAssociationRegistration::SetOneAssociation(
     _In_ LPCWSTR pszQuery,
     _In_ LPCWSTR pszProgId)
 {
-    CStringW strKey = GetUserChoiceKey(atSetType, pszQuery);
-    LPCWSTR pszValue;
-    LSTATUS Status;
-
     UNREFERENCED_PARAMETER(pszAppRegistryName);
-
-    if (strKey.IsEmpty())
+    if (atSetType != AT_FILEEXTENSION && atSetType != AT_URLPROTOCOL)
         return E_INVALIDARG;
 
-    /* The two association types spell the value name differently */
-    pszValue = (atSetType == AT_FILEEXTENSION) ? L"Progid" : L"ProgId";
-
-    Status = SHSetValueW(HKEY_CURRENT_USER, strKey, pszValue, REG_SZ, pszProgId,
-                         (lstrlenW(pszProgId) + 1) * sizeof(WCHAR));
-    if (Status != ERROR_SUCCESS)
-        return HRESULT_FROM_WIN32(Status);
-
-    return S_OK;
+    return SH32_SetUserChoice(pszQuery, atSetType == AT_URLPROTOCOL, pszProgId);
 }
 
 STDMETHODIMP
