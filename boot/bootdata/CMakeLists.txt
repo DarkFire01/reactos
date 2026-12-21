@@ -136,6 +136,10 @@ add_livecd_shortcut("Read Me"
     "shell:windows\\readme.txt"
     ICON "${envvar_systemroot}\\system32\\shell32.dll" ICON_INDEX -152
     DESTINATION "${dir_allusers_desktop}")
+add_livecd_shortcut("Default Programs"
+    "shell:system\\control.exe" CMDLINE_ARGS "defaultprograms.cpl"
+    ICON "${envvar_systemroot}\\system32\\defaultprograms.cpl" ICON_INDEX 0
+    DESTINATION "${dir_startmenu_programs}")
 add_livecd_shortcut("ReactOS Explorer"
     "shell:windows\\explorer.exe" ICON_INDEX 1
     WORKDIR "${envvar_homedrive}${envvar_homepath}"

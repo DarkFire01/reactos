@@ -21,6 +21,7 @@ PowerShellShortcuts=23, PowerShell
 %SystemRoot%\system32\rapps.exe, %RAPPS_TITLE_SHORT%, %RAPPS_DESC%, 0
 
 [ProgramShortcuts]
+%SystemRoot%\system32\control.exe, %DEFAULT_PROGRAMS_TITLE%, %DEFAULT_PROGRAMS_DESC%, 0, , defaultprograms.cpl
 %SystemRoot%\explorer.exe, %EXPLORER_TITLE%, %EXPLORER_DESC%, 1, %HOMEDRIVE%%HOMEPATH%
 %SystemRoot%\system32\rapps.exe, %RAPPS_TITLE%, %RAPPS_DESC%, 0
 %16422%\Internet Explorer\iexplore.exe, %IEXPLORE_TITLE%, %IEXPLORE_DESC%, 0
@@ -77,6 +78,8 @@ PowerShellShortcuts=23, PowerShell
 ;-------------------------------- STRINGS -------------------------------
 
 [Strings]
+DEFAULT_PROGRAMS_TITLE="Default Programs"
+DEFAULT_PROGRAMS_DESC="Choose which programs open files and links."
 ACCESSORIES=Accessories
 SYSTOOLS=System Tools
 ACCESSIBILITY=Accessibility
