@@ -44,8 +44,8 @@ FsRtlNotifyReleaseFastMutex(IN PREAL_NOTIFY_SYNC RealNotifySync)
     /* Release the fast mutex only if no other instance needs it */
     if (!RealNotifySync->OwnerCount)
     {
-        ExReleaseFastMutexUnsafe(&(RealNotifySync->FastMutex));
         RealNotifySync->OwningThread = (ULONG_PTR)0;
+        ExReleaseFastMutexUnsafe(&(RealNotifySync->FastMutex));
     }
 }
 
@@ -98,6 +98,8 @@ FsRtlCancelNotify(IN PDEVICE_OBJECT DeviceObject,
     /* Get REAL_NOTIFY_SYNC struct */
     RealNotifySync = NotifyChange->NotifySync;
 
+    /* Cancellation may arrive outside a file system critical region. */
+    KeEnterCriticalRegion();
     FsRtlNotifyAcquireFastMutex(RealNotifySync);
 
    _SEH2_TRY
@@ -241,6 +243,7 @@ FsRtlCancelNotify(IN PDEVICE_OBJECT DeviceObject,
     _SEH2_FINALLY
     {
         FsRtlNotifyReleaseFastMutex(RealNotifySync);
+        KeLeaveCriticalRegion();
 
         /* If the subject security context was captured, release and free it */
         if (SubjectContext)
