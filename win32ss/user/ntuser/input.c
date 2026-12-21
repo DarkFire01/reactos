@@ -1681,7 +1681,7 @@ InitInputImpl(VOID)
         ASSERT(FALSE);
         return STATUS_UNSUCCESSFUL;
     }
-    KeInitializeTimer(MasterTimer);
+    KeInitializeTimerEx(MasterTimer, SynchronizationTimer);
 
     return STATUS_SUCCESS;
 }

@@ -14,7 +14,7 @@ DBG_DEFAULT_CHANNEL(UserTimer);
 /* GLOBALS *******************************************************************/
 
 static LIST_ENTRY TimersListHead;
-static LONG TimeLast = 0;
+static ULONGLONG NextTimerDue;
 
 /* Windows 2000 has room for 32768 window-less timers */
 /* These values give timer IDs [256,32767], same as on Windows */
@@ -52,6 +52,24 @@ static PERESOURCE TimerLock = NULL;
 
 /* FUNCTIONS *****************************************************************/
 static
+VOID
+FASTCALL
+IntScheduleTimerScan(
+    _In_ ULONGLONG DueTime)
+{
+    LARGE_INTEGER Delay;
+    ULONGLONG Now;
+
+    if (NextTimerDue && NextTimerDue <= DueTime)
+        return;
+
+    Now = KeQueryInterruptTime();
+    Delay.QuadPart = DueTime > Now ? -(LONGLONG)(DueTime - Now) : -1;
+    KeSetTimer(MasterTimer, Delay, NULL);
+    NextTimerDue = DueTime;
+}
+
+static
 PTIMER
 FASTCALL
 CreateTimer(VOID)
@@ -70,14 +88,28 @@ CreateTimer(VOID)
 }
 
 static
+VOID
+FASTCALL
+IntClearTimerReady(
+    _Inout_ PTIMER Timer)
+{
+    if (!(Timer->flags & TMRF_READY))
+        return;
+
+    Timer->flags &= ~TMRF_READY;
+    ClearMsgBitsMask(Timer->pti, QS_TIMER);
+}
+
+static
 BOOL
 FASTCALL
-RemoveTimer(PTIMER pTmr)
+RemoveTimer(
+    _In_opt_ PTIMER pTmr)
 {
   BOOL Ret = FALSE;
   if (pTmr)
   {
-     /* Set the flag, it will be removed when ready */
+     IntClearTimerReady(pTmr);
      RemoveEntryList(&pTmr->ptmrList);
      if ((pTmr->pWnd == NULL) && (!(pTmr->flags & TMRF_SYSTEM))) // System timers are reusable.
      {
@@ -97,16 +129,18 @@ RemoveTimer(PTIMER pTmr)
   return Ret;
 }
 
+static
 PTIMER
 FASTCALL
-FindTimer(PWND Window,
-          UINT_PTR nID,
-          UINT flags)
+FindTimer(
+    _In_opt_ PWND Window,
+    _In_ UINT_PTR nID,
+    _In_ UINT flags)
 {
   PLIST_ENTRY pLE;
   PTIMER pTmr, RetTmr = NULL;
 
-  TimerEnterExclusive();
+  ASSERT(ExIsResourceAcquiredExclusiveLite(TimerLock));
   pLE = TimersListHead.Flink;
   while (pLE != &TimersListHead)
   {
@@ -122,8 +156,6 @@ FindTimer(PWND Window,
 
     pLE = pLE->Flink;
   }
-  TimerLeave();
-
   return RetTmr;
 }
 
@@ -182,18 +214,18 @@ ValidateTimerCallback(PTHREADINFO pti,
   return Ret;
 }
 
-UINT_PTR FASTCALL
-IntSetTimer( PWND Window,
-                  UINT_PTR IDEvent,
-                  UINT Elapse,
-                  TIMERPROC TimerFunc,
-                  INT Type)
+UINT_PTR
+FASTCALL
+IntSetTimer(
+    _In_opt_ PWND Window,
+    _In_ UINT_PTR IDEvent,
+    _In_ UINT Elapse,
+    _In_opt_ TIMERPROC TimerFunc,
+    _In_ INT Type)
 {
   PTIMER pTmr;
   UINT_PTR Ret = IDEvent;
   ULONG ulBitmapIndex;
-  LARGE_INTEGER DueTime;
-  DueTime.QuadPart = (LONGLONG)(-97656); // 1024hz .9765625 ms set to 10.0 ms
 
 #if 0
   /* Windows NT/2k/XP behaviour */
@@ -223,6 +255,7 @@ IntSetTimer( PWND Window,
   if ((Window) && (IDEvent == 0))
      Ret = 1;
 
+  TimerEnterExclusive();
   pTmr = FindTimer(Window, IDEvent, Type);
 
   if ((!pTmr) && (Window == NULL) && (!(Type & TMRF_SYSTEM)))
@@ -234,6 +267,7 @@ IntSetTimer( PWND Window,
       if (ulBitmapIndex == ULONG_MAX)
       {
          IntUnlockWindowlessTimerBitmap();
+         TimerLeave();
          ERR("Unable to find a free window-less timer id\n");
          EngSetLastError(ERROR_NO_SYSTEM_RESOURCES);
          return 0;
@@ -250,10 +284,23 @@ IntSetTimer( PWND Window,
   {
      /* A thread that is going away has already had its timers destroyed */
      if (Window && (Type & TMRF_TIFROMWND) && (Window->head.pti->TIF_flags & TIF_INCLEANUP))
+     {
+        TimerLeave();
         return 0;
+     }
 
      pTmr = CreateTimer();
-     if (!pTmr) return 0;
+     if (!pTmr)
+     {
+        if (!Window && !(Type & TMRF_SYSTEM))
+        {
+           IntLockWindowlessTimerBitmap();
+           RtlClearBit(&WindowLessTimersBitMap, ulBitmapIndex);
+           IntUnlockWindowlessTimerBitmap();
+        }
+        TimerLeave();
+        return 0;
+     }
 
      if (Window && (Type & TMRF_TIFROMWND))
         pTmr->pti = Window->head.pti;
@@ -266,22 +313,20 @@ IntSetTimer( PWND Window,
      }
 
      pTmr->pWnd    = Window;
-     pTmr->cmsCountdown = Elapse;
-     pTmr->cmsRate = Elapse;
-     pTmr->pfn     = TimerFunc;
      pTmr->nID     = IDEvent;
-     pTmr->flags   = Type|TMRF_INIT;
+     pTmr->flags   = Type;
   }
   else
   {
-     pTmr->cmsCountdown = Elapse;
-     pTmr->cmsRate = Elapse;
+     IntClearTimerReady(pTmr);
+     pTmr->flags &= ~TMRF_WAITING;
   }
 
-  ASSERT(MasterTimer != NULL);
-  // Start the timer thread!
-  if (TimersListHead.Flink == TimersListHead.Blink) // There is only one timer
-     KeSetTimer(MasterTimer, DueTime, NULL);
+  pTmr->pfn = TimerFunc;
+  pTmr->cmsRate = Elapse;
+  pTmr->DueTime = KeQueryInterruptTime() + 10000ULL * Elapse;
+  IntScheduleTimerScan(pTmr->DueTime);
+  TimerLeave();
 
   return Ret;
 }
@@ -451,8 +496,7 @@ PostTimerMessages(PWND Window)
            Msg.pt      = gpsi->ptCursor;
 
            MsqPostMessage(pti, &Msg, FALSE, (QS_POSTMESSAGE|QS_ALLPOSTMESSAGE), 0, 0);
-           pTmr->flags &= ~TMRF_READY;
-           ClearMsgBitsMask(pti, QS_TIMER);
+           IntClearTimerReady(pTmr);
            Hit = TRUE;
            // Now move this entry to the end of the list so it will not be
            // called again in the next msg loop.
@@ -476,77 +520,49 @@ VOID
 FASTCALL
 ProcessTimers(VOID)
 {
-  LARGE_INTEGER DueTime;
-  LONG Time;
-  PLIST_ENTRY pLE;
-  PTIMER pTmr;
-  LONG TimerCount = 0;
+    PLIST_ENTRY Entry;
+    PTIMER Timer;
+    ULONGLONG Now, Next = 0;
 
-  TimerEnterExclusive();
-  pLE = TimersListHead.Flink;
-  Time = EngGetTickCount32();
+    TimerEnterExclusive();
+    NextTimerDue = 0;
+    Now = KeQueryInterruptTime();
 
-  DueTime.QuadPart = (LONGLONG)(-97656); // 1024hz .9765625 ms set to 10.0 ms
-
-  while(pLE != &TimersListHead)
-  {
-    pTmr = CONTAINING_RECORD(pLE, TIMER, ptmrList);
-    TimerCount++;
-    if (pTmr->flags & TMRF_WAITING)
+    for (Entry = TimersListHead.Flink; Entry != &TimersListHead; Entry = Entry->Flink)
     {
-       pLE = pTmr->ptmrList.Flink;
-       pTmr = CONTAINING_RECORD(pLE, TIMER, ptmrList);
-       continue;
-    }
+        Timer = CONTAINING_RECORD(Entry, TIMER, ptmrList);
+        if (Timer->flags & TMRF_WAITING)
+            continue;
 
-    if (pTmr->flags & TMRF_INIT)
-    {
-       pTmr->flags &= ~TMRF_INIT; // Skip this run.
-    }
-    else
-    {
-       if (pTmr->cmsCountdown < 0)
-       {
-          ASSERT(pTmr->pti);
-          if ((!(pTmr->flags & TMRF_READY)) && (!(pTmr->pti->TIF_flags & TIF_INCLEANUP)))
-          {
-             if (pTmr->flags & TMRF_ONESHOT)
-                pTmr->flags |= TMRF_WAITING;
+        if (Timer->DueTime <= Now)
+        {
+            /* A delayed scan produces at most one pending expiration per timer. */
+            Timer->DueTime = Now + 10000ULL * Timer->cmsRate;
+            if (!(Timer->flags & TMRF_READY) && !(Timer->pti->TIF_flags & TIF_INCLEANUP))
+            {
+                if (Timer->flags & TMRF_ONESHOT)
+                    Timer->flags |= TMRF_WAITING;
 
-             if (pTmr->flags & TMRF_RIT)
-             {
-                // Hard coded call here, inside raw input thread.
-                pTmr->pfn(NULL, WM_SYSTIMER, pTmr->nID, (LPARAM)pTmr);
-             }
-             else
-             {
-                pTmr->flags |= TMRF_READY; // Set timer ready to be ran.
-                // Set thread message queue for this timer.
-                if (pTmr->pti)
-                {  // Wakeup thread
-                   pTmr->pti->cTimersReady++;
-                   ASSERT(pTmr->pti->pEventQueueServer != NULL);
-                   MsqWakeQueue(pTmr->pti, QS_TIMER, TRUE);
+                if (Timer->flags & TMRF_RIT)
+                {
+                    Timer->pfn(NULL, WM_SYSTIMER, Timer->nID, (LPARAM)Timer);
                 }
-             }
-          }
-          pTmr->cmsCountdown = pTmr->cmsRate;
-       }
-       else
-          pTmr->cmsCountdown -= Time - TimeLast;
+                else
+                {
+                    Timer->flags |= TMRF_READY;
+                    Timer->pti->cTimersReady++;
+                    MsqWakeQueue(Timer->pti, QS_TIMER, TRUE);
+                }
+            }
+        }
+
+        if (!(Timer->flags & TMRF_WAITING) && (!Next || Timer->DueTime < Next))
+            Next = Timer->DueTime;
     }
 
-    pLE = pLE->Flink;
-  }
-
-  // Restart the timer thread!
-  ASSERT(MasterTimer != NULL);
-  KeSetTimer(MasterTimer, DueTime, NULL);
-
-  TimeLast = Time;
-
-  TimerLeave();
-  TRACE("TimerCount = %d\n", TimerCount);
+    if (Next)
+        IntScheduleTimerScan(Next);
+    TimerLeave();
 }
 
 BOOL FASTCALL
