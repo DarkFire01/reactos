@@ -12,6 +12,11 @@
 
 #include "resource.h"
 
+int
+RunWirelessFlyout(
+    _In_ HINSTANCE Instance,
+    _In_ BOOL Tray);
+
 static HINSTANCE g_Instance;
 static HANDLE g_Client;
 static GUID g_Interface;
@@ -382,7 +387,6 @@ wWinMain(
     INITCOMMONCONTROLSEX Controls;
 
     UNREFERENCED_PARAMETER(Previous);
-    UNREFERENCED_PARAMETER(CommandLine);
     UNREFERENCED_PARAMETER(Show);
 
     g_Instance = Instance;
@@ -390,6 +394,9 @@ wWinMain(
     Controls.dwSize = sizeof(Controls);
     Controls.dwICC = ICC_LISTVIEW_CLASSES;
     InitCommonControlsEx(&Controls);
+
+    if (!_wcsicmp(CommandLine, L"/tray") || !_wcsicmp(CommandLine, L"/flyout"))
+        return RunWirelessFlyout(Instance, !_wcsicmp(CommandLine, L"/tray"));
 
     DialogBoxParamW(Instance, MAKEINTRESOURCEW(IDD_MAIN), NULL, MainDlgProc, 0);
     return 0;

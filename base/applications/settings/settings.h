@@ -18,7 +18,6 @@
 #include <strsafe.h>
 #include <wchar.h>
 
-#define WM_WIFI_DONE                (WM_APP + 1)
 #define WM_NET_DONE                 (WM_APP + 2)
 #define WM_SND_DONE                 (WM_APP + 3)
 #define ST_REFRESH_TIMER            1

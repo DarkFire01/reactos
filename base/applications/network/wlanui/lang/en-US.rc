@@ -15,7 +15,56 @@ BEGIN
     LTEXT "", IDC_STATUS, 7, 168, 270, 28
 END
 
+IDD_FLYOUT DIALOGEX 0, 0, 215, 140
+STYLE DS_SHELLFONT | WS_POPUP | WS_CLIPCHILDREN
+EXSTYLE WS_EX_TOOLWINDOW | WS_EX_TOPMOST
+CLASS "ReactOS_WirelessFlyout"
+FONT 9, "Segoe UI", 400, 0, 0x1
+BEGIN
+    COMBOBOX IDC_ADAPTER, 8, 40, 140, 100, CBS_DROPDOWNLIST | WS_VSCROLL | WS_TABSTOP
+    PUSHBUTTON "&Refresh", IDC_SCAN, 156, 39, 50, 15
+    LISTBOX IDC_NETWORKS, 6, 58, 201, 36, LBS_HASSTRINGS | LBS_NOTIFY | LBS_OWNERDRAWFIXED | LBS_NOINTEGRALHEIGHT | WS_VSCROLL | WS_TABSTOP, 0
+    LTEXT "Network security &key:", IDC_KEYLABEL, 10, 92, 140, 12
+    EDITTEXT IDC_KEY, 10, 104, 126, 14, ES_PASSWORD | ES_AUTOHSCROLL | WS_TABSTOP
+    PUSHBUTTON "&Connect", IDC_CONNECT, 146, 104, 55, 15
+    PUSHBUTTON "Cancel", IDC_CANCEL_JOIN, 86, 104, 55, 15
+    CONTROL "Open &Network Connections", IDC_SETTINGS, "Button", BS_OWNERDRAW | WS_TABSTOP, 6, 120, 200, 17
+END
+
 STRINGTABLE
 BEGIN
     IDS_APP_TITLE "Wireless Networks"
+    IDS_WIFI "Wi-Fi"
+    IDS_NETWORKS "Wireless Network Connection"
+    IDS_AVAILABLE "Connections are available"
+    IDS_NOT_CONNECTED "Not connected"
+    IDS_CONNECTED "Connected"
+    IDS_CHECKING "Checking for wireless networks..."
+    IDS_SCANNING "Looking for networks..."
+    IDS_NO_NETWORK "No networks found"
+    IDS_NO_ADAPTER "No Wi-Fi adapter found"
+    IDS_ADAPTER_HELP "Check your network adapter in Device Manager."
+    IDS_NO_SERVICE "Wi-Fi service unavailable"
+    IDS_SERVICE_HELP "Check that WLAN AutoConfig is running."
+    IDS_SCAN_ERROR "Could not refresh the network list."
+    IDS_EMPTY_HELP "Move closer to a network and try again."
+    IDS_CONNECT "&Connect"
+    IDS_DISCONNECT "&Disconnect"
+    IDS_UNSUPPORTED "This network type is not supported."
+    IDS_KEY_ERROR "Enter 8 to 63 characters."
+    IDS_CONNECTING "Connecting..."
+    IDS_DISCONNECTING "Disconnecting..."
+    IDS_JOIN_ERROR "Could not connect to this network."
+    IDS_LEAVE_ERROR "Could not disconnect."
+    IDS_WORK_ERROR "Could not start the Wi-Fi request."
+    IDS_CONNECTIONS "Open &Network Connections"
+    IDS_HIDDEN "Hidden network"
+    IDS_OPEN "Open"
+    IDS_SELECT "Select a network to see connection options."
+    IDS_STATUS "%s  (%lu%%)"
+    IDS_NO_DEVICE "Open &Device Manager"
+    IDS_SERVICE "Open &Services"
+    IDS_ADAPTER_MENU "&Wireless networks"
+    IDS_SECURED "Secured"
+    IDS_UNCONFIRMED "Waiting for a connection..."
 END

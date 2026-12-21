@@ -12,6 +12,9 @@ LANGUAGE LANG_NEUTRAL, SUBLANG_NEUTRAL
 
 #include <reactos/manifest_exe.rc>
 
+IDI_WLANUI ICON "../../../../dll/shellext/netshell/res/netidle.ico"
+IDI_OFFLINE ICON "../../../../dll/shellext/netshell/res/netoff.ico"
+
 /* UTF-8 */
 #pragma code_page(65001)
 
