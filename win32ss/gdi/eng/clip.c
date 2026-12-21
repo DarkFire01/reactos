@@ -200,9 +200,8 @@ IntEngUpdateClipRegion(
     {
         Clip->iDirection = CD_ANY;
 
-        Clip->iDComplexity = (((rcBounds->top == rcBounds->bottom) &&
-                                     (rcBounds->left == rcBounds->right))
-                                     ? DC_TRIVIAL : DC_RECT);
+        /* An empty rectangle clips everything. DC_TRIVIAL would allow the entire surface. */
+        Clip->iDComplexity = DC_RECT;
 
         Clip->iFComplexity = FC_RECT;
         Clip->iMode = TC_RECTANGLES;
