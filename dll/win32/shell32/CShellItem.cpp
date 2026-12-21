@@ -71,26 +71,14 @@ HRESULT CShellItem::get_parent_pidl(LPITEMIDLIST *parent_pidl)
     }
 }
 
-HRESULT CShellItem::get_parent_shellfolder(IShellFolder **ppsf)
+HRESULT
+CShellItem::get_parent_shellfolder(
+    _COM_Outptr_ IShellFolder **ppsf)
 {
-    HRESULT hr;
-    LPITEMIDLIST parent_pidl;
-    CComPtr<IShellFolder>        desktop;
-
-    /* A folder handed in through IParentAndItem is used as is */
     if (m_psfParent)
         return m_psfParent->QueryInterface(IID_PPV_ARG(IShellFolder, ppsf));
 
-    hr = get_parent_pidl(&parent_pidl);
-    if (SUCCEEDED(hr))
-    {
-        hr = SHGetDesktopFolder(&desktop);
-        if (SUCCEEDED(hr))
-            hr = desktop->BindToObject(parent_pidl, NULL, IID_PPV_ARG(IShellFolder, ppsf));
-        ILFree(parent_pidl);
-    }
-
-    return hr;
+    return SHBindToParent(m_pidl, IID_PPV_ARG(IShellFolder, ppsf), NULL);
 }
 
 HRESULT CShellItem::get_shellfolder(IBindCtx *pbc, REFIID riid, void **ppvOut)
@@ -899,14 +887,12 @@ SHCreateItemFromRelativeName(
             return hr;
     }
 
-    {
-        IShellFolder *psfBind = folder.p ? folder.p : desktop.p;
-        hr = psfBind->ParseDisplayName(NULL, pbc, const_cast<LPWSTR>(pszName), NULL, &pidlChild, NULL);
-    }
+    IShellFolder *psfBind = folder.p ? folder.p : desktop.p;
+    hr = psfBind->ParseDisplayName(NULL, pbc, const_cast<LPWSTR>(pszName), NULL, &pidlChild, NULL);
     if (FAILED_UNEXPECTEDLY(hr))
         return hr;
 
-    return SHCreateItemFromIDList(pidlChild, riid, ppv);
+    return SHCreateItemWithParent(pidlFolder, psfBind, pidlChild, riid, ppv);
 }
 
 /***********************************************************************

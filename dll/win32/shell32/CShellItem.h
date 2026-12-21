@@ -41,7 +41,7 @@ public:
     CShellItem();
     ~CShellItem();
     HRESULT get_parent_pidl(LPITEMIDLIST *parent_pidl);
-    HRESULT get_parent_shellfolder(IShellFolder **ppsf);
+    HRESULT get_parent_shellfolder(_COM_Outptr_ IShellFolder **ppsf);
     HRESULT get_shellfolder(IBindCtx *pbc, REFIID riid, void **ppvOut);
     HRESULT get_property_from_folder(REFPROPERTYKEY key, VARIANT *pvar);
     HRESULT get_converted_property(REFPROPERTYKEY key, PROPVARIANT *ppropvar, VARTYPE vt);
