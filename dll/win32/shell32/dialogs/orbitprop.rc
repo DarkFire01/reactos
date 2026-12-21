@@ -1,0 +1,302 @@
+/* Orbit shell properties */
+LANGUAGE LANG_ENGLISH, SUBLANG_ENGLISH_US
+
+#define PROP_STYLE DS_SHELLFONT | DS_CONTROL | WS_CHILD | WS_CAPTION
+#define PROP_TEXT ES_READONLY | ES_AUTOHSCROLL | NOT WS_BORDER | NOT WS_TABSTOP
+#define PROP_RULE(y) CONTROL "", IDC_PROP_RULE + y, "Static", SS_OWNERDRAW, 10, y, 246, 1
+#define PROP_NAME \
+    ICON "", 14000, 12, 8, 24, 24 \
+    EDITTEXT 14001, 73, 11, 183, 15, ES_AUTOHSCROLL
+#define PROP_ATTR(style) \
+    LTEXT "Attributes:", -1, 10, 207, 61, 11 \
+    CONTROL "&Read-only", 14021, "Button", style | WS_TABSTOP, 73, 206, 66, 12 \
+    CONTROL "&Hidden", 14022, "Button", style | WS_TABSTOP, 141, 206, 57, 12 \
+    CONTROL "&Archive", 14023, "Button", style | WS_TABSTOP, 201, 206, 55, 12
+#define PROP_SIZE(y,z) \
+    LTEXT "Size:", -1, 10, y, 61, 11 \
+    EDITTEXT 14011, 73, y, 183, 12, PROP_TEXT \
+    LTEXT "Size on disk:", -1, 10, z, 61, 11 \
+    EDITTEXT 14012, 73, z, 183, 12, PROP_TEXT
+#define PROP_LOCATION(y) \
+    LTEXT "Location:", -1, 10, y, 61, 11 \
+    EDITTEXT 14009, 73, y, 183, 12, PROP_TEXT
+
+IDD_ORBIT_FILE DIALOGEX 0, 0, 266, 232
+STYLE PROP_STYLE
+CAPTION "General"
+FONT 8, "MS Shell Dlg"
+BEGIN
+    PROP_NAME
+    PROP_RULE(34)
+    LTEXT "Type of file:", -1, 10, 41, 61, 11
+    LTEXT "File", 14005, 73, 41, 183, 12, SS_NOPREFIX | SS_ENDELLIPSIS
+    LTEXT "Opens with:", 14006, 10, 58, 61, 11
+    ICON "", 14025, 73, 57, 11, 11, SS_REALSIZEIMAGE | NOT WS_VISIBLE
+    EDITTEXT 14007, 73, 58, 119, 12, PROP_TEXT
+    PUSHBUTTON "&Change...", 14024, 197, 54, 59, 17
+    PROP_RULE(77)
+    PROP_LOCATION(84)
+    PROP_SIZE(100,116)
+    PROP_RULE(134)
+    LTEXT "Created:", -1, 10, 141, 61, 11
+    EDITTEXT 14015, 73, 141, 183, 12, PROP_TEXT
+    LTEXT "Modified:", -1, 10, 158, 61, 11
+    EDITTEXT 14017, 73, 158, 183, 12, PROP_TEXT
+    LTEXT "Accessed:", -1, 10, 175, 61, 11
+    EDITTEXT 14019, 73, 175, 183, 12, PROP_TEXT
+    PROP_RULE(194)
+    PROP_ATTR(BS_AUTOCHECKBOX)
+END
+
+IDD_ORBIT_DIRECTORY DIALOGEX 0, 0, 266, 232
+STYLE PROP_STYLE
+CAPTION "General"
+FONT 8, "MS Shell Dlg"
+BEGIN
+    PROP_NAME
+    PROP_RULE(34)
+    LTEXT "Type:", -1, 10, 43, 61, 11
+    LTEXT "File folder", 14005, 73, 43, 183, 11
+    PROP_LOCATION(62)
+    PROP_RULE(81)
+    PROP_SIZE(91,110)
+    LTEXT "Contains:", -1, 10, 129, 61, 11
+    LTEXT "Calculating...", 14027, 73, 129, 183, 12
+    LTEXT "Some items could not be read.", IDC_PROP_PARTIAL, 73, 142, 183, 12, NOT WS_VISIBLE
+    PROP_RULE(158)
+    LTEXT "Created:", -1, 10, 170, 61, 11
+    EDITTEXT 14015, 73, 170, 183, 12, PROP_TEXT
+    PROP_RULE(194)
+    PROP_ATTR(BS_AUTOCHECKBOX)
+END
+
+IDD_ORBIT_SELECTION DIALOGEX 0, 0, 266, 232
+STYLE PROP_STYLE
+CAPTION "General"
+FONT 8, "MS Shell Dlg"
+BEGIN
+    ICON "", 14000, 12, 8, 24, 24
+    LTEXT "", IDC_PROP_COUNT, 73, 12, 183, 14
+    PROP_RULE(34)
+    LTEXT "Type:", -1, 10, 43, 61, 11
+    LTEXT "", 14005, 73, 43, 183, 12, SS_NOPREFIX | SS_ENDELLIPSIS
+    PROP_LOCATION(62)
+    PROP_RULE(81)
+    PROP_SIZE(91,110)
+    LTEXT "Contains:", -1, 10, 129, 61, 11
+    LTEXT "Calculating...", 14001, 73, 129, 183, 12
+    LTEXT "Some items could not be read.", IDC_PROP_PARTIAL, 73, 142, 183, 12, NOT WS_VISIBLE
+    PROP_RULE(158)
+    LTEXT "A dash means the selected items have different values. Leave it unchanged to keep each item's current setting.", -1, 10, 169, 246, 29
+    PROP_ATTR(BS_AUTO3STATE)
+END
+
+IDD_ORBIT_DETAILS DIALOGEX 0, 0, 266, 232
+STYLE PROP_STYLE
+CAPTION "Details"
+FONT 8, "MS Shell Dlg"
+BEGIN
+    CONTROL "", IDC_PROP_LIST, "SysListView32", WS_TABSTOP | WS_BORDER | LVS_REPORT | LVS_SHOWSELALWAYS | LVS_NOSORTHEADER, 9, 9, 248, 189
+    PUSHBUTTON "&Copy details", IDC_PROP_COPY, 185, 205, 72, 17
+END
+
+IDD_ORBIT_CUSTOMIZE DIALOGEX 0, 0, 266, 232
+STYLE PROP_STYLE
+CAPTION "Customize"
+FONT 8, "MS Shell Dlg"
+BEGIN
+    LTEXT "Folder icon", IDC_PROP_HEADING, 10, 10, 246, 14
+    PROP_RULE(27)
+    LTEXT "Choose how this folder appears in Explorer.", -1, 10, 37, 246, 24
+    ICON "", IDC_FOLDERCUST_ICON, 15, 63, 24, 24
+    LTEXT "", IDC_PROP_SOURCE, 52, 67, 204, 15, SS_PATHELLIPSIS | SS_NOPREFIX
+    PUSHBUTTON "&Change Icon...", IDC_FOLDERCUST_CHANGE_ICON, 52, 97, 87, 17
+    PUSHBUTTON "&Restore Default", IDC_FOLDERCUST_RESTORE_DEFAULTS, 145, 97, 87, 17
+END
+
+IDD_ORBIT_LINK DIALOGEX 0, 0, 266, 232
+STYLE PROP_STYLE
+CAPTION "Shortcut"
+FONT 8, "MS Shell Dlg"
+BEGIN
+    ICON "", IDC_SHORTCUT_ICON, 12, 8, 24, 24
+    EDITTEXT IDC_SHORTCUT_TEXT, 73, 13, 183, 13, PROP_TEXT
+    PROP_RULE(34)
+    LTEXT "Target type:", IDC_SHORTCUT_TYPE, 10, 42, 61, 11
+    EDITTEXT IDC_SHORTCUT_TYPE_EDIT, 73, 42, 183, 12, PROP_TEXT
+    LTEXT "Target location:", IDC_SHORTCUT_LOCATION, 10, 59, 62, 11
+    EDITTEXT IDC_SHORTCUT_LOCATION_EDIT, 73, 59, 183, 12, PROP_TEXT
+    LTEXT "&Target:", IDC_SHORTCUT_TARGET, 10, 78, 61, 11
+    EDITTEXT IDC_SHORTCUT_TARGET_TEXT, 73, 75, 183, 15, ES_AUTOHSCROLL
+    PROP_RULE(99)
+    LTEXT "&Start in:", IDC_SHORTCUT_START_IN, 10, 111, 61, 11
+    EDITTEXT IDC_SHORTCUT_START_IN_EDIT, 73, 108, 183, 15, ES_AUTOHSCROLL
+    LTEXT "Shortcut &key:", IDC_SHORTCUT_KEY, 10, 132, 61, 11
+    CONTROL "", IDC_SHORTCUT_KEY_HOTKEY, "msctls_hotkey32", WS_BORDER | WS_TABSTOP, 73, 129, 183, 15
+    LTEXT "&Run:", IDC_SHORTCUT_RUN, 10, 153, 61, 11
+    COMBOBOX IDC_SHORTCUT_RUN_COMBO, 73, 150, 183, 60, CBS_DROPDOWNLIST | WS_VSCROLL | WS_TABSTOP
+    LTEXT "C&omment:", IDC_SHORTCUT_COMMENT, 10, 174, 61, 11
+    EDITTEXT IDC_SHORTCUT_COMMENT_EDIT, 73, 171, 183, 15, ES_AUTOHSCROLL
+    PROP_RULE(195)
+    PUSHBUTTON "Open &File Location", IDC_SHORTCUT_FIND, 10, 205, 91, 17
+    PUSHBUTTON "&Change Icon...", IDC_SHORTCUT_CHANGE_ICON, 107, 205, 76, 17
+    PUSHBUTTON "A&dvanced...", IDC_SHORTCUT_ADVANCED, 189, 205, 67, 17
+END
+
+IDD_ORBIT_VOLUME DIALOGEX 0, 0, 266, 232
+STYLE PROP_STYLE
+CAPTION "General"
+FONT 8, "MS Shell Dlg"
+BEGIN
+    ICON "", 14016, 12, 8, 24, 24
+    EDITTEXT 14000, 73, 11, 183, 15, ES_AUTOHSCROLL
+    PROP_RULE(34)
+    LTEXT "Type:", -1, 10, 41, 61, 11
+    LTEXT "", 14001, 73, 41, 183, 12
+    LTEXT "File system:", -1, 10, 57, 61, 11
+    LTEXT "", 14002, 73, 57, 183, 12
+    PROP_RULE(74)
+    CONTROL "", 14013, "Static", SS_OWNERDRAW, 11, 83, 9, 8
+    LTEXT "Used space:", -1, 26, 82, 57, 11
+    RTEXT "", 14003, 84, 82, 114, 11
+    RTEXT "", 14004, 199, 82, 57, 11
+    CONTROL "", 14014, "Static", SS_OWNERDRAW, 11, 100, 9, 8
+    LTEXT "Free space:", -1, 26, 99, 57, 11
+    RTEXT "", 14005, 84, 99, 114, 11
+    RTEXT "", 14006, 199, 99, 57, 11
+    CONTROL "", IDC_PROP_RULE + 114, "Static", SS_OWNERDRAW, 83, 114, 173, 1
+    LTEXT "Capacity:", -1, 26, 120, 57, 11
+    RTEXT "", 14007, 84, 120, 114, 11
+    RTEXT "", 14008, 199, 120, 57, 11
+    CONTROL "", 14015, "Static", SS_OWNERDRAW, 74, 137, 118, 47
+    CTEXT "Drive %c", 14009, 76, 187, 114, 11
+    PROP_RULE(202)
+    LTEXT "Volume serial number:", -1, 10, 211, 91, 11
+    LTEXT "", IDC_PROP_SERIAL, 102, 211, 73, 11
+    PUSHBUTTON "Disk &Cleanup", 14010, 180, 207, 76, 17, NOT WS_VISIBLE
+END
+
+IDD_ORBIT_TOOLS DIALOGEX 0, 0, 266, 232
+STYLE PROP_STYLE
+CAPTION "Tools"
+FONT 8, "MS Shell Dlg"
+BEGIN
+    LTEXT "Error checking", IDC_PROP_HEADING, 10, 10, 246, 14
+    PROP_RULE(27)
+    LTEXT "Check the drive for file system errors.", -1, 10, 35, 151, 27
+    PUSHBUTTON "&Check now...", 14000, 166, 34, 90, 17
+    LTEXT "Disk Management", IDC_PROP_STORAGE, 10, 73, 246, 14
+    PROP_RULE(90)
+    LTEXT "View partitions and manage volumes.", -1, 10, 98, 151, 27
+    PUSHBUTTON "&Manage disks...", IDC_PROP_MANAGE, 166, 97, 90, 17
+    PUSHBUTTON "&Defragment now...", 14001, 10, 154, 105, 17, NOT WS_VISIBLE
+    PUSHBUTTON "&Back up now...", 14002, 122, 154, 105, 17, NOT WS_VISIBLE
+END
+
+IDD_ORBIT_HARDWARE DIALOGEX 0, 0, 266, 232
+STYLE PROP_STYLE
+CAPTION "Hardware"
+FONT 8, "MS Shell Dlg"
+BEGIN
+END
+
+IDD_ORBIT_ACCESS DIALOGEX 0, 0, 266, 232
+STYLE PROP_STYLE
+CAPTION "Security"
+FONT 8, "MS Shell Dlg"
+BEGIN
+    LTEXT "Permissions", IDC_PROP_HEADING, 10, 9, 246, 14
+    LTEXT "", IDC_PROP_SOURCE, 10, 27, 246, 13, SS_NOPREFIX | SS_PATHELLIPSIS
+    CONTROL "", IDC_PROP_LIST, "SysListView32", WS_TABSTOP | WS_BORDER | LVS_REPORT | LVS_SHOWSELALWAYS | LVS_NOSORTHEADER, 9, 45, 248, 151
+    PUSHBUTTON "&Copy details", IDC_PROP_COPY, 185, 205, 72, 17
+END
+
+IDD_ORBIT_ADVANCED DIALOGEX 0, 0, 251, 104
+STYLE DS_SHELLFONT | DS_MODALFRAME | WS_POPUP | WS_CAPTION | WS_SYSMENU
+CAPTION "Advanced Properties"
+FONT 9, "Source Sans Pro"
+BEGIN
+    CHECKBOX "Run with &different credentials", IDC_SHORTEX_RUN_DIFFERENT, 12, 12, 225, 12, WS_TABSTOP
+    LTEXT "Prompt for a user account when you open this shortcut.", -1, 23, 31, 215, 28
+    DEFPUSHBUTTON "OK", IDOK, 122, 77, 56, 17
+    PUSHBUTTON "Cancel", IDCANCEL, 184, 77, 56, 17
+END
+
+IDD_ORBIT_CHECK DIALOGEX 0, 0, 262, 120
+STYLE DS_SHELLFONT | DS_MODALFRAME | WS_POPUP | WS_CAPTION | WS_SYSMENU
+CAPTION "Check Disk"
+FONT 9, "Source Sans Pro"
+BEGIN
+    AUTOCHECKBOX "&Automatically fix file system errors", 14000, 12, 11, 238, 13
+    AUTOCHECKBOX "&Scan for and attempt recovery of bad sectors", 14001, 12, 32, 238, 13
+    CONTROL "", 14002, "msctls_progress32", WS_VISIBLE, 12, 57, 238, 11
+    DEFPUSHBUTTON "&Start", IDOK, 132, 93, 56, 17
+    PUSHBUTTON "Cancel", IDCANCEL, 194, 93, 56, 17
+END
+
+IDD_ORBIT_SCOPE DIALOGEX 0, 0, 283, 118
+STYLE DS_SHELLFONT | DS_MODALFRAME | WS_POPUP | WS_CAPTION | WS_SYSMENU
+CAPTION "Confirm Attribute Changes"
+FONT 9, "Source Sans Pro"
+BEGIN
+    LTEXT "Where do you want to apply these changes?", -1, 12, 12, 259, 16
+    AUTORADIOBUTTON "Apply to the selected items &only", IDC_PROP_ONLY, 14, 35, 254, 13, WS_GROUP | WS_TABSTOP
+    AUTORADIOBUTTON "Include &subfolders and files", IDC_PROP_TREE, 14, 54, 254, 13
+    DEFPUSHBUTTON "OK", IDOK, 153, 91, 56, 17, WS_GROUP
+    PUSHBUTTON "Cancel", IDCANCEL, 215, 91, 56, 17
+END
+
+#undef PROP_STYLE
+#undef PROP_TEXT
+#undef PROP_RULE
+#undef PROP_NAME
+#undef PROP_ATTR
+#undef PROP_SIZE
+#undef PROP_LOCATION
+
+STRINGTABLE
+BEGIN
+    IDS_PROP_COUNTS "%u %s, %u %s"
+    IDS_PROP_FILE_ONE "file"
+    IDS_PROP_FILE_MANY "files"
+    IDS_PROP_FOLDER_ONE "folder"
+    IDS_PROP_FOLDER_MANY "folders"
+    IDS_PROP_OWNER "Owner"
+    IDS_PROP_DACL "Permissions"
+    IDS_PROP_NO_DACL "No access list"
+    IDS_PROP_EMPTY_DACL "Empty access list"
+    IDS_PROP_ALLOW "Allow"
+    IDS_PROP_DENY "Deny"
+    IDS_PROP_READ "Read"
+    IDS_PROP_WRITE "Write"
+    IDS_PROP_EXECUTE "Execute"
+    IDS_PROP_DELETE "Delete"
+    IDS_PROP_FULL "Full control"
+    IDS_PROP_INHERITED "Inherited"
+    IDS_PROP_OTHER "Special permissions"
+    IDS_PROP_APPLYING "Applying attributes"
+    IDS_PROP_SELECTED "%u items selected"
+    IDS_PROP_LABEL "Property"
+    IDS_PROP_VALUE "Value"
+    IDS_PROP_NAME "Name"
+    IDS_PROP_TYPE "Item type"
+    IDS_PROP_PATH "Folder path"
+    IDS_PROP_SIZE "Size"
+    IDS_PROP_CREATED "Date created"
+    IDS_PROP_CHANGED "Date modified"
+    IDS_PROP_ACCESSED "Date accessed"
+    IDS_PROP_ATTRIBUTES "Attributes"
+    IDS_PROP_DESCRIPTION "File description"
+    IDS_PROP_FILEVER "File version"
+    IDS_PROP_PRODUCT "Product name"
+    IDS_PROP_PRODUCTVER "Product version"
+    IDS_PROP_COMPANY "Company"
+    IDS_PROP_COPYRIGHT "Copyright"
+    IDS_PROP_ORIGINAL "Original filename"
+    IDS_PROP_INTERNAL "Internal name"
+    IDS_PROP_COMMENTS "Comments"
+    IDS_PROP_LANGUAGE "Language"
+    IDS_PROP_TITLE "%s Properties"
+    IDS_PROP_DEFAULT "Default folder icon"
+    IDS_PROP_UNAVAILABLE "Unavailable"
+END

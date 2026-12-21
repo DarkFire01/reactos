@@ -21,6 +21,8 @@
  */
 
 #include "precomp.h"
+#include "orbitprop.h"
+#include "orbitdialog.h"
 
 #define _USE_MATH_DEFINES
 #include <math.h>
@@ -167,6 +169,7 @@ ChkDskDlg(
     {
         case WM_INITDIALOG:
             SetWindowLongPtr(hwndDlg, DWLP_USER, (LONG_PTR)lParam);
+            OrbitDialog::Attach(hwndDlg);
             InitializeChkDskDialog(hwndDlg, (LPCWSTR)lParam);
             return TRUE;
         case WM_COMMAND:
@@ -390,6 +393,22 @@ BOOL IsDriveFloppyA(LPCSTR pszDriveRoot)
     return IsDriveFloppyW(szRoot);
 }
 
+static
+BOOL
+DriveToolAvailable(
+    _In_ PCWSTR Key)
+{
+    WCHAR path[MAX_PATH];
+    DWORD size = sizeof(path);
+    if (RegGetValueW(HKEY_LOCAL_MACHINE, Key, NULL, RRF_RT_REG_SZ,
+                     NULL, path, &size) != ERROR_SUCCESS)
+        return FALSE;
+
+    PathRemoveArgsW(path);
+    PathUnquoteSpacesW(path);
+    return PathFileExistsW(path);
+}
+
 VOID
 CDrvDefExt::InitGeneralPage(HWND hwndDlg)
 {
@@ -398,7 +417,14 @@ CDrvDefExt::InitGeneralPage(HWND hwndDlg)
     WCHAR wszBuf[128];
     BOOL bRet, bFloppy = FALSE, bHasFS = FALSE;
 
-    bRet = GetVolumeInformationW(m_wszDrive, wszVolumeName, _countof(wszVolumeName), NULL, NULL, NULL, wszFileSystem, _countof(wszFileSystem));
+    DWORD serial = 0, flags = 0;
+    bRet = GetVolumeInformationW(m_wszDrive, wszVolumeName, _countof(wszVolumeName), &serial,
+                                 NULL, &flags, wszFileSystem, _countof(wszFileSystem));
+    if (bRet)
+        StringCchPrintfW(wszBuf, _countof(wszBuf), L"%04X-%04X", HIWORD(serial), LOWORD(serial));
+    else
+        LoadStringW(shell32_hInstance, IDS_PROP_UNAVAILABLE, wszBuf, _countof(wszBuf));
+    SetDlgItemTextW(hwndDlg, IDC_PROP_SERIAL, wszBuf);
     if (bRet)
     {
         /* Set volume label and filesystem */
@@ -425,7 +451,7 @@ CDrvDefExt::InitGeneralPage(HWND hwndDlg)
             break;
         case DRIVE_CDROM: IconId = IDI_SHELL_CDROM; TypeStrId = IDS_DRIVE_CDROM; break;
         case DRIVE_REMOTE: IconId = IDI_SHELL_NETDRIVE; TypeStrId = IDS_DRIVE_NETWORK; break;
-        case DRIVE_RAMDISK: IconId = IDI_SHELL_RAMDISK; break;
+        case DRIVE_RAMDISK: IconId = IDI_SHELL_RAMDISK; TypeStrId = IDS_DRIVE_FIXED; break;
         default: IconId = IDI_SHELL_DRIVE; TypeStrId = IDS_DRIVE_FIXED;
     }
 
@@ -441,6 +467,9 @@ CDrvDefExt::InitGeneralPage(HWND hwndDlg)
         ShowWindow(GetDlgItem(hwndDlg, 14012), FALSE);
     }
     /* volume label textbox */
+    bCanSetLabel = bCanSetLabel && !(flags & FILE_READ_ONLY_VOLUME);
+    SendDlgItemMessageW(hwndDlg, 14000, EM_SETLIMITTEXT, 255, 0);
+    SendDlgItemMessageW(hwndDlg, 14000, EM_SETMODIFY, FALSE, 0);
     SendMessage(GetDlgItem(hwndDlg, 14000), EM_SETREADONLY, !bCanSetLabel, 0);
 
     HICON hIcon = (HICON)LoadImage(shell32_hInstance, MAKEINTRESOURCE(IconId), IMAGE_ICON, 32, 32, LR_SHARED);
@@ -450,10 +479,12 @@ CDrvDefExt::InitGeneralPage(HWND hwndDlg)
         SetDlgItemTextW(hwndDlg, 14001, wszBuf);
 
     ULARGE_INTEGER FreeBytesAvailable, TotalNumberOfBytes;
-    if(GetDiskFreeSpaceExW(m_wszDrive, &FreeBytesAvailable, &TotalNumberOfBytes, NULL))
+    if (GetDiskFreeSpaceExW(m_wszDrive, &FreeBytesAvailable, &TotalNumberOfBytes, NULL) &&
+        TotalNumberOfBytes.QuadPart && FreeBytesAvailable.QuadPart <= TotalNumberOfBytes.QuadPart)
     {
-        /* Init free space percentage used for drawing piechart */
-        m_FreeSpacePerc = (UINT)(FreeBytesAvailable.QuadPart * 100ull / TotalNumberOfBytes.QuadPart);
+        double freeRatio = (double)FreeBytesAvailable.QuadPart / TotalNumberOfBytes.QuadPart;
+        m_UsedRatio = 1.0 - freeRatio;
+        m_FreeSpacePerc = (UINT)(freeRatio * 100);
 
         /* Used space */
         if (SH_FormatByteSize(TotalNumberOfBytes.QuadPart - FreeBytesAvailable.QuadPart, wszBuf, _countof(wszBuf)))
@@ -480,18 +511,9 @@ CDrvDefExt::InitGeneralPage(HWND hwndDlg)
     {
         m_FreeSpacePerc = 0;
 
-        if (SH_FormatByteSize(0, wszBuf, _countof(wszBuf)))
-        {
-            SetDlgItemTextW(hwndDlg, 14003, wszBuf);
-            SetDlgItemTextW(hwndDlg, 14005, wszBuf);
-            SetDlgItemTextW(hwndDlg, 14007, wszBuf);
-        }
-        if (StrFormatByteSizeW(0, wszBuf, _countof(wszBuf)))
-        {
-            SetDlgItemTextW(hwndDlg, 14004, wszBuf);
-            SetDlgItemTextW(hwndDlg, 14006, wszBuf);
-            SetDlgItemTextW(hwndDlg, 14008, wszBuf);
-        }
+        LoadStringW(shell32_hInstance, IDS_PROP_UNAVAILABLE, wszBuf, _countof(wszBuf));
+        for (int id = 14003; id <= 14007; id += 2)
+            SetDlgItemTextW(hwndDlg, id, wszBuf);
     }
 
     /* Set drive description */
@@ -501,7 +523,8 @@ CDrvDefExt::InitGeneralPage(HWND hwndDlg)
     SetDlgItemTextW(hwndDlg, 14009, wszBuf);
 
     /* show disk cleanup button only for fixed drives */
-    ShowWindow(GetDlgItem(hwndDlg, 14010), DriveType == DRIVE_FIXED);
+    ShowWindow(GetDlgItem(hwndDlg, 14010), DriveType == DRIVE_FIXED && DriveToolAvailable(
+        L"SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\Explorer\\MyComputer\\CleanupPath") ? SW_SHOW : SW_HIDE);
 }
 
 INT_PTR CALLBACK
@@ -521,6 +544,7 @@ CDrvDefExt::GeneralPageProc(
 
             CDrvDefExt *pDrvDefExt = reinterpret_cast<CDrvDefExt *>(ppsp->lParam);
             SetWindowLongPtr(hwndDlg, DWLP_USER, (LONG_PTR)pDrvDefExt);
+            OrbitProperties::Attach(hwndDlg, ppsp);
             pDrvDefExt->InitGeneralPage(hwndDlg);
             return TRUE;
         }
@@ -531,7 +555,10 @@ CDrvDefExt::GeneralPageProc(
             if (pDrawItem->CtlID >= 14013 && pDrawItem->CtlID <= 14015)
             {
                 CDrvDefExt *pDrvDefExt = reinterpret_cast<CDrvDefExt *>(GetWindowLongPtr(hwndDlg, DWLP_USER));
-                pDrvDefExt->PaintStaticControls(hwndDlg, pDrawItem);
+                if (GetDlgItem(hwndDlg, IDC_PROP_SERIAL))
+                    OrbitProperties::DrawUsage(pDrawItem, pDrvDefExt->m_UsedRatio);
+                else
+                    pDrvDefExt->PaintStaticControls(hwndDlg, pDrawItem);
                 return TRUE;
             }
             break;
@@ -568,7 +595,7 @@ CDrvDefExt::GeneralPageProc(
             }
             else if (LOWORD(wParam) == 14000) /* Label */
             {
-                if (HIWORD(wParam) == EN_CHANGE)
+                if (HIWORD(wParam) == EN_CHANGE && SendMessageW((HWND)lParam, EM_GETMODIFY, 0, 0))
                     PropSheet_Changed(GetParent(hwndDlg), hwndDlg);
             }
             break;
@@ -584,10 +611,15 @@ CDrvDefExt::GeneralPageProc(
 
                     HRESULT hr = E_FAIL;
                     HWND hLabel = GetDlgItem(hwndDlg, 14000);
+                    if (!SendMessageW(hLabel, EM_GETMODIFY, 0, 0) ||
+                        (GetWindowLongW(hLabel, GWL_STYLE) & ES_READONLY))
+                        return FALSE;
                     WCHAR wszBuf[256];
                     *wszBuf = UNICODE_NULL;
                     if (GetWindowTextW(hLabel, wszBuf, _countof(wszBuf)) || GetWindowTextLengthW(hLabel) == 0)
                         hr = CDrivesFolder::SetDriveLabel(hwndDlg, pDrvDefExt->m_wszDrive, wszBuf);
+                    if (SUCCEEDED(hr))
+                        SendMessageW(hLabel, EM_SETMODIFY, FALSE, 0);
 
                     SetWindowLongPtr(hwndDlg, DWLP_MSGRESULT, FAILED(hr) ? PSNRET_INVALID : PSNRET_NOERROR);
                     return TRUE;
@@ -615,6 +647,18 @@ CDrvDefExt::ExtraPageProc(
         {
             LPPROPSHEETPAGEW ppsp = (LPPROPSHEETPAGEW)lParam;
             SetWindowLongPtr(hwndDlg, DWLP_USER, (LONG_PTR)ppsp->lParam);
+            OrbitProperties::Attach(hwndDlg, ppsp);
+            if (GetDlgItem(hwndDlg, IDC_PROP_MANAGE))
+            {
+                WCHAR path[MAX_PATH];
+                BOOL available = GetSystemDirectoryW(path, _countof(path)) &&
+                                 PathAppendW(path, L"partmgr.exe") && PathFileExistsW(path);
+                EnableWindow(GetDlgItem(hwndDlg, IDC_PROP_MANAGE), available);
+                if (DriveToolAvailable(L"SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\Explorer\\MyComputer\\DefragPath"))
+                    ShowWindow(GetDlgItem(hwndDlg, 14001), SW_SHOW);
+                if (DriveToolAvailable(L"SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\Explorer\\MyComputer\\BackupPath"))
+                    ShowWindow(GetDlgItem(hwndDlg, 14002), SW_SHOW);
+            }
             return TRUE;
         }
         case WM_COMMAND:
@@ -625,8 +669,16 @@ CDrvDefExt::ExtraPageProc(
 
             switch(LOWORD(wParam))
             {
+                case IDC_PROP_MANAGE:
+                    if (GetSystemDirectoryW(wszBuf, _countof(wszBuf)) && PathAppendW(wszBuf, L"partmgr.exe"))
+                        ShellExecuteW(hwndDlg, NULL, wszBuf, NULL, NULL, SW_SHOW);
+                    break;
                 case 14000:
-                    DialogBoxParamW(shell32_hInstance, MAKEINTRESOURCEW(IDD_CHECK_DISK), hwndDlg, ChkDskDlg, (LPARAM)pDrvDefExt->m_wszDrive);
+                {
+                    WORD id = OrbitDialog::Active() ? IDD_ORBIT_CHECK : IDD_CHECK_DISK;
+                    DialogBoxParamW(shell32_hInstance, MAKEINTRESOURCEW(id), hwndDlg,
+                                    ChkDskDlg, (LPARAM)pDrvDefExt->m_wszDrive);
+                }
                     break;
                 case 14001:
                     if (RegGetValueW(HKEY_LOCAL_MACHINE,
@@ -683,7 +735,9 @@ CDrvDefExt::HardwarePageProc(
             Guids[1] = GUID_DEVCLASS_CDROM;
 
             /* create the hardware page */
-            DeviceCreateHardwarePageEx(hwndDlg, Guids, _countof(Guids), HWPD_STANDARDLIST);
+            HWND hardware = DeviceCreateHardwarePageEx(hwndDlg, Guids, _countof(Guids), HWPD_STANDARDLIST);
+            if (hardware && lParam)
+                OrbitProperties::Attach(hardware, (LPCPROPSHEETPAGEW)lParam);
             break;
         }
     }
@@ -793,7 +847,8 @@ CDrvDefExt::AddMainPage(LPFNADDPROPSHEETPAGE pfnAddPage, LPARAM lParam)
     }
 
     HPROPSHEETPAGE hPage;
-    hPage = SH_CreatePropertySheetPageEx(IDD_DRIVE_PROPERTIES, GeneralPageProc, (LPARAM)this,
+    WORD id = OrbitDialog::Active() ? IDD_ORBIT_VOLUME : IDD_DRIVE_PROPERTIES;
+    hPage = SH_CreatePropertySheetPageEx(id, GeneralPageProc, (LPARAM)this,
                                          pszTitle, &PropSheetPageLifetimeCallback<CDrvDefExt>);
     HRESULT hr = AddPropSheetPage(hPage, pfnAddPage, lParam);
     if (FAILED_UNEXPECTEDLY(hr))
@@ -833,22 +888,24 @@ CDrvDefExt::AddPages(LPFNADDPROPSHEETPAGE pfnAddPage, LPARAM lParam)
         HPROPSHEETPAGE hPage;
         if (GetDriveTypeW(m_wszDrive) == DRIVE_FIXED)
         {
-            hPage = SH_CreatePropertySheetPage(IDD_DRIVE_TOOLS,
+            WORD id = OrbitDialog::Active() ? IDD_ORBIT_TOOLS : IDD_DRIVE_TOOLS;
+            hPage = SH_CreatePropertySheetPage(id,
                                                ExtraPageProc,
                                                (LPARAM)this,
                                                NULL);
-            if (hPage)
-                pfnAddPage(hPage, lParam);
+            AddPropSheetPage(hPage, pfnAddPage, lParam);
         }
 
         if (GetDriveTypeW(m_wszDrive) != DRIVE_REMOTE)
         {
-            hPage = SH_CreatePropertySheetPage(IDD_DRIVE_HARDWARE,
+            if (OrbitDialog::Active())
+                OrbitProperties::AddSecurity(m_wszDrive, pfnAddPage, lParam);
+            WORD id = OrbitDialog::Active() ? IDD_ORBIT_HARDWARE : IDD_DRIVE_HARDWARE;
+            hPage = SH_CreatePropertySheetPage(id,
                                                HardwarePageProc,
                                                (LPARAM)this,
                                                NULL);
-            if (hPage)
-                pfnAddPage(hPage, lParam);
+            AddPropSheetPage(hPage, pfnAddPage, lParam);
         }
     }
 

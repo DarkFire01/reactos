@@ -6,6 +6,7 @@
  */
 
 #include "precomp.h"
+#include "orbitprop.h"
 
 WINE_DEFAULT_DEBUG_CHANNEL(shell);
 
@@ -18,8 +19,18 @@ SHELL_GetCaptionFromDataObject(IDataObject *pDO, LPWSTR Buf, UINT cchBuf)
         hr = SHGetNameAndFlagsW(pidl, SHGDN_INFOLDER, Buf, cchBuf, NULL);
         ILFree(pidl);
 
-        if (SUCCEEDED(hr) && DataObject_GetHIDACount(pDO) > 1)
-            StringCchCatW(Buf, cchBuf, L", ...");
+        int count = DataObject_GetHIDACount(pDO);
+        if (SUCCEEDED(hr) && count > 1)
+        {
+            if (OrbitDialog::Active())
+            {
+                WCHAR format[80];
+                LoadStringW(shell32_hInstance, IDS_PROP_SELECTED, format, _countof(format));
+                hr = StringCchPrintfW(Buf, cchBuf, format, count);
+            }
+            else
+                StringCchCatW(Buf, cchBuf, L", ...");
+        }
     }
     return hr;
 }
@@ -222,8 +233,15 @@ EXTERN_C HRESULT
 WINAPI
 SHMultiFileProperties(IDataObject *pDataObject, DWORD dwFlags)
 {
-    if (DataObject_GetHIDACount(pDataObject) == 1)
-        return SHELL32_ShowFilesystemItemPropertiesDialogAsync(pDataObject);
+    CDataObjectHIDA items(pDataObject);
+    if (SUCCEEDED(items.hr()) && items->cidl)
+    {
+        BOOL drives = TRUE;
+        for (UINT i = 0; i < items->cidl && drives; ++i)
+            drives = _ILIsDrive(HIDA_GetPIDLItem(items, i));
+        if (drives || items->cidl == 1)
+            return SHELL32_ShowFilesystemItemPropertiesDialogAsync(pDataObject);
+    }
 
     return ShellPropSheetDialog().ShowAsync(&CLSID_ShellFileDefExt, pDataObject, NULL, NULL);
 }

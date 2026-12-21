@@ -6,6 +6,7 @@
  */
 
 #include "precomp.h"
+#include "dialogs/orbitprop.h"
 
 WINE_DEFAULT_DEBUG_CHANNEL(shell);
 
@@ -56,8 +57,16 @@ AddPropSheetHandlerPages(REFCLSID clsid, IDataObject *pDO, HKEY hkeyProgID, PROP
         // See https://learn.microsoft.com/en-us/windows/win32/api/shobjidl_core/nf-shobjidl_core-ishellpropsheetext-addpages
         if (hr > 0)
         {
-            hr += OldCount;
-            psh.nStartPage = hr - 1;
+            if (clsid == CLSID_ShellLink && psh.pfnCallback == OrbitProperties::SheetCallback &&
+                OldCount > 1 && psh.nPages == OldCount + 1 && hr == 1)
+            {
+                HPROPSHEETPAGE shortcut = psh.phpage[OldCount];
+                MoveMemory(psh.phpage + 2, psh.phpage + 1, (OldCount - 1) * sizeof(*psh.phpage));
+                psh.phpage[1] = shortcut;
+                psh.nStartPage = 1;
+            }
+            else
+                psh.nStartPage = OldCount + hr - 1;
         }
     }
     return hr;
@@ -128,6 +137,21 @@ SHELL32_OpenPropSheet(LPCWSTR pszCaption, HKEY *ahKeys, UINT cKeys,
     psh.hInstance = shell32_hInstance;
     psh.pszCaption = pszCaption;
     psh.pStartPage = pStartPage;
+    WCHAR title[MAX_PATH + 100];
+    if (pclsidDefault && (*pclsidDefault == CLSID_ShellFileDefExt ||
+                          *pclsidDefault == CLSID_ShellDrvDefExt) && OrbitDialog::Active())
+    {
+        psh.dwFlags |= PSH_USECALLBACK;
+        psh.pfnCallback = OrbitProperties::SheetCallback;
+        if (pszCaption && *pszCaption)
+        {
+            WCHAR format[80];
+            LoadStringW(shell32_hInstance, IDS_PROP_TITLE, format, _countof(format));
+            StringCchPrintfW(title, _countof(title), format, pszCaption);
+            psh.dwFlags &= ~PSH_PROPTITLE;
+            psh.pszCaption = title;
+        }
+    }
 
     if (pclsidDefault)
         AddPropSheetHandlerPages(*pclsidDefault, pDO, hKeyProgID, psh);
@@ -154,8 +178,11 @@ SHELL32_OpenPropSheet(LPCWSTR pszCaption, HKEY *ahKeys, UINT cKeys,
         RegCloseKey(hKey);
     }
 
-    if (pStartPage == psh.pStartPage && pStartPage)
+    if (pStartPage)
+    {
+        psh.pStartPage = pStartPage;
         psh.dwFlags |= PSH_USEPSTARTPAGE;
+    }
     INT_PTR Result = SHELL32_PropertySheet(&psh, pDO);
     return (Result != -1);
 }
@@ -181,7 +208,7 @@ SHOpenPropSheetA(
 
     if (pszCaption)
     {
-        strStartPageW = pszCaption;
+        strCaptionW = pszCaption;
         pszCaptionW = strCaptionW;
     }
 

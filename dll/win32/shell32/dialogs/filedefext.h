@@ -65,6 +65,13 @@ private:
     VOID InitOpensWithField(HWND hwndDlg);
     BOOL InitFileType(HWND hwndDlg);
     BOOL InitFilePath(HWND hwndDlg);
+    BOOL ApplyChanges(_In_ HWND Page);
+    void ShowDetails(_In_ HWND Page);
+    static INT_PTR CALLBACK DetailsPageProc(
+        _In_ HWND Page,
+        _In_ UINT Message,
+        _In_ WPARAM Param,
+        _In_ LPARAM Data);
     static BOOL GetFileTimeString(LPFILETIME lpFileTime, LPWSTR pwszResult, UINT cchResult);
     BOOL InitFileAttr(HWND hwndDlg);
     BOOL InitGeneralPage(HWND hwndDlg);
@@ -84,6 +91,11 @@ private:
 	CFileVersionInfo m_VerInfo;
     BOOL m_bDir;
     BOOL m_bMultifile;
+    DWORD m_ChangedAttributes = 0;
+    BOOL m_Orbit = FALSE;
+    BOOL m_HasFolders = FALSE;
+    BOOL m_Partial = FALSE;
+    WCHAR m_ScanRoot[MAX_PATH];
 
     LPITEMIDLIST m_pidlFolder = NULL;
     LPITEMIDLIST *m_pidls = NULL;

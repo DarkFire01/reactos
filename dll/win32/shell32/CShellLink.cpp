@@ -138,6 +138,8 @@
  */
 
 #include "precomp.h"
+#include "dialogs/orbitprop.h"
+#include "dialogs/orbitdialog.h"
 
 #include <appmgmt.h>
 #include <propvarutil.h>
@@ -947,7 +949,7 @@ HRESULT STDMETHODCALLTYPE CShellLink::Save(IStream *stm, BOOL fClearDirty)
      * The other flags will be determined now by the presence or absence of data.
      */
     UINT NT6SimpleFlags = LOBYTE(GetVersion()) > 6 ? (0x00040000 | 0x00400000 | 0x00800000 | 0x02000000) : 0;
-    m_Header.dwFlags &= (SLDF_RUN_WITH_SHIMLAYER | SLDF_RUNAS_USER | SLDF_RUN_IN_SEPARATE |
+    m_Header.dwFlags &= (SLDF_RUN_WITH_SHIMLAYER | SLDF_RUN_IN_SEPARATE |
                          SLDF_HAS_DARWINID | SLDF_FORCE_NO_LINKINFO | NT6SimpleFlags |
 #if (NTDDI_VERSION < NTDDI_LONGHORN)
                          SLDF_HAS_LOGO3ID |
@@ -2724,6 +2726,7 @@ INT_PTR CALLBACK ExtendedShortcutProc(HWND hwndDlg, UINT uMsg,
     switch(uMsg)
     {
         case WM_INITDIALOG:
+            OrbitDialog::Attach(hwndDlg);
             if (lParam)
             {
                 HWND hDlgCtrl = GetDlgItem(hwndDlg, IDC_SHORTEX_RUN_DIFFERENT);
@@ -2993,6 +2996,7 @@ void CShellLink::OnCommand(HWND hwndDlg, int id, HWND hwndCtl, UINT codeNotify)
             if (PickIconDlg(hwndDlg, wszPath, _countof(wszPath), &IconIndex))
             {
                 SetIconLocation(wszPath, IconIndex);
+                SetPropW(hwndDlg, L"ShellLinkChanged", (HANDLE)1);
                 PropSheet_Changed(GetParent(hwndDlg), hwndDlg);
 
                 HICON hIconLarge = CreateShortcutIcon(wszPath, IconIndex);
@@ -3009,12 +3013,15 @@ void CShellLink::OnCommand(HWND hwndDlg, int id, HWND hwndCtl, UINT codeNotify)
 
         case IDC_SHORTCUT_ADVANCED:
         {
-            INT_PTR result = DialogBoxParamW(shell32_hInstance, MAKEINTRESOURCEW(IDD_SHORTCUT_EXTENDED_PROPERTIES), hwndDlg, ExtendedShortcutProc, (LPARAM)m_bRunAs);
+            WORD id = OrbitDialog::Active() ? IDD_ORBIT_ADVANCED : IDD_SHORTCUT_EXTENDED_PROPERTIES;
+            INT_PTR result = DialogBoxParamW(shell32_hInstance, MAKEINTRESOURCEW(id), hwndDlg,
+                                             ExtendedShortcutProc, (LPARAM)m_bRunAs);
             if (result == 1 || result == 0)
             {
                 if (m_bRunAs != result)
                 {
-                    PropSheet_Changed(GetParent(hwndDlg), hwndDlg);
+                    SetPropW(hwndDlg, L"ShellLinkChanged", (HANDLE)1);
+                        PropSheet_Changed(GetParent(hwndDlg), hwndDlg);
                 }
 
                 m_bRunAs = result;
@@ -3025,7 +3032,10 @@ void CShellLink::OnCommand(HWND hwndDlg, int id, HWND hwndCtl, UINT codeNotify)
     if (codeNotify == EN_CHANGE || codeNotify == CBN_SELCHANGE)
     {
         if (!m_bInInit)
+        {
+            SetPropW(hwndDlg, L"ShellLinkChanged", (HANDLE)1);
             PropSheet_Changed(GetParent(hwndDlg), hwndDlg);
+        }
     }
 }
 
@@ -3036,6 +3046,9 @@ LRESULT CShellLink::OnNotify(HWND hwndDlg, int idFrom, LPNMHDR pnmhdr)
 
     if (lppsn->hdr.code == PSN_APPLY)
     {
+        if (!GetPropW(hwndDlg, L"ShellLinkChanged"))
+            return FALSE;
+
         /* set working directory */
         GetDlgItemTextW(hwndDlg, IDC_SHORTCUT_START_IN_EDIT, wszBuf, _countof(wszBuf));
         SetWorkingDirectory(wszBuf);
@@ -3089,9 +3102,17 @@ LRESULT CShellLink::OnNotify(HWND hwndDlg, int idFrom, LPNMHDR pnmhdr)
             m_Header.nShowCommand = (UINT)SendDlgItemMessageW(hwndDlg, IDC_SHORTCUT_RUN_COMBO, CB_GETITEMDATA, index, 0);
         }
 
-        TRACE("This %p m_sLinkPath %S\n", this, m_sLinkPath);
-        Save(m_sLinkPath, TRUE);
-        SHChangeNotify(SHCNE_UPDATEITEM, SHCNF_PATHW, m_sLinkPath, NULL);
+        GetDlgItemTextW(hwndDlg, IDC_SHORTCUT_COMMENT_EDIT, wszBuf, _countof(wszBuf));
+        SetDescription(wszBuf);
+        CStringW path(m_sLinkPath);
+        HRESULT hr = Save(path, TRUE);
+        if (FAILED(hr))
+        {
+            OrbitProperties::ReportError(hwndDlg, HRESULT_CODE(hr), path);
+            SetWindowLongPtr(hwndDlg, DWLP_MSGRESULT, PSNRET_INVALID);
+            return TRUE;
+        }
+        RemovePropW(hwndDlg, L"ShellLinkChanged");
         SetWindowLongPtr(hwndDlg, DWLP_MSGRESULT, PSNRET_NOERROR);
         return TRUE;
     }
@@ -3128,6 +3149,8 @@ CShellLink::SH_ShellLinkDlgProc(HWND hwndDlg, UINT uMsg, WPARAM wParam, LPARAM l
 
             pThis = reinterpret_cast<CShellLink *>(ppsp->lParam);
             SetWindowLongPtr(hwndDlg, DWLP_USER, (LONG_PTR)pThis);
+            OrbitProperties::Attach(hwndDlg, ppsp);
+            SendDlgItemMessageW(hwndDlg, IDC_SHORTCUT_COMMENT_EDIT, EM_SETLIMITTEXT, MAX_PATH - 1, 0);
             return pThis->OnInitDialog(hwndDlg, (HWND)(wParam), lParam);
 
         case WM_NOTIFY:
@@ -3137,7 +3160,21 @@ CShellLink::SH_ShellLinkDlgProc(HWND hwndDlg, UINT uMsg, WPARAM wParam, LPARAM l
             pThis->OnCommand(hwndDlg, LOWORD(wParam), (HWND)lParam, HIWORD(wParam));
             break;
 
+        case PSM_QUERYSIBLINGS:
+            if (wParam == IDD_ORBIT_LINK && lParam)
+            {
+                LPWSTR path = strdupW((PCWSTR)lParam);
+                if (path)
+                {
+                    HeapFree(GetProcessHeap(), 0, pThis->m_sLinkPath);
+                    pThis->m_sLinkPath = path;
+                    SetDlgItemTextW(hwndDlg, IDC_SHORTCUT_TEXT, PathFindFileNameW(path));
+                }
+            }
+            break;
+
         case WM_DESTROY:
+            RemovePropW(hwndDlg, L"ShellLinkChanged");
             pThis->OnDestroy(hwndDlg);
             break;
 
@@ -3154,7 +3191,8 @@ CShellLink::SH_ShellLinkDlgProc(HWND hwndDlg, UINT uMsg, WPARAM wParam, LPARAM l
 
 HRESULT STDMETHODCALLTYPE CShellLink::AddPages(LPFNADDPROPSHEETPAGE pfnAddPage, LPARAM lParam)
 {
-    HPROPSHEETPAGE hPage = SH_CreatePropertySheetPageEx(IDD_SHORTCUT_PROPERTIES, SH_ShellLinkDlgProc,
+    WORD id = OrbitDialog::Active() ? IDD_ORBIT_LINK : IDD_SHORTCUT_PROPERTIES;
+    HPROPSHEETPAGE hPage = SH_CreatePropertySheetPageEx(id, SH_ShellLinkDlgProc,
                                                         (LPARAM)this, NULL, &PropSheetPageLifetimeCallback<CShellLink>);
     HRESULT hr = AddPropSheetPage(hPage, pfnAddPage, lParam);
     if (FAILED_UNEXPECTEDLY(hr))

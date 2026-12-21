@@ -38,6 +38,7 @@ private:
 
     WCHAR m_wszDrive[MAX_PATH];
     UINT m_FreeSpacePerc;
+    double m_UsedRatio = -1.0;
     CComPtr<IDataObject> m_Multiple;
 
     HRESULT AddMainPage(LPFNADDPROPSHEETPAGE pfnAddPage, LPARAM lParam);

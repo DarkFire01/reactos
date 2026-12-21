@@ -20,6 +20,10 @@
  */
 
 #include "precomp.h"
+#include "assocchoice.h"
+#include "orbitprop.h"
+#include "orbitdialog.h"
+#include "orbitfile.h"
 
 #define NTOS_MODE_USER
 #include <ndk/iofuncs.h>
@@ -92,7 +96,7 @@ GetFileStats(PCWSTR pszPath, PULARGE_INTEGER pVirtSize, PULARGE_INTEGER pPhysSiz
 {
     HANDLE hFile = CreateFileW(pszPath, FILE_READ_ATTRIBUTES, FILE_SHARE_READ |
                                FILE_SHARE_WRITE | FILE_SHARE_DELETE, NULL, OPEN_EXISTING,
-                               FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_NO_RECALL, NULL);
+                               FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_NO_RECALL | FILE_FLAG_OPEN_REPARSE_POINT, NULL);
     if (hFile != INVALID_HANDLE_VALUE)
     {
         UINT Attrib = GetFileStats(hFile, pVirtSize, pPhysSize);
@@ -181,7 +185,7 @@ LPCWSTR CFileVersionInfo::GetString(LPCWSTR pwszName)
     }
 
     if (!pwszResult)
-        ERR("VerQueryValueW %ls failed\n", pwszName);
+        TRACE("No version value for %ls\n", pwszName);
     else
         TRACE("%ls: %ls\n", pwszName, pwszResult);
 
@@ -337,13 +341,18 @@ CFileDefExt::InitOpensWithField(HWND hwndDlg)
     BOOL bUnknownApp = TRUE;
     LPCWSTR pwszExt = PathFindExtensionW(m_wszPath);
 
-    // TODO: Use ASSOCSTR_EXECUTABLE with ASSOCF_REMAPRUNDLL | ASSOCF_IGNOREBASECLASS
-    if (RegGetValueW(HKEY_CLASSES_ROOT, pwszExt, L"", RRF_RT_REG_SZ, NULL, wszBuf, &dwSize) == ERROR_SUCCESS)
+    HWND icon = GetDlgItem(hwndDlg, 14025);
+    HICON previous = (HICON)SendMessageW(icon, STM_SETICON, 0, 0);
+    if (previous)
+        DestroyIcon(previous);
+    ShowWindow(icon, SW_HIDE);
+
+    if (SH32_GetUserChoice(pwszExt, FALSE, wszBuf, _countof(wszBuf)) ||
+        RegGetValueW(HKEY_CLASSES_ROOT, pwszExt, L"", RRF_RT_REG_SZ, NULL, wszBuf, &dwSize) == ERROR_SUCCESS)
     {
-        bUnknownApp = FALSE;
-        StringCbCatW(wszBuf, sizeof(wszBuf), L"\\shell\\open\\command");
+        if (FAILED(StringCbCatW(wszBuf, sizeof(wszBuf), L"\\shell\\open\\command")))
+            return;
         dwSize = sizeof(wszPath);
-        // FIXME: Missing FileExt check, see COpenWithList::SetDefaultHandler for details
         // FIXME: Use HCR_GetDefaultVerbW to find the default verb
         if (RegGetValueW(HKEY_CLASSES_ROOT, wszBuf, L"", RRF_RT_REG_SZ, NULL, wszPath, &dwSize) == ERROR_SUCCESS)
         {
@@ -376,12 +385,15 @@ CFileDefExt::InitOpensWithField(HWND hwndDlg)
                              rcDescr.left + cxOffset, rcDescr.top,
                              rcDescr.right - rcDescr.left - cxOffset, rcDescr.bottom - rcDescr.top,
                              SWP_NOZORDER);
-                SendMessageW(hIconCtrl, STM_SETICON, (WPARAM)hIcon, 0);
+                HICON old = (HICON)SendMessageW(hIconCtrl, STM_SETICON, (WPARAM)hIcon, 0);
+                if (old)
+                    DestroyIcon(old);
             } else
                 ERR("Failed to extract icon\n");
 
             if (PathFileExistsW(wszPath))
             {
+                bUnknownApp = FALSE;
                 /* Get file description */
                 CFileVersionInfo VerInfo;
                 VerInfo.Load(wszPath);
@@ -441,7 +453,7 @@ CFileDefExt::InitFileType(HWND hwndDlg)
     }
 
     LPCWSTR pwszExt = PathFindExtensionW(m_wszPath);
-    if (pwszExt[0])
+    if (!m_bDir && pwszExt[0])
     {
         WCHAR wszBuf[256];
 
@@ -466,7 +478,11 @@ CFileDefExt::InitFileType(HWND hwndDlg)
 
     /* Update file icon */
     if (fi.hIcon)
-        SendDlgItemMessageW(hwndDlg, 14000, STM_SETICON, (WPARAM)fi.hIcon, 0);
+    {
+        HICON old = (HICON)SendDlgItemMessageW(hwndDlg, 14000, STM_SETICON, (WPARAM)fi.hIcon, 0);
+        if (old)
+            DestroyIcon(old);
+    }
     else
         ERR("No icon %ls\n", m_wszPath);
 
@@ -498,7 +514,10 @@ CFileDefExt::InitFilePath(HWND hwndDlg)
     }
 
     /* Filename field */
+    SendDlgItemMessageW(hwndDlg, 14001, EM_SETLIMITTEXT,
+                        _countof(m_wszPath) - (pwszFilename - m_wszPath) - 1, 0);
     SetDlgItemTextW(hwndDlg, 14001, pwszFilename);
+    SendDlgItemMessageW(hwndDlg, 14001, EM_SETMODIFY, FALSE, 0);
 
     return TRUE;
 }
@@ -604,6 +623,11 @@ CFileDefExt::InitFileAttr(HWND hwndDlg)
         {
             if (GetFileTimeString(&FileInfo.ftLastAccessTime, wszBuf, _countof(wszBuf)))
                 SetDlgItemTextW(hwndDlg, 14019, wszBuf);
+            else if (m_Orbit)
+            {
+                LoadStringW(shell32_hInstance, IDS_PROP_UNAVAILABLE, wszBuf, _countof(wszBuf));
+                SetDlgItemTextW(hwndDlg, 14019, wszBuf);
+            }
 
             if (GetFileTimeString(&FileInfo.ftLastWriteTime, wszBuf, _countof(wszBuf)))
                 SetDlgItemTextW(hwndDlg, 14017, wszBuf);
@@ -630,10 +654,14 @@ CFileDefExt::InitFileAttr(HWND hwndDlg)
     if (m_bDir)
     {
         // For directories, files have to be counted
+        StringCchCopyW(m_ScanRoot, _countof(m_ScanRoot), m_wszPath);
         m_hWndDirStatsDlg = hwndDlg;
         AddRef();
         if (!SHCreateThread(_CountFolderAndFilesThreadProc, this, 0, NULL))
+        {
+            ShowWindow(GetDlgItem(hwndDlg, IDC_PROP_PARTIAL), SW_SHOW);
             Release();
+        }
     }
 
     /* Hide Advanced button. TODO: Implement advanced dialog and enable this button if filesystem supports compression or encryption */
@@ -697,13 +725,356 @@ CFileDefExt::InitGeneralPage(HWND hwndDlg)
     return TRUE;
 }
 
-/*************************************************************************
- *
- * CFileDefExt::GeneralPageProc
- *
- * wnd proc of 'General' property sheet page
- *
- */
+static const DWORD s_Attributes[] =
+{
+    FILE_ATTRIBUTE_READONLY, FILE_ATTRIBUTE_HIDDEN, FILE_ATTRIBUTE_ARCHIVE
+};
+
+static
+BOOL
+SelectionPath(
+    _In_ PCIDLIST_ABSOLUTE Parent,
+    _In_ PCUIDLIST_RELATIVE Child,
+    _Out_writes_(MAX_PATH) PWSTR Path)
+{
+    PIDLIST_ABSOLUTE pidl = ILCombine(Parent, Child);
+    if (!pidl)
+        return FALSE;
+    BOOL success = SHGetPathFromIDListW(pidl, Path);
+    ILFree(pidl);
+    return success;
+}
+
+static
+INT_PTR
+CALLBACK
+ScopeProc(
+    _In_ HWND Dialog,
+    _In_ UINT Message,
+    _In_ WPARAM Param,
+    _In_ LPARAM Data)
+{
+    if (Message == WM_INITDIALOG)
+    {
+        OrbitDialog::Attach(Dialog);
+        CheckRadioButton(Dialog, IDC_PROP_ONLY, IDC_PROP_TREE, IDC_PROP_ONLY);
+        return TRUE;
+    }
+    if (Message == WM_COMMAND && LOWORD(Param) == IDOK)
+    {
+        EndDialog(Dialog, IsDlgButtonChecked(Dialog, IDC_PROP_TREE) ? IDC_PROP_TREE : IDC_PROP_ONLY);
+        return TRUE;
+    }
+    if (Message == WM_COMMAND && LOWORD(Param) == IDCANCEL)
+    {
+        EndDialog(Dialog, IDCANCEL);
+        return TRUE;
+    }
+    return FALSE;
+}
+
+class AttributeChange
+{
+    DWORD m_Mask;
+    DWORD m_Value;
+    BOOL m_Recurse;
+    CComPtr<IProgressDialog> m_Progress;
+    DWORD m_LastTick = 0;
+
+public:
+    WCHAR FailedPath[MAX_PATH] = {};
+
+    AttributeChange(
+        _In_ HWND Page,
+        _In_ DWORD Mask,
+        _In_ DWORD Value,
+        _In_ BOOL Recurse,
+        _In_ UINT Count) :
+        m_Mask(Mask),
+        m_Value(Value & Mask),
+        m_Recurse(Recurse)
+    {
+        if ((Recurse || Count > 32) &&
+            SUCCEEDED(m_Progress.CoCreateInstance(CLSID_ProgressDialog, IID_IProgressDialog,
+                                                  NULL, CLSCTX_INPROC_SERVER)))
+        {
+            WCHAR title[100];
+            LoadStringW(shell32_hInstance, IDS_PROP_APPLYING, title, _countof(title));
+            m_Progress->SetTitle(title);
+            if (FAILED(m_Progress->StartProgressDialog(GetParent(Page), NULL,
+                                                       PROGDLG_MODAL | PROGDLG_NOPROGRESSBAR, NULL)))
+                m_Progress.Release();
+        }
+    }
+
+    ~AttributeChange()
+    {
+        Stop();
+    }
+
+    void Stop()
+    {
+        if (m_Progress)
+        {
+            m_Progress->StopProgressDialog();
+            m_Progress.Release();
+        }
+    }
+
+    DWORD
+    Apply(
+        _In_ PCWSTR Path)
+    {
+        StringCchCopyW(FailedPath, _countof(FailedPath), Path);
+        if (m_Progress)
+        {
+            if (m_Progress->HasUserCancelled())
+                return ERROR_CANCELLED;
+            DWORD now = GetTickCount();
+            if (!m_LastTick || now - m_LastTick > 150)
+            {
+                m_LastTick = now;
+                m_Progress->SetLine(1, Path, TRUE, NULL);
+            }
+        }
+
+        DWORD old = GetFileAttributesW(Path);
+        if (old == INVALID_FILE_ATTRIBUTES)
+            return GetLastError();
+        DWORD updated = (old & ~m_Mask) | m_Value;
+        if (old != updated)
+        {
+            if (!SetFileAttributesW(Path, updated ? updated : FILE_ATTRIBUTE_NORMAL))
+                return GetLastError();
+            SHChangeNotify(SHCNE_ATTRIBUTES, SHCNF_PATHW, Path, NULL);
+        }
+        if (!m_Recurse || !(old & FILE_ATTRIBUTE_DIRECTORY) || (old & FILE_ATTRIBUTE_REPARSE_POINT))
+            return ERROR_SUCCESS;
+
+        WCHAR child[MAX_PATH];
+        if (!PathCombineW(child, Path, L"*"))
+            return ERROR_FILENAME_EXCED_RANGE;
+        WIN32_FIND_DATAW file;
+        HANDLE find = FindFirstFileW(child, &file);
+        if (find == INVALID_HANDLE_VALUE)
+        {
+            DWORD error = GetLastError();
+            return error == ERROR_FILE_NOT_FOUND ? ERROR_SUCCESS : error;
+        }
+
+        DWORD error = ERROR_SUCCESS;
+        do
+        {
+            if (PathIsDotOrDotDotW(file.cFileName) || (file.dwFileAttributes & FILE_ATTRIBUTE_REPARSE_POINT))
+                continue;
+            if (!PathCombineW(child, Path, file.cFileName))
+            {
+                StringCchCopyW(FailedPath, _countof(FailedPath), Path);
+                error = ERROR_FILENAME_EXCED_RANGE;
+                break;
+            }
+            error = Apply(child);
+            if (error)
+                break;
+        } while (FindNextFileW(find, &file));
+
+        if (!error && GetLastError() != ERROR_NO_MORE_FILES)
+        {
+            error = GetLastError();
+            StringCchCopyW(FailedPath, _countof(FailedPath), Path);
+        }
+        FindClose(find);
+        return error;
+    }
+};
+
+BOOL
+CFileDefExt::ApplyChanges(
+    _In_ HWND Page)
+{
+    DWORD mask = m_ChangedAttributes, flags = 0;
+    for (UINT i = 0; i < _countof(s_Attributes); ++i)
+    {
+        UINT state = IsDlgButtonChecked(Page, 14021 + i);
+        if (state == BST_INDETERMINATE)
+            mask &= ~s_Attributes[i];
+        else if (state == BST_CHECKED)
+            flags |= s_Attributes[i];
+    }
+
+    BOOL recurse = FALSE;
+    if (mask && m_Orbit && (m_bDir || m_HasFolders))
+    {
+        INT_PTR result = DialogBoxParamW(shell32_hInstance, MAKEINTRESOURCEW(IDD_ORBIT_SCOPE),
+                                         Page, ScopeProc, 0);
+        if (result != IDC_PROP_ONLY && result != IDC_PROP_TREE)
+            return FALSE;
+        recurse = result == IDC_PROP_TREE;
+    }
+
+    if (!m_bMultifile && SendDlgItemMessageW(Page, 14001, EM_GETMODIFY, 0, 0))
+    {
+        WCHAR path[MAX_PATH];
+        StringCchCopyW(path, _countof(path), m_wszPath);
+        PWSTR name = PathFindFileNameW(path);
+        int room = (int)_countof(path) - (int)(name - path);
+        int length = GetWindowTextLengthW(GetDlgItem(Page, 14001));
+        DWORD error = ERROR_SUCCESS;
+        if (length >= room)
+            error = ERROR_FILENAME_EXCED_RANGE;
+        else if (!GetDlgItemTextW(Page, 14001, name, room) || wcspbrk(name, L"\\/:*?\"<>|") ||
+                 name[length - 1] == L'.' || name[length - 1] == L' ')
+            error = ERROR_INVALID_NAME;
+
+        OrbitTransfer dialog(Page, 1);
+        if (!error && lstrcmpW(path, m_wszPath))
+        {
+            if (!m_bDir && *PathFindExtensionW(m_wszPath) &&
+                lstrcmpiW(PathFindExtensionW(m_wszPath), PathFindExtensionW(path)) &&
+                !dialog.ConfirmRename(m_wszPath, path))
+                return FALSE;
+
+            if (MoveFileW(m_wszPath, path))
+            {
+                SHChangeNotify(m_bDir ? SHCNE_RENAMEFOLDER : SHCNE_RENAMEITEM,
+                               SHCNF_PATHW, m_wszPath, path);
+                StringCchCopyW(m_wszPath, _countof(m_wszPath), path);
+                WCHAR format[80], title[MAX_PATH + 80];
+                LoadStringW(shell32_hInstance, IDS_PROP_TITLE, format, _countof(format));
+                StringCchPrintfW(title, _countof(title), format, name);
+                SetWindowTextW(GetParent(Page), title);
+                PropSheet_QuerySiblings(GetParent(Page), IDD_ORBIT_LINK, (LPARAM)m_wszPath);
+            }
+            else
+                error = GetLastError();
+        }
+        if (error)
+        {
+            dialog.Failure(FO_RENAME, error, m_wszPath, FALSE, FALSE);
+            return FALSE;
+        }
+        SendDlgItemMessageW(Page, 14001, EM_SETMODIFY, FALSE, 0);
+    }
+
+    UINT count = m_bMultifile ? m_cidl : 1;
+    AttributeChange change(Page, mask, flags, recurse, mask ? count : 0);
+    for (UINT i = 0; mask && i < count; ++i)
+    {
+        WCHAR selected[MAX_PATH];
+        PCWSTR path = m_wszPath;
+        if (m_bMultifile)
+        {
+            if (!SelectionPath(m_pidlFolder, m_pidls[i], selected))
+            {
+                change.Stop();
+                OrbitProperties::ReportError(Page, ERROR_PATH_NOT_FOUND);
+                return FALSE;
+            }
+            path = selected;
+        }
+        DWORD error = change.Apply(path);
+        if (error)
+        {
+            change.Stop();
+            if (error != ERROR_CANCELLED)
+                OrbitProperties::ReportError(Page, error, change.FailedPath);
+            return FALSE;
+        }
+    }
+    m_ChangedAttributes = 0;
+    return TRUE;
+}
+
+void
+CFileDefExt::ShowDetails(
+    _In_ HWND Page)
+{
+    using OrbitProperties::AddRow;
+    HWND list = GetDlgItem(Page, IDC_PROP_LIST);
+    SendMessageW(list, WM_SETREDRAW, FALSE, 0);
+    ListView_DeleteAllItems(list);
+    WCHAR buf[MAX_PATH];
+    SHFILEINFOW info;
+    AddRow(list, IDS_PROP_NAME, PathFindFileNameW(m_wszPath));
+    if (SHGetFileInfoW(m_wszPath, 0, &info, sizeof(info), SHGFI_TYPENAME))
+        AddRow(list, IDS_PROP_TYPE, info.szTypeName);
+
+    VS_FIXEDFILEINFO *version = m_VerInfo.GetFixedInfo();
+    if (version)
+    {
+        AddRow(list, IDS_PROP_DESCRIPTION, m_VerInfo.GetString(L"FileDescription"));
+        StringCchPrintfW(buf, _countof(buf), L"%u.%u.%u.%u",
+                         HIWORD(version->dwFileVersionMS), LOWORD(version->dwFileVersionMS),
+                         HIWORD(version->dwFileVersionLS), LOWORD(version->dwFileVersionLS));
+        AddRow(list, IDS_PROP_FILEVER, buf);
+        AddRow(list, IDS_PROP_PRODUCT, m_VerInfo.GetString(L"ProductName"));
+        AddRow(list, IDS_PROP_PRODUCTVER, m_VerInfo.GetString(L"ProductVersion"));
+        AddRow(list, IDS_PROP_COMPANY, m_VerInfo.GetString(L"CompanyName"));
+        AddRow(list, IDS_PROP_COPYRIGHT, m_VerInfo.GetString(L"LegalCopyright"));
+        AddRow(list, IDS_PROP_ORIGINAL, m_VerInfo.GetString(L"OriginalFilename"));
+        AddRow(list, IDS_PROP_INTERNAL, m_VerInfo.GetString(L"InternalName"));
+        AddRow(list, IDS_PROP_COMMENTS, m_VerInfo.GetString(L"Comments"));
+        AddRow(list, IDS_PROP_LANGUAGE, m_VerInfo.GetLangName());
+    }
+
+    StringCchCopyW(buf, _countof(buf), m_wszPath);
+    PathRemoveFileSpecW(buf);
+    AddRow(list, IDS_PROP_PATH, buf);
+    WIN32_FILE_ATTRIBUTE_DATA data;
+    if (GetFileAttributesExW(m_wszPath, GetFileExInfoStandard, &data))
+    {
+        ULARGE_INTEGER size;
+        size.HighPart = data.nFileSizeHigh;
+        size.LowPart = data.nFileSizeLow;
+        if (!m_bDir && SH_FormatFileSizeWithBytes(&size, buf, _countof(buf)))
+            AddRow(list, IDS_PROP_SIZE, buf);
+        if (GetFileTimeString(&data.ftCreationTime, buf, _countof(buf)))
+            AddRow(list, IDS_PROP_CREATED, buf);
+        if (GetFileTimeString(&data.ftLastWriteTime, buf, _countof(buf)))
+            AddRow(list, IDS_PROP_CHANGED, buf);
+        if (GetFileTimeString(&data.ftLastAccessTime, buf, _countof(buf)))
+            AddRow(list, IDS_PROP_ACCESSED, buf);
+
+        static const WCHAR letters[] = L"RHS DA  NTPLCOIE";
+        PWSTR next = buf;
+        for (UINT i = 0; letters[i]; ++i)
+        {
+            if (letters[i] != L' ' && (data.dwFileAttributes & (1u << i)))
+                *next++ = letters[i];
+        }
+        *next = UNICODE_NULL;
+        AddRow(list, IDS_PROP_ATTRIBUTES, buf);
+    }
+    SendMessageW(list, WM_SETREDRAW, TRUE, 0);
+    InvalidateRect(list, NULL, TRUE);
+}
+
+INT_PTR
+CALLBACK
+CFileDefExt::DetailsPageProc(
+    _In_ HWND Page,
+    _In_ UINT Message,
+    _In_ WPARAM Param,
+    _In_ LPARAM Data)
+{
+    if (Message == WM_INITDIALOG)
+    {
+        LPCPROPSHEETPAGEW info = (LPCPROPSHEETPAGEW)Data;
+        SetWindowLongPtrW(Page, DWLP_USER, info->lParam);
+        OrbitProperties::Attach(Page, info);
+        OrbitProperties::InitList(GetDlgItem(Page, IDC_PROP_LIST));
+        return TRUE;
+    }
+    if (Message == WM_NOTIFY && ((LPNMHDR)Data)->code == PSN_SETACTIVE)
+    {
+        CFileDefExt *ext = (CFileDefExt *)GetWindowLongPtrW(Page, DWLP_USER);
+        ext->ShowDetails(Page);
+    }
+    if (Message == WM_COMMAND && LOWORD(Param) == IDC_PROP_COPY)
+        OrbitProperties::CopyList(GetDlgItem(Page, IDC_PROP_LIST));
+    return FALSE;
+}
+
 
 INT_PTR CALLBACK
 CFileDefExt::GeneralPageProc(HWND hwndDlg, UINT uMsg, WPARAM wParam, LPARAM lParam)
@@ -722,6 +1093,7 @@ CFileDefExt::GeneralPageProc(HWND hwndDlg, UINT uMsg, WPARAM wParam, LPARAM lPar
 
             pFileDefExt = reinterpret_cast<CFileDefExt *>(ppsp->lParam);
             SetWindowLongPtr(hwndDlg, DWLP_USER, (LONG_PTR)pFileDefExt);
+            OrbitProperties::Attach(hwndDlg, ppsp);
             pFileDefExt->InitGeneralPage(hwndDlg);
             break;
         }
@@ -733,17 +1105,17 @@ CFileDefExt::GeneralPageProc(HWND hwndDlg, UINT uMsg, WPARAM wParam, LPARAM lPar
                 oainfo.pcszClass = NULL;
                 oainfo.oaifInFlags = OAIF_REGISTER_EXT | OAIF_FORCE_REGISTRATION;
                 if (SHOpenWithDialog(hwndDlg, &oainfo) == S_OK)
-                {
-                    pFileDefExt->InitGeneralPage(hwndDlg);
-                    PropSheet_Changed(GetParent(hwndDlg), hwndDlg);
-                }
+                    pFileDefExt->InitOpensWithField(hwndDlg);
                 break;
             }
-            else if (LOWORD(wParam) == 14021 || LOWORD(wParam) == 14022 || LOWORD(wParam) == 14023) /* checkboxes */
+            else if (LOWORD(wParam) >= 14021 && LOWORD(wParam) <= 14023 && HIWORD(wParam) == BN_CLICKED)
+            {
+                pFileDefExt->m_ChangedAttributes |= s_Attributes[LOWORD(wParam) - 14021];
                 PropSheet_Changed(GetParent(hwndDlg), hwndDlg);
+            }
             else if (LOWORD(wParam) == 14001) /* Name */
             {
-                if (HIWORD(wParam) == EN_CHANGE)
+                if (HIWORD(wParam) == EN_CHANGE && SendMessageW((HWND)lParam, EM_GETMODIFY, 0, 0))
                     PropSheet_Changed(GetParent(hwndDlg), hwndDlg);
             }
             break;
@@ -752,57 +1124,29 @@ CFileDefExt::GeneralPageProc(HWND hwndDlg, UINT uMsg, WPARAM wParam, LPARAM lPar
             LPPSHNOTIFY lppsn = (LPPSHNOTIFY)lParam;
             if (lppsn->hdr.code == PSN_APPLY)
             {
-                /* Update attributes first */
-                DWORD dwAttr = GetFileAttributesW(pFileDefExt->m_wszPath);
-                if (dwAttr)
-                {
-                    dwAttr &= ~(FILE_ATTRIBUTE_READONLY|FILE_ATTRIBUTE_HIDDEN|FILE_ATTRIBUTE_ARCHIVE);
-
-                    if (BST_CHECKED == SendDlgItemMessageW(hwndDlg, 14021, BM_GETCHECK, 0, 0))
-                        dwAttr |= FILE_ATTRIBUTE_READONLY;
-                    if (BST_CHECKED == SendDlgItemMessageW(hwndDlg, 14022, BM_GETCHECK, 0, 0))
-                        dwAttr |= FILE_ATTRIBUTE_HIDDEN;
-                    if (BST_CHECKED == SendDlgItemMessageW(hwndDlg, 14023, BM_GETCHECK, 0, 0))
-                        dwAttr |= FILE_ATTRIBUTE_ARCHIVE;
-
-                    if (!SetFileAttributesW(pFileDefExt->m_wszPath, dwAttr))
-                        ERR("SetFileAttributesW failed\n");
-                }
-
-                /* Update filename now */
-                WCHAR wszBuf[MAX_PATH];
-                StringCchCopyW(wszBuf, _countof(wszBuf), pFileDefExt->m_wszPath);
-                LPWSTR pwszFilename = PathFindFileNameW(wszBuf);
-                UINT cchFilenameMax = _countof(wszBuf) - (pwszFilename - wszBuf);
-                if (GetDlgItemTextW(hwndDlg, 14001, pwszFilename, cchFilenameMax))
-                {
-                    if (!MoveFileW(pFileDefExt->m_wszPath, wszBuf))
-                        ERR("MoveFileW failed\n");
-                }
-
-                SetWindowLongPtr(hwndDlg, DWLP_MSGRESULT, PSNRET_NOERROR);
+                BOOL success = pFileDefExt->ApplyChanges(hwndDlg);
+                SetWindowLongPtr(hwndDlg, DWLP_MSGRESULT, success ? PSNRET_NOERROR : PSNRET_INVALID);
                 return TRUE;
             }
             break;
         }
         case PSM_QUERYSIBLINGS:
-        {
-            // reset icon
-            HWND hIconCtrl = GetDlgItem(hwndDlg, 14025);
-            HICON hIcon = (HICON)SendMessageW(hIconCtrl, STM_GETICON, 0, 0);
-            DestroyIcon(hIcon);
-            hIcon = NULL;
-            SendMessageW(hIconCtrl, STM_SETICON, (WPARAM)hIcon, 0);
-
-            // refresh the page
-            pFileDefExt->InitGeneralPage(hwndDlg);
-            return FALSE;   // continue
-        }
+            pFileDefExt->InitFileType(hwndDlg);
+            return FALSE;
         case WM_DESTROY:
+        {
             InterlockedIncrement(&pFileDefExt->m_Destroyed);
+            HICON icon = (HICON)SendDlgItemMessageW(hwndDlg, 14000, STM_SETICON, 0, 0);
+            if (icon)
+                DestroyIcon(icon);
+            icon = (HICON)SendDlgItemMessageW(hwndDlg, 14025, STM_SETICON, 0, 0);
+            if (icon)
+                DestroyIcon(icon);
             break;
+        }
         case WM_UPDATEDIRSTATS:
-            pFileDefExt->UpdateDirStatsResults();
+            if ((CFileDefExt *)wParam == pFileDefExt)
+                pFileDefExt->UpdateDirStatsResults();
             break;
     }
 
@@ -814,24 +1158,43 @@ struct DIRTREESTATS
     PDWORD pDirCount, pFileCount;
     PULARGE_INTEGER pTotVirtSize, pTotPhysSize;
     UINT nTick;
-    UINT fAttribSet, fAttribAll;
-    BOOL bMultipleTypes;
-    BOOL bDeepRecurse;
-    WCHAR szType[max(100, RTL_FIELD_SIZE(SHFILEINFOA, szTypeName))];
 };
 
 void
 CFileDefExt::UpdateDirStatsResults()
 {
     WCHAR fmt[200], buf[200];
-    LoadStringW(shell32_hInstance, IDS_FILE_FOLDER, fmt, _countof(fmt));
-    wsprintfW(buf, fmt, m_cFiles, m_cFolders - (m_bMultifile ? 0 : 1));
+    UINT folders = m_cFolders;
+    if (!m_bMultifile && folders)
+        folders -= 1;
+    if (m_Orbit)
+    {
+        WCHAR filesText[32], foldersText[32];
+        LoadStringW(shell32_hInstance, IDS_PROP_COUNTS, fmt, _countof(fmt));
+        LoadStringW(shell32_hInstance, m_cFiles == 1 ? IDS_PROP_FILE_ONE : IDS_PROP_FILE_MANY,
+                    filesText, _countof(filesText));
+        LoadStringW(shell32_hInstance, folders == 1 ? IDS_PROP_FOLDER_ONE : IDS_PROP_FOLDER_MANY,
+                    foldersText, _countof(foldersText));
+        StringCchPrintfW(buf, _countof(buf), fmt, m_cFiles, filesText, folders, foldersText);
+    }
+    else
+    {
+        LoadStringW(shell32_hInstance, IDS_FILE_FOLDER, fmt, _countof(fmt));
+        StringCchPrintfW(buf, _countof(buf), fmt, m_cFiles, folders);
+    }
+    if (m_Partial)
+        ShowWindow(GetDlgItem(m_hWndDirStatsDlg, IDC_PROP_PARTIAL), SW_SHOW);
     SetDlgItemTextW(m_hWndDirStatsDlg, m_bMultifile ? 14001 : 14027, buf);
 
     if (SH_FormatFileSizeWithBytes(&m_DirSize, buf, _countof(buf)))
         SetDlgItemTextW(m_hWndDirStatsDlg, 14011, buf);
     if (SH_FormatFileSizeWithBytes(&m_DirSizeOnDisc, buf, _countof(buf)))
         SetDlgItemTextW(m_hWndDirStatsDlg, 14012, buf);
+    if (m_Orbit)
+    {
+        InvalidateRect(GetDlgItem(m_hWndDirStatsDlg, 14011), NULL, TRUE);
+        InvalidateRect(GetDlgItem(m_hWndDirStatsDlg, 14012), NULL, TRUE);
+    }
 }
 
 void
@@ -842,11 +1205,6 @@ CFileDefExt::InitDirStats(struct DIRTREESTATS *pStats)
     pStats->pTotVirtSize = &m_DirSize;
     pStats->pTotPhysSize = &m_DirSizeOnDisc;
     pStats->nTick = GetTickCount();
-    pStats->fAttribSet = ~0ul;
-    pStats->fAttribAll = 0;
-    pStats->bDeepRecurse = FALSE;
-    pStats->bMultipleTypes = !m_bMultifile; // Only the Multifile page wants to know
-    pStats->szType[0] = UNICODE_NULL;
 }
 
 static UINT
@@ -865,8 +1223,6 @@ ProcessDirStatsItem(PCWSTR pszPath, DIRTREESTATS &Stats, WIN32_FIND_DATAW *pWFD)
             return fAttrib;
     }
 
-    Stats.fAttribSet &= fAttrib;
-    Stats.fAttribAll |= fAttrib;
     if (fAttrib & FILE_ATTRIBUTE_DIRECTORY)
     {
         (*Stats.pDirCount)++;
@@ -878,17 +1234,6 @@ ProcessDirStatsItem(PCWSTR pszPath, DIRTREESTATS &Stats, WIN32_FIND_DATAW *pWFD)
         Stats.pTotPhysSize->QuadPart += nPhysSize.QuadPart;
     }
 
-    if (!Stats.bMultipleTypes)
-    {
-        SHFILEINFOW shfi;
-        if (!SHGetFileInfoW(pszPath, fAttrib, &shfi, sizeof(shfi),
-                            SHGFI_TYPENAME | SHGFI_USEFILEATTRIBUTES))
-            Stats.bMultipleTypes = TRUE;
-        else if (!Stats.szType[0])
-            wcscpy(Stats.szType, shfi.szTypeName);
-        else
-            Stats.bMultipleTypes = lstrcmpW(Stats.szType, shfi.szTypeName);
-    }
     return fAttrib;
 }
 
@@ -899,12 +1244,12 @@ CFileDefExt::WalkDirTree(PCWSTR pszBase, struct DIRTREESTATS *pStats, WIN32_FIND
     wfd.dwFileAttributes = ProcessDirStatsItem(pszBase, *pStats, pWFD);
     if (wfd.dwFileAttributes == INVALID_FILE_ATTRIBUTES)
         return FALSE;
-    if (!(wfd.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY))
+    if (!(wfd.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) || (wfd.dwFileAttributes & FILE_ATTRIBUTE_REPARSE_POINT))
         return TRUE;
 
     BOOL bSuccess = TRUE;
     SIZE_T cch = lstrlenW(pszBase);
-    PWSTR pszFull = (PWSTR)SHAlloc((cch + MAX_PATH) * sizeof(*pszFull));
+    PWSTR pszFull = (PWSTR)SHAlloc((cch + 1 + MAX_PATH) * sizeof(*pszFull));
     if (!pszFull)
         return FALSE;
     PWSTR pszFile = pszFull + cch;
@@ -913,89 +1258,127 @@ CFileDefExt::WalkDirTree(PCWSTR pszBase, struct DIRTREESTATS *pStats, WIN32_FIND
     HANDLE hFind = FindFirstFileW(pszFull, &wfd);
     if (hFind != INVALID_HANDLE_VALUE)
     {
-        for (; bSuccess && !IsDestroyed();)
+        while (!IsDestroyed())
         {
             UINT nTickNow = GetTickCount();
             if (nTickNow - pStats->nTick >= 500)
             {
                 pStats->nTick = nTickNow;
-                SendMessageW(m_hWndDirStatsDlg, WM_UPDATEDIRSTATS, 0, 0);
+                SendMessageW(m_hWndDirStatsDlg, WM_UPDATEDIRSTATS, (WPARAM)this, 0);
             }
 
             wcscpy(pszFile, wfd.cFileName);
             if (!(wfd.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY))
             {
-                bSuccess = ProcessDirStatsItem(pszFull, *pStats, NULL);
+                if (ProcessDirStatsItem(pszFull, *pStats, NULL) == INVALID_FILE_ATTRIBUTES)
+                    bSuccess = FALSE;
             }
             else if (!PathIsDotOrDotDotW(wfd.cFileName))
             {
-                bSuccess = WalkDirTree(pszFull, pStats, &wfd);
-                pStats->bDeepRecurse |= bSuccess;
+                if (!WalkDirTree(pszFull, pStats, &wfd))
+                    bSuccess = FALSE;
             }
 
             if (!FindNextFileW(hFind, &wfd))
+            {
+                if (GetLastError() != ERROR_NO_MORE_FILES)
+                    bSuccess = FALSE;
                 break;
+            }
         }
         FindClose(hFind);
     }
+    else if (GetLastError() != ERROR_FILE_NOT_FOUND)
+        bSuccess = FALSE;
     SHFree(pszFull);
     return bSuccess;
+}
+
+struct SelectionInfo
+{
+    WCHAR Type[100];
+    WCHAR Location[MAX_PATH];
+    DWORD Common;
+    DWORD Any;
+    BOOL Valid;
+};
+
+static
+void
+ShowSelection(
+    _In_ HWND Page,
+    _In_ const SelectionInfo *Info)
+{
+    SetDlgItemTextW(Page, 14005, Info->Type);
+    SetDlgItemTextW(Page, 14009, Info->Location);
+    for (UINT i = 0; i < _countof(s_Attributes); ++i)
+    {
+        DWORD flag = s_Attributes[i];
+        UINT state = (Info->Common & flag) ? BST_CHECKED :
+                     (Info->Any & flag) ? BST_INDETERMINATE : BST_UNCHECKED;
+        CheckDlgButton(Page, 14021 + i, state);
+        if (Info->Valid && GetDlgItem(Page, IDC_PROP_COUNT))
+            EnableWindow(GetDlgItem(Page, 14021 + i), TRUE);
+    }
 }
 
 void
 CFileDefExt::InitMultifilePageThread()
 {
-    DIRTREESTATS Stats;
-    InitDirStats(&Stats);
-
-    // MSDN says CFSTR_SHELLIDLIST and SHGDN_FORPARSING must be supported so that is what we use
-    for (SIZE_T i = 0; i < m_cidl; ++i)
+    SelectionInfo info = {};
+    info.Common = MAXDWORD;
+    info.Valid = TRUE;
+    BOOL mixedType = FALSE, mixedLocation = FALSE;
+    WCHAR path[MAX_PATH];
+    for (UINT i = 0; i < m_cidl && !IsDestroyed(); ++i)
     {
-        PIDLIST_ABSOLUTE pidl = ILCombine(m_pidlFolder, m_pidls[i]);
-        if (!pidl)
-            return;
-        PWSTR pszAbsPath;
-        HRESULT hr = SHELL_DisplayNameOf(NULL, pidl, SHGDN_FORPARSING, &pszAbsPath);
-        ILFree(pidl);
-        if (FAILED(hr))
-            return;
-        BOOL bSuccess = WalkDirTree(pszAbsPath, &Stats, NULL);
-        SHFree(pszAbsPath);
-        if (!bSuccess)
-            return;
+        if (!SelectionPath(m_pidlFolder, m_pidls[i], path))
+        {
+            info.Valid = FALSE;
+            continue;
+        }
+
+        DWORD attrs = GetFileAttributesW(path);
+        if (attrs == INVALID_FILE_ATTRIBUTES)
+        {
+            info.Valid = FALSE;
+            continue;
+        }
+        info.Common &= attrs;
+        info.Any |= attrs;
+        if (!mixedType)
+        {
+            SHFILEINFOW item;
+            if (!SHGetFileInfoW(path, attrs, &item, sizeof(item), SHGFI_TYPENAME | SHGFI_USEFILEATTRIBUTES))
+                mixedType = TRUE;
+            else if (!*info.Type)
+                StringCchCopyW(info.Type, _countof(info.Type), item.szTypeName);
+            else
+                mixedType = lstrcmpiW(info.Type, item.szTypeName) != 0;
+        }
+        PathRemoveFileSpecW(path);
+        if (!*info.Location)
+            StringCchCopyW(info.Location, _countof(info.Location), path);
+        else if (lstrcmpiW(info.Location, path))
+            mixedLocation = TRUE;
     }
+    if (IsDestroyed())
+        return;
+    if (mixedType || !info.Valid)
+        LoadStringW(shell32_hInstance, IDS_MULTIPLETYPES, info.Type, _countof(info.Type));
+    if (mixedLocation || !info.Valid)
+        LoadStringW(shell32_hInstance, IDS_VARIOUSFOLDERS, info.Location, _countof(info.Location));
+    SendMessageW(m_hWndDirStatsDlg, WM_UPDATEDIRSTATS, (WPARAM)this, (LPARAM)&info);
 
-    UpdateDirStatsResults();
-    if (Stats.bMultipleTypes)
-        LoadStringW(shell32_hInstance, IDS_MULTIPLETYPES, Stats.szType, _countof(Stats.szType));
-    SetDlgItemTextW(m_hWndDirStatsDlg, 14005, Stats.szType);
-
-    PWSTR pszDir = NULL;
-    HRESULT hr = E_FAIL;
-    if (!Stats.bDeepRecurse)
-        hr = SHELL_DisplayNameOf(NULL, m_pidlFolder, SHGDN_FORPARSING | SHGDN_FORADDRESSBAR, &pszDir);
-    if (SUCCEEDED(hr))
+    DIRTREESTATS stats;
+    InitDirStats(&stats);
+    for (UINT i = 0; i < m_cidl && !IsDestroyed(); ++i)
     {
-        SetDlgItemTextW(m_hWndDirStatsDlg, 14009, pszDir);
+        if (!SelectionPath(m_pidlFolder, m_pidls[i], path) || !WalkDirTree(path, &stats, NULL))
+            m_Partial = TRUE;
     }
-    else
-    {
-        LoadStringW(shell32_hInstance, IDS_VARIOUSFOLDERS, Stats.szType, _countof(Stats.szType));
-        SetDlgItemTextW(m_hWndDirStatsDlg, 14009, Stats.szType);
-    }
-    SHFree(pszDir);
-
-    #define SetMultifileDlgFileAttr(attr, id) do \
-    { \
-        if (Stats.fAttribSet & (attr)) \
-            CheckDlgButton(m_hWndDirStatsDlg, (id), BST_CHECKED); \
-        else if (Stats.fAttribAll & (attr)) \
-            CheckDlgButton(m_hWndDirStatsDlg, (id), BST_INDETERMINATE); \
-    } while (0)
-    SetMultifileDlgFileAttr(FILE_ATTRIBUTE_READONLY, 14021);
-    SetMultifileDlgFileAttr(FILE_ATTRIBUTE_HIDDEN, 14022);
-    SetMultifileDlgFileAttr(FILE_ATTRIBUTE_ARCHIVE, 14023);
-    #undef SetMultifileDlgFileAttr
+    if (!IsDestroyed())
+        SendMessageW(m_hWndDirStatsDlg, WM_UPDATEDIRSTATS, (WPARAM)this, 0);
 }
 
 DWORD CALLBACK
@@ -1013,31 +1396,45 @@ CFileDefExt::InitMultifilePage(HWND hwndDlg)
     HICON hIco = LoadIconW(shell32_hInstance, MAKEINTRESOURCEW(IDI_SHELL_MULTIPLE_FILES));
     SendDlgItemMessageW(hwndDlg, 14000, STM_SETICON, (WPARAM)hIco, 0);
 
-    // We are lazy and just reuse the directory page so we must tweak some controls
-    HWND hCtrl = GetDlgItem(hwndDlg, 14001);
-    SetWindowLongPtrW(hCtrl, GWL_STYLE, GetWindowLongPtrW(GetDlgItem(hwndDlg, 14027), GWL_STYLE));
-    SetWindowLongPtrW(hCtrl, GWL_EXSTYLE, 0);
-    SendMessageW(hCtrl, EM_SETREADONLY, TRUE, 0);
-    SetDlgItemTextW(hwndDlg, 14005, NULL);
-    
-    static const WORD idAttr[] = { 14021, 14022, 14023 };
-    for (SIZE_T i = 0; i < _countof(idAttr); ++i)
+    if (m_Orbit)
     {
-        hCtrl = GetDlgItem(hwndDlg, idAttr[i]);
-        SendMessageW(hCtrl, BM_SETSTYLE, BS_AUTO3STATE, TRUE);
-        EnableWindow(hCtrl, FALSE);
+        WCHAR format[80], label[100];
+        LoadStringW(shell32_hInstance, IDS_PROP_SELECTED, format, _countof(format));
+        StringCchPrintfW(label, _countof(label), format, m_cidl);
+        SetDlgItemTextW(hwndDlg, IDC_PROP_COUNT, label);
+        for (UINT i = 0; i < _countof(s_Attributes); ++i)
+            EnableWindow(GetDlgItem(hwndDlg, 14021 + i), FALSE);
     }
+    else
+    {
+        HWND hCtrl = GetDlgItem(hwndDlg, 14001);
+        SetWindowLongPtrW(hCtrl, GWL_STYLE, GetWindowLongPtrW(GetDlgItem(hwndDlg, 14027), GWL_STYLE));
+        SetWindowLongPtrW(hCtrl, GWL_EXSTYLE, 0);
+        SendMessageW(hCtrl, EM_SETREADONLY, TRUE, 0);
+        SetDlgItemTextW(hwndDlg, 14005, NULL);
 
-    static const WORD idUnused[] = { 14026, 14027, 14028, 14014, 14015 };
-    for (SIZE_T i = 0; i < _countof(idUnused); ++i)
-        DestroyWindow(GetDlgItem(hwndDlg, idUnused[i]));
+        static const WORD idAttr[] = { 14021, 14022, 14023 };
+        for (SIZE_T i = 0; i < _countof(idAttr); ++i)
+        {
+            hCtrl = GetDlgItem(hwndDlg, idAttr[i]);
+            SendMessageW(hCtrl, BM_SETSTYLE, BS_AUTO3STATE, TRUE);
+            EnableWindow(hCtrl, FALSE);
+        }
+
+        static const WORD idUnused[] = { 14026, 14027, 14028, 14014, 14015 };
+        for (SIZE_T i = 0; i < _countof(idUnused); ++i)
+            DestroyWindow(GetDlgItem(hwndDlg, idUnused[i]));
+    }
 
     if (!m_cidl)
         return;
 
     AddRef();
     if (!SHCreateThread(_InitializeMultifileThreadProc, this, CTF_COINIT, NULL))
+    {
+        ShowWindow(GetDlgItem(hwndDlg, IDC_PROP_PARTIAL), SW_SHOW);
         Release();
+    }
 }
 
 /*************************************************************************
@@ -1059,14 +1456,39 @@ CFileDefExt::MultifilePageProc(HWND hwndDlg, UINT uMsg, WPARAM wParam, LPARAM lP
                 break;
             pFileDefExt = reinterpret_cast<CFileDefExt *>(ppsp->lParam);
             SetWindowLongPtr(hwndDlg, DWLP_USER, (LONG_PTR)pFileDefExt);
+            OrbitProperties::Attach(hwndDlg, ppsp);
             pFileDefExt->InitMultifilePage(hwndDlg);
             break;
         }
+        case WM_COMMAND:
+            if (LOWORD(wParam) >= 14021 && LOWORD(wParam) <= 14023 && HIWORD(wParam) == BN_CLICKED)
+            {
+                pFileDefExt->m_ChangedAttributes |= s_Attributes[LOWORD(wParam) - 14021];
+                PropSheet_Changed(GetParent(hwndDlg), hwndDlg);
+            }
+            break;
+        case WM_NOTIFY:
+            if (((LPNMHDR)lParam)->code == PSN_APPLY)
+            {
+                BOOL success = pFileDefExt->ApplyChanges(hwndDlg);
+                SetWindowLongPtrW(hwndDlg, DWLP_MSGRESULT, success ? PSNRET_NOERROR : PSNRET_INVALID);
+                return TRUE;
+            }
+            break;
         case WM_DESTROY:
             InterlockedIncrement(&pFileDefExt->m_Destroyed);
             break;
         case WM_UPDATEDIRSTATS:
-            pFileDefExt->UpdateDirStatsResults();
+            if ((CFileDefExt *)wParam != pFileDefExt)
+                break;
+            if (lParam)
+            {
+                const SelectionInfo *info = (const SelectionInfo *)lParam;
+                pFileDefExt->m_HasFolders = (info->Any & FILE_ATTRIBUTE_DIRECTORY) != 0;
+                ShowSelection(hwndDlg, info);
+            }
+            else
+                pFileDefExt->UpdateDirStatsResults();
             break;
     }
     return FALSE;
@@ -1265,6 +1687,7 @@ CFileDefExt::FolderCustomizePageProc(HWND hwndDlg, UINT uMsg, WPARAM wParam, LPA
             TRACE("WM_INITDIALOG hwnd %p lParam %p ppsplParam %x\n", hwndDlg, lParam, ppsp->lParam);
 
             pFileDefExt = reinterpret_cast<CFileDefExt *>(ppsp->lParam);
+            OrbitProperties::Attach(hwndDlg, ppsp);
             return pFileDefExt->InitFolderCustomizePage(hwndDlg);
         }
 
@@ -1280,7 +1703,11 @@ CFileDefExt::FolderCustomizePageProc(HWND hwndDlg, UINT uMsg, WPARAM wParam, LPA
                     break;
 
                 case IDC_FOLDERCUST_RESTORE_DEFAULTS:
-                    // TODO:
+                    pFileDefExt->m_szFolderIconPath[0] = UNICODE_NULL;
+                    pFileDefExt->m_nFolderIconIndex = 0;
+                    pFileDefExt->m_bFolderIconIsSet = TRUE;
+                    pFileDefExt->UpdateFolderIcon(hwndDlg);
+                    PropSheet_Changed(GetParent(hwndDlg), hwndDlg);
                     break;
             }
             break;
@@ -1341,7 +1768,7 @@ void CFileDefExt::UpdateFolderIcon(HWND hwndDlg)
     if (m_szFolderIconPath[0] == 0 && m_nFolderIconIndex == 0)
     {
         // Windows ignores shell customization here and uses the default icon
-        m_hFolderIcon = LoadIconW(shell32_hInstance, MAKEINTRESOURCEW(IDI_SHELL_FOLDER));
+        m_hFolderIcon = CopyIcon(LoadIconW(shell32_hInstance, MAKEINTRESOURCEW(IDI_SHELL_FOLDER)));
     }
     else
     {
@@ -1350,6 +1777,13 @@ void CFileDefExt::UpdateFolderIcon(HWND hwndDlg)
 
     // set icon
     SendDlgItemMessageW(hwndDlg, IDC_FOLDERCUST_ICON, STM_SETICON, (WPARAM)m_hFolderIcon, 0);
+    if (m_Orbit)
+    {
+        WCHAR label[80];
+        LoadStringW(shell32_hInstance, IDS_PROP_DEFAULT, label, _countof(label));
+        SetDlgItemTextW(hwndDlg, IDC_PROP_SOURCE, *m_szFolderIconPath ? m_szFolderIconPath : label);
+        EnableWindow(GetDlgItem(hwndDlg, IDC_FOLDERCUST_RESTORE_DEFAULTS), *m_szFolderIconPath != 0);
+    }
 }
 
 // IDD_FOLDER_CUSTOMIZE WM_INITDIALOG
@@ -1423,64 +1857,71 @@ void CFileDefExt::OnFolderCustChangeIcon(HWND hwndDlg)
 // IDD_FOLDER_CUSTOMIZE PSN_APPLY
 BOOL CFileDefExt::OnFolderCustApply(HWND hwndDlg)
 {
-    // build the desktop.ini file path
-    WCHAR szIniFile[MAX_PATH];
-    StringCchCopyW(szIniFile, _countof(szIniFile), m_wszPath);
-    PathAppendW(szIniFile, L"desktop.ini");
+    if (!m_bFolderIconIsSet)
+        return TRUE;
 
-    if (m_bFolderIconIsSet)     // it is set!
+    WCHAR ini[MAX_PATH];
+    StringCchCopyW(ini, _countof(ini), m_wszPath);
+    if (!PathAppendW(ini, L"desktop.ini"))
     {
-        DWORD attrs;
-
-        // change folder attributes (-S -R)
-        attrs = GetFileAttributesW(m_wszPath);
-        attrs &= ~(FILE_ATTRIBUTE_SYSTEM | FILE_ATTRIBUTE_READONLY);
-        SetFileAttributesW(m_wszPath, attrs);
-
-        // change desktop.ini attributes (-S -H -R)
-        attrs = GetFileAttributesW(szIniFile);
-        attrs &= ~(FILE_ATTRIBUTE_SYSTEM | FILE_ATTRIBUTE_HIDDEN | FILE_ATTRIBUTE_READONLY);
-        SetFileAttributesW(szIniFile, attrs);
-
-        if (m_szFolderIconPath[0])
-        {
-            // write IconFile and IconIndex
-            WritePrivateProfileStringW(s_szShellClassInfo, s_szIconFile, m_szFolderIconPath, szIniFile);
-
-            WCHAR szInt[32];
-            StringCchPrintfW(szInt, _countof(szInt), L"%d", m_nFolderIconIndex);
-            WritePrivateProfileStringW(s_szShellClassInfo, s_szIconIndex, szInt, szIniFile);
-
-            // flush!
-            WritePrivateProfileStringW(NULL, NULL, NULL, szIniFile);
-        }
-        else
-        {
-            // erase three values
-            WritePrivateProfileStringW(s_szShellClassInfo, s_szIconFile, NULL, szIniFile);
-            WritePrivateProfileStringW(s_szShellClassInfo, s_szIconIndex, NULL, szIniFile);
-            WritePrivateProfileStringW(s_szShellClassInfo, s_szIconResource, NULL, szIniFile);
-
-            // flush!
-            WritePrivateProfileStringW(NULL, NULL, NULL, szIniFile);
-        }
-
-        // change desktop.ini attributes (+S +H)
-        attrs = GetFileAttributesW(szIniFile);
-        attrs |= FILE_ATTRIBUTE_SYSTEM | FILE_ATTRIBUTE_HIDDEN;
-        SetFileAttributesW(szIniFile, attrs);
-
-        // change folder attributes (+R)
-        attrs = GetFileAttributesW(m_wszPath);
-        attrs |= FILE_ATTRIBUTE_READONLY;
-        SetFileAttributesW(m_wszPath, attrs);
-
-        // notify to the siblings
-        PropSheet_QuerySiblings(GetParent(hwndDlg), 0, 0);
-
-        // done!
-        m_bFolderIconIsSet = FALSE;
+        OrbitProperties::ReportError(hwndDlg, ERROR_FILENAME_EXCED_RANGE, m_wszPath);
+        return FALSE;
     }
+
+    DWORD folder = GetFileAttributesW(m_wszPath);
+    if (folder == INVALID_FILE_ATTRIBUTES)
+    {
+        OrbitProperties::ReportError(hwndDlg, GetLastError(), m_wszPath);
+        return FALSE;
+    }
+
+    DWORD original = GetFileAttributesW(ini);
+    BOOL exists = original != INVALID_FILE_ATTRIBUTES;
+    if (exists && (original & FILE_ATTRIBUTE_READONLY) &&
+        !SetFileAttributesW(ini, original & ~FILE_ATTRIBUTE_READONLY))
+    {
+        OrbitProperties::ReportError(hwndDlg, GetLastError(), ini);
+        return FALSE;
+    }
+
+    WCHAR index[32];
+    StringCchPrintfW(index, _countof(index), L"%d", m_nFolderIconIndex);
+    BOOL custom = *m_szFolderIconPath != 0;
+    BOOL success = WritePrivateProfileStringW(s_szShellClassInfo, s_szIconFile,
+                                              custom ? m_szFolderIconPath : NULL, ini) &&
+                   WritePrivateProfileStringW(s_szShellClassInfo, s_szIconIndex, custom ? index : NULL, ini);
+    if (success && exists)
+    {
+        WCHAR value[MAX_PATH];
+        if (GetPrivateProfileStringW(s_szShellClassInfo, s_szIconResource, NULL, value, _countof(value), ini))
+            success = WritePrivateProfileStringW(s_szShellClassInfo, s_szIconResource, NULL, ini);
+    }
+    DWORD error = success ? ERROR_SUCCESS : GetLastError();
+    if (success)
+        WritePrivateProfileStringW(NULL, NULL, NULL, ini);
+
+    DWORD flags = exists ? original : 0;
+    if (success && custom)
+        flags |= FILE_ATTRIBUTE_SYSTEM | FILE_ATTRIBUTE_HIDDEN;
+    if (flags && !SetFileAttributesW(ini, flags) && success)
+    {
+        success = FALSE;
+        error = GetLastError();
+    }
+    if (success && custom && !SetFileAttributesW(m_wszPath, folder | FILE_ATTRIBUTE_READONLY))
+    {
+        success = FALSE;
+        error = GetLastError();
+    }
+    if (!success)
+    {
+        OrbitProperties::ReportError(hwndDlg, error ? error : ERROR_WRITE_FAULT, ini);
+        return FALSE;
+    }
+
+    SHChangeNotify(SHCNE_UPDATEITEM, SHCNF_PATHW, m_wszPath, NULL);
+    PropSheet_QuerySiblings(GetParent(hwndDlg), 0, 0);
+    m_bFolderIconIsSet = FALSE;
 
     return TRUE;
 }
@@ -1584,6 +2025,9 @@ CFileDefExt::AddPages(LPFNADDPROPSHEETPAGE pfnAddPage, LPARAM lParam)
 {
     HPROPSHEETPAGE hPage;
     WORD wResId = (m_bDir || m_bMultifile) ? IDD_FOLDER_PROPERTIES : IDD_FILE_PROPERTIES;
+    m_Orbit = OrbitDialog::Active();
+    if (m_Orbit)
+        wResId = m_bMultifile ? IDD_ORBIT_SELECTION : (m_bDir ? IDD_ORBIT_DIRECTORY : IDD_ORBIT_FILE);
     DLGPROC pfnFirstPage = m_bMultifile ? MultifilePageProc : GeneralPageProc;
 
     hPage = SH_CreatePropertySheetPageEx(wResId, pfnFirstPage, (LPARAM)this, NULL,
@@ -1597,7 +2041,13 @@ CFileDefExt::AddPages(LPFNADDPROPSHEETPAGE pfnAddPage, LPARAM lParam)
     if (m_bMultifile)
         return S_OK;
 
-    if (!m_bDir && GetFileVersionInfoSizeW(m_wszPath, NULL))
+    if (m_Orbit)
+    {
+        OrbitProperties::AddSecurity(m_wszPath, pfnAddPage, lParam);
+        hPage = SH_CreatePropertySheetPage(IDD_ORBIT_DETAILS, DetailsPageProc, (LPARAM)this, NULL);
+        AddPropSheetPage(hPage, pfnAddPage, lParam);
+    }
+    else if (!m_bDir && GetFileVersionInfoSizeW(m_wszPath, NULL))
     {
         hPage = SH_CreatePropertySheetPage(IDD_FILE_VERSION,
                                             VersionPageProc,
@@ -1608,7 +2058,8 @@ CFileDefExt::AddPages(LPFNADDPROPSHEETPAGE pfnAddPage, LPARAM lParam)
 
     if (m_bDir)
     {
-        hPage = SH_CreatePropertySheetPage(IDD_FOLDER_CUSTOMIZE,
+        WORD id = m_Orbit ? IDD_ORBIT_CUSTOMIZE : IDD_FOLDER_CUSTOMIZE;
+        hPage = SH_CreatePropertySheetPage(id,
                                            FolderCustomizePageProc,
                                            (LPARAM)this,
                                            NULL);
@@ -1630,8 +2081,9 @@ CFileDefExt::CountFolderAndFiles()
 {
     DIRTREESTATS Stats;
     InitDirStats(&Stats);
-    WalkDirTree(m_wszPath, &Stats, NULL);
-    UpdateDirStatsResults();
+    m_Partial = !WalkDirTree(m_ScanRoot, &Stats, NULL);
+    if (!IsDestroyed())
+        SendMessageW(m_hWndDirStatsDlg, WM_UPDATEDIRSTATS, (WPARAM)this, 0);
 }
 
 DWORD CALLBACK
