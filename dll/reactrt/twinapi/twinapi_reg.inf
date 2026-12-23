@@ -1,0 +1,26 @@
+; twinapi activatable classes and classic COM classes
+[AddReg]
+HKLM,"SOFTWARE\Microsoft\WindowsRuntime\ActivatableClassId\Windows.UI.ApplicationSettings.SettingsPane","DllPath",0x00020000,"%SystemRoot%\system32\twinapi.dll"
+HKLM,"SOFTWARE\Microsoft\WindowsRuntime\ActivatableClassId\Windows.UI.ApplicationSettings.SettingsPane","ActivationType",0x00010001,0x00000000
+HKLM,"SOFTWARE\Microsoft\WindowsRuntime\ActivatableClassId\Windows.UI.ApplicationSettings.SettingsPane","Threading",0x00010001,0x00000001
+HKLM,"SOFTWARE\Microsoft\WindowsRuntime\ActivatableClassId\Windows.UI.ApplicationSettings.SettingsPane","TrustLevel",0x00010001,0x00000000
+HKLM,"SOFTWARE\Microsoft\WindowsRuntime\ActivatableClassId\Windows.UI.ViewManagement.InputPane","DllPath",0x00020000,"%SystemRoot%\system32\twinapi.dll"
+HKLM,"SOFTWARE\Microsoft\WindowsRuntime\ActivatableClassId\Windows.UI.ViewManagement.InputPane","ActivationType",0x00010001,0x00000000
+HKLM,"SOFTWARE\Microsoft\WindowsRuntime\ActivatableClassId\Windows.UI.ViewManagement.InputPane","Threading",0x00010001,0x00000001
+HKLM,"SOFTWARE\Microsoft\WindowsRuntime\ActivatableClassId\Windows.UI.ViewManagement.InputPane","TrustLevel",0x00010001,0x00000000
+HKLM,"SOFTWARE\Microsoft\WindowsRuntime\ActivatableClassId\Windows.ApplicationModel.Search.Core.SearchSuggestionManager","DllPath",0x00020000,"%SystemRoot%\system32\twinapi.dll"
+HKLM,"SOFTWARE\Microsoft\WindowsRuntime\ActivatableClassId\Windows.ApplicationModel.Search.Core.SearchSuggestionManager","ActivationType",0x00010001,0x00000000
+HKLM,"SOFTWARE\Microsoft\WindowsRuntime\ActivatableClassId\Windows.ApplicationModel.Search.Core.SearchSuggestionManager","Threading",0x00010001,0x00000000
+HKLM,"SOFTWARE\Microsoft\WindowsRuntime\ActivatableClassId\Windows.ApplicationModel.Search.Core.SearchSuggestionManager","TrustLevel",0x00010001,0x00000000
+HKLM,"SOFTWARE\Microsoft\WindowsRuntime\ActivatableClassId\Windows.ApplicationModel.Search.SearchQueryLinguisticDetails","DllPath",0x00020000,"%SystemRoot%\system32\twinapi.dll"
+HKLM,"SOFTWARE\Microsoft\WindowsRuntime\ActivatableClassId\Windows.ApplicationModel.Search.SearchQueryLinguisticDetails","ActivationType",0x00010001,0x00000000
+HKLM,"SOFTWARE\Microsoft\WindowsRuntime\ActivatableClassId\Windows.ApplicationModel.Search.SearchQueryLinguisticDetails","Threading",0x00010001,0x00000000
+HKLM,"SOFTWARE\Microsoft\WindowsRuntime\ActivatableClassId\Windows.ApplicationModel.Search.SearchQueryLinguisticDetails","TrustLevel",0x00010001,0x00000000
+HKCR,"CLSID\{D5120AA3-46BA-44C5-822D-CA8092C1FC72}\InprocServer32","",0x00020000,"%SystemRoot%\system32\twinapi.dll"
+HKCR,"CLSID\{D5120AA3-46BA-44C5-822D-CA8092C1FC72}\InprocServer32","ThreadingModel",0x00000000,"Apartment"
+HKCR,"CLSID\{958A6FB5-DCB2-4FAF-AAFD-7FB054AD1A3B}\InprocServer32","",0x00020000,"%SystemRoot%\system32\twinapi.dll"
+HKCR,"CLSID\{958A6FB5-DCB2-4FAF-AAFD-7FB054AD1A3B}\InprocServer32","ThreadingModel",0x00000000,"Apartment"
+HKCR,"CLSID\{AA509086-5CA9-4C25-8F95-589D3C07B48A}\InprocServer32","",0x00020000,"%SystemRoot%\system32\twinapi.dll"
+HKCR,"CLSID\{AA509086-5CA9-4C25-8F95-589D3C07B48A}\InprocServer32","ThreadingModel",0x00000000,"Both"
+HKCR,"CLSID\{2E1271D5-2FF2-4EA4-9647-C67A82A2D85C}\InprocServer32","",0x00020000,"%SystemRoot%\system32\twinapi.dll"
+HKCR,"CLSID\{2E1271D5-2FF2-4EA4-9647-C67A82A2D85C}\InprocServer32","ThreadingModel",0x00000000,"Both"

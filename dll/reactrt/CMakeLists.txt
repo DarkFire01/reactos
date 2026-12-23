@@ -25,5 +25,6 @@ add_subdirectory(sihost)
 #add_subdirectory(textinputframework) # needs the RtlWnf functions
 add_subdirectory(textinputhost)
 add_subdirectory(threadpoolwinrt)
+#add_subdirectory(twinapi) # needs the RtlWnf functions and CreateWindowInBandEx
 add_subdirectory(winlangdb)
 add_subdirectory(wintypes)
