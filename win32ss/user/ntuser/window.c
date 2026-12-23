@@ -140,21 +140,37 @@ PWND FASTCALL UserGetWindowObject(HWND hWnd)
    return Window;
 }
 
-ULONG FASTCALL
-IntSetStyle( PWND pwnd, ULONG set_bits, ULONG clear_bits )
+BOOL
+FASTCALL
+IntApplyWindowStyle(
+    _Inout_ PWND Window,
+    _In_ ULONG Style)
 {
-    ULONG styleOld, styleNew;
-    styleOld = pwnd->style;
-    styleNew = (pwnd->style | set_bits) & ~clear_bits;
-    if (styleNew == styleOld) return styleNew;
-    pwnd->style = styleNew;
-    if ((styleOld ^ styleNew) & WS_VISIBLE) // State Change.
-    {
-       if (styleOld & WS_VISIBLE) pwnd->head.pti->cVisWindows--;
-       if (styleNew & WS_VISIBLE) pwnd->head.pti->cVisWindows++;
-       DceResetActiveDCEs( pwnd );
-    }
-    return styleOld;
+    ULONG Changed = Window->style ^ Style;
+
+    Window->style = Style;
+    if (!(Changed & WS_VISIBLE))
+        return FALSE;
+
+    if (Style & WS_VISIBLE)
+        Window->head.pti->cVisWindows++;
+    else
+        Window->head.pti->cVisWindows -= 1;
+    return TRUE;
+}
+
+ULONG
+FASTCALL
+IntSetStyle(
+    _Inout_ PWND Window,
+    _In_ ULONG SetBits,
+    _In_ ULONG ClearBits)
+{
+    ULONG OldStyle = Window->style;
+
+    if (IntApplyWindowStyle(Window, (OldStyle | SetBits) & ~ClearBits))
+        DceResetActiveDCEs(Window);
+    return OldStyle;
 }
 
 /*
@@ -601,8 +617,7 @@ LRESULT co_UserFreeWindow(PWND Window,
    else
    {
       Window->state2 |= WNDS2_INDESTROY;
-      Window->style &= ~WS_VISIBLE;
-      Window->head.pti->cVisWindows--;
+      IntApplyWindowStyle(Window, Window->style & ~WS_VISIBLE);
 
       /* remove the window already at this point from the thread window list so we
          don't get into trouble when destroying the thread windows while we're still
@@ -4012,13 +4027,9 @@ co_IntSetWindowLongPtr(HWND hWnd, DWORD Index, LONG_PTR NewValue, BOOL Ansi, ULO
                }
             }
 
-            if ((Style.styleOld ^ Style.styleNew) & WS_VISIBLE)
-            {
-               if (Style.styleOld & WS_VISIBLE) Window->head.pti->cVisWindows--;
-               if (Style.styleNew & WS_VISIBLE) Window->head.pti->cVisWindows++;
-               DceResetActiveDCEs( Window );
-            }
-            Window->style = (DWORD)Style.styleNew;
+            /* WM_STYLECHANGING may already have changed visibility. */
+            if (IntApplyWindowStyle(Window, Style.styleNew))
+                DceResetActiveDCEs(Window);
 
             if (!bAlter)
                 co_IntSendMessage(hWnd, WM_STYLECHANGED, GWL_STYLE, (LPARAM) &Style);
