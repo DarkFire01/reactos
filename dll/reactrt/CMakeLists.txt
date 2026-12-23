@@ -14,6 +14,7 @@ add_subdirectory(graphicscapture)
 add_subdirectory(iertutil)
 add_subdirectory(immersiveshell)
 #add_subdirectory(inputhost) # needs NtCreateCompositionInputSink
+add_subdirectory(inputservice)
 #add_subdirectory(kernel.appcore) # needs NtQuerySecurityAttributesToken
 add_subdirectory(onecoreuapcommonproxystub)
 add_subdirectory(rometadata)

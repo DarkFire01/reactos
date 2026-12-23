@@ -1,0 +1,6 @@
+; ctfmon starts the input service when this is set
+[AddReg]
+HKLM,"SOFTWARE\Microsoft\Input","InputServiceEnabled",0x00010001,0x00000001
+
+; ctfmon hosts the input service in each user session
+HKLM,"SOFTWARE\Microsoft\Windows\CurrentVersion\Run","ctfmon.exe",0x00020000,"%SystemRoot%\system32\ctfmon.exe"
