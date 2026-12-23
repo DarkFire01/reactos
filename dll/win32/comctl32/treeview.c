@@ -133,6 +133,7 @@ typedef struct tagTREEVIEW_INFO
   WCHAR szSearchParam[ MAX_PATH ];
 #ifdef __REACTOS__
   DWORD         dwExStyle;      /* TVS_EX_* styles */
+  BOOL          bCompositedOpaque;
   HTREEITEM     hotGlyphItem;   /* item whose expando button is under the cursor */
   BOOL          bMouseTracked;  /* a WM_MOUSELEAVE request is pending */
   BOOL          bMouseInside;   /* cursor is over the client area */
@@ -2292,6 +2293,18 @@ TREEVIEW_LoadThemeColors(
     _In_opt_ HTHEME theme)
 {
     COLORREF clr;
+    BOOL opaque = FALSE;
+
+    if (theme)
+        GetThemeBool(theme, 0, 0, TMT_COMPOSITEDOPAQUE, &opaque);
+    if (opaque != infoPtr->bCompositedOpaque)
+    {
+        if (opaque)
+            opaque = SUCCEEDED(BufferedPaintInit());
+        else
+            BufferedPaintUnInit();
+        infoPtr->bCompositedOpaque = opaque;
+    }
 
     if (!theme)
     {
@@ -3508,7 +3521,7 @@ TREEVIEW_EraseBackground(const TREEVIEW_INFO *infoPtr, HDC hdc)
 
 #ifdef __REACTOS__
     /* A double buffered control fills its background while painting */
-    if (infoPtr->dwExStyle & TVS_EX_DOUBLEBUFFER)
+    if ((infoPtr->dwExStyle & TVS_EX_DOUBLEBUFFER) || infoPtr->bCompositedOpaque)
         return 1;
 #endif
 
@@ -3665,18 +3678,38 @@ TREEVIEW_Paint(TREEVIEW_INFO *infoPtr, HDC hdc_ref)
         TREEVIEW_Invalidate(infoPtr, NULL);
     }
 
+    hdc = hdc_ref ? hdc_ref : BeginPaint(infoPtr->hwnd, &ps);
     if (hdc_ref)
-    {
-        hdc = hdc_ref;
         GetClientRect(infoPtr->hwnd, &rc);
-        TREEVIEW_FillBkgnd(infoPtr, hdc, &rc);
+    else
+        rc = ps.rcPaint;
+
+#ifdef __REACTOS__
+    if (infoPtr->bCompositedOpaque && IsCompositionActive() && !IsRectEmpty(&rc))
+    {
+        HDC buffer;
+        HPAINTBUFFER paint = BeginBufferedPaint(hdc, &rc, BPBF_TOPDOWNDIB, NULL, &buffer);
+        if (paint)
+        {
+            TREEVIEW_FillBkgnd(infoPtr, buffer, &rc);
+            if (infoPtr->bRedraw)
+                TREEVIEW_Refresh(infoPtr, buffer, &rc);
+            /* GDI can clear the alpha channel while drawing text and icons. */
+            BufferedPaintSetAlpha(paint, NULL, 255);
+            EndBufferedPaint(paint, TRUE);
+            if (!hdc_ref)
+                EndPaint(infoPtr->hwnd, &ps);
+            return 0;
+        }
     }
+#endif
+
+    if (hdc_ref)
+        TREEVIEW_FillBkgnd(infoPtr, hdc, &rc);
     else
     {
-        hdc = BeginPaint(infoPtr->hwnd, &ps);
-        rc  = ps.rcPaint;
 #ifdef __REACTOS__
-        if (infoPtr->dwExStyle & TVS_EX_DOUBLEBUFFER)
+        if ((infoPtr->dwExStyle & TVS_EX_DOUBLEBUFFER) || infoPtr->bCompositedOpaque)
         {
             HDC hdcBuffer = CreateCompatibleDC(hdc);
             HBITMAP hbm = CreateCompatibleBitmap(hdc, rc.right - rc.left, rc.bottom - rc.top);
@@ -6110,6 +6143,10 @@ TREEVIEW_Destroy(TREEVIEW_INFO *infoPtr)
 		       (DWORD_PTR)infoPtr->wpEditOrig);
 
     CloseThemeData (GetWindowTheme (infoPtr->hwnd));
+#ifdef __REACTOS__
+    if (infoPtr->bCompositedOpaque)
+        BufferedPaintUnInit();
+#endif
 
     /* Deassociate treeview from the window before doing anything drastic. */
     SetWindowLongPtrW(infoPtr->hwnd, 0, 0);
