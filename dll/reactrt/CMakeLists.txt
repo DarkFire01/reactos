@@ -27,5 +27,6 @@ add_subdirectory(textinputhost)
 add_subdirectory(threadpoolwinrt)
 #add_subdirectory(twinapi) # needs the RtlWnf functions and CreateWindowInBandEx
 #add_subdirectory(twinapi.appcore) # needs the package functions in kernel32, GetWindowBand and RtlIsMultiSessionSku
+#add_subdirectory(twinui) # needs the RtlWnf functions and GetApplicationUserModelId in kernel32
 add_subdirectory(winlangdb)
 add_subdirectory(wintypes)

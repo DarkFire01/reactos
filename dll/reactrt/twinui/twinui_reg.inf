@@ -1,0 +1,17 @@
+; Immersive shell components twinui.dll serves, registered as on Windows 11 26100
+[AddReg]
+HKCR,"CLSID\{d2d94e72-dcdd-420a-b779-197ef796cc85}","",0x00000000,"Shell Immersive Component Creator"
+HKCR,"CLSID\{d2d94e72-dcdd-420a-b779-197ef796cc85}\InProcServer32","",0x00020000,"%SystemRoot%\system32\twinui.dll"
+HKCR,"CLSID\{d2d94e72-dcdd-420a-b779-197ef796cc85}\InProcServer32","ThreadingModel",0x00000000,"Both"
+HKCR,"CLSID\{0363215c-3b87-4c3d-8300-ff3fd3e02b91}","",0x00000000,"Immersive Window Message Service"
+HKCR,"CLSID\{0363215c-3b87-4c3d-8300-ff3fd3e02b91}\InProcServer32","",0x00020000,"%SystemRoot%\system32\twinui.dll"
+HKCR,"CLSID\{0363215c-3b87-4c3d-8300-ff3fd3e02b91}\InProcServer32","ThreadingModel",0x00000000,"Both"
+HKCR,"CLSID\{f94cdf40-02d6-4e79-89f7-b5357f3b1a39}","",0x00000000,"Immersive Shell Hook Service"
+HKCR,"CLSID\{f94cdf40-02d6-4e79-89f7-b5357f3b1a39}\InProcServer32","",0x00020000,"%SystemRoot%\system32\twinui.dll"
+HKCR,"CLSID\{f94cdf40-02d6-4e79-89f7-b5357f3b1a39}\InProcServer32","ThreadingModel",0x00000000,"Both"
+HKCR,"CLSID\{205447d9-4af1-4f97-a773-e10ff2e44ead}","",0x00000000,"Immersive Monitor Manager"
+HKCR,"CLSID\{205447d9-4af1-4f97-a773-e10ff2e44ead}\InProcServer32","",0x00020000,"%SystemRoot%\system32\twinui.dll"
+HKCR,"CLSID\{205447d9-4af1-4f97-a773-e10ff2e44ead}\InProcServer32","ThreadingModel",0x00000000,"Both"
+HKCR,"CLSID\{2e8fcb18-a0ee-41ad-8ef8-77fb3a370ca5}","",0x00000000,"CLSID_ShellExperienceManagerFactory"
+HKCR,"CLSID\{2e8fcb18-a0ee-41ad-8ef8-77fb3a370ca5}\InProcServer32","",0x00020000,"%SystemRoot%\system32\twinui.dll"
+HKCR,"CLSID\{2e8fcb18-a0ee-41ad-8ef8-77fb3a370ca5}\InProcServer32","ThreadingModel",0x00000000,"Both"
