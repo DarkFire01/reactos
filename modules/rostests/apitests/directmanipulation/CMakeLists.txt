@@ -1,0 +1,7 @@
+add_executable(directmanipulation_apitest viewport.c testlist.c)
+add_dependencies(directmanipulation_apitest directmanipulation_headers)
+target_include_directories(directmanipulation_apitest PRIVATE ${REACTOS_BINARY_DIR}/dll/win32/directmanipulation)
+target_link_libraries(directmanipulation_apitest wine uuid)
+set_module_type(directmanipulation_apitest win32cui)
+add_importlibs(directmanipulation_apitest ole32 user32 msvcrt kernel32 ntdll)
+add_rostests_file(TARGET directmanipulation_apitest)
