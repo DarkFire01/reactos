@@ -2251,7 +2251,7 @@ REGION_AllocRgnWithHandle(
     /* Finally insert the region into the handle table */
     if (!GDIOBJ_hInsertObject(&pReg->BaseObject, GDI_OBJ_HMGR_POWNED))
     {
-        DPRINT1("Could not insert palette into handle table.\n");
+        DPRINT1("Could not insert region into handle table.\n");
         GDIOBJ_vFreeObject(&pReg->BaseObject);
         return NULL;
     }

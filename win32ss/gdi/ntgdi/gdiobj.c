@@ -594,6 +594,19 @@ GDIOBJ_AllocateObject(UCHAR objt, ULONG cjSize, FLONG fl)
     return pobj;
 }
 
+static
+VOID
+NTAPI
+GDIOBJ_vFreeStorage(
+    _In_ POBJ Object,
+    _In_ UCHAR Type)
+{
+    if (Object->BaseFlags & BASEFLAG_LOOKASIDE)
+        ExFreeToPagedLookasideList(&gpaLookasideList[Type], Object);
+    else
+        ExFreePoolWithTag(Object, GDIOBJ_POOL_TAG(Type));
+}
+
 VOID
 NTAPI
 GDIOBJ_vFreeObject(POBJ pobj)
@@ -617,15 +630,7 @@ GDIOBJ_vFreeObject(POBJ pobj)
         NT_ASSERT(apfnCleanup[objt]);
         apfnCleanup[objt](pobj);
 
-        /* Check if the object is allocated from a lookaside list */
-        if (pobj->BaseFlags & BASEFLAG_LOOKASIDE)
-        {
-            ExFreeToPagedLookasideList(&gpaLookasideList[objt], pobj);
-        }
-        else
-        {
-            ExFreePoolWithTag(pobj, GDIOBJ_POOL_TAG(objt));
-        }
+        GDIOBJ_vFreeStorage(pobj, objt);
     }
 }
 
@@ -1551,7 +1556,9 @@ GDIOBJ_AllocObjWithHandle(ULONG ObjectType, ULONG cjSize)
 
     if (!GDIOBJ_hInsertObject(pobj, GDI_OBJ_HMGR_POWNED))
     {
-        GDIOBJ_vFreeObject(pobj);
+        /* The caller has not initialized the object or acquired any resources yet. */
+        DBG_CLEANUP_EVENT_LIST(&pobj->slhLog);
+        GDIOBJ_vFreeStorage(pobj, GDI_OBJECT_GET_TYPE_INDEX(ObjectType));
         return NULL;
     }
     return pobj;
