@@ -1119,6 +1119,10 @@ typedef struct _TOKEN_ORIGIN {
   LUID OriginatingLogonSession;
 } TOKEN_ORIGIN, *PTOKEN_ORIGIN;
 
+typedef struct _TOKEN_APPCONTAINER_INFORMATION {
+  PSID TokenAppContainer;
+} TOKEN_APPCONTAINER_INFORMATION, *PTOKEN_APPCONTAINER_INFORMATION;
+
 typedef enum _MANDATORY_LEVEL {
   MandatoryLevelUntrusted = 0,
   MandatoryLevelLow,
