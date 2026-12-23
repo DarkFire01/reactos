@@ -9,6 +9,10 @@
 #include <win32k.h>
 DBG_DEFAULT_CHANNEL(UserPainting);
 
+#ifndef PW_RENDERFULLCONTENT
+#define PW_RENDERFULLCONTENT 0x00000002
+#endif
+
 BOOL UserExtTextOutW(HDC hdc, INT x, INT y, UINT flags, PRECTL lprc,
                      LPCWSTR lpString, UINT count);
 
@@ -1257,56 +1261,54 @@ IntGetPaintMessage(
    return TRUE;
 }
 
+static
 BOOL
 FASTCALL
-IntPrintWindow(
-    PWND pwnd,
-    HDC hdcBlt,
-    UINT nFlags)
+co_IntPrintWindow(
+    _In_ PWND Window,
+    _In_ HDC Destination,
+    _In_ UINT Flags)
 {
-    HDC hdcSrc;
-    INT cx, cy, xSrc, ySrc;
+    HWND Handle = UserHMGetHandle(Window);
+    RECTL Area;
+    HDC Source;
+    BOOL Result;
+    PDC Dc;
 
-    if ( nFlags & PW_CLIENTONLY)
+    Dc = DC_LockDc(Destination);
+    if (!Dc)
     {
-       cx = pwnd->rcClient.right - pwnd->rcClient.left;
-       cy = pwnd->rcClient.bottom - pwnd->rcClient.top;
-       xSrc = pwnd->rcClient.left - pwnd->rcWindow.left;
-       ySrc = pwnd->rcClient.top - pwnd->rcWindow.top;
+        EngSetLastError(ERROR_INVALID_HANDLE);
+        return FALSE;
     }
-    else
+    DC_UnlockDc(Dc);
+
+    /* Without a private surface the screen may contain an overlapping window. */
+    if (!IntDwmGetRedirectedWindow(Window, NULL))
     {
-       cx = pwnd->rcWindow.right - pwnd->rcWindow.left;
-       cy = pwnd->rcWindow.bottom - pwnd->rcWindow.top;
-       xSrc = 0;
-       ySrc = 0;
+        ULONG_PTR MessageResult;
+        UINT PrintFlags = PRF_CLIENT | PRF_CHILDREN | PRF_ERASEBKGND;
+
+        if (!(Flags & PW_CLIENTONLY))
+            PrintFlags |= PRF_NONCLIENT;
+        return co_IntSendMessageTimeout(Handle, WM_PRINT, (WPARAM)Destination,
+                                        PrintFlags, SMTO_NORMAL, 0, &MessageResult) != 0;
     }
 
-    // TODO: Setup Redirection for Print.
-    return FALSE;
+    co_IntUpdateWindows(Window, RDW_ALLCHILDREN, FALSE);
+    if (!IntIsWindow(Handle) || !IntDwmGetRedirectedWindow(Window, NULL))
+        return FALSE;
 
-    /* Update the window just incase. */
-    co_IntUpdateWindows( pwnd, RDW_ALLCHILDREN, FALSE);
+    Area = (Flags & PW_CLIENTONLY) ? Window->rcClient : Window->rcWindow;
+    RECTL_vOffsetRect(&Area, -Window->rcWindow.left, -Window->rcWindow.top);
+    Source = UserGetDCEx(Window, NULL, DCX_WINDOW | DCX_CACHE);
+    if (!Source)
+        return FALSE;
 
-    hdcSrc = UserGetDCEx( pwnd, NULL, DCX_CACHE|DCX_WINDOW);
-    /* Print window to printer context. */
-    NtGdiBitBlt( hdcBlt,
-                 0,
-                 0,
-                 cx,
-                 cy,
-                 hdcSrc,
-                 xSrc,
-                 ySrc,
-                 SRCCOPY,
-                 CLR_INVALID,
-                 0);
-
-    UserReleaseDC( pwnd, hdcSrc, FALSE);
-
-    // TODO: Release Redirection from Print.
-
-    return TRUE;
+    Result = NtGdiBitBlt(Destination, 0, 0, Area.right - Area.left, Area.bottom - Area.top,
+                         Source, Area.left, Area.top, SRCCOPY, CLR_INVALID, 0);
+    UserReleaseDC(Window, Source, FALSE);
+    return Result;
 }
 
 BOOL
@@ -2601,32 +2603,35 @@ NtUserInvalidateRgn(
 BOOL
 APIENTRY
 NtUserPrintWindow(
-    HWND hwnd,
-    HDC  hdcBlt,
-    UINT nFlags)
+    _In_ HWND hwnd,
+    _In_ HDC hdcBlt,
+    _In_ UINT nFlags)
 {
     PWND Window;
+    USER_REFERENCE_ENTRY Ref;
     BOOL Ret = FALSE;
 
     UserEnterExclusive();
 
-    if (hwnd)
-    {
-       if (!(Window = UserGetWindowObject(hwnd)) ||
-            UserIsDesktopWindow(Window) || UserIsMessageWindow(Window))
-       {
-          goto Exit;
-       }
+    Window = UserGetWindowObject(hwnd);
+    if (!Window || UserIsDesktopWindow(Window) || UserIsMessageWindow(Window))
+        goto Exit;
 
-       if ( Window )
-       {
-          /* Validate flags and check it as a mask for 0 or 1. */
-          if ( (nFlags & PW_CLIENTONLY) == nFlags)
-             Ret = IntPrintWindow( Window, hdcBlt, nFlags);
-          else
-             EngSetLastError(ERROR_INVALID_PARAMETER);
-       }
+    if (Window->head.rpdesk != gptiCurrent->rpdesk)
+    {
+        EngSetLastError(ERROR_ACCESS_DENIED);
+        goto Exit;
     }
+
+    if (nFlags & ~(PW_CLIENTONLY | PW_RENDERFULLCONTENT))
+    {
+        EngSetLastError(ERROR_INVALID_PARAMETER);
+        goto Exit;
+    }
+
+    UserRefObjectCo(Window, &Ref);
+    Ret = co_IntPrintWindow(Window, hdcBlt, nFlags);
+    UserDerefObjectCo(Window);
 Exit:
     UserLeave();
     return Ret;
