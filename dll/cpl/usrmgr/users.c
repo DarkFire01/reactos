@@ -272,16 +272,17 @@ NewUserDlgProc(HWND hwndDlg,
 }
 
 
-static VOID
-UserNew(HWND hwndDlg)
+VOID
+UserNew(
+    _In_opt_ HWND hwndDlg,
+    _In_opt_ HWND hwndLV)
 {
     USER_INFO_3 user;
     NET_API_STATUS status;
     LV_ITEM lvi;
     INT iItem;
-    HWND hwndLV;
 
-    ZeroMemory(&user, sizeof(USER_INFO_3));
+    ZeroMemory(&user, sizeof(user));
 
     user.usri3_priv = USER_PRIV_USER;
     user.usri3_flags = UF_SCRIPT;
@@ -305,11 +306,12 @@ UserNew(HWND hwndDlg)
         {
             TCHAR szText[256];
             wsprintf(szText, TEXT("Error: %u"), status);
-            MessageBox(NULL, szText, TEXT("NetUserAdd"), MB_ICONERROR | MB_OK);
-            return;
+            MessageBox(hwndDlg, szText, TEXT("NetUserAdd"), MB_ICONERROR | MB_OK);
+            goto Cleanup;
         }
 
-        hwndLV = GetDlgItem(hwndDlg, IDC_USERS_LIST);
+        if (!hwndLV)
+            goto Cleanup;
 
         ZeroMemory(&lvi, sizeof(lvi));
         lvi.mask = LVIF_TEXT | LVIF_STATE | LVIF_IMAGE;
@@ -325,6 +327,9 @@ UserNew(HWND hwndDlg)
                              user.usri3_comment);
     }
 
+Cleanup:
+    if (user.usri3_password)
+        SecureZeroMemory(user.usri3_password, lstrlen(user.usri3_password) * sizeof(TCHAR));
     HeapFree(GetProcessHeap(), 0, user.usri3_name);
     HeapFree(GetProcessHeap(), 0, user.usri3_full_name);
     HeapFree(GetProcessHeap(), 0, user.usri3_comment);
@@ -763,7 +768,7 @@ UsersPageProc(HWND hwndDlg,
 
                 case IDM_USER_NEW:
                 case IDC_USERS_ADD:
-                    UserNew(hwndDlg);
+                    UserNew(hwndDlg, GetDlgItem(hwndDlg, IDC_USERS_LIST));
                     break;
 
                 case IDM_USER_DELETE:

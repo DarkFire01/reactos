@@ -827,8 +827,6 @@ InitUserPropSheetPage(PROPSHEETPAGE *psp, WORD idDlg, DLGPROC DlgProc, LPTSTR ps
 BOOL
 UserProperties(HWND hwndDlg)
 {
-    PROPSHEETPAGE psp[3];
-    PROPSHEETHEADER psh;
     TCHAR szUserName[UNLEN + 1];
     INT nItem;
     HWND hwndLV;
@@ -843,6 +841,17 @@ UserProperties(HWND hwndDlg)
                          nItem, 0,
                          szUserName,
                          UNLEN + 1);
+
+    return ShowUserProperties(hwndDlg, szUserName);
+}
+
+BOOL
+ShowUserProperties(
+    _In_opt_ HWND hwndDlg,
+    _In_z_ LPTSTR szUserName)
+{
+    PROPSHEETPAGE psp[3];
+    PROPSHEETHEADER psh;
 
     ZeroMemory(&psh, sizeof(PROPSHEETHEADER));
     psh.dwSize = sizeof(PROPSHEETHEADER);

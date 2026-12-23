@@ -56,4 +56,14 @@ CheckAccountName(HWND hwndDlg,
 BOOL
 UserProperties(HWND hwndDlg);
 
+BOOL
+ShowUserProperties(
+    _In_opt_ HWND hwndDlg,
+    _In_z_ LPTSTR szUserName);
+
+VOID
+UserNew(
+    _In_opt_ HWND hwndDlg,
+    _In_opt_ HWND hwndLV);
+
 #endif /* _USRMGR_H */

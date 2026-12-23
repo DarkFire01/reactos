@@ -133,6 +133,30 @@ CPlApplet(HWND hwndCPl, UINT uMsg, LPARAM lParam1, LPARAM lParam2)
             }
             break;
 
+        case CPL_STARTWPARMSW:
+        {
+            LPCWSTR param = (LPCWSTR)lParam2;
+            if (i != 0 || !param)
+                return FALSE;
+            if (!lstrcmpW(param, L"Create"))
+            {
+                UserNew(hwndCPl, NULL);
+                return TRUE;
+            }
+            if (!wcsncmp(param, L"User:", 5) && param[5] && lstrlenW(param + 5) <= UNLEN)
+            {
+                WCHAR name[UNLEN + 1];
+                USER_INFO_0 *user;
+                lstrcpyW(name, param + 5);
+                if (NetUserGetInfo(NULL, name, 0, (LPBYTE *)&user) != NERR_Success)
+                    return FALSE;
+                NetApiBufferFree(user);
+                ShowUserProperties(hwndCPl, name);
+                return TRUE;
+            }
+            return FALSE;
+        }
+
         case CPL_DBLCLK:
             if (i < NUM_APPLETS)
                 Applets[i].AppletProc(hwndCPl, uMsg, lParam1, lParam2);
