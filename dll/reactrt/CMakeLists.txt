@@ -12,6 +12,7 @@ add_subdirectory(coreuicomponents)
 add_subdirectory(cryptowinrt)
 add_subdirectory(graphicscapture)
 add_subdirectory(iertutil)
+add_subdirectory(immersiveshell)
 #add_subdirectory(kernel.appcore) # needs NtQuerySecurityAttributesToken
 add_subdirectory(onecoreuapcommonproxystub)
 add_subdirectory(rometadata)

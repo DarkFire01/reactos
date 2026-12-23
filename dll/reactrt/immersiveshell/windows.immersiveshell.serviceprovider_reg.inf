@@ -1,0 +1,8 @@
+; Immersive shell controller and the CLSID_ImmersiveShell registration it serves at run time
+[AddReg]
+HKCR,"CLSID\{23650f94-13b8-4f39-b2c3-817e6564a756}\InProcServer32","",0x00020000,"%SystemRoot%\system32\windows.immersiveshell.serviceprovider.dll"
+HKCR,"CLSID\{23650f94-13b8-4f39-b2c3-817e6564a756}\InProcServer32","ThreadingModel",0x00000000,"Both"
+HKCR,"CLSID\{c2f03a33-21f5-47fa-b4bb-156362a2f239}","",0x00000000,"ImmersiveShell"
+HKCR,"CLSID\{c2f03a33-21f5-47fa-b4bb-156362a2f239}","AppID",0x00000000,"{316CDED5-E4AE-4B15-9113-7055D84DCC97}"
+HKCR,"AppID\{316CDED5-E4AE-4B15-9113-7055D84DCC97}","",0x00000000,"ImmersiveShell"
+HKCR,"AppID\{316CDED5-E4AE-4B15-9113-7055D84DCC97}","RunAs",0x00000000,"Interactive User"
