@@ -62,6 +62,7 @@ AddReg=Classes
 11,,devenum.dll,1
 11,,dinput.dll,1
 11,,dinput8.dll,1
+11,,directmanipulation.dll,1
 11,,dmband.dll,1
 11,,dmcompos.dll,1
 11,,dmime.dll,1

@@ -1,0 +1,139 @@
+/* Direct Manipulation local COM interfaces */
+import "objidl.idl";
+
+const DWORD DIRECTMANIPULATION_CONFIGURATION_INTERACTION = 0x01;
+const DWORD DIRECTMANIPULATION_CONFIGURATION_TRANSLATION_X = 0x02;
+const DWORD DIRECTMANIPULATION_CONFIGURATION_TRANSLATION_Y = 0x04;
+const DWORD DIRECTMANIPULATION_CONFIGURATION_SCALING = 0x10;
+const DWORD DIRECTMANIPULATION_CONFIGURATION_TRANSLATION_INERTIA = 0x20;
+const DWORD DIRECTMANIPULATION_CONFIGURATION_SCALING_INERTIA = 0x80;
+const DWORD DIRECTMANIPULATION_CONFIGURATION_RAILS_X = 0x100;
+const DWORD DIRECTMANIPULATION_CONFIGURATION_RAILS_Y = 0x200;
+const DWORD DIRECTMANIPULATION_VIEWPORT_OPTIONS_MANUALUPDATE = 0x02;
+const DWORD DIRECTMANIPULATION_VIEWPORT_OPTIONS_DISABLEPIXELSNAPPING = 0x10;
+
+interface IDirectManipulationViewport;
+interface IDirectManipulationViewportEventHandler;
+interface IDirectManipulationContent;
+
+typedef enum DIRECTMANIPULATION_STATUS
+{
+    DIRECTMANIPULATION_BUILDING,
+    DIRECTMANIPULATION_ENABLED,
+    DIRECTMANIPULATION_DISABLED,
+    DIRECTMANIPULATION_RUNNING,
+    DIRECTMANIPULATION_INERTIA,
+    DIRECTMANIPULATION_READY,
+    DIRECTMANIPULATION_SUSPENDED
+} DIRECTMANIPULATION_STATUS;
+
+[local, object, uuid(fb759dba-6f4c-4c01-874e-19c8a05907f9)]
+interface IDirectManipulationFrameInfoProvider : IUnknown
+{
+    HRESULT GetNextFrameInfo([out] ULONGLONG *Time, [out] ULONGLONG *ProcessTime, [out] ULONGLONG *CompositionTime);
+}
+
+[local, object, uuid(790b6337-64f8-4ff5-a269-b32bc2af27a7)]
+interface IDirectManipulationUpdateHandler : IUnknown
+{
+    HRESULT Update();
+}
+
+[local, object, uuid(b0ae62fd-be34-46e7-9caa-d361facbb9cc)]
+interface IDirectManipulationUpdateManager : IUnknown
+{
+    HRESULT RegisterWaitHandleCallback([in] HANDLE Event, [in] IDirectManipulationUpdateHandler *Handler, [out] DWORD *Cookie);
+    HRESULT UnregisterWaitHandleCallback([in] DWORD Cookie);
+    HRESULT Update([in] IDirectManipulationFrameInfoProvider *Provider);
+}
+
+[local, object, uuid(fbf5d3b4-70c7-4163-9322-5a6f660d6fbc)]
+interface IDirectManipulationManager : IUnknown
+{
+    HRESULT Activate([in] HWND Window);
+    HRESULT Deactivate([in] HWND Window);
+    HRESULT RegisterHitTestTarget([in] HWND Window, [in] HWND Target, [in] DWORD Type);
+    HRESULT ProcessInput([in] const MSG *Message, [out] BOOL *Handled);
+    HRESULT GetUpdateManager([in] REFIID Iid, [out, iid_is(Iid)] void **Object);
+    HRESULT CreateViewport([in] IDirectManipulationFrameInfoProvider *Provider,
+                           [in] HWND Window, [in] REFIID Iid, [out, iid_is(Iid)] void **Object);
+    HRESULT CreateContent([in] IDirectManipulationFrameInfoProvider *Provider,
+                          [in] REFCLSID ClassId, [in] REFIID Iid, [out, iid_is(Iid)] void **Object);
+}
+
+[local, object, uuid(fa1005e9-3d16-484c-bfc9-62b61e56ec4e)]
+interface IDirectManipulationManager2 : IDirectManipulationManager
+{
+    HRESULT CreateBehavior([in] REFCLSID ClassId, [in] REFIID Iid, [out, iid_is(Iid)] void **Object);
+}
+
+[local, object, uuid(28b85a3d-60a0-48bd-9ba1-5ce8d9ea3a6d)]
+interface IDirectManipulationViewport : IUnknown
+{
+    HRESULT Enable();
+    HRESULT Disable();
+    HRESULT SetContact([in] UINT PointerId);
+    HRESULT ReleaseContact([in] UINT PointerId);
+    HRESULT ReleaseAllContacts();
+    HRESULT GetStatus([out] DIRECTMANIPULATION_STATUS *Status);
+    HRESULT GetTag([in] REFIID Iid, [out, iid_is(Iid)] void **Object, [out] UINT *Id);
+    HRESULT SetTag([in] IUnknown *Object, [in] UINT Id);
+    HRESULT GetViewportRect([out] RECT *Bounds);
+    HRESULT SetViewportRect([in] const RECT *Bounds);
+    HRESULT ZoomToRect([in] float Left, [in] float Top, [in] float Right, [in] float Bottom, [in] BOOL Animate);
+    HRESULT SetViewportTransform([in] const float *Matrix, [in] DWORD Count);
+    HRESULT SyncDisplayTransform([in] const float *Matrix, [in] DWORD Count);
+    HRESULT GetPrimaryContent([in] REFIID Iid, [out, iid_is(Iid)] void **Object);
+    HRESULT AddContent([in] IDirectManipulationContent *Content);
+    HRESULT RemoveContent([in] IDirectManipulationContent *Content);
+    HRESULT SetViewportOptions([in] DWORD Options);
+    HRESULT AddConfiguration([in] DWORD Configuration);
+    HRESULT RemoveConfiguration([in] DWORD Configuration);
+    HRESULT ActivateConfiguration([in] DWORD Configuration);
+    HRESULT SetManualGesture([in] DWORD Configuration);
+    HRESULT SetChaining([in] DWORD Motions);
+    HRESULT AddEventHandler([in] HWND Window, [in] IDirectManipulationViewportEventHandler *Handler, [out] DWORD *Cookie);
+    HRESULT RemoveEventHandler([in] DWORD Cookie);
+    HRESULT SetInputMode([in] DWORD Mode);
+    HRESULT SetUpdateMode([in] DWORD Mode);
+    HRESULT Stop();
+    HRESULT Abandon();
+}
+
+[local, object, uuid(923ccaac-61e1-4385-b726-017af189882a)]
+interface IDirectManipulationViewport2 : IDirectManipulationViewport
+{
+    HRESULT AddBehavior([in] IUnknown *Behavior, [out] DWORD *Cookie);
+    HRESULT RemoveBehavior([in] DWORD Cookie);
+    HRESULT RemoveAllBehaviors();
+}
+
+[local, object, uuid(952121da-d69f-45f9-b0f9-f23944321a6d)]
+interface IDirectManipulationViewportEventHandler : IUnknown
+{
+    HRESULT OnViewportStatusChanged([in] IDirectManipulationViewport *Viewport,
+                                    [in] DIRECTMANIPULATION_STATUS Current,
+                                    [in] DIRECTMANIPULATION_STATUS Previous);
+    HRESULT OnViewportUpdated([in] IDirectManipulationViewport *Viewport);
+    HRESULT OnContentUpdated([in] IDirectManipulationViewport *Viewport, [in] IDirectManipulationContent *Content);
+}
+
+[local, object, uuid(b89962cb-3d89-442b-bb58-5098fa0f9f16)]
+interface IDirectManipulationContent : IUnknown
+{
+    HRESULT GetContentRect([out] RECT *Bounds);
+    HRESULT SetContentRect([in] const RECT *Bounds);
+    HRESULT GetViewport([in] REFIID Iid, [out, iid_is(Iid)] void **Object);
+    HRESULT GetTag([in] REFIID Iid, [out, iid_is(Iid)] void **Object, [out] UINT *Id);
+    HRESULT SetTag([in] IUnknown *Object, [in] UINT Id);
+    HRESULT GetOutputTransform([out] float *Matrix, [in] DWORD Count);
+    HRESULT GetContentTransform([out] float *Matrix, [in] DWORD Count);
+    HRESULT SyncContentTransform([in] const float *Matrix, [in] DWORD Count);
+}
+
+[uuid(54e211b6-3650-4f75-8334-fa359598e1c5), threading(both), helpstring("Direct Manipulation Manager")]
+coclass DirectManipulationManager
+{
+    [default] interface IDirectManipulationManager;
+    interface IDirectManipulationManager2;
+}
