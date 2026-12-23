@@ -153,6 +153,7 @@ SystemApplet(HWND hwnd, UINT uMsg, LPARAM wParam, LPARAM lParam)
     HMODULE hNetIdDll;
     HPSXA hpsxa = NULL;
     INT nPage = 0;
+    PCWSTR target = L"";
     LONG Ret;
     static INITCOMMONCONTROLSEX icc = {sizeof(INITCOMMONCONTROLSEX), ICC_LINK_CLASS};
 
@@ -161,10 +162,31 @@ SystemApplet(HWND hwnd, UINT uMsg, LPARAM wParam, LPARAM lParam)
 
     if (uMsg == CPL_STARTWPARMSW && lParam != 0)
     {
-        nPage = _wtoi((PWSTR)lParam);
+        static const struct
+        {
+            PCWSTR Name;
+            WORD Dialog;
+            DLGPROC Proc;
+        } dialogs[] =
+        {
+            {L"EnvironmentVariables", IDD_ENVIRONMENT_VARIABLES, EnvironmentDlgProc},
+            {L"StartupAndRecovery", IDD_STARTUPRECOVERY, StartRecDlgProc},
+            {L"VirtualMemory", IDD_VIRTMEM, VirtMemDlgProc},
+            {L"License", IDD_LICENCE, LicenceDlgProc}
+        };
+        target = (PCWSTR)lParam;
+        for (UINT i = 0; i < ARRAYSIZE(dialogs); ++i)
+        {
+            if (!lstrcmpiW(target, dialogs[i].Name))
+            {
+                DialogBoxW(hApplet, MAKEINTRESOURCEW(dialogs[i].Dialog), hwnd, dialogs[i].Proc);
+                return TRUE;
+            }
+        }
+        nPage = _wtoi(target);
     }
 
-    if (nPage == -1)
+    if (nPage == -1 || !lstrcmpiW(target, L"Performance"))
     {
         ShowPerformanceOptions(hwnd);
         return TRUE;
@@ -183,9 +205,14 @@ SystemApplet(HWND hwnd, UINT uMsg, LPARAM wParam, LPARAM lParam)
     psh.pfnCallback = PropSheetProc;
 
     InitPropSheetPage(&psh, IDD_PROPPAGEGENERAL, GeneralPageProc);
+    UINT computer = psh.nPages;
     hNetIdDll = AddNetIdPage(&psh);
+    if (hNetIdDll && !lstrcmpiW(target, L"ComputerName"))
+        psh.nStartPage = computer;
     InitPropSheetPage(&psh, IDD_PROPPAGEHARDWARE, HardwarePageProc);
-    InitPropSheetPage(&psh, IDD_PROPPAGEADVANCED, AdvancedPageProc);
+    if (InitPropSheetPage(&psh, IDD_PROPPAGEADVANCED, AdvancedPageProc) &&
+        !lstrcmpiW(target, L"Advanced"))
+        psh.nStartPage = psh.nPages - 1;
 
     /* Load additional pages provided by shell extensions */
     hpsxa = SHCreatePropSheetExtArray(HKEY_LOCAL_MACHINE, REGSTR_PATH_CONTROLSFOLDER TEXT("\\System"), MAX_SYSTEM_PAGES - psh.nPages);
@@ -194,7 +221,7 @@ SystemApplet(HWND hwnd, UINT uMsg, LPARAM wParam, LPARAM lParam)
         SHAddFromPropSheetExtArray(hpsxa, PropSheetAddPage, (LPARAM)&psh);
     }
 
-    if (nPage != 0 && nPage <= psh.nPages)
+    if (nPage > 0 && (UINT)nPage < psh.nPages)
         psh.nStartPage = nPage;
 
     Ret = (LONG)(PropertySheet(&psh) != -1);
