@@ -967,18 +967,75 @@ GetModuleFileNameExA(HANDLE hProcess,
 }
 
 
+/* The executable has an image name before the loader creates its module list. */
+static
+DWORD
+PsapiGetImagePath(
+    _In_ HANDLE Process,
+    _Out_writes_(Capacity) PWSTR Buffer,
+    _In_ DWORD Capacity)
+{
+    struct
+    {
+        UNICODE_STRING Name;
+        WCHAR Path[MAX_PATH];
+    } Local;
+    PUNICODE_STRING Image = &Local.Name;
+    ULONG Needed;
+    NTSTATUS Status;
+    DWORD Length = 0;
+
+    Status = NtQueryInformationProcess(Process, ProcessImageFileNameWin32,
+                                       &Local, sizeof(Local), &Needed);
+    if (Status == STATUS_INFO_LENGTH_MISMATCH)
+    {
+        Image = LocalAlloc(LMEM_FIXED, Needed);
+        if (!Image)
+            return 0;
+
+        Status = NtQueryInformationProcess(Process, ProcessImageFileNameWin32,
+                                           Image, Needed, NULL);
+    }
+
+    if (NT_SUCCESS(Status))
+    {
+        Length = min(Image->Length / sizeof(*Buffer), Capacity - 1);
+        if (Length)
+            RtlCopyMemory(Buffer, Image->Buffer, Length * sizeof(*Buffer));
+        Buffer[Length] = UNICODE_NULL;
+    }
+    else
+    {
+        SetLastError(RtlNtStatusToDosError(Status));
+    }
+
+    if (Image != &Local.Name)
+        LocalFree(Image);
+    return Length;
+}
+
 /*
  * @implemented
  */
 DWORD
 WINAPI
-GetModuleFileNameExW(HANDLE hProcess,
-                     HMODULE hModule,
-                     LPWSTR lpFilename,
-                     DWORD nSize)
+GetModuleFileNameExW(
+    _In_ HANDLE hProcess,
+    _In_opt_ HMODULE hModule,
+    _Out_writes_(nSize) LPWSTR lpFilename,
+    _In_ DWORD nSize)
 {
     DWORD Len;
     LDR_DATA_TABLE_ENTRY Module;
+
+    if (!nSize)
+    {
+        SetLastError(ERROR_INSUFFICIENT_BUFFER);
+        return 0;
+    }
+
+    if (!hModule)
+        return PsapiGetImagePath(hProcess, lpFilename, min(nSize, 0x7FFFu));
 
     /* Get the matching module */
     if (!FindModule(hProcess, hModule, &Module))
