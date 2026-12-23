@@ -37,5 +37,6 @@ add_subdirectory(windows.gaming.input)
 add_subdirectory(windows.globalization)
 add_subdirectory(windows.graphics)
 #add_subdirectory(windows.networking.connectivity) # needs NotifyIpInterfaceChange
+add_subdirectory(windows.storage)
 add_subdirectory(winlangdb)
 add_subdirectory(wintypes)
