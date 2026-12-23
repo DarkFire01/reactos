@@ -1,0 +1,35 @@
+/*
+ * PROJECT:     ReactOS DCOM Server Process Launcher
+ * LICENSE:     GPL-2.0-or-later (https://spdx.org/licenses/GPL-2.0-or-later)
+ * PURPOSE:     Activation tokens for app execution aliases
+ * COPYRIGHT:   Copyright 2026 Justin Miller <justin.miller@reactos.org>
+ */
+
+/*
+ * Giving a token package claims takes SeTcbPrivilege, so a process starting an
+ * alias asks DcomLaunch for the token. DcomLaunch reads the alias itself as the
+ * caller and hands back a token made from the caller's own one.
+ */
+
+import "wtypes.idl";
+
+cpp_quote("#define AX_ALIAS_PROTSEQ L\"ncalrpc\"")
+cpp_quote("#define AX_ALIAS_ENDPOINT L\"DcomLaunchAlias\"")
+
+[
+    uuid(3c8e2f14-9a6b-4d27-b5e1-7f04a9c3d861),
+    version(1.0),
+    pointer_default(unique)
+]
+interface IAxAliasToken
+{
+    /* Function 0 */
+    HRESULT
+    __stdcall
+    AxGetAliasActivationToken(
+        [in] handle_t Binding,
+        [in, string] WCHAR *AliasPath,
+        [in] ULONGLONG UserToken,
+        [out] ULONGLONG *ActivationToken,
+        [out, string] WCHAR **PackageFullName);
+}
