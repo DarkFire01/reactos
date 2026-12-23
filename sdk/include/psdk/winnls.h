@@ -503,6 +503,10 @@ extern "C" {
 #define CAL_GREGORIAN_ARABIC 10
 #define CAL_GREGORIAN_XLIT_ENGLISH 11
 #define CAL_GREGORIAN_XLIT_FRENCH 12
+#if (WINVER >= 0x0600)
+#define CAL_JULIAN 13
+#define CAL_CHINESELUNAR 15
+#endif
 #define CAL_PERSIAN 22
 #define CAL_UMALQURA 23
 #define CSTR_LESS_THAN 1
@@ -1023,6 +1027,19 @@ GetUserDefaultLocaleName(
 LCID WINAPI GetUserDefaultLCID(void);
 GEOID WINAPI GetUserGeoID(_In_ GEOCLASS);
 
+#if (NTDDI_VERSION >= NTDDI_WIN10_RS3) || defined(__REACTOS__)
+int
+WINAPI
+GetUserDefaultGeoName(
+    _Out_writes_opt_(geoNameCount) LPWSTR geoName,
+    _In_ int geoNameCount);
+
+BOOL
+WINAPI
+SetUserGeoName(
+    _In_ PWSTR geoName);
+#endif
+
 #if (WINVER >= 0x0600) || defined(__REACTOS__)
 
 int
@@ -1060,6 +1077,54 @@ EnumDateFormatsExEx(
     _In_ LPARAM lParam);
 
 #endif /* WINVER >= 0x0600 */
+
+#if (WINVER >= 0x0600)
+
+WINBASEAPI
+BOOL
+WINAPI
+EnumCalendarInfoExEx(
+    _In_ CALINFO_ENUMPROCEXEX pCalInfoEnumProcExEx,
+    _In_opt_ LPCWSTR lpLocaleName,
+    _In_ CALID Calendar,
+    _In_opt_ LPCWSTR lpReserved,
+    _In_ CALTYPE CalType,
+    _In_ LPARAM lParam);
+
+WINBASEAPI
+int
+WINAPI
+GetCalendarInfoEx(
+    _In_opt_ LPCWSTR lpLocaleName,
+    _In_ CALID Calendar,
+    _In_opt_ LPCWSTR lpReserved,
+    _In_ CALTYPE CalType,
+    _Out_writes_opt_(cchData) LPWSTR lpCalData,
+    _In_ int cchData,
+    _Out_opt_ LPDWORD lpValue);
+
+WINBASEAPI
+BOOL
+WINAPI
+EnumTimeFormatsEx(
+    _In_ TIMEFMT_ENUMPROCEX lpTimeFmtEnumProcEx,
+    _In_opt_ LPCWSTR lpLocaleName,
+    _In_ DWORD dwFlags,
+    _In_ LPARAM lParam);
+
+#endif /* WINVER >= 0x0600 */
+
+#if (WINVER >= 0x0601)
+
+WINBASEAPI
+int
+WINAPI
+ResolveLocaleName(
+    _In_opt_ LPCWSTR lpNameToResolve,
+    _Out_writes_opt_(cchLocaleName) LPWSTR lpLocaleName,
+    _In_ int cchLocaleName);
+
+#endif /* WINVER >= 0x0601 */
 
 BOOL WINAPI IsDBCSLeadByte(_In_ BYTE);
 BOOL WINAPI IsDBCSLeadByteEx(_In_ UINT, _In_ BYTE);
