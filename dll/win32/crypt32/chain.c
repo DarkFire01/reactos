@@ -122,8 +122,10 @@ HCERTCHAINENGINE CRYPT_CreateChainEngine(HCERTSTORE root, DWORD system_store, co
     system_store |= CERT_STORE_MAXIMUM_ALLOWED_FLAG;
 #endif
     if(!root) {
-        if(config->cbSize >= sizeof(CERT_CHAIN_ENGINE_CONFIG) && config->hExclusiveRoot)
+        if (config->hExclusiveRoot)
             root = CertDuplicateStore(config->hExclusiveRoot);
+        else if (config->hExclusiveTrustedPeople)
+            root = CertOpenStore(CERT_STORE_PROV_MEMORY, 0, 0, CERT_STORE_CREATE_NEW_FLAG, NULL);
         else if (config->hRestrictedRoot)
             root = CertDuplicateStore(config->hRestrictedRoot);
         else
@@ -208,41 +210,38 @@ static void free_chain_engine(CertificateChainEngine *engine)
     CryptMemFree(engine);
 }
 
-typedef struct _CERT_CHAIN_ENGINE_CONFIG_NO_EXCLUSIVE_ROOT
+BOOL
+WINAPI
+CertCreateCertificateChainEngine(
+    _In_ PCERT_CHAIN_ENGINE_CONFIG pConfig,
+    _Out_ HCERTCHAINENGINE *phChainEngine)
 {
-    DWORD       cbSize;
-    HCERTSTORE  hRestrictedRoot;
-    HCERTSTORE  hRestrictedTrust;
-    HCERTSTORE  hRestrictedOther;
-    DWORD       cAdditionalStore;
-    HCERTSTORE *rghAdditionalStore;
-    DWORD       dwFlags;
-    DWORD       dwUrlRetrievalTimeout;
-    DWORD       MaximumCachedCertificates;
-    DWORD       CycleDetectionModulus;
-} CERT_CHAIN_ENGINE_CONFIG_NO_EXCLUSIVE_ROOT;
-
-BOOL WINAPI CertCreateCertificateChainEngine(PCERT_CHAIN_ENGINE_CONFIG pConfig,
- HCERTCHAINENGINE *phChainEngine)
-{
-    BOOL ret;
+    CERT_CHAIN_ENGINE_CONFIG Config = {0};
+    DWORD Size = pConfig->cbSize;
 
     TRACE("(%p, %p)\n", pConfig, phChainEngine);
 
-    if (pConfig->cbSize != sizeof(CERT_CHAIN_ENGINE_CONFIG_NO_EXCLUSIVE_ROOT)
-     && pConfig->cbSize != sizeof(CERT_CHAIN_ENGINE_CONFIG))
+    *phChainEngine = NULL;
+    /* The two exclusive store handles were added together in Windows 7. */
+    if (Size != FIELD_OFFSET(CERT_CHAIN_ENGINE_CONFIG, hExclusiveRoot) &&
+        (Size < FIELD_OFFSET(CERT_CHAIN_ENGINE_CONFIG, dwExclusiveFlags) || Size > sizeof(Config)))
     {
         SetLastError(E_INVALIDARG);
         return FALSE;
     }
-    ret = CRYPT_CheckRestrictedRoot(pConfig->hRestrictedRoot);
-    if (!ret)
+
+    memcpy(&Config, pConfig, Size);
+    if ((Config.hExclusiveRoot || Config.hExclusiveTrustedPeople) &&
+        (Config.hRestrictedRoot || Config.hRestrictedTrust || Config.hRestrictedOther))
     {
-        *phChainEngine = NULL;
+        SetLastError(E_INVALIDARG);
         return FALSE;
     }
 
-    *phChainEngine = CRYPT_CreateChainEngine(NULL, CERT_SYSTEM_STORE_CURRENT_USER, pConfig);
+    if (!CRYPT_CheckRestrictedRoot(Config.hRestrictedRoot))
+        return FALSE;
+
+    *phChainEngine = CRYPT_CreateChainEngine(NULL, CERT_SYSTEM_STORE_CURRENT_USER, &Config);
     return *phChainEngine != NULL;
 }
 
