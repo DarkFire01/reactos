@@ -1,7 +1,7 @@
 /*
  * PROJECT:         ReactOS api tests
  * LICENSE:         GPLv2+ - See COPYING in the top level directory
- * PURPOSE:         Test for GetDeviceDriverFileName & GetDeviceDriverBaseName
+ * PURPOSE:         Process and driver image name tests
  * PROGRAMMER:      Pierre Schweitzer
  */
 
@@ -9,6 +9,69 @@
 #include <psapi.h>
 #include <tlhelp32.h>
 #include <stdio.h>
+
+static
+VOID
+CheckImageName(
+    _In_ HANDLE Process,
+    _In_z_ PCWSTR Path)
+{
+    WCHAR Buffer[MAX_PATH];
+    DWORD Length = lstrlenW(Path);
+    DWORD Sizes[] = { 1, 6, Length, ARRAYSIZE(Buffer) };
+    DWORD Index, Count, Expected;
+
+    for (Index = 0; Index < ARRAYSIZE(Sizes); Index++)
+    {
+        Expected = min(Length, Sizes[Index] - 1);
+        FillMemory(Buffer, sizeof(Buffer), 0xCC);
+        Count = GetModuleFileNameExW(Process, NULL, Buffer, Sizes[Index]);
+        ok(Count == Expected, "Size %lu returned %lu, expected %lu\n", Sizes[Index], Count, Expected);
+        ok(Buffer[Expected] == 0, "Missing terminator for size %lu\n", Sizes[Index]);
+        ok(!wcsncmp(Buffer, Path, Expected), "Wrong path for size %lu\n", Sizes[Index]);
+    }
+}
+
+START_TEST(GetModuleFileNameEx)
+{
+    WCHAR Path[MAX_PATH];
+    WCHAR Command[] = L"cmd.exe /d /c exit 0";
+    STARTUPINFOW Startup = { sizeof(Startup) };
+    PROCESS_INFORMATION Child;
+    HANDLE Limited;
+    DWORD Length;
+
+    Length = GetSystemDirectoryW(Path, ARRAYSIZE(Path));
+    if (!Length || Length + ARRAYSIZE(L"\\cmd.exe") > ARRAYSIZE(Path))
+    {
+        skip("Cannot construct the path to cmd.exe\n");
+        return;
+    }
+
+    lstrcatW(Path, L"\\cmd.exe");
+    if (!CreateProcessW(Path, Command, NULL, NULL, FALSE, CREATE_SUSPENDED | CREATE_NO_WINDOW,
+                        NULL, NULL, &Startup, &Child))
+    {
+        skip("Cannot create a suspended process, error %lu\n", GetLastError());
+        return;
+    }
+
+    CheckImageName(Child.hProcess, Path);
+    if (DuplicateHandle(GetCurrentProcess(), Child.hProcess, GetCurrentProcess(), &Limited,
+                        PROCESS_QUERY_LIMITED_INFORMATION, FALSE, 0))
+    {
+        CheckImageName(Limited, Path);
+        CloseHandle(Limited);
+    }
+    else
+    {
+        ok(0, "DuplicateHandle failed, error %lu\n", GetLastError());
+    }
+
+    ResumeThread(Child.hThread);
+    CloseHandle(Child.hThread);
+    CloseHandle(Child.hProcess);
+}
 
 typedef struct
 {

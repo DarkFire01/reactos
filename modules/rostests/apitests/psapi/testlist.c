@@ -4,11 +4,13 @@
 
 extern void func_GetDeviceDriverFileName(void);
 extern void func_GetDeviceDriverBaseName(void);
+extern void func_GetModuleFileNameEx(void);
 
 const struct test winetest_testlist[] =
 {
     { "GetDeviceDriverFileName",                    func_GetDeviceDriverFileName },
     { "GetDeviceDriverBaseName",                    func_GetDeviceDriverBaseName },
+    { "GetModuleFileNameEx",                        func_GetModuleFileNameEx },
 
     { 0, 0 }
 };
