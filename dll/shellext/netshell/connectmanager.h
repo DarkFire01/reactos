@@ -14,8 +14,8 @@ class CNetConnectionManager:
 {
     public:
         CNetConnectionManager();
-        HRESULT Initialize();
-        HRESULT EnumerateINetConnections();
+        ~CNetConnectionManager();
+        HRESULT FinalConstruct();
 
         // INetConnectionManager
         STDMETHOD(EnumConnections)(NETCONMGR_ENUM_FLAGS Flags, IEnumNetConnection **ppEnum) override;
@@ -48,9 +48,10 @@ class CNetConnection:
     private:
         NETCON_PROPERTIES m_Props;
         DWORD m_dwAdapterIndex;
+        HRESULT SetEnabled(_In_ bool Enable);
 
     public:
-       ~CNetConnection();
+        ~CNetConnection();
         HRESULT WINAPI Initialize(PINetConnectionItem pItem);
 
         // INetConnection
@@ -71,5 +72,6 @@ class CNetConnection:
 };
 
 BOOL GetAdapterIndexFromNetCfgInstanceId(PIP_ADAPTER_INFO pAdapterInfo, LPWSTR szNetCfg, PDWORD pIndex);
+DWORD ConnectionIndex(_In_ REFGUID Id);
 HRESULT WINAPI CNetConnectionManager_CreateInstance(REFIID riid, LPVOID * ppv);
 

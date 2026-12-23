@@ -20,6 +20,7 @@ typedef struct
     INetConnection *pNet;
     HWND hwndStatusDlg;         /* LanStatusDlg window */
     HWND hwndDlg;               /* status dialog window */
+    GUID ConnectionId;
     DWORD dwAdapterIndex;
     UINT_PTR nIDEvent;
     UINT DHCPEnabled;
@@ -63,3 +64,4 @@ class CLanStatus:
 };
 
 extern void RefreshNetTaskbarNotificationIcon();
+HRESULT OpenNetworkDiagnostics(_In_opt_ HWND Owner);

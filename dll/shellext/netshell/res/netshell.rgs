@@ -2,6 +2,13 @@ HKCR
 {
     NoRemove CLSID
     {
+        ForceRemove {BA126AD1-2166-11D1-B1D0-00805FC1270E} = s 'Network Connection Manager'
+        {
+            InprocServer32 = s '%MODULE%'
+            {
+                val ThreadingModel = s 'Both'
+            }
+        }
         ForceRemove {7007ACC7-3202-11D1-AAD2-00805FC1270E} = s 'Network Connections'
         {
             InprocServer32 = s '%MODULE%'

@@ -188,9 +188,20 @@ UpdateLanStatus(HWND hwndDlg, LANSTATUSUI_CONTEXT * pContext)
 
     ZeroMemory(&IfEntry, sizeof(IfEntry));
     IfEntry.dwIndex = pContext->dwAdapterIndex;
-    if (GetIfEntry(&IfEntry) != NO_ERROR)
+    if (!IfEntry.dwIndex || GetIfEntry(&IfEntry) != NO_ERROR)
     {
-        return;
+        pContext->dwAdapterIndex = ConnectionIndex(pContext->ConnectionId);
+        IfEntry.dwIndex = pContext->dwAdapterIndex;
+        if (!IfEntry.dwIndex || GetIfEntry(&IfEntry) != NO_ERROR)
+        {
+            if (pContext->Status != 5)
+            {
+                pContext->Status = 5;
+                UpdateNotificationIcon(*pContext, IDI_NET_OFF);
+            }
+            return;
+        }
+        pContext->Status = (UINT)-1;
     }
 
     if (pContext->Status == (UINT)-1)
@@ -467,9 +478,6 @@ LANStatusUiDetailsDlg(
                         pCurAdapter = pAdapterInfo;
                         while (pCurAdapter && pCurAdapter->Index != pContext->dwAdapterIndex)
                             pCurAdapter = pCurAdapter->Next;
-
-                        if (pCurAdapter->Index != pContext->dwAdapterIndex)
-                            pCurAdapter = NULL;
                     }
                 }
             }
@@ -878,9 +886,10 @@ VOID ShowNetworkIconContextMenu(
     {
         {IDS_NET_ACTIVATE, MF_GRAYED, IDM_NETICON_ENABLE},
         {IDS_NET_STATUS, MF_GRAYED, IDM_NETICON_STATUS},
-        {IDS_NET_REPAIR, MF_GRAYED, IDM_NETICON_REPAIR},
+        {IDS_NET_REPAIR, MF_ENABLED, IDM_NETICON_REPAIR},
         {UINT_MAX, 0, 0}, // Separator
         {IDS_NET_OPEN_CONNECTIONS, MF_ENABLED, IDM_NETICON_OPEN_CONNECTIONS},
+        {IDS_NET_OPEN_CENTER, MF_ENABLED, IDM_NETICON_CENTER},
         {IDS_NET_PROPERTIES, MF_ENABLED | MFS_DEFAULT, IDM_NETICON_PROPERTIES},
     };
 
@@ -888,14 +897,12 @@ VOID ShowNetworkIconContextMenu(
     HRESULT hr = pContext->pNet->GetProperties(&pProps);
     if (SUCCEEDED(hr) && pProps)
     {
-        if (pProps->Status == NCS_HARDWARE_DISABLED ||
-            pProps->Status == NCS_MEDIA_DISCONNECTED ||
-            pProps->Status == NCS_DISCONNECTED)
+        if (pProps->Status == NCS_HARDWARE_DISABLED)
         {
             MenuItems[0].uID = IDS_NET_ACTIVATE;
             MenuItems[0].uFlags = MF_ENABLED | MFS_DEFAULT;
             MenuItems[0].uIDNewItem = IDM_NETICON_ENABLE;
-            MenuItems[5].uFlags = MF_ENABLED;
+            MenuItems[6].uFlags = MF_ENABLED;
         }
         else
         {
@@ -907,17 +914,14 @@ VOID ShowNetworkIconContextMenu(
         if (pProps->Status == NCS_CONNECTED)
         {
             MenuItems[1].uFlags = MF_ENABLED;
-            MenuItems[2].uFlags = MF_ENABLED;
         }
         else if (pProps->Status == NCS_CONNECTING)
         {
             MenuItems[1].uFlags = MF_ENABLED;
-            MenuItems[2].uFlags = MF_GRAYED;
         }
         else
         {
             MenuItems[1].uFlags = MF_GRAYED;
-            MenuItems[2].uFlags = MF_GRAYED;
         }
 
         NcFreeNetconProperties(pProps);
@@ -927,13 +931,12 @@ VOID ShowNetworkIconContextMenu(
     {
         MenuItems[0].uFlags = MF_GRAYED;
         MenuItems[1].uFlags = MF_GRAYED;
-        MenuItems[2].uFlags = MF_GRAYED;
-        MenuItems[5].uFlags = MF_GRAYED;
+        MenuItems[6].uFlags = MF_GRAYED;
     }
 
     // Set the "Properties" item as default, if the Network "Enable/Disable" item isn't.
     if (!(MenuItems[0].uFlags & MFS_DEFAULT))
-        MenuItems[5].uFlags |= MFS_DEFAULT;
+        MenuItems[6].uFlags |= MFS_DEFAULT;
 
     WCHAR szMenuItem[128];
 
@@ -957,11 +960,16 @@ VOID ShowNetworkIconContextMenu(
     DestroyMenu(hMenu);
 }
 
-HRESULT RepairConnection(INetConnection *pNet, HWND hwndOwner)
+HRESULT
+OpenNetworkDiagnostics(
+    _In_opt_ HWND Owner)
 {
-    SHELL_ErrorBox(hwndOwner, HRESULT_FROM_WIN32(ERROR_NOT_SUPPORTED));
-
-    return E_NOTIMPL;
+    SHELLEXECUTEINFOW info = {sizeof(info)};
+    info.hwnd = Owner;
+    info.lpFile = L"control.exe";
+    info.lpParameters = L"/name Microsoft.NetworkAndSharingCenter /page Diagnose";
+    info.nShow = SW_SHOWNORMAL;
+    return ShellExecuteExW(&info) ? S_OK : HRESULT_FROM_WIN32(GetLastError());
 }
 
 static void
@@ -1081,14 +1089,16 @@ LANStatusDlg(
             switch (LOWORD(wParam))
             {
                 case IDM_NETICON_ENABLE:
-                    pContext->pNet->Connect();
-                    UpdateLanStatus(NULL, pContext);
-                    break;
-
                 case IDM_NETICON_DISABLE:
-                    pContext->pNet->Disconnect();
+                {
+                    HRESULT hr = LOWORD(wParam) == IDM_NETICON_ENABLE ?
+                                 pContext->pNet->Connect() : pContext->pNet->Disconnect();
+                    if (FAILED(hr))
+                        SHELL_ErrorBox(hwndDlg, hr);
+                    pContext->dwAdapterIndex = 0;
                     UpdateLanStatus(NULL, pContext);
                     break;
+                }
 
                 case IDM_NETICON_STATUS:
                     if (pContext->hwndDlg)
@@ -1108,7 +1118,7 @@ LANStatusDlg(
                     break;
 
                 case IDM_NETICON_REPAIR:
-                    RepairConnection(pContext->pNet, hwndDlg);
+                    OpenNetworkDiagnostics(hwndDlg);
                     break;
 
                 case IDM_NETICON_PROPERTIES:
@@ -1117,6 +1127,10 @@ LANStatusDlg(
 
                 case IDM_NETICON_OPEN_CONNECTIONS:
                     ShellExecuteW(hwndDlg, NULL, L"control", L"netconnections", NULL, SW_SHOWNORMAL);
+                    break;
+
+                case IDM_NETICON_CENTER:
+                    ShellExecuteW(hwndDlg, NULL, L"control.exe", L"/name Microsoft.NetworkAndSharingCenter", NULL, SW_SHOWNORMAL);
                     break;
             }
             break;
@@ -1201,7 +1215,6 @@ CLanStatus::InitializeNetTaskbarNotifications()
         pContext->uID = Index;
         pContext->pNet = pNetCon;
         pContext->Status = -1;
-        pContext->dwAdapterIndex = Index;
         pItem->uID = Index;
         pItem->pNext = NULL;
         pItem->pNet = pNetCon;
@@ -1210,6 +1223,9 @@ CLanStatus::InitializeNetTaskbarNotifications()
         if (!hwndDlg)
         {
             ERR("CreateDialogParamW failed\n");
+            pItem->pNet->Release();
+            CoTaskMemFree(pItem);
+            CoTaskMemFree(pContext);
             continue;
         }
 
@@ -1225,6 +1241,8 @@ CLanStatus::InitializeNetTaskbarNotifications()
         if (SUCCEEDED(hr))
         {
             CopyMemory(&pItem->guidItem, &pProps->guidId, sizeof(GUID));
+            pContext->ConnectionId = pProps->guidId;
+            pContext->dwAdapterIndex = ConnectionIndex(pProps->guidId);
             if (!(pProps->dwCharacter & NCCF_SHOW_ICON))
             {
                 nid.dwState = NIS_HIDDEN;
@@ -1239,7 +1257,7 @@ CLanStatus::InitializeNetTaskbarNotifications()
             if (nid.hIcon)
                 nid.uFlags |= NIF_ICON;
 
-            wcscpy(nid.szTip, pProps->pszwName);
+            StringCchCopyW(nid.szTip, ARRAYSIZE(nid.szTip), pProps->pszwName);
             nid.uFlags |= NIF_TIP;
             NcFreeNetconProperties(pProps);
         }
@@ -1254,11 +1272,13 @@ CLanStatus::InitializeNetTaskbarNotifications()
                 m_pHead = pItem;
 
             pLast = pItem;
-            Index++;
         }
         else
         {
             ERR("Shell_NotifyIconW failed\n");
+            DestroyWindow(hwndDlg);
+            pItem->pNet->Release();
+            CoTaskMemFree(pContext);
             CoTaskMemFree(pItem);
         }
 

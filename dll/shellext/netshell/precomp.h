@@ -53,6 +53,7 @@ WINE_DEFAULT_DEBUG_CHANNEL(shell);
 
 /* globals */
 extern HINSTANCE netshell_hInstance;
+EXTERN_C BOOL WINAPI NcIsValidConnectionName(_In_ PCWSTR Name);
 
 /* enumlist.c */
 #include <pshpack1.h>

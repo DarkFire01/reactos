@@ -6,6 +6,11 @@
  */
 
 #include "precomp.h"
+#include <cfgmgr32.h>
+#include <regstr.h>
+
+static const WCHAR ConnectionsKey[] =
+    L"SYSTEM\\CurrentControlSet\\Control\\Network\\{4D36E972-E325-11CE-BFC1-08002BE10318}\\";
 
 VOID NormalizeOperStatus(MIB_IFROW *IfEntry, NETCON_PROPERTIES * Props);
 
@@ -15,26 +20,16 @@ VOID NormalizeOperStatus(MIB_IFROW *IfEntry, NETCON_PROPERTIES * Props);
 
 HRESULT
 WINAPI
-CNetConnection::Initialize(PINetConnectionItem pItem)
+CNetConnection::Initialize(
+    _In_ PINetConnectionItem Item)
 {
-    m_Props = pItem->Props;
-    m_dwAdapterIndex = pItem->dwAdapterIndex;
-
-    if (pItem->Props.pszwName)
-    {
-        m_Props.pszwName = static_cast<PWSTR>(CoTaskMemAlloc((wcslen(pItem->Props.pszwName)+1)*sizeof(WCHAR)));
-        if (m_Props.pszwName)
-            wcscpy(m_Props.pszwName, pItem->Props.pszwName);
-    }
-
-    if (pItem->Props.pszwDeviceName)
-    {
-        m_Props.pszwDeviceName = static_cast<PWSTR>(CoTaskMemAlloc((wcslen(pItem->Props.pszwDeviceName)+1)*sizeof(WCHAR)));
-        if (m_Props.pszwDeviceName)
-            wcscpy(m_Props.pszwDeviceName, pItem->Props.pszwDeviceName);
-    }
-
-    return S_OK;
+    m_dwAdapterIndex = Item->dwAdapterIndex;
+    m_Props = Item->Props;
+    m_Props.pszwName = NULL;
+    m_Props.pszwDeviceName = NULL;
+    if (FAILED(SHStrDupW(Item->Props.pszwName, &m_Props.pszwName)))
+        return E_OUTOFMEMORY;
+    return SHStrDupW(Item->Props.pszwDeviceName, &m_Props.pszwDeviceName);
 }
 
 CNetConnection::~CNetConnection()
@@ -43,148 +38,90 @@ CNetConnection::~CNetConnection()
     CoTaskMemFree(m_Props.pszwDeviceName);
 }
 
+static bool
+ReadAdapterGuid(
+    _In_ HDEVINFO Devices,
+    _Inout_ SP_DEVINFO_DATA &Device,
+    _Out_writes_(39) PWSTR Id)
+{
+    HKEY key = SetupDiOpenDevRegKey(Devices, &Device, DICS_FLAG_GLOBAL, 0, DIREG_DRV, KEY_QUERY_VALUE);
+    if (key == INVALID_HANDLE_VALUE)
+        return false;
+    DWORD bytes = 39 * sizeof(*Id);
+    LONG error = RegGetValueW(key, NULL, L"NetCfgInstanceId", RRF_RT_REG_SZ, NULL, Id, &bytes);
+    RegCloseKey(key);
+    GUID guid;
+    return !error && Id[0] == L'{' && SUCCEEDED(IIDFromString(Id, &guid));
+}
+
+static bool
+ProfileDisabled(
+    _In_ HDEVINFO Devices,
+    _Inout_ SP_DEVINFO_DATA &Device)
+{
+    HKEY key = SetupDiOpenDevRegKey(Devices, &Device, DICS_FLAG_CONFIGSPECIFIC, 0, DIREG_DEV, KEY_QUERY_VALUE);
+    if (key == INVALID_HANDLE_VALUE)
+        return false;
+    DWORD flags = 0, bytes = sizeof(flags);
+    LONG error = RegGetValueW(key, NULL, REGSTR_VAL_CSCONFIGFLAGS, RRF_RT_REG_DWORD, NULL, &flags, &bytes);
+    RegCloseKey(key);
+    return !error && (flags & CSCONFIGFLAG_DISABLED);
+}
+
+HRESULT
+CNetConnection::SetEnabled(
+    _In_ bool Enable)
+{
+    WCHAR target[39];
+    if (!StringFromGUID2(m_Props.guidId, target, ARRAYSIZE(target)))
+        return E_INVALIDARG;
+    HDEVINFO devices = SetupDiGetClassDevsW(&GUID_DEVCLASS_NET, NULL, NULL, DIGCF_PRESENT);
+    if (devices == INVALID_HANDLE_VALUE)
+        return HRESULT_FROM_WIN32(GetLastError());
+
+    HRESULT hr = HRESULT_FROM_WIN32(ERROR_NOT_FOUND);
+    SP_DEVINFO_DATA device = {sizeof(device)};
+    for (DWORD i = 0; SetupDiEnumDeviceInfo(devices, i, &device); ++i)
+    {
+        WCHAR id[39];
+        if (!ReadAdapterGuid(devices, device, id) || lstrcmpiW(id, target))
+            continue;
+
+        SP_PROPCHANGE_PARAMS change = {};
+        change.ClassInstallHeader.cbSize = sizeof(change.ClassInstallHeader);
+        change.ClassInstallHeader.InstallFunction = DIF_PROPERTYCHANGE;
+        change.Scope = DICS_FLAG_CONFIGSPECIFIC;
+        change.StateChange = Enable ? DICS_ENABLE : DICS_DISABLE;
+        if (!SetupDiSetClassInstallParamsW(devices, &device, &change.ClassInstallHeader, sizeof(change)) ||
+            !SetupDiCallClassInstaller(DIF_PROPERTYCHANGE, devices, &device))
+        {
+            DWORD error = GetLastError();
+            hr = error ? HRESULT_FROM_WIN32(error) : E_FAIL;
+            break;
+        }
+        m_Props.Status = Enable ? NCS_CONNECTING : NCS_HARDWARE_DISABLED;
+        m_dwAdapterIndex = 0;
+        SP_DEVINSTALL_PARAMS_W params = {sizeof(params)};
+        hr = SetupDiGetDeviceInstallParamsW(devices, &device, &params) &&
+             (params.Flags & (DI_NEEDREBOOT | DI_NEEDRESTART)) ? NETCFG_S_REBOOT : S_OK;
+        break;
+    }
+    SetupDiDestroyDeviceInfoList(devices);
+    return hr;
+}
+
 HRESULT
 WINAPI
 CNetConnection::Connect()
 {
-    return E_NOTIMPL;
-}
-
-BOOL
-FindNetworkAdapter(HDEVINFO hInfo, SP_DEVINFO_DATA *pDevInfo, LPWSTR pGuid)
-{
-    DWORD dwIndex, dwSize;
-    HKEY hSubKey;
-    WCHAR szNetCfg[50];
-    WCHAR szDetail[200] = L"SYSTEM\\CurrentControlSet\\Control\\Class\\";
-
-    dwIndex = 0;
-    do
-    {
-        ZeroMemory(pDevInfo, sizeof(SP_DEVINFO_DATA));
-        pDevInfo->cbSize = sizeof(SP_DEVINFO_DATA);
-
-        /* get device info */
-        if (!SetupDiEnumDeviceInfo(hInfo, dwIndex++, pDevInfo))
-            break;
-
-        /* get device software registry path */
-        if (!SetupDiGetDeviceRegistryPropertyW(hInfo, pDevInfo, SPDRP_DRIVER, NULL, (LPBYTE)&szDetail[39], sizeof(szDetail)/sizeof(WCHAR) - 40, &dwSize))
-            break;
-
-        /* open device registry key */
-        if (RegOpenKeyExW(HKEY_LOCAL_MACHINE, szDetail, 0, KEY_READ, &hSubKey) != ERROR_SUCCESS)
-            break;
-
-        /* query NetCfgInstanceId for current device */
-        dwSize = sizeof(szNetCfg);
-        if (RegQueryValueExW(hSubKey, L"NetCfgInstanceId", NULL, NULL, (LPBYTE)szNetCfg, &dwSize) != ERROR_SUCCESS)
-        {
-            RegCloseKey(hSubKey);
-            break;
-        }
-        RegCloseKey(hSubKey);
-        if (!_wcsicmp(pGuid, szNetCfg))
-        {
-            return TRUE;
-        }
-    } while (TRUE);
-
-    return FALSE;
+    return SetEnabled(true);
 }
 
 HRESULT
 WINAPI
 CNetConnection::Disconnect()
 {
-    HKEY hKey;
-    NETCON_PROPERTIES * pProperties;
-    LPOLESTR pDisplayName;
-    WCHAR szPath[200];
-    DWORD dwSize, dwType;
-    LPWSTR pPnp;
-    HDEVINFO hInfo;
-    SP_DEVINFO_DATA DevInfo;
-    SP_PROPCHANGE_PARAMS PropChangeParams;
-    HRESULT hr;
-
-    hr = GetProperties(&pProperties);
-    if (FAILED_UNEXPECTEDLY(hr))
-        return hr;
-
-    hInfo = SetupDiGetClassDevsW(&GUID_DEVCLASS_NET, NULL, NULL, DIGCF_PRESENT );
-    if (!hInfo)
-    {
-        NcFreeNetconProperties(pProperties);
-        return E_FAIL;
-    }
-
-    if (FAILED(StringFromCLSID((CLSID)pProperties->guidId, &pDisplayName)))
-    {
-        NcFreeNetconProperties(pProperties);
-        SetupDiDestroyDeviceInfoList(hInfo);
-        return E_FAIL;
-    }
-    NcFreeNetconProperties(pProperties);
-
-    if (FindNetworkAdapter(hInfo, &DevInfo, pDisplayName))
-    {
-        PropChangeParams.ClassInstallHeader.cbSize = sizeof(SP_CLASSINSTALL_HEADER);
-        PropChangeParams.ClassInstallHeader.InstallFunction = DIF_PROPERTYCHANGE; //;
-        PropChangeParams.StateChange = DICS_DISABLE;
-        PropChangeParams.Scope = DICS_FLAG_CONFIGSPECIFIC;
-        PropChangeParams.HwProfile = 0;
-
-        if (!SetupDiSetClassInstallParams(hInfo, &DevInfo, &PropChangeParams.ClassInstallHeader, sizeof(SP_PROPCHANGE_PARAMS)) ||
-            !SetupDiCallClassInstaller(DIF_PROPERTYCHANGE, hInfo, &DevInfo))
-        {
-            hr = HRESULT_FROM_WIN32(GetLastError());
-        }
-    }
-    SetupDiDestroyDeviceInfoList(hInfo);
-
-    _swprintf(szPath, L"SYSTEM\\CurrentControlSet\\Control\\Network\\{4D36E972-E325-11CE-BFC1-08002BE10318}\\%s\\Connection", pDisplayName);
-    CoTaskMemFree(pDisplayName);
-
-    if (FAILED_UNEXPECTEDLY(hr))
-        return hr;
-
-    if (RegOpenKeyExW(HKEY_LOCAL_MACHINE, szPath, 0, KEY_READ, &hKey) != ERROR_SUCCESS)
-        return E_FAIL;
-
-    dwSize = 0;
-    if (RegQueryValueExW(hKey, L"PnpInstanceID", NULL, &dwType, NULL, &dwSize) != ERROR_SUCCESS || dwType != REG_SZ)
-    {
-        RegCloseKey(hKey);
-        return E_FAIL;
-    }
-
-    pPnp = static_cast<PWSTR>(CoTaskMemAlloc(dwSize));
-    if (!pPnp)
-    {
-        RegCloseKey(hKey);
-        return E_FAIL;
-    }
-
-    if (RegQueryValueExW(hKey, L"PnpInstanceID", NULL, &dwType, (LPBYTE)pPnp, &dwSize) != ERROR_SUCCESS)
-    {
-        CoTaskMemFree(pPnp);
-        RegCloseKey(hKey);
-        return E_FAIL;
-    }
-    RegCloseKey(hKey);
-
-    _swprintf(szPath, L"System\\CurrentControlSet\\Hardware Profiles\\Current\\System\\CurrentControlSet\\Enum\\%s", pPnp);
-    CoTaskMemFree(pPnp);
-
-    if (RegCreateKeyExW(HKEY_LOCAL_MACHINE, szPath, 0, NULL, 0, KEY_WRITE, NULL, &hKey, NULL) != ERROR_SUCCESS)
-        return E_FAIL;
-
-    dwSize = 1; /* enable = 0, disable = 1 */
-    RegSetValueExW(hKey, L"CSConfigFlags", 0, REG_DWORD, (LPBYTE)&dwSize, sizeof(DWORD));
-    RegCloseKey(hKey);
-
-    return S_OK;
+    return SetEnabled(false);
 }
 
 HRESULT
@@ -205,111 +142,79 @@ CNetConnection::Duplicate(
 
 HRESULT
 WINAPI
-CNetConnection::GetProperties(NETCON_PROPERTIES **ppProps)
+CNetConnection::GetProperties(
+    _Outptr_ NETCON_PROPERTIES **Properties)
 {
-    MIB_IFROW IfEntry;
-    HKEY hKey;
-    LPOLESTR pStr;
-    WCHAR szName[140];
-    DWORD dwShowIcon, dwNotifyDisconnect, dwType, dwSize;
-    NETCON_PROPERTIES * pProperties;
-    HRESULT hr;
-
-    if (!ppProps)
+    if (!Properties)
         return E_POINTER;
-
-    pProperties = static_cast<NETCON_PROPERTIES*>(CoTaskMemAlloc(sizeof(NETCON_PROPERTIES)));
-    if (!pProperties)
+    *Properties = NULL;
+    NETCON_PROPERTIES *props = (NETCON_PROPERTIES *)CoTaskMemAlloc(sizeof(*props));
+    if (!props)
         return E_OUTOFMEMORY;
-
-    CopyMemory(pProperties, &m_Props, sizeof(NETCON_PROPERTIES));
-    pProperties->pszwName = NULL;
-
-    if (m_Props.pszwDeviceName)
+    *props = m_Props;
+    props->pszwName = NULL;
+    props->pszwDeviceName = NULL;
+    MIB_IFROW row = {};
+    row.dwIndex = m_dwAdapterIndex;
+    if (props->Status != NCS_HARDWARE_MALFUNCTION)
     {
-        pProperties->pszwDeviceName = static_cast<LPWSTR>(CoTaskMemAlloc((wcslen(m_Props.pszwDeviceName)+1)*sizeof(WCHAR)));
-        if (pProperties->pszwDeviceName)
-            wcscpy(pProperties->pszwDeviceName, m_Props.pszwDeviceName);
-    }
-
-    *ppProps = pProperties;
-
-    /* get updated adapter characteristics */
-    ZeroMemory(&IfEntry, sizeof(IfEntry));
-    IfEntry.dwIndex = m_dwAdapterIndex;
-    if (GetIfEntry(&IfEntry) != NO_ERROR)
-        return NOERROR;
-
-    NormalizeOperStatus(&IfEntry, pProperties);
-
-
-    hr = StringFromCLSID((CLSID)m_Props.guidId, &pStr);
-    if (SUCCEEDED(hr))
-    {
-        wcscpy(szName, L"SYSTEM\\CurrentControlSet\\Control\\Network\\{4D36E972-E325-11CE-BFC1-08002BE10318}\\");
-        wcscat(szName, pStr);
-        wcscat(szName, L"\\Connection");
-
-        if (RegOpenKeyExW(HKEY_LOCAL_MACHINE, szName, 0, KEY_READ, &hKey) == ERROR_SUCCESS)
+        bool found = row.dwIndex && GetIfEntry(&row) == NO_ERROR;
+        if (!found)
         {
-            dwSize = sizeof(dwShowIcon);
-            if (RegQueryValueExW(hKey, L"ShowIcon", NULL, &dwType, (LPBYTE)&dwShowIcon, &dwSize) == ERROR_SUCCESS && dwType == REG_DWORD)
-            {
-                if (dwShowIcon)
-                    pProperties->dwCharacter |= NCCF_SHOW_ICON;
-                else
-                    pProperties->dwCharacter &= ~NCCF_SHOW_ICON;
-            }
-
-            dwSize = sizeof(dwNotifyDisconnect);
-            if (RegQueryValueExW(hKey, L"IpCheckingEnabled", NULL, &dwType, (LPBYTE)&dwNotifyDisconnect, &dwSize) == ERROR_SUCCESS && dwType == REG_DWORD)
-            {
-                if (dwNotifyDisconnect)
-                    pProperties->dwCharacter |= NCCF_NOTIFY_DISCONNECTED;
-                else
-                    pProperties->dwCharacter &= ~NCCF_NOTIFY_DISCONNECTED;
-            }
-
-            dwSize = sizeof(szName);
-            if (RegQueryValueExW(hKey, L"Name", NULL, &dwType, (LPBYTE)szName, &dwSize) == ERROR_SUCCESS)
-            {
-                /* use updated name */
-                dwSize = wcslen(szName) + 1;
-                pProperties->pszwName = static_cast<PWSTR>(CoTaskMemAlloc(dwSize * sizeof(WCHAR)));
-                if (pProperties->pszwName)
-                    CopyMemory(pProperties->pszwName, szName, dwSize * sizeof(WCHAR));
-            }
-            else
-            {
-                /* use cached name */
-                if (m_Props.pszwName)
-                {
-                    pProperties->pszwName = static_cast<PWSTR>(CoTaskMemAlloc((wcslen(m_Props.pszwName)+1)*sizeof(WCHAR)));
-                    if (pProperties->pszwName)
-                        wcscpy(pProperties->pszwName, m_Props.pszwName);
-                }
-            }
-            RegCloseKey(hKey);
+            m_dwAdapterIndex = ConnectionIndex(m_Props.guidId);
+            row.dwIndex = m_dwAdapterIndex;
+            found = row.dwIndex && GetIfEntry(&row) == NO_ERROR;
         }
-        CoTaskMemFree(pStr);
+        if (found)
+            NormalizeOperStatus(&row, props);
+        else if (props->Status != NCS_HARDWARE_DISABLED)
+        {
+            HDEVINFO devices = SetupDiGetClassDevsW(&GUID_DEVCLASS_NET, NULL, NULL, DIGCF_PRESENT);
+            if (devices != INVALID_HANDLE_VALUE)
+            {
+                SP_DEVINFO_DATA device = {sizeof(device)};
+                for (DWORD i = 0; SetupDiEnumDeviceInfo(devices, i, &device); ++i)
+                {
+                    WCHAR name[39];
+                    GUID guid;
+                    if (!ReadAdapterGuid(devices, device, name) || FAILED(IIDFromString(name, &guid)) ||
+                        !IsEqualGUID(guid, m_Props.guidId))
+                        continue;
+                    if (ProfileDisabled(devices, device))
+                        props->Status = NCS_HARDWARE_DISABLED;
+                    break;
+                }
+                SetupDiDestroyDeviceInfoList(devices);
+            }
+        }
     }
 
-    /* Enable 'Rename' and 'Delete' for Adminstrators only */
+    WCHAR path[160], id[39], name[256];
+    StringFromGUID2(m_Props.guidId, id, ARRAYSIZE(id));
+    StringCchPrintfW(path, ARRAYSIZE(path), L"%s%s\\Connection", ConnectionsKey, id);
+    DWORD size = sizeof(name), value;
+    PCWSTR current = m_Props.pszwName;
+    if (!RegGetValueW(HKEY_LOCAL_MACHINE, path, L"Name", RRF_RT_REG_SZ, NULL, name, &size))
+        current = name;
+    if (FAILED(SHStrDupW(current, &props->pszwName)) ||
+        FAILED(SHStrDupW(m_Props.pszwDeviceName, &props->pszwDeviceName)))
+    {
+        NcFreeNetconProperties(props);
+        return E_OUTOFMEMORY;
+    }
+    size = sizeof(value);
+    if (!RegGetValueW(HKEY_LOCAL_MACHINE, path, L"ShowIcon", RRF_RT_REG_DWORD, NULL, &value, &size) && value)
+        props->dwCharacter |= NCCF_SHOW_ICON;
+    size = sizeof(value);
+    if (!RegGetValueW(HKEY_LOCAL_MACHINE, path, L"IpCheckingEnabled", RRF_RT_REG_DWORD, NULL, &value, &size) && value)
+        props->dwCharacter |= NCCF_NOTIFY_DISCONNECTED;
     if (IsUserAdmin())
     {
-        pProperties->dwCharacter |= NCCF_ALLOW_RENAME;
-
-        /* Virtual network interfaces can be deleted */
-        if (IfEntry.dwType == IF_TYPE_TUNNEL)
-        {
-            pProperties->dwCharacter |= NCCF_ALLOW_REMOVAL;
-        }
+        props->dwCharacter |= NCCF_ALLOW_RENAME;
+        if (row.dwType == IF_TYPE_TUNNEL)
+            props->dwCharacter |= NCCF_ALLOW_REMOVAL;
     }
-    else
-    {
-        pProperties->dwCharacter &= ~(NCCF_ALLOW_RENAME | NCCF_ALLOW_REMOVAL);
-    }
-
+    *Properties = props;
     return S_OK;
 }
 
@@ -328,47 +233,27 @@ CNetConnection::GetUiObjectClassId(CLSID *pclsid)
 
 HRESULT
 WINAPI
-CNetConnection::Rename(LPCWSTR pszwDuplicateName)
+CNetConnection::Rename(
+    _In_z_ LPCWSTR Name)
 {
-    WCHAR szName[140];
-    LPOLESTR pStr;
-    DWORD dwSize;
-    HKEY hKey;
-    HRESULT hr;
-
-    if (pszwDuplicateName == NULL || wcslen(pszwDuplicateName) == 0)
-        return S_OK;
-
-    if (m_Props.pszwName)
-    {
-        CoTaskMemFree(m_Props.pszwName);
-        m_Props.pszwName = NULL;
-    }
-
-    dwSize = (wcslen(pszwDuplicateName) + 1) * sizeof(WCHAR);
-    m_Props.pszwName = static_cast<PWSTR>(CoTaskMemAlloc(dwSize));
-    if (m_Props.pszwName == NULL)
+    if (!NcIsValidConnectionName(Name) || lstrlenW(Name) > 255)
+        return E_INVALIDARG;
+    WCHAR path[160], id[39];
+    StringFromGUID2(m_Props.guidId, id, ARRAYSIZE(id));
+    StringCchPrintfW(path, ARRAYSIZE(path), L"%s%s\\Connection", ConnectionsKey, id);
+    CRegKey key;
+    LONG error = key.Open(HKEY_LOCAL_MACHINE, path, KEY_SET_VALUE);
+    if (error)
+        return HRESULT_FROM_WIN32(error);
+    CComHeapPtr<WCHAR> copy;
+    if (FAILED(SHStrDupW(Name, &copy)))
         return E_OUTOFMEMORY;
-
-    wcscpy(m_Props.pszwName, pszwDuplicateName);
-
-    hr = StringFromCLSID((CLSID)m_Props.guidId, &pStr);
-    if (SUCCEEDED(hr))
-    {
-        wcscpy(szName, L"SYSTEM\\CurrentControlSet\\Control\\Network\\{4D36E972-E325-11CE-BFC1-08002BE10318}\\");
-        wcscat(szName, pStr);
-        wcscat(szName, L"\\Connection");
-
-        if (RegOpenKeyExW(HKEY_LOCAL_MACHINE, szName, 0, KEY_WRITE, &hKey) == ERROR_SUCCESS)
-        {
-            RegSetValueExW(hKey, L"Name", NULL, REG_SZ, (LPBYTE)m_Props.pszwName, dwSize);
-            RegCloseKey(hKey);
-        }
-
-        CoTaskMemFree(pStr);
-    }
-
-    return hr;
+    error = key.SetStringValue(L"Name", Name);
+    if (error)
+        return HRESULT_FROM_WIN32(error);
+    CoTaskMemFree(m_Props.pszwName);
+    m_Props.pszwName = copy.Detach();
+    return S_OK;
 }
 
 HRESULT WINAPI CNetConnection_CreateInstance(PINetConnectionItem pItem, REFIID riid, LPVOID * ppv)
@@ -418,6 +303,7 @@ CNetConnectionManager::Next(
 
     if (!pceltFetched || !rgelt)
         return E_POINTER;
+    *pceltFetched = 0;
 
     if (celt != 1)
         return E_FAIL;
@@ -426,7 +312,11 @@ CNetConnectionManager::Next(
         return S_FALSE;
 
     hr = CNetConnection_CreateInstance(m_pCurrent, IID_PPV_ARG(INetConnection, rgelt));
-    m_pCurrent = m_pCurrent->Next;
+    if (SUCCEEDED(hr))
+    {
+        *pceltFetched = 1;
+        m_pCurrent = m_pCurrent->Next;
+    }
 
     return hr;
 }
@@ -492,7 +382,8 @@ NormalizeOperStatus(
     switch (IfEntry->dwOperStatus)
     {
         case MIB_IF_OPER_STATUS_NON_OPERATIONAL:
-            Props->Status = NCS_HARDWARE_DISABLED;
+            if (Props->Status != NCS_HARDWARE_DISABLED)
+                Props->Status = NCS_DISCONNECTED;
             break;
         case MIB_IF_OPER_STATUS_UNREACHABLE:
             Props->Status = NCS_DISCONNECTED;
@@ -514,199 +405,110 @@ NormalizeOperStatus(
     }
 }
 
-HRESULT
-CNetConnectionManager::EnumerateINetConnections()
+CNetConnectionManager::~CNetConnectionManager()
 {
-    DWORD dwSize, dwResult, dwIndex, dwAdapterIndex, dwShowIcon, dwNotifyDisconnect;
-    MIB_IFTABLE *pIfTable;
-    MIB_IFROW IfEntry;
-    IP_ADAPTER_INFO * pAdapterInfo;
-    HDEVINFO hInfo;
-    SP_DEVINFO_DATA DevInfo;
-    HKEY hSubKey;
-    WCHAR szNetCfg[50];
-    WCHAR szAdapterNetCfg[50];
-    WCHAR szDetail[200] = L"SYSTEM\\CurrentControlSet\\Control\\Class\\";
-    WCHAR szName[130] = L"SYSTEM\\CurrentControlSet\\Control\\Network\\{4D36E972-E325-11CE-BFC1-08002BE10318}\\";
-    PINetConnectionItem pCurrent = NULL;
-
-    /* get the IfTable */
-    dwSize = 0;
-    if (GetIfTable(NULL, &dwSize, TRUE) != ERROR_INSUFFICIENT_BUFFER)
-        return E_FAIL;
-
-    pIfTable = static_cast<PMIB_IFTABLE>(CoTaskMemAlloc(dwSize));
-    if (!pIfTable)
-        return E_OUTOFMEMORY;
-
-    dwResult = GetIfTable(pIfTable, &dwSize, TRUE);
-    if (dwResult != NO_ERROR)
+    while (m_pHead)
     {
-        CoTaskMemFree(pIfTable);
-        return HRESULT_FROM_WIN32(dwResult);
+        INetConnectionItem *item = m_pHead;
+        m_pHead = item->Next;
+        CoTaskMemFree(item->Props.pszwName);
+        CoTaskMemFree(item->Props.pszwDeviceName);
+        CoTaskMemFree(item);
     }
-
-    dwSize = 0;
-    dwResult = GetAdaptersInfo(NULL, &dwSize);
-    if (dwResult!= ERROR_BUFFER_OVERFLOW)
-    {
-        CoTaskMemFree(pIfTable);
-        return HRESULT_FROM_WIN32(dwResult);
-    }
-
-    pAdapterInfo = static_cast<PIP_ADAPTER_INFO>(CoTaskMemAlloc(dwSize));
-    if (!pAdapterInfo)
-    {
-        CoTaskMemFree(pIfTable);
-        return E_OUTOFMEMORY;
-    }
-
-    dwResult = GetAdaptersInfo(pAdapterInfo, &dwSize);
-    if (dwResult != NO_ERROR)
-    {
-        CoTaskMemFree(pIfTable);
-        CoTaskMemFree(pAdapterInfo);
-        return HRESULT_FROM_WIN32(dwResult);
-    }
-
-    hInfo = SetupDiGetClassDevs(&GUID_DEVCLASS_NET, NULL, NULL, DIGCF_PRESENT );
-    if (!hInfo)
-    {
-        CoTaskMemFree(pIfTable);
-        CoTaskMemFree(pAdapterInfo);
-        return E_FAIL;
-    }
-
-    dwIndex = 0;
-    do
-    {
-        ZeroMemory(&DevInfo, sizeof(SP_DEVINFO_DATA));
-        DevInfo.cbSize = sizeof(DevInfo);
-
-        /* get device info */
-        if (!SetupDiEnumDeviceInfo(hInfo, dwIndex++, &DevInfo))
-            break;
-
-        /* get device software registry path */
-        if (!SetupDiGetDeviceRegistryPropertyW(hInfo, &DevInfo, SPDRP_DRIVER, NULL, (LPBYTE)&szDetail[39], sizeof(szDetail)/sizeof(WCHAR) - 40, &dwSize))
-            break;
-
-        /* open device registry key */
-        if (RegOpenKeyExW(HKEY_LOCAL_MACHINE, szDetail, 0, KEY_READ, &hSubKey) != ERROR_SUCCESS)
-            break;
-
-        /* query NetCfgInstanceId for current device */
-        dwSize = sizeof(szNetCfg);
-        if (RegQueryValueExW(hSubKey, L"NetCfgInstanceId", NULL, NULL, (LPBYTE)szNetCfg, &dwSize) != ERROR_SUCCESS)
-        {
-            RegCloseKey(hSubKey);
-            break;
-        }
-        RegCloseKey(hSubKey);
-
-        /* get the current adapter index from NetCfgInstanceId */
-        if (!GetAdapterIndexFromNetCfgInstanceId(pAdapterInfo, szNetCfg, &dwAdapterIndex))
-            continue;
-
-        /* get detailed adapter info */
-        ZeroMemory(&IfEntry, sizeof(IfEntry));
-        IfEntry.dwIndex = dwAdapterIndex;
-        if (GetIfEntry(&IfEntry) != NO_ERROR)
-            break;
-
-        /* allocate new INetConnectionItem */
-        PINetConnectionItem pNew = static_cast<PINetConnectionItem>(CoTaskMemAlloc(sizeof(INetConnectionItem)));
-        if (!pNew)
-            break;
-
-        ZeroMemory(pNew, sizeof(INetConnectionItem));
-        pNew->dwAdapterIndex = dwAdapterIndex;
-        /* store NetCfgInstanceId */
-        CLSIDFromString(szNetCfg, &pNew->Props.guidId);
-        NormalizeOperStatus(&IfEntry, &pNew->Props);
-
-        switch (IfEntry.dwType)
-        {
-            case IF_TYPE_ETHERNET_CSMACD:
-                pNew->Props.MediaType = NCM_LAN;
-                break;
-            case IF_TYPE_IEEE80211:
-                pNew->Props.MediaType = NCM_SHAREDACCESSHOST_RAS;
-                break;
-            default:
-                break;
-        }
-        /*  open network connections details */
-        wcscpy(&szName[80], szNetCfg);
-        wcscpy(&szName[118], L"\\Connection");
-
-        if (RegOpenKeyExW(HKEY_LOCAL_MACHINE, szName, 0, KEY_READ, &hSubKey) == ERROR_SUCCESS)
-        {
-            /* retrieve name of connection */
-            dwSize = sizeof(szAdapterNetCfg);
-            if (RegQueryValueExW(hSubKey, L"Name", NULL, NULL, (LPBYTE)szAdapterNetCfg, &dwSize) == ERROR_SUCCESS)
-            {
-                pNew->Props.pszwName = static_cast<PWSTR>(CoTaskMemAlloc((wcslen(szAdapterNetCfg)+1) * sizeof(WCHAR)));
-                if (pNew->Props.pszwName)
-                    wcscpy(pNew->Props.pszwName, szAdapterNetCfg);
-            }
-            dwSize = sizeof(dwShowIcon);
-            if (RegQueryValueExW(hSubKey, L"ShowIcon", NULL, NULL, (LPBYTE)&dwShowIcon, &dwSize) == ERROR_SUCCESS)
-            {
-                if (dwShowIcon)
-                    pNew->Props.dwCharacter |= NCCF_SHOW_ICON;
-            }
-            dwSize = sizeof(dwNotifyDisconnect);
-            if (RegQueryValueExW(hSubKey, L"IpCheckingEnabled", NULL, NULL, (LPBYTE)&dwNotifyDisconnect, &dwSize) == ERROR_SUCCESS)
-            {
-                if (dwNotifyDisconnect)
-                    pNew->Props.dwCharacter |= NCCF_NOTIFY_DISCONNECTED;
-            }
-            RegCloseKey(hSubKey);
-        }
-
-        /* Get the adapter device description */
-        dwSize = 0;
-        SetupDiGetDeviceRegistryPropertyW(hInfo, &DevInfo, SPDRP_DEVICEDESC, NULL, NULL, 0, &dwSize);
-        if (dwSize != 0)
-        {
-            pNew->Props.pszwDeviceName = static_cast<PWSTR>(CoTaskMemAlloc(dwSize));
-            if (pNew->Props.pszwDeviceName)
-                SetupDiGetDeviceRegistryPropertyW(hInfo, &DevInfo, SPDRP_DEVICEDESC, NULL, (PBYTE)pNew->Props.pszwDeviceName, dwSize, &dwSize);
-        }
-
-        if (pCurrent)
-            pCurrent->Next = pNew;
-        else
-            m_pHead = pNew;
-
-        pCurrent = pNew;
-    } while (TRUE);
-
-    CoTaskMemFree(pIfTable);
-    CoTaskMemFree(pAdapterInfo);
-    SetupDiDestroyDeviceInfoList(hInfo);
-
-    m_pCurrent = m_pHead;
-    return (m_pHead != NULL ? S_OK : S_FALSE);
 }
 
-HRESULT CNetConnectionManager::Initialize()
+static HRESULT
+ReadAdapterTable(
+    _Inout_ CComHeapPtr<IP_ADAPTER_INFO> &Adapters)
 {
-    HRESULT hr = EnumerateINetConnections();
-    if (FAILED_UNEXPECTEDLY(hr))
+    ULONG bytes = 0;
+    DWORD error = GetAdaptersInfo(NULL, &bytes);
+    for (int i = 0; i < 3 && error == ERROR_BUFFER_OVERFLOW; ++i)
     {
-        /* If something went wrong during the enumeration print an error don't enumerate anything */
-        m_pCurrent = m_pHead = NULL;
-        return S_FALSE;
+        Adapters.Free();
+        if (!Adapters.AllocateBytes(bytes))
+            return E_OUTOFMEMORY;
+        error = GetAdaptersInfo(Adapters, &bytes);
     }
-    return S_OK;
+    if (error != NO_ERROR)
+        Adapters.Free();
+    return HRESULT_FROM_WIN32(error);
+}
+
+DWORD
+ConnectionIndex(
+    _In_ REFGUID Id)
+{
+    CComHeapPtr<IP_ADAPTER_INFO> adapters;
+    WCHAR name[39];
+    DWORD index = 0;
+    if (StringFromGUID2(Id, name, ARRAYSIZE(name)) && SUCCEEDED(ReadAdapterTable(adapters)))
+        GetAdapterIndexFromNetCfgInstanceId(adapters, name, &index);
+    return index;
+}
+
+HRESULT
+CNetConnectionManager::FinalConstruct()
+{
+    DWORD bytes;
+    CComHeapPtr<IP_ADAPTER_INFO> adapters;
+    if (ReadAdapterTable(adapters) == E_OUTOFMEMORY)
+        return E_OUTOFMEMORY;
+
+    HDEVINFO devices = SetupDiGetClassDevsW(&GUID_DEVCLASS_NET, NULL, NULL, DIGCF_PRESENT);
+    if (devices == INVALID_HANDLE_VALUE)
+        return HRESULT_FROM_WIN32(GetLastError());
+    HRESULT hr = S_OK;
+    INetConnectionItem **tail = &m_pHead;
+    SP_DEVINFO_DATA device = {sizeof(device)};
+    for (DWORD i = 0; SetupDiEnumDeviceInfo(devices, i, &device); ++i)
+    {
+        WCHAR id[39], path[160], name[256], description[256];
+        if (!ReadAdapterGuid(devices, device, id))
+            continue;
+        StringCchPrintfW(path, ARRAYSIZE(path), L"%s%s\\Connection", ConnectionsKey, id);
+        bytes = sizeof(name);
+        if (RegGetValueW(HKEY_LOCAL_MACHINE, path, L"Name", RRF_RT_REG_SZ, NULL, name, &bytes) || !name[0])
+            continue;
+        if (!SetupDiGetDeviceRegistryPropertyW(devices, &device, SPDRP_DEVICEDESC, NULL,
+                                               (PBYTE)description, sizeof(description), NULL))
+            StringCchCopyW(description, ARRAYSIZE(description), name);
+
+        INetConnectionItem *item = (INetConnectionItem *)CoTaskMemAlloc(sizeof(*item));
+        if (!item)
+        {
+            hr = E_OUTOFMEMORY;
+            break;
+        }
+        ZeroMemory(item, sizeof(*item));
+        *tail = item;
+        tail = &item->Next;
+        NETCON_PROPERTIES &props = item->Props;
+        IIDFromString(id, &props.guidId);
+        if (FAILED(SHStrDupW(name, &props.pszwName)) || FAILED(SHStrDupW(description, &props.pszwDeviceName)))
+        {
+            hr = E_OUTOFMEMORY;
+            break;
+        }
+        props.MediaType = NCM_LAN;
+        props.Status = NCS_DISCONNECTED;
+        ULONG status, problem;
+        if (ProfileDisabled(devices, device))
+            props.Status = NCS_HARDWARE_DISABLED;
+        else if (CM_Get_DevNode_Status(&status, &problem, device.DevInst, 0) == CR_SUCCESS && (status & DN_HAS_PROBLEM))
+            props.Status = problem == CM_PROB_DISABLED ? NCS_HARDWARE_DISABLED : NCS_HARDWARE_MALFUNCTION;
+        if (adapters)
+            GetAdapterIndexFromNetCfgInstanceId(adapters, id, &item->dwAdapterIndex);
+    }
+    SetupDiDestroyDeviceInfoList(devices);
+    m_pCurrent = m_pHead;
+    return hr;
 }
 
 HRESULT WINAPI CNetConnectionManager_CreateInstance(REFIID riid, LPVOID * ppv)
 {
 #if USE_CUSTOM_CONMGR
-    return ShellObjectCreatorInit<CNetConnectionManager>(riid, ppv);
+    return ShellObjectCreator<CNetConnectionManager>(riid, ppv);
 #else
     return CoCreateInstance(CLSID_ConnectionManager, NULL, CLSCTX_ALL, riid, ppv);
 #endif
