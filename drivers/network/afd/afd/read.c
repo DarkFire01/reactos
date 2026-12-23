@@ -473,6 +473,7 @@ Done:
     else
     {
         FCB->Recv.Content -= DatagramRecv->Len;
+        FCB->DatagramCount -= 1;
         ExFreePoolWithTag(DatagramRecv->Address, TAG_AFD_TRANSPORT_ADDRESS);
         ExFreePoolWithTag(DatagramRecv, TAG_AFD_STORED_DATAGRAM);
     }
@@ -661,6 +662,17 @@ PacketSocketRecvComplete(
         return STATUS_FILE_CLOSED;
     }
 
+    /* A full queue drops the new packet. Pending reads take precedence over buffering. */
+    if (Irp->IoStatus.Information > FCB->DatagramCapacity ||
+        Irp->IoStatus.Information > MAXULONG - FCB->Recv.Content ||
+        (IsListEmpty(&FCB->PendingIrpList[FUNCTION_RECV]) &&
+         (FCB->Recv.Content >= FCB->Recv.Size ||
+          (!FCB->Recv.Content &&
+           (ULONGLONG)FCB->DatagramCount * sizeof(*DatagramRecv) >= FCB->Recv.Size))))
+    {
+        goto NextDatagram;
+    }
+
     /* The ancillary data the socket asked for is kept behind the payload */
     ControlLength = AfdDatagramControlLength(FCB);
     ControlOffset = ALIGN_UP_BY(DGSize, sizeof(ULONG_PTR));
@@ -699,10 +711,10 @@ PacketSocketRecvComplete(
             ExFreePoolWithTag(DatagramRecv, TAG_AFD_STORED_DATAGRAM);
         }
 
-        SocketStateUnlock( FCB );
-        return Status;
+        goto NextDatagram;
     } else {
         FCB->Recv.Content += DatagramRecv->Len;
+        FCB->DatagramCount++;
         InsertTailList( &FCB->DatagramList, &DatagramRecv->ListEntry );
     }
 
@@ -746,10 +758,9 @@ PacketSocketRecvComplete(
     } else
         FCB->PollState &= ~AFD_EVENT_RECEIVE;
 
-    if( NT_SUCCESS(Irp->IoStatus.Status) && FCB->Recv.Content < FCB->Recv.Size ) {
-        /* Now relaunch the datagram request */
-        Status = AfdLaunchDatagramReceive(FCB);
-    }
+NextDatagram:
+    if (!FCB->TdiReceiveClosed && !FCB->ReceiveIrp.InFlightRequest)
+        AfdLaunchDatagramReceive(FCB);
 
     SocketStateUnlock( FCB );
 

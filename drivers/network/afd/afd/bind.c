@@ -35,23 +35,26 @@ NTSTATUS WarmSocketForBind( PAFD_FCB FCB, ULONG ShareType ) {
 
     if (FCB->Flags & AFD_ENDPOINT_CONNECTIONLESS)
     {
-        if (!FCB->Recv.Size)
+        /* The transport receives one packet at a time, regardless of SO_RCVBUF. */
+        if (!FCB->DatagramCapacity)
         {
             Status = TdiQueryMaxDatagramLength(FCB->AddressFile.Object,
-                                               &FCB->Recv.Size);
+                                               &FCB->DatagramCapacity);
+            if (NT_SUCCESS(Status) && !FCB->DatagramCapacity)
+                Status = STATUS_INVALID_BUFFER_SIZE;
         }
 
         if (NT_SUCCESS(Status) && !FCB->Recv.Window)
         {
             FCB->Recv.Window = ExAllocatePoolWithTag(PagedPool,
-                                                     FCB->Recv.Size,
+                                                     FCB->DatagramCapacity,
                                                      TAG_AFD_DATA_BUFFER);
 
             if (!FCB->Recv.Window)
                 Status = STATUS_NO_MEMORY;
         }
 
-        if (NT_SUCCESS(Status) && FCB->Recv.Content < FCB->Recv.Size)
+        if (NT_SUCCESS(Status))
         {
             Status = AfdLaunchDatagramReceive(FCB);
 

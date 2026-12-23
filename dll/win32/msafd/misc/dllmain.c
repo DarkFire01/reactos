@@ -3495,14 +3495,15 @@ MsafdApplySockOpt(
                   return SOCKET_ERROR;
               }
 
-              /* FIXME: We should not have to limit the packet receive buffer size like this. workaround for CORE-15804 */
-              if (*(PULONG)optval > 0x2000)
-                  *(PULONG)optval = 0x2000;
+              RtlCopyMemory(&DwordValue, optval, sizeof(DwordValue));
+              /* CORE-15804 concerns the stream receive window. */
+              if (Socket->SharedData->SocketType == SOCK_STREAM && DwordValue > 0x2000)
+                  DwordValue = 0x2000;
 
               SetSocketInformation(Socket,
                                    AFD_INFO_RECEIVE_WINDOW_SIZE,
                                    NULL,
-                                   (PULONG)optval,
+                                   &DwordValue,
                                    NULL,
                                    NULL,
                                    NULL);

@@ -178,7 +178,7 @@ AfdLaunchDatagramReceive(
                               FCB->AddressFile.Object,
                               0,
                               FCB->Recv.Window,
-                              FCB->Recv.Size,
+                              FCB->DatagramCapacity,
                               FCB->AddressFrom,
                               PacketSocketRecvComplete,
                               FCB);

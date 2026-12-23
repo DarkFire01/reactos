@@ -181,6 +181,8 @@ typedef struct _AFD_FCB {
     /* AFD_RECV_CONTROL_* bits and the arrival details tcpip fills in */
     ULONG RecvControl;
     TCPIP_DGRAM_RECEIVE_INFO RecvDgramInfo;
+    UINT DatagramCapacity;
+    ULONG DatagramCount;
     AFD_IN_FLIGHT_REQUEST ConnectIrp, ListenIrp, ReceiveIrp, SendIrp, DisconnectIrp;
     PIRP AcceptIrp;
     AFD_DATA_WINDOW Send, Recv;

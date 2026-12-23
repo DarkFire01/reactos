@@ -245,10 +245,13 @@ AfdSetInfo( PDEVICE_OBJECT DeviceObject, PIRP Irp,
                 FCB->OobInline = InfoReq->Information.Boolean;
                 break;
             case AFD_INFO_RECEIVE_WINDOW_SIZE:
-                if (FCB->SharedData.State == SOCKET_STATE_CONNECTED ||
-                    FCB->Flags & AFD_ENDPOINT_CONNECTIONLESS)
+                if (FCB->Flags & AFD_ENDPOINT_CONNECTIONLESS)
                 {
-                    /* FIXME: likely not right, check tcpip.sys for TDI_QUERY_MAX_DATAGRAM_INFO */
+                    FCB->Recv.Size = InfoReq->Information.Ulong;
+                    break;
+                }
+                if (FCB->SharedData.State == SOCKET_STATE_CONNECTED)
+                {
                     if (InfoReq->Information.Ulong > 0 && InfoReq->Information.Ulong < 0xFFFF &&
                         InfoReq->Information.Ulong != FCB->Recv.Size)
                     {
@@ -291,8 +294,12 @@ AfdSetInfo( PDEVICE_OBJECT DeviceObject, PIRP Irp,
                 }
                 break;
             case AFD_INFO_SEND_WINDOW_SIZE:
-                if (FCB->SharedData.State == SOCKET_STATE_CONNECTED ||
-                    FCB->Flags & AFD_ENDPOINT_CONNECTIONLESS)
+                if (FCB->Flags & AFD_ENDPOINT_CONNECTIONLESS)
+                {
+                    FCB->Send.Size = InfoReq->Information.Ulong;
+                    break;
+                }
+                if (FCB->SharedData.State == SOCKET_STATE_CONNECTED)
                 {
                     if (InfoReq->Information.Ulong > 0 && InfoReq->Information.Ulong < 0xFFFF &&
                         InfoReq->Information.Ulong != FCB->Send.Size)
