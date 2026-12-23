@@ -75,7 +75,7 @@ FormatMessageBox(
 static
 BOOL
 GetComputerNames(
-    PNETIDDATA pNetIdData)
+    _Inout_ PNETIDDATA pNetIdData)
 {
     HKEY KeyHandle;
     DWORD dwSize;
@@ -105,12 +105,12 @@ GetComputerNames(
                          &dwSize);
 
         dwSize = sizeof(pNetIdData->szDomainName);
-        RegQueryValueExW(KeyHandle,
-                         L"NV Domain",
-                         0,
-                         NULL,
-                         (LPBYTE)&pNetIdData->szDomainName,
-                         &dwSize);
+        dwError = RegQueryValueExW(KeyHandle,
+                                   L"NV Domain",
+                                   0,
+                                   NULL,
+                                   (LPBYTE)&pNetIdData->szDomainName,
+                                   &dwSize);
 
         dwSize = sizeof(pNetIdData->szOldDomainName);
         RegQueryValueExW(KeyHandle,
@@ -119,6 +119,9 @@ GetComputerNames(
                          NULL,
                          (LPBYTE)&pNetIdData->szOldDomainName,
                          &dwSize);
+        if (dwError == ERROR_FILE_NOT_FOUND)
+            CopyMemory(pNetIdData->szDomainName, pNetIdData->szOldDomainName,
+                       sizeof(pNetIdData->szDomainName));
 
         dwSize = sizeof(pNetIdData->bSyncDomainWithMembership);
         if (RegQueryValueExW(KeyHandle,
@@ -149,6 +152,17 @@ GetComputerNames(
 
         RegCloseKey(KeyHandle);
     }
+
+    /* A LiveCD may have an active host name without a pending name. */
+    if (!pNetIdData->szOldHostName[0])
+    {
+        dwSize = ARRAYSIZE(pNetIdData->szOldHostName);
+        if (!GetComputerNameExW(ComputerNameDnsHostname, pNetIdData->szOldHostName, &dwSize))
+            lstrcpynW(pNetIdData->szOldHostName, pNetIdData->szComputerName,
+                      ARRAYSIZE(pNetIdData->szOldHostName));
+    }
+    if (!pNetIdData->szHostName[0])
+        CopyMemory(pNetIdData->szHostName, pNetIdData->szOldHostName, sizeof(pNetIdData->szHostName));
 
     if (NetGetJoinInformation(NULL, &pNetIdData->JoinName, &pNetIdData->JoinStatus) != NERR_Success)
     {
@@ -361,13 +375,14 @@ IsValidComputerName(
 static
 VOID
 SetFullComputerName(
-    HWND hDlg,
-    UINT uId,
-    PNETIDDATA pNetIdData)
+    _In_ HWND hDlg,
+    _In_ UINT uId,
+    _In_ PNETIDDATA pNetIdData)
 {
     WCHAR szFullComputerName[512];
 
-    wsprintf(szFullComputerName, L"%s.%s", pNetIdData->szHostName, pNetIdData->szDomainName);
+    wsprintf(szFullComputerName, L"%s%s%s", pNetIdData->szHostName,
+             pNetIdData->szDomainName[0] ? L"." : L"", pNetIdData->szDomainName);
     SetDlgItemText(hDlg, uId, szFullComputerName);
 }
 
@@ -383,7 +398,8 @@ UpdateFullComputerName(
 
     GetWindowText(GetDlgItem(hDlg, 1002), szHostName, ARRAYSIZE(szHostName));
 
-    wsprintf(szFullComputerName, L"%s.%s", szHostName, pNetIdData->szDomainName);
+    wsprintf(szFullComputerName, L"%s%s%s", szHostName,
+             pNetIdData->szDomainName[0] ? L"." : L"", pNetIdData->szDomainName);
     SetDlgItemText(hDlg, uId, szFullComputerName);
 }
 
@@ -633,7 +649,13 @@ NetIDPage_OnInitDialog(
     /* Set the workgroup or domain name */
     LoadStringW(hDllInstance, (pNetIdData->JoinStatus == NetSetupDomainName)? 6 : 5, szBuffer, ARRAYSIZE(szBuffer));
     SetDlgItemText(hwndDlg, IDC_WORKGROUPDOMAIN, szBuffer);
-    SetDlgItemText(hwndDlg, IDC_WORKGROUPDOMAIN_NAME, pNetIdData->JoinName);
+    if (pNetIdData->JoinStatus == NetSetupUnjoined &&
+        LoadStringW(hDllInstance, IDS_UNJOINED, szBuffer, ARRAYSIZE(szBuffer)))
+    {
+        SetDlgItemTextW(hwndDlg, IDC_WORKGROUPDOMAIN_NAME, szBuffer);
+    }
+    else
+        SetDlgItemTextW(hwndDlg, IDC_WORKGROUPDOMAIN_NAME, pNetIdData->JoinName);
 
     /* Show the administrator note and disable controls when the user is not an administator */
     if (!IsUserAdmin())

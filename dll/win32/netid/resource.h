@@ -20,3 +20,4 @@
 #define IDC_MESSAGETEXT          207
 #define IDC_RESTARTICON          208
 #define IDC_RESTARTTEXT          209
+#define IDS_UNJOINED             210
