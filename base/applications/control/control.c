@@ -107,16 +107,14 @@ static BOOL
 OpenUserAccounts(VOID)
 {
     WCHAR szPath[MAX_PATH];
+    HRESULT hr = OpenControlPanelItem(L"Microsoft.UserAccounts", NULL);
+    if (SUCCEEDED(hr) || hr == E_ACCESSDENIED)
+        return SUCCEEDED(hr);
 
     GetSystemDirectoryW(szPath, _countof(szPath));
     PathAppendW(szPath, L"lusrmgr.msc");
     if (IsOS(OS_ANYSERVER) && ShellExec(szPath, NULL))
         return TRUE;
-
-    /* 
-     * TODO: OpenControlPanelItem(L"Microsoft.UserAccounts", NULL) on Vista+ (needs usercpl.dll)
-     * See: https://learn.microsoft.com/en-us/windows/win32/shell/controlpanel-canonical-names#user-accounts
-     */
 
     GetSystemDirectoryW(szPath, _countof(szPath));
     PathAppendW(szPath, L"nusrmgr.cpl"); /* The name used on WinXP */
@@ -160,7 +158,8 @@ wWinMain(HINSTANCE hInstance,
     else if (!_wcsicmp(lpCmdLine, L"international"))   return RunControlPanel(L"intl.cpl");
     else if (!_wcsicmp(lpCmdLine, L"keyboard"))        return RunControlPanel(L"main.cpl @1");
     else if (!_wcsicmp(lpCmdLine, L"mouse"))           return RunControlPanel(L"main.cpl @0");
-    else if (!_wcsicmp(lpCmdLine, L"netconnections"))  return OpenShellFolder(L"\\::{7007ACC7-3202-11D1-AAD2-00805FC1270E}");
+    else if (!_wcsicmp(lpCmdLine, L"netconnections"))  return SUCCEEDED(OpenControlPanelItem(L"Microsoft.NetworkConnections", NULL));
+    else if (!_wcsicmp(lpCmdLine, L"system"))          return SUCCEEDED(OpenControlPanelItem(L"Microsoft.System", NULL));
     else if (!_wcsicmp(lpCmdLine, L"netware"))         return RunControlPanel(L"nwc.cpl");
     else if (!_wcsicmp(lpCmdLine, L"ports"))           return RunControlPanel(L"sysdm.cpl,,1");
     else if (!_wcsicmp(lpCmdLine, L"printers"))        return OpenShellFolder(L"\\::{2227A280-3AEA-1069-A2DE-08002B30309D}");

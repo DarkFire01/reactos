@@ -18,7 +18,7 @@
 LONG CALLBACK
 DisplayApplet(VOID)
 {
-	WCHAR szParameters[] = L"/n,::{20D04FE0-3AEA-1069-A2D8-08002B30309D}\\::{21EC2020-3AEA-1069-A2DD-08002B30309D}\\::{7007ACC7-3202-11D1-AAD2-00805FC1270E}";
+	WCHAR szParameters[] = L"/n,::{26EE0668-A00A-44D7-9371-BEB064C98683}\\3\\::{7007ACC7-3202-11D1-AAD2-00805FC1270E}";
 
 	/* NOTE: If Explorer shell is not available, use ReactOS's alternative file browser instead */
 	return (INT_PTR) ShellExecuteW(NULL, L"open",

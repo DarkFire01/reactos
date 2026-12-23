@@ -754,7 +754,7 @@ TrayMenu(VOID)
     if (Id == IDM_FLYOUT)
         ShowFlyout();
     else if (Id == IDM_CONNECTIONS)
-        OpenControl(L"control.exe", L"ncpa.cpl");
+        OpenControl(L"control.exe", L"/name Microsoft.NetworkAndSharingCenter");
 }
 
 static VOID
@@ -821,7 +821,7 @@ Command(
             else if (State && !HaveInterface)
                 OpenControl(L"devmgmt.exe", NULL);
             else
-                OpenControl(L"control.exe", L"ncpa.cpl");
+                OpenControl(L"control.exe", L"/name Microsoft.NetworkAndSharingCenter");
             break;
     }
 }

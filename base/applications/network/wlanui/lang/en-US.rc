@@ -28,7 +28,7 @@ BEGIN
     EDITTEXT IDC_KEY, 10, 104, 126, 14, ES_PASSWORD | ES_AUTOHSCROLL | WS_TABSTOP
     PUSHBUTTON "&Connect", IDC_CONNECT, 146, 104, 55, 15
     PUSHBUTTON "Cancel", IDC_CANCEL_JOIN, 86, 104, 55, 15
-    CONTROL "Open &Network Connections", IDC_SETTINGS, "Button", BS_OWNERDRAW | WS_TABSTOP, 6, 120, 200, 17
+    CONTROL "Open &Network and Sharing Center", IDC_SETTINGS, "Button", BS_OWNERDRAW | WS_TABSTOP, 6, 120, 200, 17
 END
 
 STRINGTABLE
@@ -57,7 +57,7 @@ BEGIN
     IDS_JOIN_ERROR "Could not connect to this network."
     IDS_LEAVE_ERROR "Could not disconnect."
     IDS_WORK_ERROR "Could not start the Wi-Fi request."
-    IDS_CONNECTIONS "Open &Network Connections"
+    IDS_CONNECTIONS "Open &Network and Sharing Center"
     IDS_HIDDEN "Hidden network"
     IDS_OPEN "Open"
     IDS_SELECT "Select a network to see connection options."

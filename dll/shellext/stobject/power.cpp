@@ -171,7 +171,7 @@ HRESULT STDMETHODCALLTYPE Power_Shutdown(_In_ CSysTray * pSysTray)
 
 static void _RunPower()
 {
-    CSysTray::RunDll("powercfg.cpl", "");
+    ShellExecuteW(NULL, L"open", L"control.exe", L"/name Microsoft.PowerOptions", NULL, SW_SHOWNORMAL);
 }
 
 static void _ShowContextMenu(CSysTray * pSysTray)
