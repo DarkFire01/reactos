@@ -1,0 +1,35 @@
+#include <windef.h>
+#include "resource.h"
+
+#define REACTOS_VERSION_DLL
+#define REACTOS_STR_FILE_DESCRIPTION  "Windows.UI.Xaml phone controls and picker flyouts"
+#define REACTOS_STR_INTERNAL_NAME     "windows.ui.xaml.phone"
+#define REACTOS_STR_ORIGINAL_FILENAME "Windows.UI.Xaml.Phone.dll"
+#include <reactos/version.rc>
+
+STRINGTABLE
+BEGIN
+    IDS_PHONE_CHOOSE_DATE "CHOOSE A DATE"
+    IDS_PHONE_CHOOSE_TIME "CHOOSE A TIME"
+    IDS_PHONE_CHOOSE_ITEM "CHOOSE AN ITEM"
+    IDS_PHONE_DONE "Done"
+    IDS_PHONE_CANCEL "Cancel"
+    IDS_PHONE_DATE_PICKER "datepicker"
+    IDS_PHONE_DAY "day"
+    IDS_PHONE_MONTH "month"
+    IDS_PHONE_YEAR "year"
+    IDS_PHONE_TIME_PICKER "timepicker"
+    IDS_PHONE_MINUTE "minute"
+    IDS_PHONE_HOUR "hour"
+    IDS_PHONE_PERIOD "period"
+    IDS_PHONE_LIST_PICKER "listpicker"
+    IDS_PHONE_PICKER "picker"
+    IDS_PHONE_ASYNC_BUSY "Only a single async operation can be in progress for a given flyout instance."
+    IDS_PHONE_BAD_ENUM "Invalid enum value."
+    5532 "Newline characters not supported in app bar button labels."
+    IDS_PHONE_ASYNC_OPEN "Async operation cannot be started on a flyout that is already open."
+    5600 "pivot"
+    5601 "pivot item"
+    IDS_PHONE_ACCEPT "Accept"
+    IDS_PHONE_DISMISS "Dismiss"
+END
