@@ -12,6 +12,10 @@
 #define AE_PIPE_SDDL        L"D:(A;;GA;;;SY)(A;;GA;;;BA)(A;;GRGW;;;WD)(A;;GRGW;;;RC)"
 #define AE_SECTION_SDDL     L"D:(A;;GA;;;SY)(A;;GA;;;BA)(A;;GR;;;WD)(A;;GR;;;RC)"
 
+/* Stream clients may exchange messages but may never create pipe instances. */
+#define AE_STREAM_SDDL      L"D:(D;;GA;;;NU)(A;;GA;;;SY)(A;;0x00100183;;;WD)(A;;0x00100183;;;RC)S:(ML;;NW;;;LW)"
+C_ASSERT(AE_STREAM_PIPE_ACCESS == 0x00100183);
+
 #define AE_HOUSEKEEPING_MS  100
 
 /* Sessions one process may hold, so no one process fills the table */
@@ -47,6 +51,8 @@ struct AE_CONNECTION
     HANDLE Pipe;
     HANDLE Process;
     ULONG ProcessId;
+    BOOL StreamsOnly;
+    BOOL Ready;
     HANDLE ChangeEvent;
     ULONG SessionRefs[AE_MAX_SESSIONS];
     ULONG SessionCount;
@@ -71,6 +77,7 @@ static LIST_ENTRY AeConnections;
 static AE_SESSION_RUNTIME AeSessionRuntime[AE_MAX_SESSIONS];
 static HANDLE AeStateSection;
 static HANDLE AeListener;
+static HANDLE AeStreamListener;
 static HANDLE AeHousekeepingThread;
 static volatile LONG AeStopping;
 static ULONG AeNextStreamId = 1;
@@ -86,6 +93,7 @@ AeWaitForJacks(
     _In_ DWORD Timeout);
 
 static PSECURITY_DESCRIPTOR AePipeSecurity;
+static PSECURITY_DESCRIPTOR AeStreamSecurity;
 
 VOID
 AeSignalChange(VOID)
@@ -667,6 +675,7 @@ AeSetEndpointVolume(
 static
 HRESULT
 AeSetSession(
+    _In_ const AE_CONNECTION *Connection,
     _In_ const AE_SET_SESSION_REQUEST *Request)
 {
     PAE_SESSION_STATE State;
@@ -674,6 +683,12 @@ AeSetSession(
     if (Request->Session >= AE_MAX_SESSIONS)
         return E_INVALIDARG;
     State = &AeState->Sessions[Request->Session];
+    if (Connection->StreamsOnly &&
+        (!Connection->SessionRefs[Request->Session] || State->ProcessId != Connection->ProcessId ||
+         State->SystemSounds || State->CrossProcess))
+    {
+        return E_ACCESSDENIED;
+    }
     if (!State->InUse || State->Generation != Request->Generation)
         return AUDCLNT_E_DEVICE_INVALIDATED;
 
@@ -764,6 +779,169 @@ AeLogOpenStream(
             Reply->BufferFrames);
 }
 
+#define AE_MICROPHONE_KEY L"Software\\Microsoft\\Windows\\CurrentVersion\\CapabilityAccessManager\\ConsentStore\\microphone"
+
+enum AE_CONSENT
+{
+    AeNotConfigured,
+    AeDenied,
+    AeAllowed
+};
+
+static
+AE_CONSENT
+AeReadConsent(
+    _In_ HKEY Root,
+    _In_z_ PCWSTR Path)
+{
+    WCHAR Value[16];
+    DWORD Size = sizeof(Value);
+    LONG Error;
+
+    Error = RegGetValueW(Root, Path, L"Value", RRF_RT_REG_SZ, NULL, Value, &Size);
+    if (Error == ERROR_FILE_NOT_FOUND || Error == ERROR_PATH_NOT_FOUND)
+        return AeNotConfigured;
+    if (Error == ERROR_SUCCESS && Size == sizeof(L"Allow") && !lstrcmpiW(Value, L"Allow"))
+        return AeAllowed;
+    return AeDenied;
+}
+
+static
+AE_CONSENT
+AeMicrophoneConsent(
+    _In_ HANDLE Token,
+    _In_ BOOL AppContainer)
+{
+    union
+    {
+        TOKEN_USER User;
+        BYTE Data[sizeof(TOKEN_USER) + SECURITY_MAX_SID_SIZE];
+    } Info;
+    DWORD Size;
+    PWSTR UserSid;
+    WCHAR Path[384];
+    HRESULT Hr;
+    LONG Error;
+    DWORD Policy;
+
+    Size = sizeof(Policy);
+    Error = RegGetValueW(HKEY_LOCAL_MACHINE, L"Software\\Policies\\Microsoft\\Windows\\AppPrivacy",
+                         L"LetAppsAccessMicrophone", RRF_RT_REG_DWORD, NULL, &Policy, &Size);
+    if (Error == ERROR_SUCCESS ? Policy == 2 : (Error != ERROR_FILE_NOT_FOUND && Error != ERROR_PATH_NOT_FOUND))
+        return AeDenied;
+    if (AeReadConsent(HKEY_LOCAL_MACHINE, AE_MICROPHONE_KEY) == AeDenied)
+        return AeDenied;
+
+    /* The service's current user is not the client that opened the pipe. */
+    if (!GetTokenInformation(Token, TokenUser, &Info, sizeof(Info), &Size) ||
+        !ConvertSidToStringSidW(Info.User.User.Sid, &UserSid))
+        return AeDenied;
+    Hr = StringCchPrintfW(Path, ARRAYSIZE(Path), L"%s\\" AE_MICROPHONE_KEY, UserSid);
+    LocalFree(UserSid);
+    if (FAILED(Hr) || AeReadConsent(HKEY_USERS, Path) == AeDenied)
+        return AeDenied;
+
+    if (AppContainer)
+        return AeNotConfigured;
+
+    if (AeReadConsent(HKEY_LOCAL_MACHINE, AE_MICROPHONE_KEY L"\\NonPackaged") == AeDenied ||
+        FAILED(StringCchCatW(Path, ARRAYSIZE(Path), L"\\NonPackaged")))
+        return AeDenied;
+    return AeReadConsent(HKEY_USERS, Path);
+}
+
+static
+BOOL
+AeCheckMicrophoneCapability(
+    _In_ HANDLE Primary,
+    _In_ DWORD ProcessId)
+{
+    typedef NTSTATUS (WINAPI *PCAPABILITY_CHECK)(HANDLE, PCWSTR, PBOOLEAN);
+    PCAPABILITY_CHECK Check;
+    HANDLE Token;
+    BOOLEAN Allowed = FALSE;
+    NTSTATUS Status;
+
+    Check = (PCAPABILITY_CHECK)GetProcAddress(GetModuleHandleW(L"advapi32.dll"), "CapabilityCheck");
+    if (!Check || !DuplicateTokenEx(Primary, TOKEN_QUERY, NULL, SecurityIdentification, TokenImpersonation, &Token))
+        return FALSE;
+
+    Status = Check(Token, L"microphone", &Allowed);
+    CloseHandle(Token);
+    if (!NT_SUCCESS(Status))
+        DPRINT1("Microphone capability check failed for process %lu, status %lx\n", ProcessId, Status);
+    return NT_SUCCESS(Status) && Allowed;
+}
+
+static
+BOOL
+AeCanCapture(
+    _In_ const AE_CONNECTION *Connection)
+{
+    DWORD Size;
+    DWORD AppContainer;
+    HANDLE Primary;
+    AE_CONSENT Consent;
+    BOOL Allowed;
+
+    if (!OpenProcessToken(Connection->Process, TOKEN_QUERY | TOKEN_DUPLICATE, &Primary))
+        return FALSE;
+    if (!GetTokenInformation(Primary, TokenIsAppContainer, &AppContainer, sizeof(AppContainer), &Size))
+    {
+        CloseHandle(Primary);
+        return FALSE;
+    }
+
+    Consent = AeMicrophoneConsent(Primary, AppContainer);
+    if (Consent == AeNotConfigured)
+        Allowed = AeCheckMicrophoneCapability(Primary, Connection->ProcessId);
+    else
+        Allowed = Consent == AeAllowed;
+
+    CloseHandle(Primary);
+    DPRINT1("Microphone access for process %lu, container %lu, consent %u, allowed %u\n",
+            Connection->ProcessId, AppContainer, (UINT)Consent, Allowed);
+    return Allowed;
+}
+
+/* The stream endpoint has no authority over other clients or device policy. */
+static
+BOOL
+AeAllowStreamCommand(
+    _In_ const AE_REQUEST *Request,
+    _In_ DWORD Size)
+{
+    switch (Request->Header.Command)
+    {
+        case AeCommandOpenStream:
+            if (Size < sizeof(Request->OpenStream) ||
+                (Request->OpenStream.StreamFlags & AUDCLNT_STREAMFLAGS_CROSSPROCESS))
+            {
+                return FALSE;
+            }
+            return Request->OpenStream.Kind == AE_STREAM_RENDER || Request->OpenStream.Kind == AE_STREAM_CAPTURE;
+
+        case AeCommandOpenSession:
+            return Size >= sizeof(Request->OpenSession) && !Request->OpenSession.CrossProcess;
+
+        case AeCommandSetSession:
+            return Size >= sizeof(Request->SetSession) &&
+                   (Request->SetSession.What == AE_SET_VOLUME || Request->SetSession.What == AE_SET_MUTE ||
+                    Request->SetSession.What == AE_SET_CHANNEL_SCALAR);
+
+        case AeCommandCloseStream:
+        case AeCommandStart:
+        case AeCommandStop:
+        case AeCommandReset:
+        case AeCommandSetEvent:
+        case AeCommandWatch:
+            return TRUE;
+
+        default:
+            return FALSE;
+    }
+}
+
 static
 HRESULT
 AeDispatch(
@@ -779,7 +957,7 @@ AeDispatch(
     ULONG Session;
 
     *ReplySize = sizeof(AE_REPLY_HEADER);
-    if (Size < sizeof(AE_REQUEST_HEADER))
+    if (Size < sizeof(AE_REQUEST_HEADER) || Request->Header.Size != Size)
         return E_INVALIDARG;
 
     switch (Request->Header.Command)
@@ -789,18 +967,18 @@ AeDispatch(
                 return E_INVALIDARG;
             if (Request->Hello.Version != AE_PROTOCOL_VERSION)
                 return HRESULT_FROM_WIN32(ERROR_REVISION_MISMATCH);
-            if (!Connection->Process)
-            {
-                /* Only when the pipe did not say who connected */
-                Connection->ProcessId = Request->Hello.ProcessId;
-                Connection->Process = OpenProcess(PROCESS_DUP_HANDLE | PROCESS_QUERY_LIMITED_INFORMATION | SYNCHRONIZE,
-                                                  FALSE, Connection->ProcessId);
-            }
-            return Connection->Process ? S_OK : E_ACCESSDENIED;
+            if (!Connection->Process || Request->Hello.ProcessId != Connection->ProcessId)
+                return E_ACCESSDENIED;
+            Connection->Ready = TRUE;
+            return S_OK;
 
     }
 
-    if (!Connection->Process)
+    if (!Connection->Ready || (Connection->StreamsOnly && !AeAllowStreamCommand(Request, Size)))
+        return E_ACCESSDENIED;
+
+    if (Request->Header.Command == AeCommandOpenStream && Size >= sizeof(Request->OpenStream) &&
+        Request->OpenStream.Kind == AE_STREAM_CAPTURE && !AeCanCapture(Connection))
         return E_ACCESSDENIED;
 
     if (Request->Header.Command == AeCommandRescan)
@@ -904,7 +1082,7 @@ AeDispatch(
             break;
 
         case AeCommandSetSession:
-            Hr = (Size >= sizeof(Request->SetSession)) ? AeSetSession(&Request->SetSession) : E_INVALIDARG;
+            Hr = (Size >= sizeof(Request->SetSession)) ? AeSetSession(Connection, &Request->SetSession) : E_INVALIDARG;
             break;
 
         case AeCommandWatch:
@@ -1020,19 +1198,18 @@ WINAPI
 AeListenThread(
     _In_ LPVOID Context)
 {
-    SECURITY_ATTRIBUTES Attributes = { sizeof(Attributes), AePipeSecurity, FALSE };
+    const BOOL StreamsOnly = Context == AeStreamSecurity;
+    PCWSTR Name = StreamsOnly ? AE_STREAM_PIPE_NAME : AE_PIPE_NAME;
+    SECURITY_ATTRIBUTES Attributes = { sizeof(Attributes), Context, FALSE };
     AE_CONNECTION *Connection;
     HANDLE Pipe, Thread;
     BOOL Connected;
 
-    UNREFERENCED_PARAMETER(Context);
-
     while (!AeStopping)
     {
-        Pipe = CreateNamedPipeW(AE_PIPE_NAME, PIPE_ACCESS_DUPLEX,
+        Pipe = CreateNamedPipeW(Name, PIPE_ACCESS_DUPLEX,
                                 PIPE_TYPE_MESSAGE | PIPE_READMODE_MESSAGE | PIPE_WAIT,
-                                PIPE_UNLIMITED_INSTANCES, sizeof(AE_REPLY), sizeof(AE_REQUEST), 0,
-                                AePipeSecurity ? &Attributes : NULL);
+                                PIPE_UNLIMITED_INSTANCES, sizeof(AE_REPLY), sizeof(AE_REQUEST), 0, &Attributes);
         if (Pipe == INVALID_HANDLE_VALUE)
         {
             DPRINT1("Creating the engine pipe failed, error %lu\n", GetLastError());
@@ -1054,12 +1231,20 @@ AeListenThread(
             continue;
         }
         Connection->Pipe = Pipe;
+        Connection->StreamsOnly = StreamsOnly;
 
-        /* The pipe says who connected; the hello message is only trusted when it cannot */
+        /* Only NPFS identifies the process that may receive stream handles. */
         if (GetNamedPipeClientProcessId(Pipe, &Connection->ProcessId) && Connection->ProcessId)
         {
             Connection->Process = OpenProcess(PROCESS_DUP_HANDLE | PROCESS_QUERY_LIMITED_INFORMATION | SYNCHRONIZE,
                                               FALSE, Connection->ProcessId);
+        }
+        if (!Connection->Process)
+        {
+            DisconnectNamedPipe(Pipe);
+            CloseHandle(Pipe);
+            HeapFree(GetProcessHeap(), 0, Connection);
+            continue;
         }
 
         EnterCriticalSection(&AeLock);
@@ -1311,8 +1496,12 @@ AeStartEngine(VOID)
     ZeroMemory(AeState, sizeof(*AeState));
     AeState->Version = AE_PROTOCOL_VERSION;
 
-    if (!ConvertStringSecurityDescriptorToSecurityDescriptorW(AE_PIPE_SDDL, SDDL_REVISION_1, &AePipeSecurity, NULL))
-        AePipeSecurity = NULL;
+    if (!ConvertStringSecurityDescriptorToSecurityDescriptorW(AE_PIPE_SDDL, SDDL_REVISION_1, &AePipeSecurity, NULL) ||
+        !ConvertStringSecurityDescriptorToSecurityDescriptorW(AE_STREAM_SDDL, SDDL_REVISION_1, &AeStreamSecurity, NULL))
+    {
+        DPRINT1("Creating audio pipe security failed, error %lu\n", GetLastError());
+        return FALSE;
+    }
 
     EnterCriticalSection(&AeLock);
     AeBuildEndpoints();
@@ -1322,9 +1511,10 @@ AeStartEngine(VOID)
     /* Clients check the magic before they trust anything else in the section */
     AeState->Magic = AE_STATE_MAGIC;
 
-    AeListener = CreateThread(NULL, 0, AeListenThread, NULL, 0, NULL);
+    AeListener = CreateThread(NULL, 0, AeListenThread, AePipeSecurity, 0, NULL);
+    AeStreamListener = CreateThread(NULL, 0, AeListenThread, AeStreamSecurity, 0, NULL);
     AeHousekeepingThread = CreateThread(NULL, 0, AeHousekeeping, NULL, 0, NULL);
-    return AeListener && AeHousekeepingThread;
+    return AeListener && AeStreamListener && AeHousekeepingThread;
 }
 
 EXTERN_C

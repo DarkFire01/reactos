@@ -19,6 +19,8 @@
  */
 
 #define AE_PIPE_NAME            L"\\\\.\\pipe\\ReactOS.AudioEngine"
+#define AE_STREAM_PIPE_NAME     L"\\\\.\\pipe\\ReactOS.AudioEngine.Stream"
+#define AE_STREAM_PIPE_ACCESS   (FILE_READ_DATA | FILE_WRITE_DATA | FILE_READ_ATTRIBUTES | FILE_WRITE_ATTRIBUTES | SYNCHRONIZE)
 #define AE_STATE_SECTION_NAME   L"Global\\ReactOS.AudioEngine.State"
 
 #define AE_STATE_MAGIC          0x53454152 /* 'RAES' */

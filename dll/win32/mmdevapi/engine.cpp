@@ -121,7 +121,59 @@ MmdSendWatch(VOID)
         MmdDisconnect();
 }
 
-/* Opens the pipe and maps the state; the caller holds MmdLock */
+/* Discovery needs only the published state. Keep the view while readers may still use it. */
+static
+const AE_STATE *
+MmdMapState(VOID)
+{
+    const AE_STATE *State = MmdState;
+    HANDLE Section;
+
+    if (State)
+        return State;
+
+    Section = OpenFileMappingW(FILE_MAP_READ, FALSE, AE_STATE_SECTION_NAME);
+    if (!Section)
+        return NULL;
+    State = (const AE_STATE *)MapViewOfFile(Section, FILE_MAP_READ, 0, 0, sizeof(*State));
+    CloseHandle(Section);
+    if (!State)
+        return NULL;
+    if (State->Magic != AE_STATE_MAGIC || State->Version != AE_PROTOCOL_VERSION)
+    {
+        UnmapViewOfFile(State);
+        SetLastError(ERROR_REVISION_MISMATCH);
+        return NULL;
+    }
+    MmdState = State;
+    return State;
+}
+
+static
+BOOL
+MmdUseStreamPipe(VOID)
+{
+    HANDLE Token;
+    DWORD Size;
+    struct
+    {
+        TOKEN_MANDATORY_LABEL Label;
+        BYTE Storage[SECURITY_MAX_SID_SIZE];
+    } Level;
+    BOOL Limited = TRUE;
+
+    if (!OpenProcessToken(GetCurrentProcess(), TOKEN_QUERY, &Token))
+        return TRUE;
+    if (GetTokenInformation(Token, TokenIntegrityLevel, &Level, sizeof(Level), &Size) &&
+        IsValidSid(Level.Label.Label.Sid) && *GetSidSubAuthorityCount(Level.Label.Label.Sid) == 1)
+    {
+        Limited = *GetSidSubAuthority(Level.Label.Label.Sid, 0) < SECURITY_MANDATORY_MEDIUM_RID;
+    }
+    CloseHandle(Token);
+    return Limited;
+}
+
+/* The caller holds MmdLock. */
 static
 HRESULT
 MmdConnect(VOID)
@@ -129,16 +181,21 @@ MmdConnect(VOID)
     AE_REQUEST Request;
     AE_REPLY Reply;
     DWORD Mode = PIPE_READMODE_MESSAGE, Read;
-    HANDLE Pipe, Section;
-    const AE_STATE *State;
+    HANDLE Pipe;
+    BOOL Limited;
+    PCWSTR Name;
+    DWORD Access;
 
     if (MmdPipe != INVALID_HANDLE_VALUE)
         return S_OK;
 
     /* Lock free readers see the pipe only once the state and connection number go with it */
-    Pipe = CreateFileW(AE_PIPE_NAME, GENERIC_READ | GENERIC_WRITE, 0, NULL, OPEN_EXISTING, 0, NULL);
-    if (Pipe == INVALID_HANDLE_VALUE && GetLastError() == ERROR_PIPE_BUSY && WaitNamedPipeW(AE_PIPE_NAME, MMD_PIPE_WAIT_MS))
-        Pipe = CreateFileW(AE_PIPE_NAME, GENERIC_READ | GENERIC_WRITE, 0, NULL, OPEN_EXISTING, 0, NULL);
+    Limited = MmdUseStreamPipe();
+    Name = Limited ? AE_STREAM_PIPE_NAME : AE_PIPE_NAME;
+    Access = Limited ? AE_STREAM_PIPE_ACCESS : (GENERIC_READ | GENERIC_WRITE);
+    Pipe = CreateFileW(Name, Access, 0, NULL, OPEN_EXISTING, SECURITY_SQOS_PRESENT | SECURITY_IDENTIFICATION, NULL);
+    if (Pipe == INVALID_HANDLE_VALUE && GetLastError() == ERROR_PIPE_BUSY && WaitNamedPipeW(Name, MMD_PIPE_WAIT_MS))
+        Pipe = CreateFileW(Name, Access, 0, NULL, OPEN_EXISTING, SECURITY_SQOS_PRESENT | SECURITY_IDENTIFICATION, NULL);
     if (Pipe == INVALID_HANDLE_VALUE)
         return MmdConnectFailed("no pipe", GetLastError());
 
@@ -154,22 +211,15 @@ MmdConnect(VOID)
         return MmdConnectFailed("hello refused", GetLastError());
     }
 
-    /* A view of an earlier engine stays mapped; another thread may still be reading it */
-    Section = OpenFileMappingW(FILE_MAP_READ, FALSE, AE_STATE_SECTION_NAME);
-    State = Section ? (const AE_STATE *)MapViewOfFile(Section, FILE_MAP_READ, 0, 0, sizeof(AE_STATE)) : NULL;
-    if (Section)
-        CloseHandle(Section);
-    if (!State || State->Magic != AE_STATE_MAGIC || State->Version != AE_PROTOCOL_VERSION)
+    if (!MmdMapState())
     {
-        if (State)
-            UnmapViewOfFile(State);
+        DWORD Error = GetLastError();
         CloseHandle(Pipe);
-        return MmdConnectFailed("no state section of this version", GetLastError());
+        return MmdConnectFailed("no state section of this version", Error);
     }
     if (MmdConnectFailure)
         DPRINT1("Connected to the audio engine\n");
     MmdConnectFailure = NULL;
-    MmdState = State;
     MmdConnection++;
     MemoryBarrier();
     MmdPipe = Pipe;
@@ -196,16 +246,12 @@ MmdCheckConnection(VOID)
 const AE_STATE *
 MmdGetState(VOID)
 {
-    const AE_STATE *State;
-
-    /* Realtime threads of clients come through here; only a missing engine takes the lock */
-    if (MmdPipe != INVALID_HANDLE_VALUE)
-        return MmdState;
+    const AE_STATE *State = MmdState;
+    if (State)
+        return State;
 
     EnterCriticalSection(&MmdLock);
-    if (MmdPipe == INVALID_HANDLE_VALUE)
-        MmdConnect();
-    State = (MmdPipe != INVALID_HANDLE_VALUE) ? MmdState : NULL;
+    State = MmdMapState();
     LeaveCriticalSection(&MmdLock);
     return State;
 }
@@ -730,6 +776,8 @@ VOID
 MmdUninitialize(VOID)
 {
     MmdDisconnect();
+    if (MmdState)
+        UnmapViewOfFile(MmdState);
     DeleteCriticalSection(&MmdWatchLock);
     DeleteCriticalSection(&MmdLock);
 }
