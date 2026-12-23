@@ -1,0 +1,5 @@
+#define REACTOS_VERSION_DLL
+#define REACTOS_STR_FILE_DESCRIPTION  "Windows.Data.Json runtime"
+#define REACTOS_STR_INTERNAL_NAME     "windows.web"
+#define REACTOS_STR_ORIGINAL_FILENAME "windows.web.dll"
+#include <reactos/version.rc>
