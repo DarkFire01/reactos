@@ -21,5 +21,6 @@ add_subdirectory(ninput)
 add_subdirectory(onecoreuapcommonproxystub)
 #add_subdirectory(rmclient) # needs GetProcessInformation
 add_subdirectory(rometadata)
+add_subdirectory(sihost)
 add_subdirectory(winlangdb)
 add_subdirectory(wintypes)

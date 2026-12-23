@@ -1,0 +1,8 @@
+; Shell service host application ids. The CLSID keys for 6b3b8d23 and 3480a401 stay out until ReactOS starts
+; sihost at logon: with them registered, a client of a stopped sihost makes combase start dllhost instead of
+; failing with REGDB_E_CLASSNOTREG, which twinapi.appcore falls back on.
+[AddReg]
+HKCR,"AppID\{4839DDB7-58C2-48F5-8283-E1D1807D0D7D}","",0x00000000,"ShellServiceHost"
+HKCR,"AppID\{4839DDB7-58C2-48F5-8283-E1D1807D0D7D}","RunAs",0x00000000,"Interactive User"
+HKCR,"AppID\{30AD8C8E-AE85-42FA-B9E8-7E99E3DFBFC5}","",0x00000000,"ShellServiceHostBrokerProvider"
+HKCR,"AppID\{30AD8C8E-AE85-42FA-B9E8-7E99E3DFBFC5}","RunAs",0x00000000,"Interactive User"
