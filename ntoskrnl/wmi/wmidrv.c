@@ -349,31 +349,35 @@ WmipReceiveNotifications(
     return Status;
 }
 
-typedef struct _WMI_OPEN_GUID_FOR_EVENTS
+/* Shared by the three open IOCTLs, the output replaces the access mask with the handle */
+typedef struct _WMI_OPEN_GUID_BLOCK
 {
     POBJECT_ATTRIBUTES ObjectAttributes;
     ACCESS_MASK DesiredAccess;
-    ULONG Unknown08;
-    ULONG Unknown0C;
-} WMI_OPEN_GUID_FOR_EVENTS, *PWMI_OPEN_GUID_FOR_EVENTS;
+    union
+    {
+        HANDLE Handle;
+        ULONG64 Handle64;
+    };
+} WMI_OPEN_GUID_BLOCK, *PWMI_OPEN_GUID_BLOCK;
 
-typedef struct _WMIP_RESULT2
-{
-    ULONG Unknown00;
-    ULONG Unknown04;
-    HANDLE Handle;
-    ULONG Unknown0C;
-} WMIP_RESULT2, *PWMIP_RESULT2;
+/* Windows wants room for one OFFSETINSTANCEDATAANDLENGTH, even for fixed size instances */
+#define WMIP_MIN_ALL_DATA_SIZE \
+    ALIGN_UP_BY(FIELD_OFFSET(WNODE_ALL_DATA, OffsetInstanceDataAndLength) + \
+                sizeof(OFFSETINSTANCEDATAANDLENGTH), sizeof(ULONG64))
 
+/**
+ * @brief Handles IOCTL_WMI_OPEN_DATA_BLOCK, IOCTL_WMI_OPEN_DATA_BLOCK_FOR_QUERY and IOCTL_WMI_OPEN_GUID_FOR_EVENTS.
+ */
 static
 NTSTATUS
-WmipOpenGuidForEvents(
-    PVOID Buffer,
-    ULONG InputLength,
-    PULONG OutputLength)
+WmipOpenGuidBlock(
+    _In_ ULONG IoControlCode,
+    _Inout_ PVOID Buffer,
+    _In_ ULONG InputLength,
+    _In_ ULONG OutputLength)
 {
-    PWMI_OPEN_GUID_FOR_EVENTS OpenGuidForEvents = Buffer;
-    PWMIP_RESULT2 Result = (PWMIP_RESULT2)Buffer;
+    PWMI_OPEN_GUID_BLOCK OpenBlock = Buffer;
     OBJECT_ATTRIBUTES LocalObjectAttributes;
     UNICODE_STRING LocalObjectName;
     WCHAR LocalObjectNameBuffer[WMI_GUID_OBJECT_NAME_LENGTH + 1];
@@ -381,43 +385,111 @@ WmipOpenGuidForEvents(
     HANDLE GuidObjectHandle;
     PVOID GuidObject;
     NTSTATUS Status;
+    GUID Guid;
 
-    if ((InputLength != sizeof(WMI_OPEN_GUID_FOR_EVENTS)) ||
-        (*OutputLength != sizeof(WMIP_RESULT2)))
-    {
+    if ((InputLength != sizeof(*OpenBlock)) || (OutputLength != sizeof(*OpenBlock)))
         return STATUS_UNSUCCESSFUL;
-    }
 
     /* Capture object attributes */
     PreviousMode = ExGetPreviousMode();
-    Status = WmipCaptureGuidObjectAttributes(OpenGuidForEvents->ObjectAttributes,
+    Status = WmipCaptureGuidObjectAttributes(OpenBlock->ObjectAttributes,
                                              &LocalObjectAttributes,
                                              &LocalObjectName,
                                              LocalObjectNameBuffer,
                                              PreviousMode);
     if (!NT_SUCCESS(Status))
     {
-        DPRINT1("ProbeAndCaptureGuidObjectAttributes failed: 0x%lx\n", Status);
+        DPRINT1("WmipCaptureGuidObjectAttributes failed: 0x%lx\n", Status);
         return Status;
     }
 
-    /* Open a new GUID object */
-    Status = WmipOpenGuidObjectByName(&LocalObjectAttributes,
-                                      OpenGuidForEvents->DesiredAccess,
-                                      PreviousMode,
-                                      &GuidObjectHandle,
-                                      &GuidObject);
+    if (LocalObjectAttributes.RootDirectory || LocalObjectAttributes.Attributes)
+        return STATUS_INVALID_PARAMETER;
+
+    Status = WmipGuidFromObjectName(&LocalObjectName, &Guid);
+    if (!NT_SUCCESS(Status))
+        return Status;
+
+    /* Events can be waited for before a provider shows up, queries need one */
+    if ((IoControlCode == IOCTL_WMI_OPEN_DATA_BLOCK_FOR_QUERY) && !WmipIsDataBlockServed(&Guid))
+        return STATUS_WMI_GUID_NOT_FOUND;
+
+    Status = WmipOpenGuidObject(&Guid,
+                                OpenBlock->DesiredAccess,
+                                PreviousMode,
+                                &GuidObjectHandle,
+                                &GuidObject);
     if (!NT_SUCCESS(Status))
     {
-        DPRINT1("WmipOpenGuidObjectByName failed: 0x%lx\n", Status);
+        DPRINT1("WmipOpenGuidObject failed: 0x%lx\n", Status);
         return Status;
     }
-
-    Result->Handle = GuidObjectHandle;
 
     ObDereferenceObject(GuidObject);
 
+    /* Return the handle (user mode will close it) */
+    OpenBlock->Handle64 = 0;
+    OpenBlock->Handle = GuidObjectHandle;
+
     return STATUS_SUCCESS;
+}
+
+/**
+ * @brief Handles IOCTL_WMI_QUERY_ALL_DATA. The input is a WNODE_HEADER that holds the handle of the block.
+ *
+ * A short output buffer is not an error, the caller gets a WNODE_TOO_SMALL with the size to retry with.
+ */
+static
+NTSTATUS
+WmipIoctlQueryAllData(
+    _Inout_ PVOID Buffer,
+    _In_ ULONG InputLength,
+    _Inout_ PULONG OutputLength)
+{
+    PWNODE_HEADER Wnode = Buffer;
+    PWNODE_TOO_SMALL TooSmall = Buffer;
+    PVOID GuidObject;
+    ULONG Size;
+    NTSTATUS Status;
+
+    if (*OutputLength < WMIP_MIN_ALL_DATA_SIZE)
+        return STATUS_BUFFER_TOO_SMALL;
+
+    if ((InputLength < sizeof(*Wnode)) ||
+        (Wnode->BufferSize != InputLength) ||
+        !(Wnode->Flags & WNODE_FLAG_ALL_DATA) ||
+        (Wnode->Flags & ~(WNODE_FLAG_ALL_DATA | WNODE_FLAG_STATIC_INSTANCE_NAMES)))
+    {
+        return STATUS_UNSUCCESSFUL;
+    }
+
+    Status = ObReferenceObjectByHandle(Wnode->KernelHandle,
+                                       WMIGUID_QUERY,
+                                       WmipGuidObjectType,
+                                       ExGetPreviousMode(),
+                                       &GuidObject,
+                                       NULL);
+    if (!NT_SUCCESS(Status))
+        return Status;
+
+    Size = *OutputLength;
+    Status = IoWMIQueryAllData(GuidObject, &Size, Buffer);
+    if (Status == STATUS_BUFFER_TOO_SMALL)
+    {
+        RtlZeroMemory(TooSmall, sizeof(*TooSmall));
+        TooSmall->WnodeHeader.BufferSize = sizeof(*TooSmall);
+        TooSmall->WnodeHeader.Flags = WNODE_FLAG_TOO_SMALL;
+        TooSmall->SizeNeeded = Size;
+        Size = sizeof(*TooSmall);
+        Status = STATUS_SUCCESS;
+    }
+
+    ObDereferenceObject(GuidObject);
+
+    if (NT_SUCCESS(Status))
+        *OutputLength = Size;
+
+    return Status;
 }
 
 static
@@ -488,9 +560,17 @@ WmipIoControl(
             break;
         }
 
+        case IOCTL_WMI_OPEN_DATA_BLOCK:
+        case IOCTL_WMI_OPEN_DATA_BLOCK_FOR_QUERY:
         case IOCTL_WMI_OPEN_GUID_FOR_EVENTS:
         {
-            Status = WmipOpenGuidForEvents(Buffer, InputLength, &OutputLength);
+            Status = WmipOpenGuidBlock(IoControlCode, Buffer, InputLength, OutputLength);
+            break;
+        }
+
+        case IOCTL_WMI_QUERY_ALL_DATA:
+        {
+            Status = WmipIoctlQueryAllData(Buffer, InputLength, &OutputLength);
             break;
         }
 
