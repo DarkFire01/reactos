@@ -266,16 +266,10 @@ PFIB_ENTRY RouterAddRoute(
 }
 
 
-PNEIGHBOR_CACHE_ENTRY RouterGetRoute(PIP_ADDRESS Destination)
-/*
- * FUNCTION: Finds a router to use to get to Destination
- * ARGUMENTS:
- *     Destination = Pointer to destination address (NULL means don't care)
- * RETURNS:
- *     Pointer to NCE for router, NULL if none was found
- * NOTES:
- *     If found the NCE is referenced
- */
+PNEIGHBOR_CACHE_ENTRY
+RouterGetRoute(
+    _In_ PIP_ADDRESS Destination,
+    _In_opt_ PIP_INTERFACE Interface)
 {
     KIRQL OldIrql;
     PLIST_ENTRY CurrentEntry;
@@ -297,6 +291,12 @@ PNEIGHBOR_CACHE_ENTRY RouterGetRoute(PIP_ADDRESS Destination)
 	    Current = CONTAINING_RECORD(CurrentEntry, FIB_ENTRY, ListEntry);
 
         NCE   = Current->Router;
+        if (Interface && NCE->Interface != Interface)
+        {
+            CurrentEntry = NextEntry;
+            continue;
+        }
+
         State = NCE->State;
 
 	Length = CommonPrefixLength(Destination, &Current->NetworkAddress);
@@ -327,45 +327,24 @@ PNEIGHBOR_CACHE_ENTRY RouterGetRoute(PIP_ADDRESS Destination)
     return BestNCE;
 }
 
-PNEIGHBOR_CACHE_ENTRY RouteGetRouteToDestination(PIP_ADDRESS Destination)
-/*
- * FUNCTION: Locates an RCN describing a route to a destination address
- * ARGUMENTS:
- *     Destination = Pointer to destination address to find route to
- *     RCN         = Address of pointer to an RCN
- * RETURNS:
- *     Status of operation
- * NOTES:
- *     The RCN is referenced for the caller. The caller is responsible
- *     for dereferencing it after use
- */
+PNEIGHBOR_CACHE_ENTRY
+RouteGetRouteForInterface(
+    _In_ PIP_ADDRESS Destination,
+    _In_opt_ PIP_INTERFACE Interface)
 {
-    PNEIGHBOR_CACHE_ENTRY NCE = NULL;
-    PIP_INTERFACE Interface;
+    PIP_INTERFACE OnLink = FindOnLinkInterface(Destination, Interface);
 
-    TI_DbgPrint(DEBUG_RCACHE, ("Called. Destination (0x%X)\n", Destination));
+    if (OnLink)
+        return NBFindOrCreateNeighbor(OnLink, Destination, FALSE);
 
-    TI_DbgPrint(DEBUG_RCACHE, ("Destination (%s)\n", A2S(Destination)));
+    return RouterGetRoute(Destination, Interface);
+}
 
-#if 0
-    TI_DbgPrint(MIN_TRACE, ("Displaying tree (before).\n"));
-    PrintTree(RouteCache);
-#endif
-
-    /* Check if the destination is on-link */
-    Interface = FindOnLinkInterface(Destination);
-    if (Interface) {
-	/* The destination address is on-link. Check our neighbor cache */
-	NCE = NBFindOrCreateNeighbor(Interface, Destination, FALSE);
-    } else {
-	/* Destination is not on any subnets we're on. Find a router to use */
-	NCE = RouterGetRoute(Destination);
-    }
-
-    if( NCE )
-	TI_DbgPrint(DEBUG_ROUTER,("Interface->MTU: %d\n", NCE->Interface->MTU));
-
-    return NCE;
+PNEIGHBOR_CACHE_ENTRY
+RouteGetRouteToDestination(
+    _In_ PIP_ADDRESS Destination)
+{
+    return RouteGetRouteForInterface(Destination, NULL);
 }
 
 VOID RouterRemoveRoutesForInterface(PIP_INTERFACE Interface)

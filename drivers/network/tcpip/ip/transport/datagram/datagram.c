@@ -382,38 +382,27 @@ DGSelectSendRoute(
                       sizeof(Source.Address.IPv4Address));
 
         if (!AddrIsUnspecified(&Source))
-        {
-            PIP_INTERFACE Owner = AddrLocateInterface(&Source);
-
-            if (Owner == NULL || !AddrIsEqual(&Owner->Unicast, &Source))
-                return STATUS_INVALID_PARAMETER;
-
-            if (Interface != NULL && Interface != Owner)
-                return STATUS_INVALID_PARAMETER;
-
             *LocalAddress = Source;
-        }
-        else if (Interface != NULL && AddrIsUnspecified(LocalAddress))
-        {
-            *LocalAddress = Interface->Unicast;
-        }
     }
+
+    /* A local bind constrains the interface, not the destination's next hop. */
+    if (!AddrIsUnspecified(LocalAddress))
+    {
+        PIP_INTERFACE Owner = AddrLocateInterface(LocalAddress);
+
+        if (!Owner || !AddrIsEqual(&Owner->Unicast, LocalAddress) ||
+            (Interface && Interface != Owner))
+            return STATUS_INVALID_PARAMETER;
+
+        Interface = Owner;
+    }
+
+    NCE = RouteGetRouteForInterface(RemoteAddress, Interface);
+    if (!NCE)
+        return STATUS_NETWORK_UNREACHABLE;
 
     if (AddrIsUnspecified(LocalAddress))
-    {
-        /* Unbound sender, use the address of the outgoing interface */
-        NCE = RouteGetRouteToDestination(RemoteAddress);
-        if (NCE == NULL)
-            return STATUS_NETWORK_UNREACHABLE;
-
         *LocalAddress = NCE->Interface->Unicast;
-    }
-    else
-    {
-        NCE = NBLocateNeighbor(LocalAddress, NULL);
-        if (NCE == NULL)
-            return STATUS_INVALID_PARAMETER;
-    }
 
     *Neighbor = NCE;
     return STATUS_SUCCESS;

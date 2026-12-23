@@ -230,14 +230,10 @@ HasLoopbackPrefix(
     return FALSE;
 }
 
-PIP_INTERFACE FindOnLinkInterface(PIP_ADDRESS Address)
-/*
- * FUNCTION: Checks all on-link prefixes to find out if an address is on-link
- * ARGUMENTS:
- *     Address = Pointer to address to check
- * RETURNS:
- *     Pointer to interface if address is on-link, NULL if not
- */
+PIP_INTERFACE
+FindOnLinkInterface(
+    _In_ PIP_ADDRESS Address,
+    _In_opt_ PIP_INTERFACE Interface)
 {
     KIRQL OldIrql;
     IF_LIST_ITER(CurrentIF);
@@ -246,13 +242,14 @@ PIP_INTERFACE FindOnLinkInterface(PIP_ADDRESS Address)
     TI_DbgPrint(DEBUG_ROUTER, ("Address (%s)\n", A2S(Address)));
 
     if (AddrIsUnspecified(Address))
-        return GetDefaultInterface();
+        return Interface ? Interface : GetDefaultInterface();
 
     TcpipAcquireSpinLock(&InterfaceListLock, &OldIrql);
 
     ForEachInterface(CurrentIF) {
-        if (HasLoopbackPrefix(Address, &CurrentIF->Unicast) ||
-            HasPrefix(Address, &CurrentIF->Unicast, AddrCountPrefixBits(&CurrentIF->Netmask)))
+        if ((!Interface || CurrentIF == Interface) &&
+            (HasLoopbackPrefix(Address, &CurrentIF->Unicast) ||
+             HasPrefix(Address, &CurrentIF->Unicast, AddrCountPrefixBits(&CurrentIF->Netmask))))
         {
             TcpipReleaseSpinLock(&InterfaceListLock, OldIrql);
             return CurrentIF;
