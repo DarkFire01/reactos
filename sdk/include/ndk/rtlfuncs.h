@@ -5320,6 +5320,189 @@ RtlFindActivationContextSectionGuid(
     void *ptr
 );
 
+//
+// Notification Facility Functions
+//
+typedef
+NTSTATUS
+NTAPI
+WNF_USER_CALLBACK(
+    _In_ WNF_STATE_NAME StateName,
+    _In_ WNF_CHANGE_STAMP ChangeStamp,
+    _In_opt_ PWNF_TYPE_ID TypeId,
+    _In_opt_ PVOID CallbackContext,
+    _In_reads_bytes_opt_(Length) const VOID *Buffer,
+    _In_ ULONG Length);
+typedef WNF_USER_CALLBACK *PWNF_USER_CALLBACK;
+
+NTSYSAPI
+BOOLEAN
+NTAPI
+RtlEqualWnfChangeStamps(
+    _In_ WNF_CHANGE_STAMP ChangeStamp1,
+    _In_ WNF_CHANGE_STAMP ChangeStamp2
+);
+
+NTSYSAPI
+NTSTATUS
+NTAPI
+RtlSubscribeWnfStateChangeNotification(
+    _Outptr_ PVOID *Subscription,
+    _In_ WNF_STATE_NAME StateName,
+    _In_ WNF_CHANGE_STAMP ChangeStamp,
+    _In_ PWNF_USER_CALLBACK Callback,
+    _In_opt_ PVOID CallbackContext,
+    _In_opt_ PCWNF_TYPE_ID TypeId,
+    _In_opt_ ULONG SerializationGroup
+);
+
+NTSYSAPI
+NTSTATUS
+NTAPI
+RtlUnsubscribeWnfStateChangeNotification(
+    _In_ PVOID Subscription
+);
+
+NTSYSAPI
+NTSTATUS
+NTAPI
+RtlUnsubscribeWnfNotificationWaitForCompletion(
+    _In_ PVOID Subscription
+);
+
+NTSYSAPI
+NTSTATUS
+NTAPI
+RtlPublishWnfStateData(
+    _In_ WNF_STATE_NAME StateName,
+    _In_opt_ PCWNF_TYPE_ID TypeId,
+    _In_reads_bytes_opt_(Length) const VOID *Buffer,
+    _In_opt_ ULONG Length,
+    _In_opt_ const VOID *ExplicitScope
+);
+
+NTSYSAPI
+NTSTATUS
+NTAPI
+RtlQueryWnfStateData(
+    _Out_ PWNF_CHANGE_STAMP ChangeStamp,
+    _In_ WNF_STATE_NAME StateName,
+    _In_ PWNF_USER_CALLBACK Callback,
+    _In_opt_ PVOID CallbackContext,
+    _In_opt_ PWNF_TYPE_ID TypeId
+);
+
+typedef
+NTSTATUS
+NTAPI
+WNF_META_NOTIFICATION_CALLBACK(
+    _In_ WNF_STATE_NAME StateName,
+    _In_opt_ PVOID CallbackContext,
+    _In_ ULONG Events);
+typedef WNF_META_NOTIFICATION_CALLBACK *PWNF_META_NOTIFICATION_CALLBACK;
+
+typedef
+VOID
+NTAPI
+WNF_SUBSCRIPTION_COMPLETION_CALLBACK(
+    _In_opt_ PVOID CallbackContext);
+typedef WNF_SUBSCRIPTION_COMPLETION_CALLBACK *PWNF_SUBSCRIPTION_COMPLETION_CALLBACK;
+
+NTSYSAPI
+NTSTATUS
+NTAPI
+RtlQueryWnfStateDataWithExplicitScope(
+    _Out_ PWNF_CHANGE_STAMP ChangeStamp,
+    _In_ WNF_STATE_NAME StateName,
+    _In_opt_ const VOID *ExplicitScope,
+    _In_ PWNF_USER_CALLBACK Callback,
+    _In_opt_ PVOID CallbackContext,
+    _In_opt_ PWNF_TYPE_ID TypeId
+);
+
+NTSYSAPI
+NTSTATUS
+NTAPI
+RtlTestAndPublishWnfStateData(
+    _In_ WNF_STATE_NAME StateName,
+    _In_opt_ PCWNF_TYPE_ID TypeId,
+    _In_reads_bytes_opt_(Length) const VOID *Buffer,
+    _In_opt_ ULONG Length,
+    _In_opt_ const VOID *ExplicitScope,
+    _In_ WNF_CHANGE_STAMP MatchingChangeStamp
+);
+
+NTSYSAPI
+NTSTATUS
+NTAPI
+RtlUnsubscribeWnfNotificationWithCompletionCallback(
+    _In_ PVOID Subscription,
+    _In_ PWNF_SUBSCRIPTION_COMPLETION_CALLBACK Callback,
+    _In_opt_ PVOID CallbackContext
+);
+
+NTSYSAPI
+ULONG
+NTAPI
+RtlAllocateWnfSerializationGroup(VOID);
+
+NTSYSAPI
+NTSTATUS
+NTAPI
+RtlRegisterForWnfMetaNotification(
+    _Outptr_ PVOID *Subscription,
+    _In_ WNF_STATE_NAME StateName,
+    _In_ ULONG Events,
+    _In_ PWNF_META_NOTIFICATION_CALLBACK Callback,
+    _In_opt_ PVOID CallbackContext
+);
+
+NTSYSAPI
+NTSTATUS
+NTAPI
+RtlWaitForWnfMetaNotification(
+    _In_ WNF_STATE_NAME StateName,
+    _In_ ULONG Events,
+    _In_ ULONG Milliseconds,
+    _Reserved_ PVOID Reserved,
+    _Out_ PULONG DeliveredEvents
+);
+
+NTSYSAPI
+NTSTATUS
+NTAPI
+RtlQueryWnfMetaNotification(
+    _In_ PCWNF_STATE_NAME StateName,
+    _In_ WNF_STATE_NAME_INFORMATION NameInfoClass,
+    _In_opt_ const VOID *ExplicitScope,
+    _Out_writes_bytes_(InfoBufferSize) PVOID InfoBuffer,
+    _In_ ULONG InfoBufferSize
+);
+
+NTSYSAPI
+NTSTATUS
+NTAPI
+RtlWnfDllUnloadCallback(
+    _In_ PVOID DllBase
+);
+
+//
+// App Model Functions
+//
+NTSYSAPI
+VOID
+NTAPI
+RtlGetDeviceFamilyInfoEnum(
+    _Out_opt_ PULONGLONG UapInfo,
+    _Out_opt_ PULONG DeviceFamily,
+    _Out_opt_ PULONG DeviceForm
+);
+
+NTSYSAPI
+BOOLEAN
+NTAPI
+RtlIsMultiSessionSku(VOID);
+
 #ifdef __cplusplus
 }
 #endif
