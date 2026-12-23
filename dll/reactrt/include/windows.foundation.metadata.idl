@@ -1,0 +1,47 @@
+/*
+ * PROJECT:     ReactOS Runtime
+ * LICENSE:     MIT (https://spdx.org/licenses/MIT)
+ * PURPOSE:     Windows.Foundation.Metadata types
+ * COPYRIGHT:   Copyright 2026 Justin Miller <justin.miller@reactos.org>
+ */
+
+#ifdef __WIDL__
+#pragma winrt ns_prefix
+#endif
+
+import "inspectable.idl";
+import "windows.foundation.idl";
+
+namespace Windows.Foundation.Metadata {
+    interface IApiInformationStatics;
+    runtimeclass ApiInformation;
+
+    [contract(Windows.Foundation.UniversalApiContract, 1.0), uuid(997439fe-f681-4a11-b416-c13a47e8ba36)]
+    interface IApiInformationStatics : IInspectable
+    {
+        HRESULT IsTypePresent([in] HSTRING typeName, [out, retval] boolean *value);
+        HRESULT IsMethodPresent([in] HSTRING typeName, [in] HSTRING methodName, [out, retval] boolean *value);
+        [overload("IsMethodPresent")]
+        HRESULT IsMethodPresentWithArity([in] HSTRING typeName, [in] HSTRING methodName, [in] UINT32 inputParameterCount,
+                                         [out, retval] boolean *value);
+        HRESULT IsEventPresent([in] HSTRING typeName, [in] HSTRING eventName, [out, retval] boolean *value);
+        HRESULT IsPropertyPresent([in] HSTRING typeName, [in] HSTRING propertyName, [out, retval] boolean *value);
+        HRESULT IsReadOnlyPropertyPresent([in] HSTRING typeName, [in] HSTRING propertyName, [out, retval] boolean *value);
+        HRESULT IsWriteablePropertyPresent([in] HSTRING typeName, [in] HSTRING propertyName, [out, retval] boolean *value);
+        HRESULT IsEnumNamedValuePresent([in] HSTRING enumTypeName, [in] HSTRING valueName, [out, retval] boolean *value);
+        HRESULT IsApiContractPresentByMajor([in] HSTRING contractName, [in] UINT16 majorVersion, [out, retval] boolean *value);
+        [overload("IsApiContractPresent")]
+        HRESULT IsApiContractPresentByMajorAndMinor([in] HSTRING contractName, [in] UINT16 majorVersion,
+                                                    [in] UINT16 minorVersion, [out, retval] boolean *value);
+    }
+
+    [
+        contract(Windows.Foundation.UniversalApiContract, 1.0),
+        marshaling_behavior(agile),
+        static(Windows.Foundation.Metadata.IApiInformationStatics, Windows.Foundation.UniversalApiContract, 1.0),
+        threading(both)
+    ]
+    runtimeclass ApiInformation
+    {
+    }
+}

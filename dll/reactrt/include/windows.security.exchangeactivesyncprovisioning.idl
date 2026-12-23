@@ -1,0 +1,50 @@
+/*
+ * PROJECT:     ReactOS Runtime
+ * LICENSE:     GPL-2.0-or-later (https://spdx.org/licenses/GPL-2.0-or-later)
+ * PURPOSE:     Windows.Security.ExchangeActiveSyncProvisioning types
+ * COPYRIGHT:   Copyright 2026 Justin Miller <justin.miller@reactos.org>
+ */
+
+#ifdef __WIDL__
+#pragma winrt ns_prefix
+#endif
+
+import "inspectable.idl";
+import "windows.foundation.idl";
+
+/* EasClientSecurityPolicy and its result types are not described here */
+
+namespace Windows.Security.ExchangeActiveSyncProvisioning {
+    interface IEasClientDeviceInformation;
+    interface IEasClientDeviceInformation2;
+    runtimeclass EasClientDeviceInformation;
+
+    [contract(Windows.Foundation.UniversalApiContract, 1.0), exclusiveto(Windows.Security.ExchangeActiveSyncProvisioning.EasClientDeviceInformation), uuid(54dfd981-1968-4ca3-b958-e595d16505eb)]
+    interface IEasClientDeviceInformation : IInspectable
+    {
+        [propget] HRESULT Id([out, retval] GUID *value);
+        [propget] HRESULT OperatingSystem([out, retval] HSTRING *value);
+        [propget] HRESULT FriendlyName([out, retval] HSTRING *value);
+        [propget] HRESULT SystemManufacturer([out, retval] HSTRING *value);
+        [propget] HRESULT SystemProductName([out, retval] HSTRING *value);
+        [propget] HRESULT SystemSku([out, retval] HSTRING *value);
+    }
+
+    [contract(Windows.Foundation.UniversalApiContract, 1.0), exclusiveto(Windows.Security.ExchangeActiveSyncProvisioning.EasClientDeviceInformation), uuid(ffb35923-bb26-4d6a-81bc-165aee0ad754)]
+    interface IEasClientDeviceInformation2 : IInspectable
+    {
+        [propget] HRESULT SystemHardwareVersion([out, retval] HSTRING *value);
+        [propget] HRESULT SystemFirmwareVersion([out, retval] HSTRING *value);
+    }
+
+    [
+        activatable(Windows.Foundation.UniversalApiContract, 1.0),
+        contract(Windows.Foundation.UniversalApiContract, 1.0),
+        threading(both)
+    ]
+    runtimeclass EasClientDeviceInformation
+    {
+        [default] interface Windows.Security.ExchangeActiveSyncProvisioning.IEasClientDeviceInformation;
+        [contract(Windows.Foundation.UniversalApiContract, 1.0)] interface Windows.Security.ExchangeActiveSyncProvisioning.IEasClientDeviceInformation2;
+    }
+}

@@ -1,0 +1,58 @@
+/*
+ * PROJECT:     ReactOS Runtime
+ * LICENSE:     MIT (https://spdx.org/licenses/MIT)
+ * PURPOSE:     Windows.Graphics types
+ * COPYRIGHT:   Copyright 2026 Justin Miller <justin.miller@reactos.org>
+ */
+
+#ifdef __WIDL__
+#pragma winrt ns_prefix
+#endif
+
+import "inspectable.idl";
+import "windows.foundation.idl";
+
+/* The geometry structs only; IGeometrySource2D is left out */
+namespace Windows.Graphics {
+    typedef struct DisplayAdapterId DisplayAdapterId;
+    typedef struct DisplayId DisplayId;
+    typedef struct PointInt32 PointInt32;
+    typedef struct RectInt32 RectInt32;
+    typedef struct SizeInt32 SizeInt32;
+
+    [contract(Windows.Foundation.UniversalApiContract, 6.0)]
+    struct DisplayAdapterId
+    {
+        UINT32 LowPart;
+        INT32 HighPart;
+    };
+
+    [contract(Windows.Foundation.UniversalApiContract, 12.0)]
+    struct DisplayId
+    {
+        UINT64 Value;
+    };
+
+    [contract(Windows.Foundation.UniversalApiContract, 4.0)]
+    struct PointInt32
+    {
+        INT32 X;
+        INT32 Y;
+    };
+
+    [contract(Windows.Foundation.UniversalApiContract, 4.0)]
+    struct RectInt32
+    {
+        INT32 X;
+        INT32 Y;
+        INT32 Width;
+        INT32 Height;
+    };
+
+    [contract(Windows.Foundation.UniversalApiContract, 4.0)]
+    struct SizeInt32
+    {
+        INT32 Width;
+        INT32 Height;
+    };
+}

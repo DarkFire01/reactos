@@ -1,0 +1,123 @@
+/*
+ * PROJECT:     ReactOS Runtime
+ * LICENSE:     MIT (https://spdx.org/licenses/MIT)
+ * PURPOSE:     Windows.Devices.Haptics types
+ * COPYRIGHT:   Copyright 2026 Justin Miller <justin.miller@reactos.org>
+ */
+
+#ifdef __WIDL__
+#pragma winrt ns_prefix
+#endif
+
+import "inspectable.idl";
+import "windows.foundation.idl";
+import "windows.foundation.collections.idl";
+
+/* VibrationDevice and InputHapticsManager are left out */
+namespace Windows.Devices.Haptics {
+    interface IKnownSimpleHapticsControllerWaveformsStatics;
+    interface IKnownSimpleHapticsControllerWaveformsStatics2;
+    interface IKnownSimpleHapticsControllerWaveformsStatics3;
+    interface ISimpleHapticsController;
+    interface ISimpleHapticsControllerFeedback;
+    runtimeclass KnownSimpleHapticsControllerWaveforms;
+    runtimeclass SimpleHapticsController;
+    runtimeclass SimpleHapticsControllerFeedback;
+
+    declare {
+        interface Windows.Foundation.Collections.IIterator<Windows.Devices.Haptics.SimpleHapticsControllerFeedback *>;
+        interface Windows.Foundation.Collections.IIterable<Windows.Devices.Haptics.SimpleHapticsControllerFeedback *>;
+        interface Windows.Foundation.Collections.IVectorView<Windows.Devices.Haptics.SimpleHapticsControllerFeedback *>;
+        interface Windows.Foundation.Collections.IIterator<Windows.Devices.Haptics.SimpleHapticsController *>;
+        interface Windows.Foundation.Collections.IIterable<Windows.Devices.Haptics.SimpleHapticsController *>;
+        interface Windows.Foundation.Collections.IVectorView<Windows.Devices.Haptics.SimpleHapticsController *>;
+    }
+
+    [contract(Windows.Foundation.UniversalApiContract, 4.0), exclusiveto(Windows.Devices.Haptics.KnownSimpleHapticsControllerWaveforms), uuid(3d577ef7-4cee-11e6-b535-001bdc06ab3b)]
+    interface IKnownSimpleHapticsControllerWaveformsStatics : IInspectable
+    {
+        [propget] HRESULT Click([out, retval] UINT16 *value);
+        [propget] HRESULT BuzzContinuous([out, retval] UINT16 *value);
+        [propget] HRESULT RumbleContinuous([out, retval] UINT16 *value);
+        [propget] HRESULT Press([out, retval] UINT16 *value);
+        [propget] HRESULT Release([out, retval] UINT16 *value);
+    }
+
+    [contract(Windows.Foundation.UniversalApiContract, 14.0), exclusiveto(Windows.Devices.Haptics.KnownSimpleHapticsControllerWaveforms), uuid(a7d24c27-b79d-510a-bf79-ff6d49173e1d)]
+    interface IKnownSimpleHapticsControllerWaveformsStatics2 : IInspectable
+    {
+        [propget] HRESULT BrushContinuous([out, retval] UINT16 *value);
+        [propget] HRESULT ChiselMarkerContinuous([out, retval] UINT16 *value);
+        [propget] HRESULT EraserContinuous([out, retval] UINT16 *value);
+        [propget] HRESULT Error([out, retval] UINT16 *value);
+        [propget] HRESULT GalaxyPenContinuous([out, retval] UINT16 *value);
+        [propget] HRESULT Hover([out, retval] UINT16 *value);
+        [propget] HRESULT InkContinuous([out, retval] UINT16 *value);
+        [propget] HRESULT MarkerContinuous([out, retval] UINT16 *value);
+        [propget] HRESULT PencilContinuous([out, retval] UINT16 *value);
+        [propget] HRESULT Success([out, retval] UINT16 *value);
+    }
+
+    [contract(Windows.Foundation.UniversalApiContract, 19.0), exclusiveto(Windows.Devices.Haptics.KnownSimpleHapticsControllerWaveforms), uuid(ae480ce4-4ab6-5b2f-ad0b-cb52f37d45fb)]
+    interface IKnownSimpleHapticsControllerWaveformsStatics3 : IInspectable
+    {
+        [propget] HRESULT Collide([out, retval] UINT16 *value);
+        [propget] HRESULT Align([out, retval] UINT16 *value);
+        [propget] HRESULT Step([out, retval] UINT16 *value);
+        [propget] HRESULT Grow([out, retval] UINT16 *value);
+    }
+
+    [contract(Windows.Foundation.UniversalApiContract, 4.0), exclusiveto(Windows.Devices.Haptics.SimpleHapticsControllerFeedback), uuid(3d577ef8-4cee-11e6-b535-001bdc06ab3b)]
+    interface ISimpleHapticsControllerFeedback : IInspectable
+    {
+        [propget] HRESULT Waveform([out, retval] UINT16 *value);
+        [propget] HRESULT Duration([out, retval] Windows.Foundation.TimeSpan *value);
+    }
+
+    [contract(Windows.Foundation.UniversalApiContract, 4.0), exclusiveto(Windows.Devices.Haptics.SimpleHapticsController), uuid(3d577ef9-4cee-11e6-b535-001bdc06ab3b)]
+    interface ISimpleHapticsController : IInspectable
+    {
+        [propget] HRESULT Id([out, retval] HSTRING *value);
+        [propget] HRESULT SupportedFeedback([out, retval] Windows.Foundation.Collections.IVectorView<Windows.Devices.Haptics.SimpleHapticsControllerFeedback *> **value);
+        [propget] HRESULT IsIntensitySupported([out, retval] boolean *value);
+        [propget] HRESULT IsPlayCountSupported([out, retval] boolean *value);
+        [propget] HRESULT IsPlayDurationSupported([out, retval] boolean *value);
+        [propget] HRESULT IsReplayPauseIntervalSupported([out, retval] boolean *value);
+        HRESULT StopFeedback();
+        [overload("SendHapticFeedback")] HRESULT SendHapticFeedback([in] Windows.Devices.Haptics.SimpleHapticsControllerFeedback *feedback);
+        [overload("SendHapticFeedback")] HRESULT SendHapticFeedbackWithIntensity([in] Windows.Devices.Haptics.SimpleHapticsControllerFeedback *feedback, [in] DOUBLE intensity);
+        HRESULT SendHapticFeedbackForDuration([in] Windows.Devices.Haptics.SimpleHapticsControllerFeedback *feedback, [in] DOUBLE intensity,
+                                              [in] Windows.Foundation.TimeSpan playDuration);
+        HRESULT SendHapticFeedbackForPlayCount([in] Windows.Devices.Haptics.SimpleHapticsControllerFeedback *feedback, [in] DOUBLE intensity,
+                                               [in] INT32 playCount, [in] Windows.Foundation.TimeSpan replayPauseInterval);
+    }
+
+    [
+        contract(Windows.Foundation.UniversalApiContract, 4.0),
+        marshaling_behavior(agile),
+        static(Windows.Devices.Haptics.IKnownSimpleHapticsControllerWaveformsStatics, Windows.Foundation.UniversalApiContract, 4.0),
+        static(Windows.Devices.Haptics.IKnownSimpleHapticsControllerWaveformsStatics2, Windows.Foundation.UniversalApiContract, 14.0),
+        static(Windows.Devices.Haptics.IKnownSimpleHapticsControllerWaveformsStatics3, Windows.Foundation.UniversalApiContract, 19.0)
+    ]
+    runtimeclass KnownSimpleHapticsControllerWaveforms
+    {
+    }
+
+    [
+        contract(Windows.Foundation.UniversalApiContract, 4.0),
+        marshaling_behavior(agile)
+    ]
+    runtimeclass SimpleHapticsController
+    {
+        [default] interface Windows.Devices.Haptics.ISimpleHapticsController;
+    }
+
+    [
+        contract(Windows.Foundation.UniversalApiContract, 4.0),
+        marshaling_behavior(agile)
+    ]
+    runtimeclass SimpleHapticsControllerFeedback
+    {
+        [default] interface Windows.Devices.Haptics.ISimpleHapticsControllerFeedback;
+    }
+}

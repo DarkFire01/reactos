@@ -1,0 +1,224 @@
+/*
+ * PROJECT:     ReactOS Runtime
+ * LICENSE:     MIT (https://spdx.org/licenses/MIT)
+ * PURPOSE:     Windows.Foundation.Collections types
+ * COPYRIGHT:   Copyright 2026 Justin Miller <justin.miller@reactos.org>
+ */
+
+#ifdef __WIDL__
+#pragma winrt ns_prefix
+#endif
+
+import "inspectable.idl";
+import "windows.foundation.idl";
+
+/* widl cannot take size_is on an array of a type parameter, so GetMany and ReplaceAll leave it out */
+
+namespace Windows.Foundation.Collections {
+    typedef enum CollectionChange CollectionChange;
+
+    interface IPropertySet;
+    runtimeclass PropertySet;
+    runtimeclass StringMap;
+    runtimeclass ValueSet;
+
+    [contract(Windows.Foundation.FoundationContract, 1.0)]
+    enum CollectionChange
+    {
+        Reset = 0,
+        ItemInserted = 1,
+        ItemRemoved = 2,
+        ItemChanged = 3
+    };
+
+    [contract(Windows.Foundation.FoundationContract, 1.0), uuid(6a79e863-4300-459a-9966-cbb660963ee1)]
+    interface IIterator<T> : IInspectable
+    {
+        [propget] HRESULT Current([out, retval] T *value);
+        [propget] HRESULT HasCurrent([out, retval] boolean *value);
+        HRESULT MoveNext([out, retval] boolean *value);
+        HRESULT GetMany([in] UINT32 items_size, [out] T *items, [out, retval] UINT32 *value);
+    }
+
+    [contract(Windows.Foundation.FoundationContract, 1.0), uuid(faa585ea-6214-4217-afda-7f46de5869b3)]
+    interface IIterable<T> : IInspectable
+    {
+        HRESULT First([out, retval] Windows.Foundation.Collections.IIterator<T> **value);
+    }
+
+    [contract(Windows.Foundation.FoundationContract, 1.0), uuid(02b51929-c1c4-4a7e-8940-0312b5c18500)]
+    interface IKeyValuePair<K, V> : IInspectable
+    {
+        [propget] HRESULT Key([out, retval] K *value);
+        [propget] HRESULT Value([out, retval] V *value);
+    }
+
+    [contract(Windows.Foundation.FoundationContract, 1.0), uuid(e480ce40-a338-4ada-adcf-272272e48cb9)]
+    interface IMapView<K, V> : IInspectable
+    {
+        HRESULT Lookup([in] K key, [out, retval] V *value);
+        [propget] HRESULT Size([out, retval] UINT32 *value);
+        HRESULT HasKey([in] K key, [out, retval] boolean *value);
+        HRESULT Split([out] Windows.Foundation.Collections.IMapView<K, V> **first,
+                      [out] Windows.Foundation.Collections.IMapView<K, V> **second);
+    }
+
+    [contract(Windows.Foundation.FoundationContract, 1.0), uuid(3c2925fe-8519-45c1-aa79-197b6718c1c1)]
+    interface IMap<K, V> : IInspectable
+    {
+        HRESULT Lookup([in] K key, [out, retval] V *value);
+        [propget] HRESULT Size([out, retval] UINT32 *value);
+        HRESULT HasKey([in] K key, [out, retval] boolean *value);
+        HRESULT GetView([out, retval] Windows.Foundation.Collections.IMapView<K, V> **value);
+        HRESULT Insert([in] K key, [in] V value, [out, retval] boolean *replaced);
+        HRESULT Remove([in] K key);
+        HRESULT Clear();
+    }
+
+    [contract(Windows.Foundation.FoundationContract, 1.0), uuid(9939f4df-050a-4c0f-aa60-77075f9c4777)]
+    interface IMapChangedEventArgs<K> : IInspectable
+    {
+        [propget] HRESULT CollectionChange([out, retval] Windows.Foundation.Collections.CollectionChange *value);
+        [propget] HRESULT Key([out, retval] K *value);
+    }
+
+    interface IObservableMap<K, V>;
+
+    [contract(Windows.Foundation.FoundationContract, 1.0), uuid(179517f3-94ee-41f8-bddc-768a895544f3)]
+    delegate HRESULT MapChangedEventHandler<K, V>([in] Windows.Foundation.Collections.IObservableMap<K, V> *sender,
+                                                  [in] Windows.Foundation.Collections.IMapChangedEventArgs<K> *event);
+
+    [contract(Windows.Foundation.FoundationContract, 1.0), uuid(65df2bf5-bf39-41b5-aebc-5a9d865e472b)]
+    interface IObservableMap<K, V> : IInspectable
+        requires Windows.Foundation.Collections.IMap<K, V>
+    {
+        [eventadd] HRESULT MapChanged([in] Windows.Foundation.Collections.MapChangedEventHandler<K, V> *handler,
+                                      [out, retval] EventRegistrationToken *token);
+        [eventremove] HRESULT MapChanged([in] EventRegistrationToken token);
+    }
+
+    [contract(Windows.Foundation.FoundationContract, 1.0), uuid(bbe1fa4c-b0e3-4583-baef-1f1b2e483e56)]
+    interface IVectorView<T> : IInspectable
+    {
+        HRESULT GetAt([in] UINT32 index, [out, retval] T *value);
+        [propget] HRESULT Size([out, retval] UINT32 *value);
+        HRESULT IndexOf([in] T element, [out] UINT32 *index, [out, retval] boolean *value);
+        HRESULT GetMany([in] UINT32 start_index, [in] UINT32 items_size, [out] T *items, [out, retval] UINT32 *value);
+    }
+
+    [contract(Windows.Foundation.FoundationContract, 1.0), uuid(913337e9-11a1-4345-a3a2-4e7f956e222d)]
+    interface IVector<T> : IInspectable
+    {
+        HRESULT GetAt([in] UINT32 index, [out, retval] T *value);
+        [propget] HRESULT Size([out, retval] UINT32 *value);
+        HRESULT GetView([out, retval] Windows.Foundation.Collections.IVectorView<T> **value);
+        HRESULT IndexOf([in] T element, [out] UINT32 *index, [out, retval] boolean *value);
+        HRESULT SetAt([in] UINT32 index, [in] T value);
+        HRESULT InsertAt([in] UINT32 index, [in] T value);
+        HRESULT RemoveAt([in] UINT32 index);
+        HRESULT Append([in] T value);
+        HRESULT RemoveAtEnd();
+        HRESULT Clear();
+        HRESULT GetMany([in] UINT32 start_index, [in] UINT32 items_size, [out] T *items, [out, retval] UINT32 *value);
+        HRESULT ReplaceAll([in] UINT32 count, [in] T *items);
+    }
+
+    declare {
+        interface Windows.Foundation.Collections.IKeyValuePair<HSTRING, IInspectable *>;
+        interface Windows.Foundation.Collections.IIterator<Windows.Foundation.Collections.IKeyValuePair<HSTRING, IInspectable *> *>;
+        interface Windows.Foundation.Collections.IIterable<Windows.Foundation.Collections.IKeyValuePair<HSTRING, IInspectable *> *>;
+        interface Windows.Foundation.Collections.IMapView<HSTRING, IInspectable *>;
+        interface Windows.Foundation.Collections.IMap<HSTRING, IInspectable *>;
+        interface Windows.Foundation.Collections.IMapChangedEventArgs<HSTRING>;
+        interface Windows.Foundation.Collections.MapChangedEventHandler<HSTRING, IInspectable *>;
+        interface Windows.Foundation.Collections.IObservableMap<HSTRING, IInspectable *>;
+        interface Windows.Foundation.Collections.IKeyValuePair<HSTRING, HSTRING>;
+        interface Windows.Foundation.Collections.IIterator<Windows.Foundation.Collections.IKeyValuePair<HSTRING, HSTRING> *>;
+        interface Windows.Foundation.Collections.IIterable<Windows.Foundation.Collections.IKeyValuePair<HSTRING, HSTRING> *>;
+        interface Windows.Foundation.Collections.IMapView<HSTRING, HSTRING>;
+        interface Windows.Foundation.Collections.IMap<HSTRING, HSTRING>;
+        interface Windows.Foundation.Collections.MapChangedEventHandler<HSTRING, HSTRING>;
+        interface Windows.Foundation.Collections.IObservableMap<HSTRING, HSTRING>;
+    }
+
+    [contract(Windows.Foundation.FoundationContract, 1.0), uuid(8a43ed9f-f4e6-4421-acf9-1dab2986820c)]
+    interface IPropertySet : IInspectable
+        requires Windows.Foundation.Collections.IObservableMap<HSTRING, IInspectable *>,
+                 Windows.Foundation.Collections.IMap<HSTRING, IInspectable *>,
+                 Windows.Foundation.Collections.IIterable<Windows.Foundation.Collections.IKeyValuePair<HSTRING, IInspectable *> *>
+    {
+    }
+
+    [
+        activatable(Windows.Foundation.FoundationContract, 1.0),
+        contract(Windows.Foundation.FoundationContract, 1.0),
+        marshaling_behavior(agile),
+        threading(both)
+    ]
+    runtimeclass PropertySet
+    {
+        [default] interface Windows.Foundation.Collections.IPropertySet;
+        interface Windows.Foundation.Collections.IObservableMap<HSTRING, IInspectable *>;
+        interface Windows.Foundation.Collections.IMap<HSTRING, IInspectable *>;
+        interface Windows.Foundation.Collections.IIterable<Windows.Foundation.Collections.IKeyValuePair<HSTRING, IInspectable *> *>;
+    }
+
+    [
+        activatable(Windows.Foundation.FoundationContract, 1.0),
+        contract(Windows.Foundation.FoundationContract, 1.0),
+        marshaling_behavior(agile),
+        threading(both)
+    ]
+    runtimeclass StringMap
+    {
+        [default] interface Windows.Foundation.Collections.IMap<HSTRING, HSTRING>;
+        interface Windows.Foundation.Collections.IIterable<Windows.Foundation.Collections.IKeyValuePair<HSTRING, HSTRING> *>;
+        interface Windows.Foundation.Collections.IObservableMap<HSTRING, HSTRING>;
+    }
+
+    [
+        activatable(Windows.Foundation.FoundationContract, 1.0),
+        contract(Windows.Foundation.FoundationContract, 1.0),
+        marshaling_behavior(agile),
+        threading(both)
+    ]
+    runtimeclass ValueSet
+    {
+        [default] interface Windows.Foundation.Collections.IPropertySet;
+        interface Windows.Foundation.Collections.IObservableMap<HSTRING, IInspectable *>;
+        interface Windows.Foundation.Collections.IMap<HSTRING, IInspectable *>;
+        interface Windows.Foundation.Collections.IIterable<Windows.Foundation.Collections.IKeyValuePair<HSTRING, IInspectable *> *>;
+    }
+}
+
+/* WwwFormUrlDecoder is a Windows.Foundation class, but it is a vector view, so it lives with the collections */
+namespace Windows.Foundation {
+    runtimeclass WwwFormUrlDecoder;
+
+    declare {
+        interface Windows.Foundation.Collections.IIterator<Windows.Foundation.IWwwFormUrlDecoderEntry *>;
+        interface Windows.Foundation.Collections.IIterable<Windows.Foundation.IWwwFormUrlDecoderEntry *>;
+        interface Windows.Foundation.Collections.IVectorView<Windows.Foundation.IWwwFormUrlDecoderEntry *>;
+    }
+
+    [contract(Windows.Foundation.UniversalApiContract, 1.0), exclusiveto(Windows.Foundation.WwwFormUrlDecoder), uuid(d45a0451-f225-4542-9296-0e1df5d254df)]
+    interface IWwwFormUrlDecoderRuntimeClass : IInspectable
+        requires Windows.Foundation.Collections.IIterable<Windows.Foundation.IWwwFormUrlDecoderEntry *>,
+                 Windows.Foundation.Collections.IVectorView<Windows.Foundation.IWwwFormUrlDecoderEntry *>
+    {
+        HRESULT GetFirstValueByName([in] HSTRING name, [out, retval] HSTRING *value);
+    }
+
+    [
+        activatable(Windows.Foundation.IWwwFormUrlDecoderRuntimeClassFactory, Windows.Foundation.UniversalApiContract, 1.0),
+        contract(Windows.Foundation.UniversalApiContract, 1.0),
+        marshaling_behavior(agile),
+        threading(both)
+    ]
+    runtimeclass WwwFormUrlDecoder
+    {
+        [default] interface Windows.Foundation.IWwwFormUrlDecoderRuntimeClass;
+        interface Windows.Foundation.Collections.IIterable<Windows.Foundation.IWwwFormUrlDecoderEntry *>;
+        interface Windows.Foundation.Collections.IVectorView<Windows.Foundation.IWwwFormUrlDecoderEntry *>;
+    }
+}

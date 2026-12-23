@@ -1,0 +1,60 @@
+/*
+ * PROJECT:     ReactOS Runtime
+ * LICENSE:     MIT (https://spdx.org/licenses/MIT)
+ * PURPOSE:     Windows.System.Profile types
+ * COPYRIGHT:   Copyright 2026 Justin Miller <justin.miller@reactos.org>
+ */
+
+#ifdef __WIDL__
+#pragma winrt ns_prefix
+#endif
+
+import "inspectable.idl";
+import "windows.foundation.idl";
+
+namespace Windows.System.Profile {
+    interface IAnalyticsInfoStatics;
+    interface IAnalyticsVersionInfo;
+    interface IAnalyticsVersionInfo2;
+    runtimeclass AnalyticsInfo;
+    runtimeclass AnalyticsVersionInfo;
+
+    [contract(Windows.Foundation.UniversalApiContract, 1.0), uuid(926130b8-9955-4c74-bdc1-7cd0decf9b03)]
+    interface IAnalyticsVersionInfo : IInspectable
+    {
+        [propget] HRESULT DeviceFamily([out, retval] HSTRING *value);
+        [propget] HRESULT DeviceFamilyVersion([out, retval] HSTRING *value);
+    }
+
+    [contract(Windows.Foundation.UniversalApiContract, 14.0), uuid(76e915b1-ff36-407c-9f57-160d3e540747)]
+    interface IAnalyticsVersionInfo2 : IInspectable
+    {
+        [propget] HRESULT ProductName([out, retval] HSTRING *value);
+    }
+
+    [contract(Windows.Foundation.UniversalApiContract, 1.0), uuid(1d5ee066-188d-5ba9-4387-acaeb0e7e305)]
+    interface IAnalyticsInfoStatics : IInspectable
+    {
+        [propget] HRESULT VersionInfo([out, retval] Windows.System.Profile.AnalyticsVersionInfo **value);
+        [propget] HRESULT DeviceForm([out, retval] HSTRING *value);
+    }
+
+    [
+        contract(Windows.Foundation.UniversalApiContract, 1.0),
+        marshaling_behavior(agile),
+        static(Windows.System.Profile.IAnalyticsInfoStatics, Windows.Foundation.UniversalApiContract, 1.0)
+    ]
+    runtimeclass AnalyticsInfo
+    {
+    }
+
+    [
+        contract(Windows.Foundation.UniversalApiContract, 1.0),
+        marshaling_behavior(agile)
+    ]
+    runtimeclass AnalyticsVersionInfo
+    {
+        [default] interface Windows.System.Profile.IAnalyticsVersionInfo;
+        [contract(Windows.Foundation.UniversalApiContract, 14.0)] interface Windows.System.Profile.IAnalyticsVersionInfo2;
+    }
+}

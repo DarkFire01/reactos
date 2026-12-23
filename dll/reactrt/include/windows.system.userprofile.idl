@@ -1,0 +1,63 @@
+/*
+ * PROJECT:     ReactOS Runtime
+ * LICENSE:     GPL-2.0-or-later (https://spdx.org/licenses/GPL-2.0-or-later)
+ * PURPOSE:     Windows.System.UserProfile advertising types
+ * COPYRIGHT:   Copyright 2026 Justin Miller <justin.miller@reactos.org>
+ */
+
+#ifdef __WIDL__
+#pragma winrt ns_prefix
+#endif
+
+import "inspectable.idl";
+import "windows.foundation.idl";
+import "windows.system.idl";
+
+/* Only the advertising classes of the namespace are described here */
+
+namespace Windows.System.UserProfile {
+    interface IAdvertisingManagerForUser;
+    interface IAdvertisingManagerStatics;
+    interface IAdvertisingManagerStatics2;
+    runtimeclass AdvertisingManager;
+    runtimeclass AdvertisingManagerForUser;
+
+    [contract(Windows.Foundation.UniversalApiContract, 6.0), exclusiveto(Windows.System.UserProfile.AdvertisingManagerForUser), uuid(928bf3d0-cf7c-4ab0-a7dc-6dc5bcd44252)]
+    interface IAdvertisingManagerForUser : IInspectable
+    {
+        [propget] HRESULT AdvertisingId([out, retval] HSTRING *value);
+        [propget] HRESULT User([out, retval] Windows.System.User **value);
+    }
+
+    [contract(Windows.Foundation.UniversalApiContract, 1.0), exclusiveto(Windows.System.UserProfile.AdvertisingManager), uuid(add3468c-a273-48cb-b346-3544522d5581)]
+    interface IAdvertisingManagerStatics : IInspectable
+    {
+        [propget] HRESULT AdvertisingId([out, retval] HSTRING *value);
+    }
+
+    [contract(Windows.Foundation.UniversalApiContract, 6.0), exclusiveto(Windows.System.UserProfile.AdvertisingManager), uuid(dd0947af-1a6d-46b0-95bc-f3f9d6beb9fb)]
+    interface IAdvertisingManagerStatics2 : IInspectable
+    {
+        HRESULT GetForUser([in] Windows.System.User *user, [out, retval] Windows.System.UserProfile.AdvertisingManagerForUser **value);
+    }
+
+    [
+        contract(Windows.Foundation.UniversalApiContract, 1.0),
+        marshaling_behavior(agile),
+        static(Windows.System.UserProfile.IAdvertisingManagerStatics, Windows.Foundation.UniversalApiContract, 1.0),
+        static(Windows.System.UserProfile.IAdvertisingManagerStatics2, Windows.Foundation.UniversalApiContract, 6.0),
+        threading(both)
+    ]
+    runtimeclass AdvertisingManager
+    {
+    }
+
+    [
+        contract(Windows.Foundation.UniversalApiContract, 6.0),
+        marshaling_behavior(agile)
+    ]
+    runtimeclass AdvertisingManagerForUser
+    {
+        [default] interface Windows.System.UserProfile.IAdvertisingManagerForUser;
+    }
+}

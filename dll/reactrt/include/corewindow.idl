@@ -1,0 +1,70 @@
+/*
+ * PROJECT:     ReactOS Runtime
+ * LICENSE:     MIT (https://spdx.org/licenses/MIT)
+ * PURPOSE:     Classic COM interfaces that reach the window behind a CoreWindow
+ * COPYRIGHT:   Copyright 2026 Justin Miller <justin.miller@reactos.org>
+ */
+
+import "inspectable.idl";
+
+[
+    object,
+    uuid(45d64a29-a63e-4cb6-b498-5781d298cb4f),
+    pointer_default(unique)
+]
+interface ICoreWindowInterop : IUnknown
+{
+    [propget] HRESULT WindowHandle([out, retval] HWND *hwnd);
+    [propput] HRESULT MessageHandled([in] boolean value);
+}
+
+/* SetInputSource takes the composition visual that receives input */
+[
+    object,
+    uuid(40bfe3e3-b75a-4479-ac96-475365749bb8),
+    pointer_default(unique)
+]
+interface ICoreInputInterop : IUnknown
+{
+    HRESULT SetInputSource([in] IUnknown *value);
+    [propput] HRESULT MessageHandled([in] boolean value);
+}
+
+[
+    object,
+    uuid(0576ab31-a310-4c40-ba31-fd37e0298dfa),
+    pointer_default(unique)
+]
+interface ICoreWindowComponentInterop : IUnknown
+{
+    HRESULT ConfigureComponentInput([in] UINT32 hostViewInstanceId, [in] HWND hwndHost, [in] IUnknown *inputSourceVisual);
+    HRESULT GetViewInstanceId([out] UINT32 *componentViewInstanceId);
+}
+
+[
+    object,
+    uuid(7a5b6fd1-cd73-4b6c-9cf4-2e869eaf470a),
+    pointer_default(unique)
+]
+interface ICoreWindowAdapterInterop : IInspectable
+{
+    [propget] HRESULT AppActivationClientAdapter([out, retval] IUnknown **value);
+    [propget] HRESULT ApplicationViewClientAdapter([out, retval] IUnknown **value);
+    [propget] HRESULT CoreApplicationViewClientAdapter([out, retval] IUnknown **value);
+    [propget] HRESULT HoloViewClientAdapter([out, retval] IUnknown **value);
+    [propget] HRESULT PositionerClientAdapter([out, retval] IUnknown **value);
+    [propget] HRESULT SystemNavigationClientAdapter([out, retval] IUnknown **value);
+    [propget] HRESULT TitleBarClientAdapter([out, retval] IUnknown **value);
+    HRESULT SetWindowClientAdapter([in] IUnknown *value);
+}
+
+[
+    object,
+    uuid(b8a2acd7-a0f0-40ee-8ee7-c82f59cc5cd4),
+    pointer_default(unique)
+]
+interface ICoreInputInterop2 : IInspectable
+{
+    [propget] HRESULT WindowHandle([out, retval] HWND *window);
+    HRESULT ChangeHostingContext([in] HWND newParentWindow, [in] UINT32 newViewInstanceId);
+}

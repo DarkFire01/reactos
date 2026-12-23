@@ -1,0 +1,11 @@
+/*
+ * PROJECT:     ReactOS Runtime
+ * LICENSE:     MIT (https://spdx.org/licenses/MIT)
+ * PURPOSE:     Event registration token shared by every Windows Runtime event
+ * COPYRIGHT:   Copyright 2026 Justin Miller <justin.miller@reactos.org>
+ */
+
+typedef struct EventRegistrationToken
+{
+    __int64 value;
+} EventRegistrationToken;

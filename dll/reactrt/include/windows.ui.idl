@@ -1,0 +1,33 @@
+/*
+ * PROJECT:     ReactOS Runtime
+ * LICENSE:     MIT (https://spdx.org/licenses/MIT)
+ * PURPOSE:     Windows.UI types
+ * COPYRIGHT:   Copyright 2026 Justin Miller <justin.miller@reactos.org>
+ */
+
+#ifdef __WIDL__
+#pragma winrt ns_prefix
+#endif
+
+import "inspectable.idl";
+import "windows.foundation.idl";
+
+namespace Windows.UI {
+    interface IUIContext;
+    runtimeclass UIContext;
+
+    [contract(Windows.Foundation.UniversalApiContract, 8.0), uuid(bb5cfacd-5bd8-59d0-a59e-1c17a4d6d243)]
+    interface IUIContext : IInspectable
+    {
+    }
+
+    [
+        contract(Windows.Foundation.UniversalApiContract, 8.0),
+        marshaling_behavior(agile),
+        threading(both)
+    ]
+    runtimeclass UIContext
+    {
+        [default] interface Windows.UI.IUIContext;
+    }
+}

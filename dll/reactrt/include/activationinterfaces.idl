@@ -1,0 +1,126 @@
+/*
+ * PROJECT:     ReactOS Runtime
+ * LICENSE:     MIT (https://spdx.org/licenses/MIT)
+ * PURPOSE:     Cross-process interfaces of the UWP launch and Launch activation path
+ * COPYRIGHT:   Copyright 2026 Justin Miller <justin.miller@reactos.org>
+ */
+
+/*
+ * Names are our own, IIDs, method order and parameters are Windows'.
+ * Parameter types were checked against the format strings of Windows' proxy/stubs.
+ * See WinRTTest/activation-protocol.md for the sequence.
+ */
+
+import "inspectable.idl";
+import "hstring.idl";
+import "windows.applicationmodel.activation.idl";
+import "windows.ui.core.idl";
+
+/* 32 bytes between the broker and the app; member types follow the Windows wire format, meanings not yet known */
+typedef struct ViewActivationResult
+{
+    UINT64 Value0;
+    INT32 Value1;
+    INT32 Value2;
+    INT32 Value3;
+    INT32 Value4;
+    INT32 Value5;
+} ViewActivationResult;
+
+/* Handed out by CoreApplication's activation factory; the activation manager calls Activate */
+[
+    object,
+    uuid(92696c00-7578-48e1-ac1a-2ca909e2c8cf),
+    pointer_default(unique)
+]
+interface IAppLaunchTarget : IInspectable
+{
+    HRESULT Activate(
+        [in] HSTRING entryPoint,
+        [in] HSTRING activatableClassId,
+        [in] HSTRING contractId,
+        [in] HSTRING runtimeType,
+        [in] Windows.ApplicationModel.Activation.IActivatedEventArgs *args,
+        [in] UINT64 activationId,
+        [in] UINT64 options);
+}
+
+/* Registrar used instead of -ServerName when WIN://PKG flags carry 0x10 */
+[
+    object,
+    uuid(036c57fc-e73d-4f3a-b095-8b813fa2f764),
+    pointer_default(unique)
+]
+interface IAppLaunchRegistrar : IUnknown
+{
+    HRESULT RegisterActivatableApplication(
+        [in] IInspectable *application);
+}
+
+/* Locator the app creates as CLSID 3480a401-bde9-4407-bc02-798a866ac051 (CLSCTX_LOCAL_SERVER) */
+[
+    object,
+    uuid(0f4accb1-d8f9-4011-ba37-2557925a78cf),
+    pointer_default(unique)
+]
+interface IServiceBrokerLocator : IUnknown
+{
+    HRESULT QueryService(
+        [in] REFGUID service,
+        [in] REFIID riid,
+        [out, iid_is(riid)] void **object);
+}
+
+/*
+ * Broker the activation manager host exposes through the locator.
+ * Only GetViewActivationResult is called by apps; the names of the parameters of the
+ * two methods before it are guesses.
+ */
+[
+    object,
+    uuid(d98fd14a-522a-4d59-b875-811e83919a9e),
+    pointer_default(unique)
+]
+interface IViewResultBroker : IUnknown
+{
+    /* Windows returns readyEvent as a system_handle; neither widl nor rpcrt4 has that yet, so the raw value travels */
+    HRESULT ActivateApplication(
+        [in] UINT32 hostId,
+        [in] REFGUID activityId,
+        [in] INT32 flags,
+        [in, string] LPCWSTR appUserModelId,
+        [in, unique, size_is(argumentCount)] LPCWSTR *arguments,
+        [in] UINT32 argumentCount,
+        [in] INT32 options,
+        [in] UINT64 userContext,
+        [out] UINT32 *processId,
+        [out] ULONG_PTR *readyEvent);
+
+    HRESULT GetLaunchedTaskResult(
+        [in] UINT32 processId,
+        [in] REFGUID activityId,
+        [out] INT32 *state,
+        [out, size_is(, *length)] BYTE **data,
+        [out] UINT32 *length);
+
+    HRESULT GetViewActivationResult(
+        [in] UINT64 activationId,
+        [out] ViewActivationResult *result,
+        [out] IInspectable **windowFactory);
+}
+
+/* Window factory the broker returns; the app queries it from the object above */
+[
+    object,
+    uuid(cd292360-2763-4085-8a9f-74b224a29175),
+    pointer_default(unique)
+]
+interface IWindowFactory : IInspectable
+{
+    HRESULT CreateCoreWindow(
+        [in] HSTRING title,
+        [out, retval] Windows.UI.Core.ICoreWindow **window);
+
+    [propget] HRESULT WindowReuseAllowed(
+        [out, retval] boolean *allowed);
+}

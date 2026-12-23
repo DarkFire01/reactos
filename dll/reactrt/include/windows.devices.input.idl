@@ -1,0 +1,91 @@
+/*
+ * PROJECT:     ReactOS Runtime
+ * LICENSE:     MIT (https://spdx.org/licenses/MIT)
+ * PURPOSE:     Windows.Devices.Input types
+ * COPYRIGHT:   Copyright 2026 Justin Miller <justin.miller@reactos.org>
+ */
+
+#ifdef __WIDL__
+#pragma winrt ns_prefix
+#endif
+
+import "inspectable.idl";
+import "windows.foundation.idl";
+import "windows.foundation.collections.idl";
+
+namespace Windows.Devices.Input {
+    typedef enum PointerDeviceType PointerDeviceType;
+    typedef struct PointerDeviceUsage PointerDeviceUsage;
+
+    interface IPointerDevice;
+    interface IPointerDevice2;
+    interface IPointerDeviceStatics;
+    runtimeclass PointerDevice;
+
+    [contract(Windows.Foundation.UniversalApiContract, 1.0)]
+    enum PointerDeviceType
+    {
+        Touch = 0,
+        Pen = 1,
+        Mouse = 2,
+        [contract(Windows.Foundation.UniversalApiContract, 8.0)]
+        Touchpad = 3
+    };
+
+    [contract(Windows.Foundation.UniversalApiContract, 1.0)]
+    struct PointerDeviceUsage
+    {
+        UINT32 UsagePage;
+        UINT32 Usage;
+        INT32 MinLogical;
+        INT32 MaxLogical;
+        INT32 MinPhysical;
+        INT32 MaxPhysical;
+        UINT32 Unit;
+        FLOAT PhysicalMultiplier;
+    };
+
+    declare {
+        interface Windows.Foundation.Collections.IIterator<Windows.Devices.Input.PointerDevice *>;
+        interface Windows.Foundation.Collections.IIterable<Windows.Devices.Input.PointerDevice *>;
+        interface Windows.Foundation.Collections.IVectorView<Windows.Devices.Input.PointerDevice *>;
+        interface Windows.Foundation.Collections.IIterator<Windows.Devices.Input.PointerDeviceUsage>;
+        interface Windows.Foundation.Collections.IIterable<Windows.Devices.Input.PointerDeviceUsage>;
+        interface Windows.Foundation.Collections.IVectorView<Windows.Devices.Input.PointerDeviceUsage>;
+    }
+
+    [contract(Windows.Foundation.UniversalApiContract, 1.0), uuid(93c9bafc-ebcb-467e-82c6-276feae36b5a)]
+    interface IPointerDevice : IInspectable
+    {
+        [propget] HRESULT PointerDeviceType([out, retval] Windows.Devices.Input.PointerDeviceType *value);
+        [propget] HRESULT IsIntegrated([out, retval] boolean *value);
+        [propget] HRESULT MaxContacts([out, retval] UINT32 *value);
+        [propget] HRESULT PhysicalDeviceRect([out, retval] Windows.Foundation.Rect *value);
+        [propget] HRESULT ScreenRect([out, retval] Windows.Foundation.Rect *value);
+        [propget] HRESULT SupportedUsages([out, retval] Windows.Foundation.Collections.IVectorView<Windows.Devices.Input.PointerDeviceUsage> **value);
+    }
+
+    [contract(Windows.Foundation.UniversalApiContract, 1.0), uuid(f8a6d2a0-c484-489f-ae3e-30d2ee1ffd3e)]
+    interface IPointerDevice2 : IInspectable
+    {
+        [propget] HRESULT MaxPointersWithZDistance([out, retval] UINT32 *value);
+    }
+
+    [contract(Windows.Foundation.UniversalApiContract, 1.0), uuid(d8b89aa1-d1c6-416e-bd8d-5790914dc563)]
+    interface IPointerDeviceStatics : IInspectable
+    {
+        HRESULT GetPointerDevice([in] UINT32 pointerId, [out, retval] Windows.Devices.Input.PointerDevice **pointerDevice);
+        HRESULT GetPointerDevices([out, retval] Windows.Foundation.Collections.IVectorView<Windows.Devices.Input.PointerDevice *> **pointerDevices);
+    }
+
+    [
+        contract(Windows.Foundation.UniversalApiContract, 1.0),
+        marshaling_behavior(none),
+        static(Windows.Devices.Input.IPointerDeviceStatics, Windows.Foundation.UniversalApiContract, 1.0)
+    ]
+    runtimeclass PointerDevice
+    {
+        [default] interface Windows.Devices.Input.IPointerDevice;
+        [contract(Windows.Foundation.UniversalApiContract, 1.0)] interface Windows.Devices.Input.IPointerDevice2;
+    }
+}

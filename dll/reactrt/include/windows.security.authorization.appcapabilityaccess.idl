@@ -1,0 +1,33 @@
+/*
+ * PROJECT:     ReactOS Runtime
+ * LICENSE:     MIT (https://spdx.org/licenses/MIT)
+ * PURPOSE:     Windows.Security.Authorization.AppCapabilityAccess types
+ * COPYRIGHT:   Copyright 2026 Justin Miller <justin.miller@reactos.org>
+ */
+
+#ifdef __WIDL__
+#pragma winrt ns_prefix
+#endif
+
+import "inspectable.idl";
+import "windows.foundation.idl";
+
+/* The access status only; AppCapability is left out */
+namespace Windows.Security.Authorization.AppCapabilityAccess {
+    typedef enum AppCapabilityAccessStatus AppCapabilityAccessStatus;
+
+    declare {
+        interface Windows.Foundation.AsyncOperationCompletedHandler<Windows.Security.Authorization.AppCapabilityAccess.AppCapabilityAccessStatus>;
+        interface Windows.Foundation.IAsyncOperation<Windows.Security.Authorization.AppCapabilityAccess.AppCapabilityAccessStatus>;
+    }
+
+    [contract(Windows.Foundation.UniversalApiContract, 8.0)]
+    enum AppCapabilityAccessStatus
+    {
+        DeniedBySystem = 0,
+        NotDeclaredByApp = 1,
+        DeniedByUser = 2,
+        UserPromptRequired = 3,
+        Allowed = 4
+    };
+}

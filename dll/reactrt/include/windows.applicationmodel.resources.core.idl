@@ -1,0 +1,250 @@
+/*
+ * PROJECT:     ReactOS Runtime
+ * LICENSE:     MIT (https://spdx.org/licenses/MIT)
+ * PURPOSE:     Windows.ApplicationModel.Resources.Core types
+ * COPYRIGHT:   Copyright 2026 Justin Miller <justin.miller@reactos.org>
+ */
+
+#ifdef __WIDL__
+#pragma winrt ns_prefix
+#endif
+
+import "inspectable.idl";
+import "windows.foundation.idl";
+import "windows.foundation.collections.idl";
+import "windows.system.idl";
+import "windows.ui.idl";
+
+/*
+ * Slots taking or returning Windows.Storage files and streams, and their async operations, are typed
+ * as IInspectable here. IResourceManager2 and its ResourceLayoutInfo are left out
+ */
+
+namespace Windows.ApplicationModel.Resources.Core {
+    typedef enum ResourceCandidateKind ResourceCandidateKind;
+    typedef enum ResourceQualifierPersistence ResourceQualifierPersistence;
+
+    interface INamedResource;
+    interface IResourceCandidate;
+    interface IResourceCandidate2;
+    interface IResourceCandidate3;
+    interface IResourceContext;
+    interface IResourceContextStatics;
+    interface IResourceContextStatics2;
+    interface IResourceContextStatics3;
+    interface IResourceContextStatics4;
+    interface IResourceManager;
+    interface IResourceManagerStatics;
+    interface IResourceMap;
+    interface IResourceQualifier;
+    runtimeclass NamedResource;
+    runtimeclass ResourceCandidate;
+    runtimeclass ResourceContext;
+    runtimeclass ResourceManager;
+    runtimeclass ResourceMap;
+    runtimeclass ResourceQualifier;
+
+    declare {
+        interface Windows.Foundation.Collections.IIterator<Windows.ApplicationModel.Resources.Core.ResourceCandidate *>;
+        interface Windows.Foundation.Collections.IIterable<Windows.ApplicationModel.Resources.Core.ResourceCandidate *>;
+        interface Windows.Foundation.Collections.IVectorView<Windows.ApplicationModel.Resources.Core.ResourceCandidate *>;
+        interface Windows.Foundation.Collections.IIterator<Windows.ApplicationModel.Resources.Core.ResourceQualifier *>;
+        interface Windows.Foundation.Collections.IIterable<Windows.ApplicationModel.Resources.Core.ResourceQualifier *>;
+        interface Windows.Foundation.Collections.IVectorView<Windows.ApplicationModel.Resources.Core.ResourceQualifier *>;
+        interface Windows.Foundation.Collections.IKeyValuePair<HSTRING, Windows.ApplicationModel.Resources.Core.NamedResource *>;
+        interface Windows.Foundation.Collections.IIterator<Windows.Foundation.Collections.IKeyValuePair<HSTRING, Windows.ApplicationModel.Resources.Core.NamedResource *> *>;
+        interface Windows.Foundation.Collections.IIterable<Windows.Foundation.Collections.IKeyValuePair<HSTRING, Windows.ApplicationModel.Resources.Core.NamedResource *> *>;
+        interface Windows.Foundation.Collections.IMapView<HSTRING, Windows.ApplicationModel.Resources.Core.NamedResource *>;
+        interface Windows.Foundation.Collections.IKeyValuePair<HSTRING, Windows.ApplicationModel.Resources.Core.ResourceMap *>;
+        interface Windows.Foundation.Collections.IIterator<Windows.Foundation.Collections.IKeyValuePair<HSTRING, Windows.ApplicationModel.Resources.Core.ResourceMap *> *>;
+        interface Windows.Foundation.Collections.IIterable<Windows.Foundation.Collections.IKeyValuePair<HSTRING, Windows.ApplicationModel.Resources.Core.ResourceMap *> *>;
+        interface Windows.Foundation.Collections.IMapView<HSTRING, Windows.ApplicationModel.Resources.Core.ResourceMap *>;
+    }
+
+    [contract(Windows.Foundation.UniversalApiContract, 1.0)]
+    enum ResourceCandidateKind
+    {
+        String = 0,
+        File = 1,
+        EmbeddedData = 2
+    };
+
+    [contract(Windows.Foundation.UniversalApiContract, 1.0)]
+    enum ResourceQualifierPersistence
+    {
+        None = 0,
+        LocalMachine = 1
+    };
+
+    [contract(Windows.Foundation.UniversalApiContract, 1.0), exclusiveto(Windows.ApplicationModel.Resources.Core.NamedResource), uuid(1c98c219-0b13-4240-89a5-d495dc189a00)]
+    interface INamedResource : IInspectable
+    {
+        [propget] HRESULT Uri([out, retval] Windows.Foundation.Uri **uri);
+        [propget] HRESULT Candidates([out, retval] Windows.Foundation.Collections.IVectorView<Windows.ApplicationModel.Resources.Core.ResourceCandidate *> **value);
+        [overload("Resolve")] HRESULT Resolve([out, retval] Windows.ApplicationModel.Resources.Core.ResourceCandidate **result);
+        [overload("Resolve")] HRESULT ResolveForContext([in] Windows.ApplicationModel.Resources.Core.ResourceContext *context,
+                                                        [out, retval] Windows.ApplicationModel.Resources.Core.ResourceCandidate **result);
+        [overload("ResolveAll")] HRESULT ResolveAll([out, retval] Windows.Foundation.Collections.IVectorView<Windows.ApplicationModel.Resources.Core.ResourceCandidate *> **result);
+        [overload("ResolveAll")] HRESULT ResolveAllForContext([in] Windows.ApplicationModel.Resources.Core.ResourceContext *context,
+                                                              [out, retval] Windows.Foundation.Collections.IVectorView<Windows.ApplicationModel.Resources.Core.ResourceCandidate *> **instances);
+    }
+
+    [contract(Windows.Foundation.UniversalApiContract, 1.0), exclusiveto(Windows.ApplicationModel.Resources.Core.ResourceCandidate), uuid(af5207d9-c433-4764-b3fd-8fa6bfbcbadc)]
+    interface IResourceCandidate : IInspectable
+    {
+        [propget] HRESULT Qualifiers([out, retval] Windows.Foundation.Collections.IVectorView<Windows.ApplicationModel.Resources.Core.ResourceQualifier *> **value);
+        [propget] HRESULT IsMatch([out, retval] boolean *value);
+        [propget] HRESULT IsMatchAsDefault([out, retval] boolean *value);
+        [propget] HRESULT IsDefault([out, retval] boolean *value);
+        [propget] HRESULT ValueAsString([out, retval] HSTRING *result);
+        HRESULT GetValueAsFileAsync([out, retval] IInspectable **operation);
+        HRESULT GetQualifierValue([in] HSTRING qualifierName, [out, retval] HSTRING *value);
+    }
+
+    [contract(Windows.Foundation.UniversalApiContract, 1.0), exclusiveto(Windows.ApplicationModel.Resources.Core.ResourceCandidate), uuid(69e5b468-f6fc-4013-aaa2-d53f1757d3b5)]
+    interface IResourceCandidate2 : IInspectable
+    {
+        HRESULT GetValueAsStreamAsync([out, retval] IInspectable **operation);
+    }
+
+    [contract(Windows.Foundation.UniversalApiContract, 4.0), exclusiveto(Windows.ApplicationModel.Resources.Core.ResourceCandidate), uuid(08ae97f8-517a-4674-958c-4a3c7cd2cc6b)]
+    interface IResourceCandidate3 : IInspectable
+    {
+        [propget] HRESULT Kind([out, retval] Windows.ApplicationModel.Resources.Core.ResourceCandidateKind *value);
+    }
+
+    [contract(Windows.Foundation.UniversalApiContract, 1.0), exclusiveto(Windows.ApplicationModel.Resources.Core.ResourceContext), uuid(2fa22f4b-707e-4b27-ad0d-d0d8cd468fd2)]
+    interface IResourceContext : IInspectable
+    {
+        [propget] HRESULT QualifierValues([out, retval] Windows.Foundation.Collections.IObservableMap<HSTRING, HSTRING> **value);
+        [overload("Reset")] HRESULT Reset();
+        [overload("Reset")] HRESULT ResetQualifierValues([in] Windows.Foundation.Collections.IIterable<HSTRING> *qualifierNames);
+        HRESULT OverrideToMatch([in] Windows.Foundation.Collections.IIterable<Windows.ApplicationModel.Resources.Core.ResourceQualifier *> *result);
+        HRESULT Clone([out, retval] Windows.ApplicationModel.Resources.Core.ResourceContext **clone);
+        [propget] HRESULT Languages([out, retval] Windows.Foundation.Collections.IVectorView<HSTRING> **value);
+        [propput] HRESULT Languages([in] Windows.Foundation.Collections.IVectorView<HSTRING> *languages);
+    }
+
+    [contract(Windows.Foundation.UniversalApiContract, 1.0), exclusiveto(Windows.ApplicationModel.Resources.Core.ResourceContext), uuid(98be9d6c-6338-4b31-99df-b2b442f17149)]
+    interface IResourceContextStatics : IInspectable
+    {
+        HRESULT CreateMatchingContext([in] Windows.Foundation.Collections.IIterable<Windows.ApplicationModel.Resources.Core.ResourceQualifier *> *result,
+                                      [out, retval] Windows.ApplicationModel.Resources.Core.ResourceContext **value);
+    }
+
+    [contract(Windows.Foundation.UniversalApiContract, 1.0), exclusiveto(Windows.ApplicationModel.Resources.Core.ResourceContext), uuid(41f752ef-12af-41b9-ab36-b1eb4b512460)]
+    interface IResourceContextStatics2 : IInspectable
+    {
+        HRESULT GetForCurrentView([out, retval] Windows.ApplicationModel.Resources.Core.ResourceContext **value);
+        [overload("SetGlobalQualifierValue")] HRESULT SetGlobalQualifierValue([in] HSTRING key, [in] HSTRING value);
+        [overload("ResetGlobalQualifierValues")] HRESULT ResetGlobalQualifierValues();
+        [overload("ResetGlobalQualifierValues")] HRESULT ResetGlobalQualifierValuesForSpecifiedQualifiers([in] Windows.Foundation.Collections.IIterable<HSTRING> *qualifierNames);
+        HRESULT GetForViewIndependentUse([out, retval] Windows.ApplicationModel.Resources.Core.ResourceContext **loader);
+    }
+
+    [contract(Windows.Foundation.UniversalApiContract, 1.0), exclusiveto(Windows.ApplicationModel.Resources.Core.ResourceContext), uuid(20cf492c-af0f-450b-9da6-106dd0c29a39)]
+    interface IResourceContextStatics3 : IInspectable
+    {
+        [overload("SetGlobalQualifierValue")] HRESULT SetGlobalQualifierValueWithPersistence([in] HSTRING key, [in] HSTRING value,
+                                                                                            [in] Windows.ApplicationModel.Resources.Core.ResourceQualifierPersistence persistence);
+    }
+
+    [contract(Windows.Foundation.UniversalApiContract, 8.0), exclusiveto(Windows.ApplicationModel.Resources.Core.ResourceContext), uuid(22eb9ccd-fb31-4bfa-b86b-df9d9d7bdc39)]
+    interface IResourceContextStatics4 : IInspectable
+    {
+        HRESULT GetForUIContext([in] Windows.UI.UIContext *context, [out, retval] Windows.ApplicationModel.Resources.Core.ResourceContext **value);
+    }
+
+    [contract(Windows.Foundation.UniversalApiContract, 1.0), exclusiveto(Windows.ApplicationModel.Resources.Core.ResourceManager), uuid(f744d97b-9988-44fb-abd6-5378844cfa8b)]
+    interface IResourceManager : IInspectable
+    {
+        [propget] HRESULT MainResourceMap([out, retval] Windows.ApplicationModel.Resources.Core.ResourceMap **value);
+        [propget] HRESULT AllResourceMaps([out, retval] Windows.Foundation.Collections.IMapView<HSTRING, Windows.ApplicationModel.Resources.Core.ResourceMap *> **maps);
+        [propget] HRESULT DefaultContext([out, retval] Windows.ApplicationModel.Resources.Core.ResourceContext **value);
+        HRESULT LoadPriFiles([in] IInspectable *files);
+        HRESULT UnloadPriFiles([in] IInspectable *files);
+    }
+
+    [contract(Windows.Foundation.UniversalApiContract, 1.0), exclusiveto(Windows.ApplicationModel.Resources.Core.ResourceManager), uuid(1cc0fdfc-69ee-4e43-9901-47f12687baf7)]
+    interface IResourceManagerStatics : IInspectable
+    {
+        [propget] HRESULT Current([out, retval] Windows.ApplicationModel.Resources.Core.ResourceManager **value);
+        HRESULT IsResourceReference([in] HSTRING resourceReference, [out, retval] boolean *isReference);
+    }
+
+    [contract(Windows.Foundation.UniversalApiContract, 1.0), exclusiveto(Windows.ApplicationModel.Resources.Core.ResourceMap), uuid(72284824-db8c-42f8-b08c-53ff357dad82)]
+    interface IResourceMap : IInspectable
+        requires Windows.Foundation.Collections.IMapView<HSTRING, Windows.ApplicationModel.Resources.Core.NamedResource *>,
+                 Windows.Foundation.Collections.IIterable<Windows.Foundation.Collections.IKeyValuePair<HSTRING, Windows.ApplicationModel.Resources.Core.NamedResource *> *>
+    {
+        [propget] HRESULT Uri([out, retval] Windows.Foundation.Uri **uri);
+        [overload("GetValue")] HRESULT GetValue([in] HSTRING resource, [out, retval] Windows.ApplicationModel.Resources.Core.ResourceCandidate **value);
+        [overload("GetValue")] HRESULT GetValueForContext([in] HSTRING resource, [in] Windows.ApplicationModel.Resources.Core.ResourceContext *context,
+                                                          [out, retval] Windows.ApplicationModel.Resources.Core.ResourceCandidate **value);
+        HRESULT GetSubtree([in] HSTRING reference, [out, retval] Windows.ApplicationModel.Resources.Core.ResourceMap **map);
+    }
+
+    [contract(Windows.Foundation.UniversalApiContract, 1.0), exclusiveto(Windows.ApplicationModel.Resources.Core.ResourceQualifier), uuid(785da5b2-4afd-4376-a888-c5f9a6b7a05c)]
+    interface IResourceQualifier : IInspectable
+    {
+        [propget] HRESULT QualifierName([out, retval] HSTRING *value);
+        [propget] HRESULT QualifierValue([out, retval] HSTRING *value);
+        [propget] HRESULT IsDefault([out, retval] boolean *value);
+        [propget] HRESULT IsMatch([out, retval] boolean *value);
+        [propget] HRESULT Score([out, retval] DOUBLE *value);
+    }
+
+    [contract(Windows.Foundation.UniversalApiContract, 1.0), marshaling_behavior(agile)]
+    runtimeclass NamedResource
+    {
+        [default] interface Windows.ApplicationModel.Resources.Core.INamedResource;
+    }
+
+    [contract(Windows.Foundation.UniversalApiContract, 1.0), marshaling_behavior(agile)]
+    runtimeclass ResourceCandidate
+    {
+        [default] interface Windows.ApplicationModel.Resources.Core.IResourceCandidate;
+        interface Windows.ApplicationModel.Resources.Core.IResourceCandidate2;
+        interface Windows.ApplicationModel.Resources.Core.IResourceCandidate3;
+    }
+
+    [
+        activatable(Windows.Foundation.UniversalApiContract, 1.0),
+        contract(Windows.Foundation.UniversalApiContract, 1.0),
+        marshaling_behavior(agile),
+        static(Windows.ApplicationModel.Resources.Core.IResourceContextStatics, Windows.Foundation.UniversalApiContract, 1.0),
+        static(Windows.ApplicationModel.Resources.Core.IResourceContextStatics2, Windows.Foundation.UniversalApiContract, 1.0),
+        static(Windows.ApplicationModel.Resources.Core.IResourceContextStatics3, Windows.Foundation.UniversalApiContract, 1.0),
+        static(Windows.ApplicationModel.Resources.Core.IResourceContextStatics4, Windows.Foundation.UniversalApiContract, 8.0),
+        threading(both)
+    ]
+    runtimeclass ResourceContext
+    {
+        [default] interface Windows.ApplicationModel.Resources.Core.IResourceContext;
+    }
+
+    [
+        contract(Windows.Foundation.UniversalApiContract, 1.0),
+        marshaling_behavior(agile),
+        static(Windows.ApplicationModel.Resources.Core.IResourceManagerStatics, Windows.Foundation.UniversalApiContract, 1.0),
+        threading(both)
+    ]
+    runtimeclass ResourceManager
+    {
+        [default] interface Windows.ApplicationModel.Resources.Core.IResourceManager;
+    }
+
+    [contract(Windows.Foundation.UniversalApiContract, 1.0), marshaling_behavior(agile)]
+    runtimeclass ResourceMap
+    {
+        [default] interface Windows.ApplicationModel.Resources.Core.IResourceMap;
+        interface Windows.Foundation.Collections.IMapView<HSTRING, Windows.ApplicationModel.Resources.Core.NamedResource *>;
+        interface Windows.Foundation.Collections.IIterable<Windows.Foundation.Collections.IKeyValuePair<HSTRING, Windows.ApplicationModel.Resources.Core.NamedResource *> *>;
+    }
+
+    [contract(Windows.Foundation.UniversalApiContract, 1.0), marshaling_behavior(agile)]
+    runtimeclass ResourceQualifier
+    {
+        [default] interface Windows.ApplicationModel.Resources.Core.IResourceQualifier;
+    }
+}

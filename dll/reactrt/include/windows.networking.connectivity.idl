@@ -1,0 +1,695 @@
+/*
+ * PROJECT:     ReactOS Runtime
+ * LICENSE:     GPL-2.0-or-later (https://spdx.org/licenses/GPL-2.0-or-later)
+ * PURPOSE:     Windows.Networking.Connectivity types
+ * COPYRIGHT:   Copyright 2026 Justin Miller <justin.miller@reactos.org>
+ */
+
+#ifdef __WIDL__
+#pragma winrt ns_prefix
+#endif
+
+import "inspectable.idl";
+import "eventtoken.idl";
+import "windows.foundation.idl";
+import "windows.foundation.collections.idl";
+import "windows.storage.streams.idl";
+import "windows.networking.idl";
+
+/*
+ * The filter properties of type IReference<Boolean> have their slots typed as IInspectable, since
+ * IReference<boolean> would collide with IReference<BYTE> in C++
+ */
+namespace Windows.Networking.Connectivity {
+    typedef enum ConnectionProfileDeleteStatus ConnectionProfileDeleteStatus;
+    typedef enum DataUsageGranularity DataUsageGranularity;
+    typedef enum DomainAuthenticationKind DomainAuthenticationKind;
+    typedef enum DomainConnectivityLevel DomainConnectivityLevel;
+    typedef enum NetworkAuthenticationType NetworkAuthenticationType;
+    typedef enum NetworkConnectivityLevel NetworkConnectivityLevel;
+    typedef enum NetworkCostType NetworkCostType;
+    typedef enum NetworkEncryptionType NetworkEncryptionType;
+    typedef enum NetworkTypes NetworkTypes;
+    typedef enum RoamingStates RoamingStates;
+    typedef enum TriStates TriStates;
+    typedef enum WwanDataClass WwanDataClass;
+    typedef enum WwanNetworkRegistrationState WwanNetworkRegistrationState;
+    typedef struct NetworkUsageStates NetworkUsageStates;
+
+    interface IAttributedNetworkUsage;
+    interface IConnectionCost;
+    interface IConnectionCost2;
+    interface IConnectionProfile;
+    interface IConnectionProfile2;
+    interface IConnectionProfile3;
+    interface IConnectionProfile4;
+    interface IConnectionProfile5;
+    interface IConnectionProfile6;
+    interface IConnectionProfileFilter;
+    interface IConnectionProfileFilter2;
+    interface IConnectionProfileFilter3;
+    interface IConnectivityInterval;
+    interface IDataPlanStatus;
+    interface IDataPlanUsage;
+    interface IDataUsage;
+    interface IIPInformation;
+    interface ILanIdentifier;
+    interface ILanIdentifierData;
+    interface INetworkAdapter;
+    interface INetworkInformationStatics;
+    interface INetworkInformationStatics2;
+    interface INetworkItem;
+    interface INetworkSecuritySettings;
+    interface INetworkUsage;
+    interface IProviderNetworkUsage;
+    interface IProxyConfiguration;
+    interface IWlanConnectionProfileDetails;
+    interface IWwanConnectionProfileDetails;
+
+    runtimeclass AttributedNetworkUsage;
+    runtimeclass ConnectionCost;
+    runtimeclass ConnectionProfile;
+    runtimeclass ConnectionProfileFilter;
+    runtimeclass ConnectivityInterval;
+    runtimeclass DataPlanStatus;
+    runtimeclass DataPlanUsage;
+    runtimeclass DataUsage;
+    runtimeclass IPInformation;
+    runtimeclass LanIdentifier;
+    runtimeclass LanIdentifierData;
+    runtimeclass NetworkAdapter;
+    runtimeclass NetworkInformation;
+    runtimeclass NetworkItem;
+    runtimeclass NetworkSecuritySettings;
+    runtimeclass NetworkUsage;
+    runtimeclass ProviderNetworkUsage;
+    runtimeclass ProxyConfiguration;
+    runtimeclass WlanConnectionProfileDetails;
+    runtimeclass WwanConnectionProfileDetails;
+
+    declare {
+        interface Windows.Foundation.Collections.IIterable<BYTE>;
+        interface Windows.Foundation.Collections.IIterator<BYTE>;
+        interface Windows.Foundation.Collections.IVectorView<BYTE>;
+        interface Windows.Foundation.Collections.IIterable<HSTRING>;
+        interface Windows.Foundation.Collections.IIterator<HSTRING>;
+        interface Windows.Foundation.Collections.IVectorView<HSTRING>;
+        interface Windows.Foundation.Collections.IIterable<Windows.Foundation.Uri *>;
+        interface Windows.Foundation.Collections.IIterator<Windows.Foundation.Uri *>;
+        interface Windows.Foundation.Collections.IVectorView<Windows.Foundation.Uri *>;
+        interface Windows.Foundation.Collections.IIterable<Windows.Networking.Connectivity.AttributedNetworkUsage *>;
+        interface Windows.Foundation.Collections.IIterator<Windows.Networking.Connectivity.AttributedNetworkUsage *>;
+        interface Windows.Foundation.Collections.IVectorView<Windows.Networking.Connectivity.AttributedNetworkUsage *>;
+        interface Windows.Foundation.Collections.IIterable<Windows.Networking.Connectivity.ConnectionProfile *>;
+        interface Windows.Foundation.Collections.IIterator<Windows.Networking.Connectivity.ConnectionProfile *>;
+        interface Windows.Foundation.Collections.IVectorView<Windows.Networking.Connectivity.ConnectionProfile *>;
+        interface Windows.Foundation.Collections.IIterable<Windows.Networking.Connectivity.ConnectivityInterval *>;
+        interface Windows.Foundation.Collections.IIterator<Windows.Networking.Connectivity.ConnectivityInterval *>;
+        interface Windows.Foundation.Collections.IVectorView<Windows.Networking.Connectivity.ConnectivityInterval *>;
+        interface Windows.Foundation.Collections.IIterable<Windows.Networking.Connectivity.LanIdentifier *>;
+        interface Windows.Foundation.Collections.IIterator<Windows.Networking.Connectivity.LanIdentifier *>;
+        interface Windows.Foundation.Collections.IVectorView<Windows.Networking.Connectivity.LanIdentifier *>;
+        interface Windows.Foundation.Collections.IIterable<Windows.Networking.Connectivity.NetworkUsage *>;
+        interface Windows.Foundation.Collections.IIterator<Windows.Networking.Connectivity.NetworkUsage *>;
+        interface Windows.Foundation.Collections.IVectorView<Windows.Networking.Connectivity.NetworkUsage *>;
+        interface Windows.Foundation.Collections.IIterable<Windows.Networking.Connectivity.ProviderNetworkUsage *>;
+        interface Windows.Foundation.Collections.IIterator<Windows.Networking.Connectivity.ProviderNetworkUsage *>;
+        interface Windows.Foundation.Collections.IVectorView<Windows.Networking.Connectivity.ProviderNetworkUsage *>;
+        interface Windows.Foundation.AsyncOperationCompletedHandler<Windows.Networking.Connectivity.ConnectionProfile *>;
+        interface Windows.Foundation.IAsyncOperation<Windows.Networking.Connectivity.ConnectionProfile *>;
+        interface Windows.Foundation.AsyncOperationCompletedHandler<Windows.Networking.Connectivity.ConnectionProfileDeleteStatus>;
+        interface Windows.Foundation.IAsyncOperation<Windows.Networking.Connectivity.ConnectionProfileDeleteStatus>;
+        interface Windows.Foundation.AsyncOperationCompletedHandler<Windows.Networking.Connectivity.ProxyConfiguration *>;
+        interface Windows.Foundation.IAsyncOperation<Windows.Networking.Connectivity.ProxyConfiguration *>;
+        interface Windows.Foundation.AsyncOperationCompletedHandler<Windows.Foundation.Collections.IVectorView<Windows.Networking.Connectivity.AttributedNetworkUsage *> *>;
+        interface Windows.Foundation.IAsyncOperation<Windows.Foundation.Collections.IVectorView<Windows.Networking.Connectivity.AttributedNetworkUsage *> *>;
+        interface Windows.Foundation.AsyncOperationCompletedHandler<Windows.Foundation.Collections.IVectorView<Windows.Networking.Connectivity.ConnectionProfile *> *>;
+        interface Windows.Foundation.IAsyncOperation<Windows.Foundation.Collections.IVectorView<Windows.Networking.Connectivity.ConnectionProfile *> *>;
+        interface Windows.Foundation.AsyncOperationCompletedHandler<Windows.Foundation.Collections.IVectorView<Windows.Networking.Connectivity.ConnectivityInterval *> *>;
+        interface Windows.Foundation.IAsyncOperation<Windows.Foundation.Collections.IVectorView<Windows.Networking.Connectivity.ConnectivityInterval *> *>;
+        interface Windows.Foundation.AsyncOperationCompletedHandler<Windows.Foundation.Collections.IVectorView<Windows.Networking.Connectivity.NetworkUsage *> *>;
+        interface Windows.Foundation.IAsyncOperation<Windows.Foundation.Collections.IVectorView<Windows.Networking.Connectivity.NetworkUsage *> *>;
+        interface Windows.Foundation.AsyncOperationCompletedHandler<Windows.Foundation.Collections.IVectorView<Windows.Networking.Connectivity.ProviderNetworkUsage *> *>;
+        interface Windows.Foundation.IAsyncOperation<Windows.Foundation.Collections.IVectorView<Windows.Networking.Connectivity.ProviderNetworkUsage *> *>;
+    }
+
+    [contract(Windows.Foundation.UniversalApiContract, 7.0)]
+    enum ConnectionProfileDeleteStatus
+    {
+        Success = 0,
+        DeniedByUser = 1,
+        DeniedBySystem = 2,
+        UnknownError = 3
+    };
+
+    [contract(Windows.Foundation.UniversalApiContract, 1.0)]
+    enum DataUsageGranularity
+    {
+        PerMinute = 0,
+        PerHour = 1,
+        PerDay = 2,
+        Total = 3
+    };
+
+    [contract(Windows.Foundation.UniversalApiContract, 14.0)]
+    enum DomainAuthenticationKind
+    {
+        None = 0,
+        Ldap = 1,
+        Tls = 2
+    };
+
+    [contract(Windows.Foundation.UniversalApiContract, 1.0)]
+    enum DomainConnectivityLevel
+    {
+        None = 0,
+        Unauthenticated = 1,
+        Authenticated = 2
+    };
+
+    [contract(Windows.Foundation.UniversalApiContract, 1.0)]
+    enum NetworkAuthenticationType
+    {
+        None = 0,
+        Unknown = 1,
+        Open80211 = 2,
+        SharedKey80211 = 3,
+        Wpa = 4,
+        WpaPsk = 5,
+        WpaNone = 6,
+        Rsna = 7,
+        RsnaPsk = 8,
+        Ihv = 9,
+        Wpa3 = 10,
+        Wpa3Enterprise192Bits = 10,
+        Wpa3Sae = 11,
+        Owe = 12,
+        Wpa3Enterprise = 13
+    };
+
+    [contract(Windows.Foundation.UniversalApiContract, 1.0)]
+    enum NetworkConnectivityLevel
+    {
+        None = 0,
+        LocalAccess = 1,
+        ConstrainedInternetAccess = 2,
+        InternetAccess = 3
+    };
+
+    [contract(Windows.Foundation.UniversalApiContract, 1.0)]
+    enum NetworkCostType
+    {
+        Unknown = 0,
+        Unrestricted = 1,
+        Fixed = 2,
+        Variable = 3
+    };
+
+    [contract(Windows.Foundation.UniversalApiContract, 1.0)]
+    enum NetworkEncryptionType
+    {
+        None = 0,
+        Unknown = 1,
+        Wep = 2,
+        Wep40 = 3,
+        Wep104 = 4,
+        Tkip = 5,
+        Ccmp = 6,
+        WpaUseGroup = 7,
+        RsnUseGroup = 8,
+        Ihv = 9,
+        Gcmp = 10,
+        Gcmp256 = 11
+    };
+
+    [contract(Windows.Foundation.UniversalApiContract, 1.0), flags]
+    enum NetworkTypes
+    {
+        None = 0x0,
+        Internet = 0x1,
+        PrivateNetwork = 0x2
+    };
+
+    [contract(Windows.Foundation.UniversalApiContract, 1.0), flags]
+    enum RoamingStates
+    {
+        None = 0x0,
+        NotRoaming = 0x1,
+        Roaming = 0x2
+    };
+
+    [contract(Windows.Foundation.UniversalApiContract, 1.0)]
+    enum TriStates
+    {
+        DoNotCare = 0,
+        No = 1,
+        Yes = 2
+    };
+
+    [contract(Windows.Foundation.UniversalApiContract, 1.0), flags]
+    enum WwanDataClass
+    {
+        None = 0x0,
+        Gprs = 0x1,
+        Edge = 0x2,
+        Umts = 0x4,
+        Hsdpa = 0x8,
+        Hsupa = 0x10,
+        LteAdvanced = 0x20,
+        NewRadioNonStandalone = 0x40,
+        NewRadioStandalone = 0x80,
+        Cdma1xRtt = 0x10000,
+        Cdma1xEvdo = 0x20000,
+        Cdma1xEvdoRevA = 0x40000,
+        Cdma1xEvdv = 0x80000,
+        Cdma3xRtt = 0x100000,
+        Cdma1xEvdoRevB = 0x200000,
+        CdmaUmb = 0x400000,
+        Custom = 0x80000000
+    };
+
+    [contract(Windows.Foundation.UniversalApiContract, 1.0)]
+    enum WwanNetworkRegistrationState
+    {
+        None = 0,
+        Deregistered = 1,
+        Searching = 2,
+        Home = 3,
+        Roaming = 4,
+        Partner = 5,
+        Denied = 6
+    };
+
+    [contract(Windows.Foundation.UniversalApiContract, 1.0)]
+    struct NetworkUsageStates
+    {
+        Windows.Networking.Connectivity.TriStates Roaming;
+        Windows.Networking.Connectivity.TriStates Shared;
+    };
+
+    [contract(Windows.Foundation.UniversalApiContract, 1.0), uuid(71ba143f-598e-49d0-84eb-8febaedcc195)]
+    delegate HRESULT NetworkStatusChangedEventHandler([in] IInspectable *sender);
+
+    [contract(Windows.Foundation.UniversalApiContract, 1.0), exclusiveto(Windows.Networking.Connectivity.AttributedNetworkUsage), uuid(f769b039-eca2-45eb-ade1-b0368b756c49)]
+    interface IAttributedNetworkUsage : IInspectable
+    {
+        [propget] HRESULT BytesSent([out, retval] UINT64 *value);
+        [propget] HRESULT BytesReceived([out, retval] UINT64 *value);
+        [propget] HRESULT AttributionId([out, retval] HSTRING *value);
+        [propget] HRESULT AttributionName([out, retval] HSTRING *value);
+        [propget] HRESULT AttributionThumbnail([out, retval] Windows.Storage.Streams.IRandomAccessStreamReference **value);
+    }
+
+    [contract(Windows.Foundation.UniversalApiContract, 1.0), exclusiveto(Windows.Networking.Connectivity.ConnectionCost), uuid(bad7d829-3416-4b10-a202-bac0b075bdae)]
+    interface IConnectionCost : IInspectable
+    {
+        [propget] HRESULT NetworkCostType([out, retval] Windows.Networking.Connectivity.NetworkCostType *value);
+        [propget] HRESULT Roaming([out, retval] boolean *value);
+        [propget] HRESULT OverDataLimit([out, retval] boolean *value);
+        [propget] HRESULT ApproachingDataLimit([out, retval] boolean *value);
+    }
+
+    [contract(Windows.Foundation.UniversalApiContract, 1.0), exclusiveto(Windows.Networking.Connectivity.ConnectionCost), uuid(8e113a05-e209-4549-bb25-5e0db691cb05)]
+    interface IConnectionCost2 : IInspectable
+    {
+        [propget] HRESULT BackgroundDataUsageRestricted([out, retval] boolean *value);
+    }
+
+    [contract(Windows.Foundation.UniversalApiContract, 1.0), exclusiveto(Windows.Networking.Connectivity.ConnectionProfile), uuid(71ba143c-598e-49d0-84eb-8febaedcc195)]
+    interface IConnectionProfile : IInspectable
+    {
+        [propget] HRESULT ProfileName([out, retval] HSTRING *value);
+        HRESULT GetNetworkConnectivityLevel([out, retval] Windows.Networking.Connectivity.NetworkConnectivityLevel *value);
+        HRESULT GetNetworkNames([out, retval] Windows.Foundation.Collections.IVectorView<HSTRING> **value);
+        HRESULT GetConnectionCost([out, retval] Windows.Networking.Connectivity.ConnectionCost **value);
+        HRESULT GetDataPlanStatus([out, retval] Windows.Networking.Connectivity.DataPlanStatus **value);
+        [propget] HRESULT NetworkAdapter([out, retval] Windows.Networking.Connectivity.NetworkAdapter **value);
+        HRESULT GetLocalUsage([in] Windows.Foundation.DateTime StartTime, [in] Windows.Foundation.DateTime EndTime,
+                              [out, retval] Windows.Networking.Connectivity.DataUsage **value);
+        [overload("GetLocalUsage")]
+        HRESULT GetLocalUsagePerRoamingStates([in] Windows.Foundation.DateTime StartTime, [in] Windows.Foundation.DateTime EndTime,
+                                              [in] Windows.Networking.Connectivity.RoamingStates States,
+                                              [out, retval] Windows.Networking.Connectivity.DataUsage **value);
+        [propget] HRESULT NetworkSecuritySettings([out, retval] Windows.Networking.Connectivity.NetworkSecuritySettings **value);
+    }
+
+    [contract(Windows.Foundation.UniversalApiContract, 1.0), exclusiveto(Windows.Networking.Connectivity.ConnectionProfile), uuid(e2045145-4c9f-400c-9150-7ec7d6e2888a)]
+    interface IConnectionProfile2 : IInspectable
+    {
+        [propget] HRESULT IsWwanConnectionProfile([out, retval] boolean *value);
+        [propget] HRESULT IsWlanConnectionProfile([out, retval] boolean *value);
+        [propget] HRESULT WwanConnectionProfileDetails([out, retval] Windows.Networking.Connectivity.WwanConnectionProfileDetails **value);
+        [propget] HRESULT WlanConnectionProfileDetails([out, retval] Windows.Networking.Connectivity.WlanConnectionProfileDetails **value);
+        [propget] HRESULT ServiceProviderGuid([out, retval] Windows.Foundation.IReference<GUID> **value);
+        HRESULT GetSignalBars([out, retval] Windows.Foundation.IReference<BYTE> **value);
+        HRESULT GetDomainConnectivityLevel([out, retval] Windows.Networking.Connectivity.DomainConnectivityLevel *value);
+        HRESULT GetNetworkUsageAsync([in] Windows.Foundation.DateTime startTime, [in] Windows.Foundation.DateTime endTime,
+                                     [in] Windows.Networking.Connectivity.DataUsageGranularity granularity,
+                                     [in] Windows.Networking.Connectivity.NetworkUsageStates states,
+                                     [out, retval] Windows.Foundation.IAsyncOperation<Windows.Foundation.Collections.IVectorView<Windows.Networking.Connectivity.NetworkUsage *> *> **value);
+        HRESULT GetConnectivityIntervalsAsync([in] Windows.Foundation.DateTime startTime, [in] Windows.Foundation.DateTime endTime,
+                                              [in] Windows.Networking.Connectivity.NetworkUsageStates states,
+                                              [out, retval] Windows.Foundation.IAsyncOperation<Windows.Foundation.Collections.IVectorView<Windows.Networking.Connectivity.ConnectivityInterval *> *> **value);
+    }
+
+    [contract(Windows.Foundation.UniversalApiContract, 1.0), exclusiveto(Windows.Networking.Connectivity.ConnectionProfile), uuid(578c2528-4cd9-4161-8045-201cfd5b115c)]
+    interface IConnectionProfile3 : IInspectable
+    {
+        HRESULT GetAttributedNetworkUsageAsync([in] Windows.Foundation.DateTime startTime, [in] Windows.Foundation.DateTime endTime,
+                                               [in] Windows.Networking.Connectivity.NetworkUsageStates states,
+                                               [out, retval] Windows.Foundation.IAsyncOperation<Windows.Foundation.Collections.IVectorView<Windows.Networking.Connectivity.AttributedNetworkUsage *> *> **value);
+    }
+
+    [contract(Windows.Foundation.UniversalApiContract, 3.0), exclusiveto(Windows.Networking.Connectivity.ConnectionProfile), uuid(7a2d42cd-81e0-4ae6-abed-ab9ca13eb714)]
+    interface IConnectionProfile4 : IInspectable
+    {
+        HRESULT GetProviderNetworkUsageAsync([in] Windows.Foundation.DateTime startTime, [in] Windows.Foundation.DateTime endTime,
+                                             [in] Windows.Networking.Connectivity.NetworkUsageStates states,
+                                             [out, retval] Windows.Foundation.IAsyncOperation<Windows.Foundation.Collections.IVectorView<Windows.Networking.Connectivity.ProviderNetworkUsage *> *> **value);
+    }
+
+    [contract(Windows.Foundation.UniversalApiContract, 7.0), exclusiveto(Windows.Networking.Connectivity.ConnectionProfile), uuid(85361ec7-9c73-4be0-8f14-578eec71ee0e)]
+    interface IConnectionProfile5 : IInspectable
+    {
+        [propget] HRESULT CanDelete([out, retval] boolean *value);
+        HRESULT TryDeleteAsync([out, retval] Windows.Foundation.IAsyncOperation<Windows.Networking.Connectivity.ConnectionProfileDeleteStatus> **operation);
+    }
+
+    [contract(Windows.Foundation.UniversalApiContract, 14.0), exclusiveto(Windows.Networking.Connectivity.ConnectionProfile), uuid(dc27dfe2-7a6f-5d0e-9589-2fe2e5b6f9aa)]
+    interface IConnectionProfile6 : IInspectable
+    {
+        HRESULT IsDomainAuthenticatedBy([in] Windows.Networking.Connectivity.DomainAuthenticationKind kind, [out, retval] boolean *result);
+    }
+
+    [contract(Windows.Foundation.UniversalApiContract, 1.0), exclusiveto(Windows.Networking.Connectivity.ConnectionProfileFilter), uuid(204c7cc8-bd2d-4e8d-a4b3-455ec337388a)]
+    interface IConnectionProfileFilter : IInspectable
+    {
+        [propput] HRESULT IsConnected([in] boolean value);
+        [propget] HRESULT IsConnected([out, retval] boolean *value);
+        [propput] HRESULT IsWwanConnectionProfile([in] boolean value);
+        [propget] HRESULT IsWwanConnectionProfile([out, retval] boolean *value);
+        [propput] HRESULT IsWlanConnectionProfile([in] boolean value);
+        [propget] HRESULT IsWlanConnectionProfile([out, retval] boolean *value);
+        [propput] HRESULT NetworkCostType([in] Windows.Networking.Connectivity.NetworkCostType value);
+        [propget] HRESULT NetworkCostType([out, retval] Windows.Networking.Connectivity.NetworkCostType *value);
+        [propput] HRESULT ServiceProviderGuid([in] Windows.Foundation.IReference<GUID> *value);
+        [propget] HRESULT ServiceProviderGuid([out, retval] Windows.Foundation.IReference<GUID> **value);
+    }
+
+    [contract(Windows.Foundation.UniversalApiContract, 1.0), exclusiveto(Windows.Networking.Connectivity.ConnectionProfileFilter), uuid(cd068ee1-c3fc-4fad-9ddc-593faa4b7885)]
+    interface IConnectionProfileFilter2 : IInspectable
+    {
+        [propput] HRESULT IsRoaming([in] IInspectable *value);
+        [propget] HRESULT IsRoaming([out, retval] IInspectable **value);
+        [propput] HRESULT IsOverDataLimit([in] IInspectable *value);
+        [propget] HRESULT IsOverDataLimit([out, retval] IInspectable **value);
+        [propput] HRESULT IsBackgroundDataUsageRestricted([in] IInspectable *value);
+        [propget] HRESULT IsBackgroundDataUsageRestricted([out, retval] IInspectable **value);
+        [propget] HRESULT RawData([out, retval] Windows.Storage.Streams.IBuffer **value);
+    }
+
+    [contract(Windows.Foundation.UniversalApiContract, 8.0), exclusiveto(Windows.Networking.Connectivity.ConnectionProfileFilter), uuid(0aaa09c0-5014-447c-8809-aee4cb0af94a)]
+    interface IConnectionProfileFilter3 : IInspectable
+    {
+        [propput] HRESULT PurposeGuid([in] Windows.Foundation.IReference<GUID> *value);
+        [propget] HRESULT PurposeGuid([out, retval] Windows.Foundation.IReference<GUID> **value);
+    }
+
+    [contract(Windows.Foundation.UniversalApiContract, 1.0), exclusiveto(Windows.Networking.Connectivity.ConnectivityInterval), uuid(4faa3fff-6746-4824-a964-eed8e87f8709)]
+    interface IConnectivityInterval : IInspectable
+    {
+        [propget] HRESULT StartTime([out, retval] Windows.Foundation.DateTime *startTime);
+        [propget] HRESULT ConnectionDuration([out, retval] Windows.Foundation.TimeSpan *duration);
+    }
+
+    [contract(Windows.Foundation.UniversalApiContract, 1.0), exclusiveto(Windows.Networking.Connectivity.DataPlanStatus), uuid(977a8b8c-3885-40f3-8851-42cd2bd568bb)]
+    interface IDataPlanStatus : IInspectable
+    {
+        [propget] HRESULT DataPlanUsage([out, retval] Windows.Networking.Connectivity.DataPlanUsage **value);
+        [propget] HRESULT DataLimitInMegabytes([out, retval] Windows.Foundation.IReference<UINT32> **value);
+        [propget] HRESULT InboundBitsPerSecond([out, retval] Windows.Foundation.IReference<UINT64> **value);
+        [propget] HRESULT OutboundBitsPerSecond([out, retval] Windows.Foundation.IReference<UINT64> **value);
+        [propget] HRESULT NextBillingCycle([out, retval] Windows.Foundation.IReference<Windows.Foundation.DateTime> **value);
+        [propget] HRESULT MaxTransferSizeInMegabytes([out, retval] Windows.Foundation.IReference<UINT32> **value);
+    }
+
+    [contract(Windows.Foundation.UniversalApiContract, 1.0), exclusiveto(Windows.Networking.Connectivity.DataPlanUsage), uuid(b921492d-3b44-47ff-b361-be59e69ed1b0)]
+    interface IDataPlanUsage : IInspectable
+    {
+        [propget] HRESULT MegabytesUsed([out, retval] UINT32 *value);
+        [propget] HRESULT LastSyncTime([out, retval] Windows.Foundation.DateTime *value);
+    }
+
+    [contract(Windows.Foundation.UniversalApiContract, 1.0), exclusiveto(Windows.Networking.Connectivity.DataUsage), uuid(c1431dd3-b146-4d39-b959-0c69b096c512)]
+    interface IDataUsage : IInspectable
+    {
+        [propget] HRESULT BytesSent([out, retval] UINT64 *value);
+        [propget] HRESULT BytesReceived([out, retval] UINT64 *value);
+    }
+
+    [contract(Windows.Foundation.UniversalApiContract, 1.0), exclusiveto(Windows.Networking.Connectivity.IPInformation), uuid(d85145e0-138f-47d7-9b3a-36bb488cef33)]
+    interface IIPInformation : IInspectable
+    {
+        [propget] HRESULT NetworkAdapter([out, retval] Windows.Networking.Connectivity.NetworkAdapter **value);
+        [propget] HRESULT PrefixLength([out, retval] Windows.Foundation.IReference<BYTE> **value);
+    }
+
+    [contract(Windows.Foundation.UniversalApiContract, 1.0), exclusiveto(Windows.Networking.Connectivity.LanIdentifier), uuid(48aa53aa-1108-4546-a6cb-9a74da4b7ba0)]
+    interface ILanIdentifier : IInspectable
+    {
+        [propget] HRESULT InfrastructureId([out, retval] Windows.Networking.Connectivity.LanIdentifierData **value);
+        [propget] HRESULT PortId([out, retval] Windows.Networking.Connectivity.LanIdentifierData **value);
+        [propget] HRESULT NetworkAdapterId([out, retval] GUID *value);
+    }
+
+    [contract(Windows.Foundation.UniversalApiContract, 1.0), exclusiveto(Windows.Networking.Connectivity.LanIdentifierData), uuid(a74e83c3-d639-45be-a36a-c4e4aeaf6d9b)]
+    interface ILanIdentifierData : IInspectable
+    {
+        [propget] HRESULT Type([out, retval] UINT32 *value);
+        [propget] HRESULT Value([out, retval] Windows.Foundation.Collections.IVectorView<BYTE> **value);
+    }
+
+    [contract(Windows.Foundation.UniversalApiContract, 1.0), exclusiveto(Windows.Networking.Connectivity.NetworkAdapter), uuid(3b542e03-5388-496c-a8a3-affd39aec2e6)]
+    interface INetworkAdapter : IInspectable
+    {
+        [propget] HRESULT OutboundMaxBitsPerSecond([out, retval] UINT64 *value);
+        [propget] HRESULT InboundMaxBitsPerSecond([out, retval] UINT64 *value);
+        [propget] HRESULT IanaInterfaceType([out, retval] UINT32 *value);
+        [propget] HRESULT NetworkItem([out, retval] Windows.Networking.Connectivity.NetworkItem **value);
+        [propget] HRESULT NetworkAdapterId([out, retval] GUID *value);
+        HRESULT GetConnectedProfileAsync([out, retval] Windows.Foundation.IAsyncOperation<Windows.Networking.Connectivity.ConnectionProfile *> **value);
+    }
+
+    [contract(Windows.Foundation.UniversalApiContract, 1.0), exclusiveto(Windows.Networking.Connectivity.NetworkInformation), uuid(5074f851-950d-4165-9c15-365619481eea)]
+    interface INetworkInformationStatics : IInspectable
+    {
+        HRESULT GetConnectionProfiles([out, retval] Windows.Foundation.Collections.IVectorView<Windows.Networking.Connectivity.ConnectionProfile *> **value);
+        HRESULT GetInternetConnectionProfile([out, retval] Windows.Networking.Connectivity.ConnectionProfile **value);
+        HRESULT GetLanIdentifiers([out, retval] Windows.Foundation.Collections.IVectorView<Windows.Networking.Connectivity.LanIdentifier *> **value);
+        HRESULT GetHostNames([out, retval] Windows.Foundation.Collections.IVectorView<Windows.Networking.HostName *> **value);
+        HRESULT GetProxyConfigurationAsync([in] Windows.Foundation.Uri *uri,
+                                           [out, retval] Windows.Foundation.IAsyncOperation<Windows.Networking.Connectivity.ProxyConfiguration *> **value);
+        HRESULT GetSortedEndpointPairs([in] Windows.Foundation.Collections.IIterable<Windows.Networking.EndpointPair *> *destinationList,
+                                       [in] Windows.Networking.HostNameSortOptions sortOptions,
+                                       [out, retval] Windows.Foundation.Collections.IVectorView<Windows.Networking.EndpointPair *> **value);
+        [eventadd] HRESULT NetworkStatusChanged([in] Windows.Networking.Connectivity.NetworkStatusChangedEventHandler *networkStatusHandler,
+                                                [out, retval] EventRegistrationToken *eventCookie);
+        [eventremove] HRESULT NetworkStatusChanged([in] EventRegistrationToken eventCookie);
+    }
+
+    [contract(Windows.Foundation.UniversalApiContract, 1.0), exclusiveto(Windows.Networking.Connectivity.NetworkInformation), uuid(459ced14-2832-49b6-ba6e-e265f04786a8)]
+    interface INetworkInformationStatics2 : IInspectable
+    {
+        HRESULT FindConnectionProfilesAsync([in] Windows.Networking.Connectivity.ConnectionProfileFilter *pProfileFilter,
+                                            [out, retval] Windows.Foundation.IAsyncOperation<Windows.Foundation.Collections.IVectorView<Windows.Networking.Connectivity.ConnectionProfile *> *> **value);
+    }
+
+    [contract(Windows.Foundation.UniversalApiContract, 1.0), exclusiveto(Windows.Networking.Connectivity.NetworkItem), uuid(01bc4d39-f5e0-4567-a28c-42080c831b2b)]
+    interface INetworkItem : IInspectable
+    {
+        [propget] HRESULT NetworkId([out, retval] GUID *value);
+        HRESULT GetNetworkTypes([out, retval] Windows.Networking.Connectivity.NetworkTypes *value);
+    }
+
+    [contract(Windows.Foundation.UniversalApiContract, 1.0), exclusiveto(Windows.Networking.Connectivity.NetworkSecuritySettings), uuid(7ca07e8d-917b-4b5f-b84d-28f7a5ac5402)]
+    interface INetworkSecuritySettings : IInspectable
+    {
+        [propget] HRESULT NetworkAuthenticationType([out, retval] Windows.Networking.Connectivity.NetworkAuthenticationType *value);
+        [propget] HRESULT NetworkEncryptionType([out, retval] Windows.Networking.Connectivity.NetworkEncryptionType *value);
+    }
+
+    [contract(Windows.Foundation.UniversalApiContract, 1.0), exclusiveto(Windows.Networking.Connectivity.NetworkUsage), uuid(49da8fce-9985-4927-bf5b-072b5c65f8d9)]
+    interface INetworkUsage : IInspectable
+    {
+        [propget] HRESULT BytesSent([out, retval] UINT64 *value);
+        [propget] HRESULT BytesReceived([out, retval] UINT64 *value);
+        [propget] HRESULT ConnectionDuration([out, retval] Windows.Foundation.TimeSpan *duration);
+    }
+
+    [contract(Windows.Foundation.UniversalApiContract, 3.0), exclusiveto(Windows.Networking.Connectivity.ProviderNetworkUsage), uuid(5ec69e04-7931-48c8-b8f3-46300fa42728)]
+    interface IProviderNetworkUsage : IInspectable
+    {
+        [propget] HRESULT BytesSent([out, retval] UINT64 *value);
+        [propget] HRESULT BytesReceived([out, retval] UINT64 *value);
+        [propget] HRESULT ProviderId([out, retval] HSTRING *value);
+    }
+
+    [contract(Windows.Foundation.UniversalApiContract, 1.0), exclusiveto(Windows.Networking.Connectivity.ProxyConfiguration), uuid(ef3a60b4-9004-4dd6-b7d8-b3e502f4aad0)]
+    interface IProxyConfiguration : IInspectable
+    {
+        [propget] HRESULT ProxyUris([out, retval] Windows.Foundation.Collections.IVectorView<Windows.Foundation.Uri *> **value);
+        [propget] HRESULT CanConnectDirectly([out, retval] boolean *value);
+    }
+
+    [contract(Windows.Foundation.UniversalApiContract, 1.0), exclusiveto(Windows.Networking.Connectivity.WlanConnectionProfileDetails), uuid(562098cb-b35a-4bf1-a884-b7557e88ff86)]
+    interface IWlanConnectionProfileDetails : IInspectable
+    {
+        HRESULT GetConnectedSsid([out, retval] HSTRING *value);
+    }
+
+    [contract(Windows.Foundation.UniversalApiContract, 1.0), exclusiveto(Windows.Networking.Connectivity.WwanConnectionProfileDetails), uuid(0e4da8fe-835f-4df3-82fd-df556ebc09ef)]
+    interface IWwanConnectionProfileDetails : IInspectable
+    {
+        [propget] HRESULT HomeProviderId([out, retval] HSTRING *value);
+        [propget] HRESULT AccessPointName([out, retval] HSTRING *value);
+        HRESULT GetNetworkRegistrationState([out, retval] Windows.Networking.Connectivity.WwanNetworkRegistrationState *value);
+        HRESULT GetCurrentDataClass([out, retval] Windows.Networking.Connectivity.WwanDataClass *value);
+    }
+
+    [contract(Windows.Foundation.UniversalApiContract, 1.0), marshaling_behavior(agile)]
+    runtimeclass AttributedNetworkUsage
+    {
+        [default] interface Windows.Networking.Connectivity.IAttributedNetworkUsage;
+    }
+
+    [contract(Windows.Foundation.UniversalApiContract, 1.0), marshaling_behavior(agile)]
+    runtimeclass ConnectionCost
+    {
+        [default] interface Windows.Networking.Connectivity.IConnectionCost;
+        interface Windows.Networking.Connectivity.IConnectionCost2;
+    }
+
+    [contract(Windows.Foundation.UniversalApiContract, 1.0), marshaling_behavior(agile)]
+    runtimeclass ConnectionProfile
+    {
+        [default] interface Windows.Networking.Connectivity.IConnectionProfile;
+        interface Windows.Networking.Connectivity.IConnectionProfile2;
+        interface Windows.Networking.Connectivity.IConnectionProfile3;
+        [contract(Windows.Foundation.UniversalApiContract, 3.0)] interface Windows.Networking.Connectivity.IConnectionProfile4;
+        [contract(Windows.Foundation.UniversalApiContract, 7.0)] interface Windows.Networking.Connectivity.IConnectionProfile5;
+        [contract(Windows.Foundation.UniversalApiContract, 14.0)] interface Windows.Networking.Connectivity.IConnectionProfile6;
+    }
+
+    [
+        activatable(Windows.Foundation.UniversalApiContract, 1.0),
+        contract(Windows.Foundation.UniversalApiContract, 1.0),
+        marshaling_behavior(agile),
+        threading(both)
+    ]
+    runtimeclass ConnectionProfileFilter
+    {
+        [default] interface Windows.Networking.Connectivity.IConnectionProfileFilter;
+        interface Windows.Networking.Connectivity.IConnectionProfileFilter2;
+        [contract(Windows.Foundation.UniversalApiContract, 8.0)] interface Windows.Networking.Connectivity.IConnectionProfileFilter3;
+    }
+
+    [contract(Windows.Foundation.UniversalApiContract, 1.0), marshaling_behavior(agile)]
+    runtimeclass ConnectivityInterval
+    {
+        [default] interface Windows.Networking.Connectivity.IConnectivityInterval;
+    }
+
+    [contract(Windows.Foundation.UniversalApiContract, 1.0), marshaling_behavior(agile)]
+    runtimeclass DataPlanStatus
+    {
+        [default] interface Windows.Networking.Connectivity.IDataPlanStatus;
+    }
+
+    [contract(Windows.Foundation.UniversalApiContract, 1.0), marshaling_behavior(agile)]
+    runtimeclass DataPlanUsage
+    {
+        [default] interface Windows.Networking.Connectivity.IDataPlanUsage;
+    }
+
+    [contract(Windows.Foundation.UniversalApiContract, 1.0), marshaling_behavior(agile)]
+    runtimeclass DataUsage
+    {
+        [default] interface Windows.Networking.Connectivity.IDataUsage;
+    }
+
+    [contract(Windows.Foundation.UniversalApiContract, 1.0), marshaling_behavior(agile)]
+    runtimeclass IPInformation
+    {
+        [default] interface Windows.Networking.Connectivity.IIPInformation;
+    }
+
+    [contract(Windows.Foundation.UniversalApiContract, 1.0), marshaling_behavior(agile)]
+    runtimeclass LanIdentifier
+    {
+        [default] interface Windows.Networking.Connectivity.ILanIdentifier;
+    }
+
+    [contract(Windows.Foundation.UniversalApiContract, 1.0), marshaling_behavior(agile)]
+    runtimeclass LanIdentifierData
+    {
+        [default] interface Windows.Networking.Connectivity.ILanIdentifierData;
+    }
+
+    [contract(Windows.Foundation.UniversalApiContract, 1.0), marshaling_behavior(agile)]
+    runtimeclass NetworkAdapter
+    {
+        [default] interface Windows.Networking.Connectivity.INetworkAdapter;
+    }
+
+    [
+        contract(Windows.Foundation.UniversalApiContract, 1.0),
+        static(Windows.Networking.Connectivity.INetworkInformationStatics, Windows.Foundation.UniversalApiContract, 1.0),
+        static(Windows.Networking.Connectivity.INetworkInformationStatics2, Windows.Foundation.UniversalApiContract, 1.0),
+        threading(both)
+    ]
+    runtimeclass NetworkInformation
+    {
+    }
+
+    [contract(Windows.Foundation.UniversalApiContract, 1.0), marshaling_behavior(agile)]
+    runtimeclass NetworkItem
+    {
+        [default] interface Windows.Networking.Connectivity.INetworkItem;
+    }
+
+    [contract(Windows.Foundation.UniversalApiContract, 1.0), marshaling_behavior(agile)]
+    runtimeclass NetworkSecuritySettings
+    {
+        [default] interface Windows.Networking.Connectivity.INetworkSecuritySettings;
+    }
+
+    [contract(Windows.Foundation.UniversalApiContract, 1.0), marshaling_behavior(agile)]
+    runtimeclass NetworkUsage
+    {
+        [default] interface Windows.Networking.Connectivity.INetworkUsage;
+    }
+
+    [contract(Windows.Foundation.UniversalApiContract, 3.0), marshaling_behavior(agile)]
+    runtimeclass ProviderNetworkUsage
+    {
+        [default] interface Windows.Networking.Connectivity.IProviderNetworkUsage;
+    }
+
+    [contract(Windows.Foundation.UniversalApiContract, 1.0), marshaling_behavior(agile)]
+    runtimeclass ProxyConfiguration
+    {
+        [default] interface Windows.Networking.Connectivity.IProxyConfiguration;
+    }
+
+    [contract(Windows.Foundation.UniversalApiContract, 1.0), marshaling_behavior(agile)]
+    runtimeclass WlanConnectionProfileDetails
+    {
+        [default] interface Windows.Networking.Connectivity.IWlanConnectionProfileDetails;
+    }
+
+    [contract(Windows.Foundation.UniversalApiContract, 1.0), marshaling_behavior(agile)]
+    runtimeclass WwanConnectionProfileDetails
+    {
+        [default] interface Windows.Networking.Connectivity.IWwanConnectionProfileDetails;
+    }
+}

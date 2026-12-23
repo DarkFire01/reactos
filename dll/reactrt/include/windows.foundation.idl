@@ -1,0 +1,546 @@
+/*
+ * PROJECT:     ReactOS Runtime
+ * LICENSE:     MIT (https://spdx.org/licenses/MIT)
+ * PURPOSE:     Windows.Foundation types
+ * COPYRIGHT:   Copyright 2026 Justin Miller <justin.miller@reactos.org>
+ */
+
+#ifdef __WIDL__
+#pragma winrt ns_prefix
+#endif
+
+import "inspectable.idl";
+import "eventtoken.idl";
+
+cpp_quote("#include <rtgeneric.h>")
+
+namespace Windows.Foundation {
+    typedef enum PropertyType PropertyType;
+    typedef struct DateTime DateTime;
+    typedef struct TimeSpan TimeSpan;
+    typedef struct Point Point;
+    typedef struct Size Size;
+    typedef struct Rect Rect;
+
+    typedef enum AsyncStatus AsyncStatus;
+
+    interface IPropertyValue;
+    interface IPropertyValueStatics;
+    interface IStringable;
+    interface IClosable;
+    interface IAsyncInfo;
+    interface IAsyncAction;
+    interface IDeferral;
+    interface IDeferralFactory;
+    interface IGetActivationFactory;
+    interface IGuidHelperStatics;
+    interface IMemoryBuffer;
+    interface IMemoryBufferFactory;
+    interface IMemoryBufferReference;
+    interface IUriRuntimeClass;
+    interface IUriRuntimeClassFactory;
+    interface IUriRuntimeClassWithAbsoluteCanonicalUri;
+    interface IUriEscapeStatics;
+    interface IWwwFormUrlDecoderEntry;
+    interface IWwwFormUrlDecoderRuntimeClass;
+    interface IWwwFormUrlDecoderRuntimeClassFactory;
+    runtimeclass PropertyValue;
+    runtimeclass Deferral;
+    runtimeclass GuidHelper;
+    runtimeclass MemoryBuffer;
+    runtimeclass Uri;
+    runtimeclass WwwFormUrlDecoderEntry;
+
+    [contractversion(4.0)]
+    apicontract FoundationContract
+    {
+    };
+
+    [contractversion(19.0)]
+    apicontract UniversalApiContract
+    {
+    };
+
+    [contract(Windows.Foundation.FoundationContract, 1.0)]
+    enum PropertyType
+    {
+        Empty = 0,
+        UInt8 = 1,
+        Int16 = 2,
+        UInt16 = 3,
+        Int32 = 4,
+        UInt32 = 5,
+        Int64 = 6,
+        UInt64 = 7,
+        Single = 8,
+        Double = 9,
+        Char16 = 10,
+        Boolean = 11,
+        String = 12,
+        Inspectable = 13,
+        DateTime = 14,
+        TimeSpan = 15,
+        Guid = 16,
+        Point = 17,
+        Size = 18,
+        Rect = 19,
+        OtherType = 20,
+        UInt8Array = 1025,
+        Int16Array = 1026,
+        UInt16Array = 1027,
+        Int32Array = 1028,
+        UInt32Array = 1029,
+        Int64Array = 1030,
+        UInt64Array = 1031,
+        SingleArray = 1032,
+        DoubleArray = 1033,
+        Char16Array = 1034,
+        BooleanArray = 1035,
+        StringArray = 1036,
+        InspectableArray = 1037,
+        DateTimeArray = 1038,
+        TimeSpanArray = 1039,
+        GuidArray = 1040,
+        PointArray = 1041,
+        SizeArray = 1042,
+        RectArray = 1043,
+        OtherTypeArray = 1044
+    };
+
+    [contract(Windows.Foundation.FoundationContract, 1.0)]
+    struct DateTime
+    {
+        INT64 UniversalTime;
+    };
+
+    [contract(Windows.Foundation.FoundationContract, 1.0)]
+    struct TimeSpan
+    {
+        INT64 Duration;
+    };
+
+    [contract(Windows.Foundation.FoundationContract, 1.0)]
+    struct Point
+    {
+        FLOAT X;
+        FLOAT Y;
+    };
+
+    [contract(Windows.Foundation.FoundationContract, 1.0)]
+    struct Size
+    {
+        FLOAT Width;
+        FLOAT Height;
+    };
+
+    [contract(Windows.Foundation.FoundationContract, 1.0)]
+    struct Rect
+    {
+        FLOAT X;
+        FLOAT Y;
+        FLOAT Width;
+        FLOAT Height;
+    };
+
+    [contract(Windows.Foundation.FoundationContract, 1.0), uuid(9de1c535-6ae1-11e0-84e1-18a905bcc53f)]
+    delegate HRESULT EventHandler<T>([in] IInspectable *sender, [in] T args);
+
+    [contract(Windows.Foundation.FoundationContract, 1.0), uuid(9de1c534-6ae1-11e0-84e1-18a905bcc53f)]
+    delegate HRESULT TypedEventHandler<TSender, TResult>([in] TSender sender, [in] TResult args);
+
+    [contract(Windows.Foundation.FoundationContract, 1.0), uuid(61c17706-2d65-11e0-9ae8-d48564015472)]
+    interface IReference<T> : IInspectable
+    {
+        [propget] HRESULT Value([out, retval] T *value);
+    }
+
+    [contract(Windows.Foundation.FoundationContract, 1.0), uuid(61c17707-2d65-11e0-9ae8-d48564015472)]
+    interface IReferenceArray<T> : IInspectable
+    {
+        /* widl cannot take size_is on an array of a type parameter; the header is the same without it.
+       IReference of boolean and WCHAR are declared by hand in rt/foundation.hpp. */
+        [propget] HRESULT Value([out] UINT32 *value_size, [out, retval] T **value);
+    }
+
+    [contract(Windows.Foundation.FoundationContract, 1.0), uuid(96369f54-8eb6-48f0-abce-c1b211e627c3)]
+    interface IStringable : IInspectable
+    {
+        HRESULT ToString([out, retval] HSTRING *value);
+    }
+
+    [contract(Windows.Foundation.FoundationContract, 1.0), uuid(30d5a829-7fa4-4026-83bb-d75bae4ea99e)]
+    interface IClosable : IInspectable
+    {
+        HRESULT Close();
+    }
+
+    [contract(Windows.Foundation.FoundationContract, 1.0)]
+    enum AsyncStatus
+    {
+        Started = 0,
+        Completed = 1,
+        Canceled = 2,
+        Error = 3
+    };
+
+    [contract(Windows.Foundation.FoundationContract, 1.0), uuid(00000036-0000-0000-c000-000000000046)]
+    interface IAsyncInfo : IInspectable
+    {
+        [propget] HRESULT Id([out, retval] UINT32 *value);
+        [propget] HRESULT Status([out, retval] Windows.Foundation.AsyncStatus *value);
+        [propget] HRESULT ErrorCode([out, retval] HRESULT *value);
+        HRESULT Cancel();
+        HRESULT Close();
+    }
+
+    [contract(Windows.Foundation.FoundationContract, 1.0), uuid(a4ed5c81-76c9-40bd-8be6-b1d90fb20ae7)]
+    delegate HRESULT AsyncActionCompletedHandler([in] Windows.Foundation.IAsyncAction *asyncInfo, [in] Windows.Foundation.AsyncStatus asyncStatus);
+
+    [contract(Windows.Foundation.FoundationContract, 1.0), uuid(5a648006-843a-4da9-865b-9d26e5dfad7b)]
+    interface IAsyncAction : IInspectable
+        requires Windows.Foundation.IAsyncInfo
+    {
+        [propput] HRESULT Completed([in] Windows.Foundation.AsyncActionCompletedHandler *handler);
+        [propget] HRESULT Completed([out, retval] Windows.Foundation.AsyncActionCompletedHandler **handler);
+        HRESULT GetResults();
+    }
+
+    interface IAsyncOperation<TResult>;
+    interface IAsyncOperationWithProgress<TResult, TProgress>;
+
+    [contract(Windows.Foundation.FoundationContract, 1.0), uuid(fcdcf02c-e5d8-4478-915a-4d90b74b83a5)]
+    delegate HRESULT AsyncOperationCompletedHandler<TResult>([in] Windows.Foundation.IAsyncOperation<TResult> *info,
+                                                             [in] Windows.Foundation.AsyncStatus status);
+
+    [contract(Windows.Foundation.FoundationContract, 1.0), uuid(9fc2b0bb-e446-44e2-aa61-9cab8f636af2)]
+    interface IAsyncOperation<TResult> : IInspectable
+        requires Windows.Foundation.IAsyncInfo
+    {
+        [propput] HRESULT Completed([in] Windows.Foundation.AsyncOperationCompletedHandler<TResult> *handler);
+        [propget] HRESULT Completed([out, retval] Windows.Foundation.AsyncOperationCompletedHandler<TResult> **handler);
+        HRESULT GetResults([out, retval] TResult *results);
+    }
+
+    [contract(Windows.Foundation.FoundationContract, 1.0), uuid(55690902-0aab-421a-8778-f8ce5026d758)]
+    delegate HRESULT AsyncOperationProgressHandler<TResult, TProgress>(
+        [in] Windows.Foundation.IAsyncOperationWithProgress<TResult, TProgress> *info, [in] TProgress progress);
+
+    [contract(Windows.Foundation.FoundationContract, 1.0), uuid(e85df41d-6aa7-46e3-a8e2-f009d840c627)]
+    delegate HRESULT AsyncOperationWithProgressCompletedHandler<TResult, TProgress>(
+        [in] Windows.Foundation.IAsyncOperationWithProgress<TResult, TProgress> *info, [in] Windows.Foundation.AsyncStatus status);
+
+    [contract(Windows.Foundation.FoundationContract, 1.0), uuid(b5d036d7-e297-498f-ba60-0289e76e23dd)]
+    interface IAsyncOperationWithProgress<TResult, TProgress> : IInspectable
+        requires Windows.Foundation.IAsyncInfo
+    {
+        [propput] HRESULT Progress([in] Windows.Foundation.AsyncOperationProgressHandler<TResult, TProgress> *handler);
+        [propget] HRESULT Progress([out, retval] Windows.Foundation.AsyncOperationProgressHandler<TResult, TProgress> **handler);
+        [propput] HRESULT Completed([in] Windows.Foundation.AsyncOperationWithProgressCompletedHandler<TResult, TProgress> *handler);
+        [propget] HRESULT Completed([out, retval] Windows.Foundation.AsyncOperationWithProgressCompletedHandler<TResult, TProgress> **handler);
+        HRESULT GetResults([out, retval] TResult *results);
+    }
+
+    [contract(Windows.Foundation.FoundationContract, 1.0), uuid(ed32a372-f3c8-4faa-9cfb-470148da3888)]
+    delegate HRESULT DeferralCompletedHandler();
+
+    [contract(Windows.Foundation.FoundationContract, 1.0), uuid(d6269732-3b7f-46a7-b40b-4fdca2a2c693)]
+    interface IDeferral : IInspectable
+        requires Windows.Foundation.IClosable
+    {
+        HRESULT Complete();
+    }
+
+    [contract(Windows.Foundation.FoundationContract, 1.0), uuid(65a1ecc5-3fb5-4832-8ca9-f061b281d13a)]
+    interface IDeferralFactory : IInspectable
+    {
+        HRESULT Create([in] Windows.Foundation.DeferralCompletedHandler *handler, [out, retval] Windows.Foundation.IDeferral **result);
+    }
+
+    [contract(Windows.Foundation.UniversalApiContract, 1.0), uuid(4edb8ee2-96dd-49a7-94f7-4607ddab8e3c)]
+    interface IGetActivationFactory : IInspectable
+    {
+        HRESULT GetActivationFactory([in] HSTRING activatableClassId, [out, retval] IInspectable **factory);
+    }
+
+    [contract(Windows.Foundation.UniversalApiContract, 8.0), uuid(59c7966b-ae52-5283-ad7f-a1b9e9678add)]
+    interface IGuidHelperStatics : IInspectable
+    {
+        HRESULT CreateNewGuid([out, retval] GUID *result);
+        [propget] HRESULT Empty([out, retval] GUID *value);
+        HRESULT Equals([in] const GUID *target, [in] const GUID *value, [out, retval] boolean *result);
+    }
+
+    declare {
+        interface Windows.Foundation.TypedEventHandler<Windows.Foundation.IMemoryBufferReference *, IInspectable *>;
+    }
+
+    [contract(Windows.Foundation.UniversalApiContract, 1.0), uuid(fbc4dd29-245b-11e4-af98-689423260cf8)]
+    interface IMemoryBufferReference : IInspectable
+        requires Windows.Foundation.IClosable
+    {
+        [propget] HRESULT Capacity([out, retval] UINT32 *value);
+        [eventadd] HRESULT Closed([in] Windows.Foundation.TypedEventHandler<Windows.Foundation.IMemoryBufferReference *, IInspectable *> *handler,
+                                  [out, retval] EventRegistrationToken *cookie);
+        [eventremove] HRESULT Closed([in] EventRegistrationToken cookie);
+    }
+
+    [contract(Windows.Foundation.UniversalApiContract, 1.0), uuid(fbc4dd2a-245b-11e4-af98-689423260cf8)]
+    interface IMemoryBuffer : IInspectable
+        requires Windows.Foundation.IClosable
+    {
+        HRESULT CreateReference([out, retval] Windows.Foundation.IMemoryBufferReference **reference);
+    }
+
+    [contract(Windows.Foundation.UniversalApiContract, 1.0), uuid(fbc4dd2b-245b-11e4-af98-689423260cf8)]
+    interface IMemoryBufferFactory : IInspectable
+    {
+        HRESULT Create([in] UINT32 capacity, [out, retval] Windows.Foundation.IMemoryBuffer **value);
+    }
+
+    [contract(Windows.Foundation.FoundationContract, 1.0), uuid(4bd682dd-7554-40e9-9a9b-82654ede7e62)]
+    interface IPropertyValue : IInspectable
+    {
+        [propget] HRESULT Type([out, retval] Windows.Foundation.PropertyType *value);
+        [propget] HRESULT IsNumericScalar([out, retval] boolean *value);
+        HRESULT GetUInt8([out, retval] BYTE *value);
+        HRESULT GetInt16([out, retval] INT16 *value);
+        HRESULT GetUInt16([out, retval] UINT16 *value);
+        HRESULT GetInt32([out, retval] INT32 *value);
+        HRESULT GetUInt32([out, retval] UINT32 *value);
+        HRESULT GetInt64([out, retval] INT64 *value);
+        HRESULT GetUInt64([out, retval] UINT64 *value);
+        HRESULT GetSingle([out, retval] FLOAT *value);
+        HRESULT GetDouble([out, retval] DOUBLE *value);
+        HRESULT GetChar16([out, retval] WCHAR *value);
+        HRESULT GetBoolean([out, retval] boolean *value);
+        HRESULT GetString([out, retval] HSTRING *value);
+        HRESULT GetGuid([out, retval] GUID *value);
+        HRESULT GetDateTime([out, retval] Windows.Foundation.DateTime *value);
+        HRESULT GetTimeSpan([out, retval] Windows.Foundation.TimeSpan *value);
+        HRESULT GetPoint([out, retval] Windows.Foundation.Point *value);
+        HRESULT GetSize([out, retval] Windows.Foundation.Size *value);
+        HRESULT GetRect([out, retval] Windows.Foundation.Rect *value);
+        HRESULT GetUInt8Array([out] UINT32 *value_size, [out, size_is(, *value_size)] BYTE **value);
+        HRESULT GetInt16Array([out] UINT32 *value_size, [out, size_is(, *value_size)] INT16 **value);
+        HRESULT GetUInt16Array([out] UINT32 *value_size, [out, size_is(, *value_size)] UINT16 **value);
+        HRESULT GetInt32Array([out] UINT32 *value_size, [out, size_is(, *value_size)] INT32 **value);
+        HRESULT GetUInt32Array([out] UINT32 *value_size, [out, size_is(, *value_size)] UINT32 **value);
+        HRESULT GetInt64Array([out] UINT32 *value_size, [out, size_is(, *value_size)] INT64 **value);
+        HRESULT GetUInt64Array([out] UINT32 *value_size, [out, size_is(, *value_size)] UINT64 **value);
+        HRESULT GetSingleArray([out] UINT32 *value_size, [out, size_is(, *value_size)] FLOAT **value);
+        HRESULT GetDoubleArray([out] UINT32 *value_size, [out, size_is(, *value_size)] DOUBLE **value);
+        HRESULT GetChar16Array([out] UINT32 *value_size, [out, size_is(, *value_size)] WCHAR **value);
+        HRESULT GetBooleanArray([out] UINT32 *value_size, [out, size_is(, *value_size)] boolean **value);
+        HRESULT GetStringArray([out] UINT32 *value_size, [out, size_is(, *value_size)] HSTRING **value);
+        HRESULT GetInspectableArray([out] UINT32 *value_size, [out, size_is(, *value_size)] IInspectable ***value);
+        HRESULT GetGuidArray([out] UINT32 *value_size, [out, size_is(, *value_size)] GUID **value);
+        HRESULT GetDateTimeArray([out] UINT32 *value_size, [out, size_is(, *value_size)] Windows.Foundation.DateTime **value);
+        HRESULT GetTimeSpanArray([out] UINT32 *value_size, [out, size_is(, *value_size)] Windows.Foundation.TimeSpan **value);
+        HRESULT GetPointArray([out] UINT32 *value_size, [out, size_is(, *value_size)] Windows.Foundation.Point **value);
+        HRESULT GetSizeArray([out] UINT32 *value_size, [out, size_is(, *value_size)] Windows.Foundation.Size **value);
+        HRESULT GetRectArray([out] UINT32 *value_size, [out, size_is(, *value_size)] Windows.Foundation.Rect **value);
+    }
+
+    [contract(Windows.Foundation.FoundationContract, 1.0), uuid(629bdbc8-d932-4ff4-96b9-8d96c5c1e858)]
+    interface IPropertyValueStatics : IInspectable
+    {
+        HRESULT CreateEmpty([out, retval] IInspectable **propertyValue);
+        HRESULT CreateUInt8([in] BYTE value, [out, retval] IInspectable **propertyValue);
+        HRESULT CreateInt16([in] INT16 value, [out, retval] IInspectable **propertyValue);
+        HRESULT CreateUInt16([in] UINT16 value, [out, retval] IInspectable **propertyValue);
+        HRESULT CreateInt32([in] INT32 value, [out, retval] IInspectable **propertyValue);
+        HRESULT CreateUInt32([in] UINT32 value, [out, retval] IInspectable **propertyValue);
+        HRESULT CreateInt64([in] INT64 value, [out, retval] IInspectable **propertyValue);
+        HRESULT CreateUInt64([in] UINT64 value, [out, retval] IInspectable **propertyValue);
+        HRESULT CreateSingle([in] FLOAT value, [out, retval] IInspectable **propertyValue);
+        HRESULT CreateDouble([in] DOUBLE value, [out, retval] IInspectable **propertyValue);
+        HRESULT CreateChar16([in] WCHAR value, [out, retval] IInspectable **propertyValue);
+        HRESULT CreateBoolean([in] boolean value, [out, retval] IInspectable **propertyValue);
+        HRESULT CreateString([in] HSTRING value, [out, retval] IInspectable **propertyValue);
+        HRESULT CreateInspectable([in] IInspectable *value, [out, retval] IInspectable **propertyValue);
+        HRESULT CreateGuid([in] GUID value, [out, retval] IInspectable **propertyValue);
+        HRESULT CreateDateTime([in] Windows.Foundation.DateTime value, [out, retval] IInspectable **propertyValue);
+        HRESULT CreateTimeSpan([in] Windows.Foundation.TimeSpan value, [out, retval] IInspectable **propertyValue);
+        HRESULT CreatePoint([in] Windows.Foundation.Point value, [out, retval] IInspectable **propertyValue);
+        HRESULT CreateSize([in] Windows.Foundation.Size value, [out, retval] IInspectable **propertyValue);
+        HRESULT CreateRect([in] Windows.Foundation.Rect value, [out, retval] IInspectable **propertyValue);
+        HRESULT CreateUInt8Array([in] UINT32 value_size, [in, size_is(value_size)] BYTE *value, [out, retval] IInspectable **propertyValue);
+        HRESULT CreateInt16Array([in] UINT32 value_size, [in, size_is(value_size)] INT16 *value, [out, retval] IInspectable **propertyValue);
+        HRESULT CreateUInt16Array([in] UINT32 value_size, [in, size_is(value_size)] UINT16 *value, [out, retval] IInspectable **propertyValue);
+        HRESULT CreateInt32Array([in] UINT32 value_size, [in, size_is(value_size)] INT32 *value, [out, retval] IInspectable **propertyValue);
+        HRESULT CreateUInt32Array([in] UINT32 value_size, [in, size_is(value_size)] UINT32 *value, [out, retval] IInspectable **propertyValue);
+        HRESULT CreateInt64Array([in] UINT32 value_size, [in, size_is(value_size)] INT64 *value, [out, retval] IInspectable **propertyValue);
+        HRESULT CreateUInt64Array([in] UINT32 value_size, [in, size_is(value_size)] UINT64 *value, [out, retval] IInspectable **propertyValue);
+        HRESULT CreateSingleArray([in] UINT32 value_size, [in, size_is(value_size)] FLOAT *value, [out, retval] IInspectable **propertyValue);
+        HRESULT CreateDoubleArray([in] UINT32 value_size, [in, size_is(value_size)] DOUBLE *value, [out, retval] IInspectable **propertyValue);
+        HRESULT CreateChar16Array([in] UINT32 value_size, [in, size_is(value_size)] WCHAR *value, [out, retval] IInspectable **propertyValue);
+        HRESULT CreateBooleanArray([in] UINT32 value_size, [in, size_is(value_size)] boolean *value, [out, retval] IInspectable **propertyValue);
+        HRESULT CreateStringArray([in] UINT32 value_size, [in, size_is(value_size)] HSTRING *value, [out, retval] IInspectable **propertyValue);
+        HRESULT CreateInspectableArray([in] UINT32 value_size, [in, size_is(value_size)] IInspectable **value, [out, retval] IInspectable **propertyValue);
+        HRESULT CreateGuidArray([in] UINT32 value_size, [in, size_is(value_size)] GUID *value, [out, retval] IInspectable **propertyValue);
+        HRESULT CreateDateTimeArray([in] UINT32 value_size, [in, size_is(value_size)] Windows.Foundation.DateTime *value, [out, retval] IInspectable **propertyValue);
+        HRESULT CreateTimeSpanArray([in] UINT32 value_size, [in, size_is(value_size)] Windows.Foundation.TimeSpan *value, [out, retval] IInspectable **propertyValue);
+        HRESULT CreatePointArray([in] UINT32 value_size, [in, size_is(value_size)] Windows.Foundation.Point *value, [out, retval] IInspectable **propertyValue);
+        HRESULT CreateSizeArray([in] UINT32 value_size, [in, size_is(value_size)] Windows.Foundation.Size *value, [out, retval] IInspectable **propertyValue);
+        HRESULT CreateRectArray([in] UINT32 value_size, [in, size_is(value_size)] Windows.Foundation.Rect *value, [out, retval] IInspectable **propertyValue);
+    }
+
+    [
+        contract(Windows.Foundation.FoundationContract, 1.0),
+        marshaling_behavior(agile),
+        static(Windows.Foundation.IPropertyValueStatics, Windows.Foundation.FoundationContract, 1.0),
+        threading(both)
+    ]
+    runtimeclass PropertyValue
+    {
+    }
+
+    [
+        activatable(Windows.Foundation.IDeferralFactory, Windows.Foundation.FoundationContract, 1.0),
+        contract(Windows.Foundation.FoundationContract, 1.0),
+        marshaling_behavior(agile)
+    ]
+    runtimeclass Deferral
+    {
+        [default] interface Windows.Foundation.IDeferral;
+        interface Windows.Foundation.IClosable;
+    }
+
+    [
+        contract(Windows.Foundation.UniversalApiContract, 8.0),
+        marshaling_behavior(agile),
+        static(Windows.Foundation.IGuidHelperStatics, Windows.Foundation.UniversalApiContract, 8.0)
+    ]
+    runtimeclass GuidHelper
+    {
+    }
+
+    [
+        activatable(Windows.Foundation.IMemoryBufferFactory, Windows.Foundation.UniversalApiContract, 1.0),
+        contract(Windows.Foundation.UniversalApiContract, 1.0),
+        marshaling_behavior(agile)
+    ]
+    runtimeclass MemoryBuffer
+    {
+        [default] interface Windows.Foundation.IMemoryBuffer;
+        interface Windows.Foundation.IClosable;
+    }
+
+    /* QueryParsed returns a WwwFormUrlDecoder, which is declared with the collections */
+    [contract(Windows.Foundation.UniversalApiContract, 1.0), exclusiveto(Windows.Foundation.Uri), uuid(9e365e57-48b2-4160-956f-c7385120bbfc)]
+    interface IUriRuntimeClass : IInspectable
+    {
+        [propget] HRESULT AbsoluteUri([out, retval] HSTRING *value);
+        [propget] HRESULT DisplayUri([out, retval] HSTRING *value);
+        [propget] HRESULT Domain([out, retval] HSTRING *value);
+        [propget] HRESULT Extension([out, retval] HSTRING *value);
+        [propget] HRESULT Fragment([out, retval] HSTRING *value);
+        [propget] HRESULT Host([out, retval] HSTRING *value);
+        [propget] HRESULT Password([out, retval] HSTRING *value);
+        [propget] HRESULT Path([out, retval] HSTRING *value);
+        [propget] HRESULT Query([out, retval] HSTRING *value);
+        [propget] HRESULT QueryParsed([out, retval] Windows.Foundation.IWwwFormUrlDecoderRuntimeClass **value);
+        [propget] HRESULT RawUri([out, retval] HSTRING *value);
+        [propget] HRESULT SchemeName([out, retval] HSTRING *value);
+        [propget] HRESULT UserName([out, retval] HSTRING *value);
+        [propget] HRESULT Port([out, retval] INT32 *value);
+        [propget] HRESULT Suspicious([out, retval] boolean *value);
+        HRESULT Equals([in] Windows.Foundation.Uri *uri, [out, retval] boolean *value);
+        HRESULT CombineUri([in] HSTRING relativeUri, [out, retval] Windows.Foundation.Uri **instance);
+    }
+
+    [contract(Windows.Foundation.UniversalApiContract, 1.0), exclusiveto(Windows.Foundation.Uri), uuid(44a9796f-723e-4fdf-a218-033e75b0c084)]
+    interface IUriRuntimeClassFactory : IInspectable
+    {
+        HRESULT CreateUri([in] HSTRING uri, [out, retval] Windows.Foundation.Uri **instance);
+        HRESULT CreateWithRelativeUri([in] HSTRING baseUri, [in] HSTRING relativeUri, [out, retval] Windows.Foundation.Uri **instance);
+    }
+
+    [contract(Windows.Foundation.UniversalApiContract, 1.0), exclusiveto(Windows.Foundation.Uri), uuid(758d9661-221c-480f-a339-50656673f46f)]
+    interface IUriRuntimeClassWithAbsoluteCanonicalUri : IInspectable
+    {
+        [propget] HRESULT AbsoluteCanonicalUri([out, retval] HSTRING *value);
+        [propget] HRESULT DisplayIri([out, retval] HSTRING *value);
+    }
+
+    [contract(Windows.Foundation.UniversalApiContract, 1.0), exclusiveto(Windows.Foundation.Uri), uuid(c1d432ba-c824-4452-a7fd-512bc3bbe9a1)]
+    interface IUriEscapeStatics : IInspectable
+    {
+        HRESULT UnescapeComponent([in] HSTRING toUnescape, [out, retval] HSTRING *value);
+        HRESULT EscapeComponent([in] HSTRING toEscape, [out, retval] HSTRING *value);
+    }
+
+    [
+        activatable(Windows.Foundation.IUriRuntimeClassFactory, Windows.Foundation.UniversalApiContract, 1.0),
+        contract(Windows.Foundation.UniversalApiContract, 1.0),
+        marshaling_behavior(agile),
+        static(Windows.Foundation.IUriEscapeStatics, Windows.Foundation.UniversalApiContract, 1.0),
+        threading(both)
+    ]
+    runtimeclass Uri
+    {
+        [default] interface Windows.Foundation.IUriRuntimeClass;
+        interface Windows.Foundation.IUriRuntimeClassWithAbsoluteCanonicalUri;
+        interface Windows.Foundation.IStringable;
+    }
+
+    [contract(Windows.Foundation.UniversalApiContract, 1.0), exclusiveto(Windows.Foundation.WwwFormUrlDecoderEntry), uuid(125e7431-f678-4e8e-b670-20a9b06c512d)]
+    interface IWwwFormUrlDecoderEntry : IInspectable
+    {
+        [propget] HRESULT Name([out, retval] HSTRING *value);
+        [propget] HRESULT Value([out, retval] HSTRING *value);
+    }
+
+    [contract(Windows.Foundation.UniversalApiContract, 1.0), marshaling_behavior(agile), threading(both)]
+    runtimeclass WwwFormUrlDecoderEntry
+    {
+        [default] interface Windows.Foundation.IWwwFormUrlDecoderEntry;
+    }
+
+    [contract(Windows.Foundation.UniversalApiContract, 1.0), uuid(5b8c6b3d-24ae-41b5-a1bf-f0c3d544845b)]
+    interface IWwwFormUrlDecoderRuntimeClassFactory : IInspectable
+    {
+        HRESULT CreateWwwFormUrlDecoder([in] HSTRING query, [out, retval] Windows.Foundation.IWwwFormUrlDecoderRuntimeClass **instance);
+    }
+
+    declare {
+        interface Windows.Foundation.IReference<BYTE>;
+        interface Windows.Foundation.IReference<INT16>;
+        interface Windows.Foundation.IReference<UINT16>;
+        interface Windows.Foundation.IReference<INT32>;
+        interface Windows.Foundation.IReference<UINT32>;
+        interface Windows.Foundation.IReference<INT64>;
+        interface Windows.Foundation.IReference<UINT64>;
+        interface Windows.Foundation.IReference<FLOAT>;
+        interface Windows.Foundation.IReference<DOUBLE>;
+        interface Windows.Foundation.IReference<HSTRING>;
+        interface Windows.Foundation.IReference<GUID>;
+        interface Windows.Foundation.IReference<Windows.Foundation.DateTime>;
+        interface Windows.Foundation.IReference<Windows.Foundation.TimeSpan>;
+        interface Windows.Foundation.IReference<Windows.Foundation.Point>;
+        interface Windows.Foundation.IReference<Windows.Foundation.Size>;
+        interface Windows.Foundation.IReference<Windows.Foundation.Rect>;
+        interface Windows.Foundation.IReferenceArray<BYTE>;
+        interface Windows.Foundation.IReferenceArray<INT16>;
+        interface Windows.Foundation.IReferenceArray<UINT16>;
+        interface Windows.Foundation.IReferenceArray<INT32>;
+        interface Windows.Foundation.IReferenceArray<UINT32>;
+        interface Windows.Foundation.IReferenceArray<INT64>;
+        interface Windows.Foundation.IReferenceArray<UINT64>;
+        interface Windows.Foundation.IReferenceArray<FLOAT>;
+        interface Windows.Foundation.IReferenceArray<DOUBLE>;
+        interface Windows.Foundation.IReferenceArray<HSTRING>;
+        interface Windows.Foundation.IReferenceArray<IInspectable *>;
+        interface Windows.Foundation.IReferenceArray<GUID>;
+        interface Windows.Foundation.IReferenceArray<Windows.Foundation.DateTime>;
+        interface Windows.Foundation.IReferenceArray<Windows.Foundation.TimeSpan>;
+        interface Windows.Foundation.IReferenceArray<Windows.Foundation.Point>;
+        interface Windows.Foundation.IReferenceArray<Windows.Foundation.Size>;
+        interface Windows.Foundation.IReferenceArray<Windows.Foundation.Rect>;
+        interface Windows.Foundation.AsyncOperationCompletedHandler<UINT32>;
+        interface Windows.Foundation.IAsyncOperation<UINT32>;
+        interface Windows.Foundation.AsyncOperationProgressHandler<UINT32, UINT32>;
+        interface Windows.Foundation.AsyncOperationWithProgressCompletedHandler<UINT32, UINT32>;
+        interface Windows.Foundation.IAsyncOperationWithProgress<UINT32, UINT32>;
+    }
+}

@@ -1,0 +1,53 @@
+
+# Windows Runtime interfaces shared by the ReactRT components, built with widl in WinRT mode
+include_directories(${CMAKE_CURRENT_SOURCE_DIR})
+set(IDL_FLAGS ${IDL_FLAGS} --winrt)
+
+add_idl_headers(reactrt_idl
+    eventtoken.idl
+    weakreference.idl
+    windows.foundation.idl
+    windows.foundation.collections.idl
+    windows.foundation.metadata.idl
+    windows.storage.streams.idl
+    windows.system.idl
+    windows.system.profile.idl
+    windows.system.memorymanager.idl
+    windows.system.userprofile.idl
+    windows.data.json.idl
+    windows.web.http.idl
+    windows.data.xml.dom.idl
+    windows.devices.input.idl
+    windows.ui.idl
+    windows.ui.input.idl
+    windows.ui.core.idl
+    windows.ui.core.corewindowfactory.idl
+    windows.applicationmodel.idl
+    windows.applicationmodel.activation.idl
+    windows.applicationmodel.appextensions.idl
+    windows.applicationmodel.core.idl
+    windows.applicationmodel.resources.idl
+    windows.applicationmodel.resources.core.idl
+    windows.foundation.numerics.idl
+    windows.system.power.idl
+    windows.devices.power.idl
+    windows.devices.haptics.idl
+    windows.gaming.input.forcefeedback.idl
+    windows.gaming.input.idl
+    windows.gaming.input.custom.idl
+    windows.gaming.input.preview.idl
+    windows.graphics.idl
+    windows.graphics.directx.idl
+    windows.graphics.directx.direct3d11.idl
+    windows.security.authorization.appcapabilityaccess.idl
+    windows.security.cryptography.idl
+    windows.security.cryptography.core.idl
+    windows.security.exchangeactivesyncprovisioning.idl
+    windows.graphics.capture.idl
+    windows.ui.popups.idl
+    windows.applicationmodel.datatransfer.idl
+    windows.networking.idl
+    windows.networking.connectivity.idl
+    activationinterfaces.idl
+    corewindow.idl
+    rometadataapi.idl)

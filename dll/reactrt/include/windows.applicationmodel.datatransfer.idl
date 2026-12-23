@@ -1,0 +1,466 @@
+/*
+ * PROJECT:     ReactOS Runtime
+ * LICENSE:     MIT (https://spdx.org/licenses/MIT)
+ * PURPOSE:     Windows.ApplicationModel.DataTransfer clipboard and data package types
+ * COPYRIGHT:   Copyright 2026 Justin Miller <justin.miller@reactos.org>
+ */
+
+#ifdef __WIDL__
+#pragma winrt ns_prefix
+#endif
+
+import "inspectable.idl";
+import "eventtoken.idl";
+import "windows.foundation.idl";
+import "windows.foundation.collections.idl";
+import "windows.storage.streams.idl";
+
+namespace Windows.Security.EnterpriseData {
+    typedef enum ProtectionPolicyEvaluationResult ProtectionPolicyEvaluationResult;
+
+    [contract(Windows.Foundation.UniversalApiContract, 1.0)]
+    enum ProtectionPolicyEvaluationResult
+    {
+        Allowed = 0,
+        Blocked = 1,
+        ConsentRequired = 2
+    };
+
+    declare {
+        interface Windows.Foundation.AsyncOperationCompletedHandler<Windows.Security.EnterpriseData.ProtectionPolicyEvaluationResult>;
+        interface Windows.Foundation.IAsyncOperation<Windows.Security.EnterpriseData.ProtectionPolicyEvaluationResult>;
+    }
+}
+
+/* Windows.UI.Color slots are typed UINT32; the four byte structure travels the same way */
+namespace Windows.ApplicationModel.DataTransfer {
+    typedef enum DataPackageOperation DataPackageOperation;
+
+    interface IClipboardStatics;
+    interface IDataPackage;
+    interface IDataPackage2;
+    interface IDataPackage3;
+    interface IDataPackage4;
+    interface IDataPackagePropertySet;
+    interface IDataPackagePropertySet2;
+    interface IDataPackagePropertySet3;
+    interface IDataPackagePropertySet4;
+    interface IDataPackagePropertySetView;
+    interface IDataPackagePropertySetView2;
+    interface IDataPackagePropertySetView3;
+    interface IDataPackagePropertySetView4;
+    interface IDataPackagePropertySetView5;
+    interface IDataPackageView;
+    interface IDataPackageView2;
+    interface IDataPackageView3;
+    interface IDataPackageView4;
+    interface IDataProviderDeferral;
+    interface IDataProviderRequest;
+    interface IHtmlFormatHelperStatics;
+    interface IOperationCompletedEventArgs;
+    interface IOperationCompletedEventArgs2;
+    interface IShareCompletedEventArgs;
+    interface IStandardDataFormatsStatics;
+    interface IStandardDataFormatsStatics2;
+    interface IStandardDataFormatsStatics3;
+    runtimeclass Clipboard;
+    runtimeclass DataPackage;
+    runtimeclass DataPackagePropertySet;
+    runtimeclass DataPackagePropertySetView;
+    runtimeclass DataPackageView;
+    runtimeclass DataProviderDeferral;
+    runtimeclass DataProviderRequest;
+    runtimeclass HtmlFormatHelper;
+    runtimeclass OperationCompletedEventArgs;
+    runtimeclass ShareCompletedEventArgs;
+    runtimeclass StandardDataFormats;
+
+    declare {
+        interface Windows.Foundation.EventHandler<IInspectable *>;
+        interface Windows.Foundation.TypedEventHandler<Windows.ApplicationModel.DataTransfer.DataPackage *, IInspectable *>;
+        interface Windows.Foundation.TypedEventHandler<Windows.ApplicationModel.DataTransfer.DataPackage *, Windows.ApplicationModel.DataTransfer.OperationCompletedEventArgs *>;
+        interface Windows.Foundation.TypedEventHandler<Windows.ApplicationModel.DataTransfer.DataPackage *, Windows.ApplicationModel.DataTransfer.ShareCompletedEventArgs *>;
+        interface Windows.Foundation.Collections.IIterator<HSTRING>;
+        interface Windows.Foundation.Collections.IIterable<HSTRING>;
+        interface Windows.Foundation.Collections.IVectorView<HSTRING>;
+        interface Windows.Foundation.Collections.IVector<HSTRING>;
+        interface Windows.Foundation.Collections.IKeyValuePair<HSTRING, Windows.Storage.Streams.RandomAccessStreamReference *>;
+        interface Windows.Foundation.Collections.IIterator<Windows.Foundation.Collections.IKeyValuePair<HSTRING, Windows.Storage.Streams.RandomAccessStreamReference *> *>;
+        interface Windows.Foundation.Collections.IIterable<Windows.Foundation.Collections.IKeyValuePair<HSTRING, Windows.Storage.Streams.RandomAccessStreamReference *> *>;
+        interface Windows.Foundation.Collections.IMapView<HSTRING, Windows.Storage.Streams.RandomAccessStreamReference *>;
+        interface Windows.Foundation.Collections.IMap<HSTRING, Windows.Storage.Streams.RandomAccessStreamReference *>;
+        interface Windows.Foundation.AsyncOperationCompletedHandler<IInspectable *>;
+        interface Windows.Foundation.IAsyncOperation<IInspectable *>;
+        interface Windows.Foundation.AsyncOperationCompletedHandler<HSTRING>;
+        interface Windows.Foundation.IAsyncOperation<HSTRING>;
+        interface Windows.Foundation.AsyncOperationCompletedHandler<Windows.Foundation.Uri *>;
+        interface Windows.Foundation.IAsyncOperation<Windows.Foundation.Uri *>;
+        interface Windows.Foundation.AsyncOperationCompletedHandler<Windows.Storage.Streams.RandomAccessStreamReference *>;
+        interface Windows.Foundation.IAsyncOperation<Windows.Storage.Streams.RandomAccessStreamReference *>;
+        interface Windows.Foundation.AsyncOperationCompletedHandler<Windows.Foundation.Collections.IMapView<HSTRING, Windows.Storage.Streams.RandomAccessStreamReference *> *>;
+        interface Windows.Foundation.IAsyncOperation<Windows.Foundation.Collections.IMapView<HSTRING, Windows.Storage.Streams.RandomAccessStreamReference *> *>;
+    }
+
+    [contract(Windows.Foundation.UniversalApiContract, 1.0), flags]
+    enum DataPackageOperation
+    {
+        None = 0x0,
+        Copy = 0x1,
+        Move = 0x2,
+        Link = 0x4
+    };
+
+    [contract(Windows.Foundation.UniversalApiContract, 1.0), uuid(e7ecd720-f2f4-4a2d-920e-170a2f482a27)]
+    delegate HRESULT DataProviderHandler([in] Windows.ApplicationModel.DataTransfer.DataProviderRequest *request);
+
+    [contract(Windows.Foundation.UniversalApiContract, 1.0), exclusiveto(Windows.ApplicationModel.DataTransfer.Clipboard), uuid(c627e291-34e2-4963-8eed-93cbb0ea3d70)]
+    interface IClipboardStatics : IInspectable
+    {
+        HRESULT GetContent([out, retval] Windows.ApplicationModel.DataTransfer.DataPackageView **result);
+        HRESULT SetContent([in] Windows.ApplicationModel.DataTransfer.DataPackage *content);
+        HRESULT Flush();
+        HRESULT Clear();
+        [eventadd] HRESULT ContentChanged([in] Windows.Foundation.EventHandler<IInspectable *> *handler, [out, retval] EventRegistrationToken *token);
+        [eventremove] HRESULT ContentChanged([in] EventRegistrationToken token);
+    }
+
+    [contract(Windows.Foundation.UniversalApiContract, 1.0), exclusiveto(Windows.ApplicationModel.DataTransfer.DataPackage), uuid(61ebf5c7-efea-4346-9554-981d7e198ffe)]
+    interface IDataPackage : IInspectable
+    {
+        HRESULT GetView([out, retval] Windows.ApplicationModel.DataTransfer.DataPackageView **result);
+        [propget] HRESULT Properties([out, retval] Windows.ApplicationModel.DataTransfer.DataPackagePropertySet **value);
+        [propget] HRESULT RequestedOperation([out, retval] Windows.ApplicationModel.DataTransfer.DataPackageOperation *value);
+        [propput] HRESULT RequestedOperation([in] Windows.ApplicationModel.DataTransfer.DataPackageOperation value);
+        [eventadd] HRESULT OperationCompleted([in] Windows.Foundation.TypedEventHandler<Windows.ApplicationModel.DataTransfer.DataPackage *, Windows.ApplicationModel.DataTransfer.OperationCompletedEventArgs *> *handler,
+                                              [out, retval] EventRegistrationToken *token);
+        [eventremove] HRESULT OperationCompleted([in] EventRegistrationToken token);
+        [eventadd] HRESULT Destroyed([in] Windows.Foundation.TypedEventHandler<Windows.ApplicationModel.DataTransfer.DataPackage *, IInspectable *> *handler,
+                                     [out, retval] EventRegistrationToken *token);
+        [eventremove] HRESULT Destroyed([in] EventRegistrationToken token);
+        HRESULT SetData([in] HSTRING formatId, [in] IInspectable *value);
+        HRESULT SetDataProvider([in] HSTRING formatId, [in] Windows.ApplicationModel.DataTransfer.DataProviderHandler *delayRenderer);
+        HRESULT SetText([in] HSTRING value);
+        HRESULT SetUri([in] Windows.Foundation.Uri *value);
+        HRESULT SetHtmlFormat([in] HSTRING value);
+        [propget] HRESULT ResourceMap([out, retval] Windows.Foundation.Collections.IMap<HSTRING, Windows.Storage.Streams.RandomAccessStreamReference *> **value);
+        HRESULT SetRtf([in] HSTRING value);
+        HRESULT SetBitmap([in] Windows.Storage.Streams.RandomAccessStreamReference *value);
+        [overload("SetStorageItems")] HRESULT SetStorageItemsReadOnly([in] Windows.Foundation.Collections.IIterable<Windows.Storage.IStorageItem *> *value);
+        [overload("SetStorageItems")] HRESULT SetStorageItems([in] Windows.Foundation.Collections.IIterable<Windows.Storage.IStorageItem *> *value, [in] boolean readOnly);
+    }
+
+    [contract(Windows.Foundation.UniversalApiContract, 1.0), exclusiveto(Windows.ApplicationModel.DataTransfer.DataPackage), uuid(041c1fe9-2409-45e1-a538-4c53eeee04a7)]
+    interface IDataPackage2 : IInspectable
+    {
+        HRESULT SetApplicationLink([in] Windows.Foundation.Uri *value);
+        HRESULT SetWebLink([in] Windows.Foundation.Uri *value);
+    }
+
+    [contract(Windows.Foundation.UniversalApiContract, 4.0), exclusiveto(Windows.ApplicationModel.DataTransfer.DataPackage), uuid(88f31f5d-787b-4d32-965a-a9838105a056)]
+    interface IDataPackage3 : IInspectable
+    {
+        [eventadd] HRESULT ShareCompleted([in] Windows.Foundation.TypedEventHandler<Windows.ApplicationModel.DataTransfer.DataPackage *, Windows.ApplicationModel.DataTransfer.ShareCompletedEventArgs *> *handler,
+                                          [out, retval] EventRegistrationToken *token);
+        [eventremove] HRESULT ShareCompleted([in] EventRegistrationToken token);
+    }
+
+    [contract(Windows.Foundation.UniversalApiContract, 10.0), exclusiveto(Windows.ApplicationModel.DataTransfer.DataPackage), uuid(13a24ec8-9382-536f-852a-3045e1b29a3b)]
+    interface IDataPackage4 : IInspectable
+    {
+        [eventadd] HRESULT ShareCanceled([in] Windows.Foundation.TypedEventHandler<Windows.ApplicationModel.DataTransfer.DataPackage *, IInspectable *> *handler,
+                                         [out, retval] EventRegistrationToken *token);
+        [eventremove] HRESULT ShareCanceled([in] EventRegistrationToken token);
+    }
+
+    [contract(Windows.Foundation.UniversalApiContract, 1.0), exclusiveto(Windows.ApplicationModel.DataTransfer.DataPackagePropertySet), uuid(cd1c93eb-4c4c-443a-a8d3-f5c241e91689)]
+    interface IDataPackagePropertySet : IInspectable
+        requires Windows.Foundation.Collections.IMap<HSTRING, IInspectable *>,
+                 Windows.Foundation.Collections.IIterable<Windows.Foundation.Collections.IKeyValuePair<HSTRING, IInspectable *> *>
+    {
+        [propget] HRESULT Title([out, retval] HSTRING *value);
+        [propput] HRESULT Title([in] HSTRING value);
+        [propget] HRESULT Description([out, retval] HSTRING *value);
+        [propput] HRESULT Description([in] HSTRING value);
+        [propget] HRESULT Thumbnail([out, retval] Windows.Storage.Streams.IRandomAccessStreamReference **value);
+        [propput] HRESULT Thumbnail([in] Windows.Storage.Streams.IRandomAccessStreamReference *value);
+        [propget] HRESULT FileTypes([out, retval] Windows.Foundation.Collections.IVector<HSTRING> **value);
+        [propget] HRESULT ApplicationName([out, retval] HSTRING *value);
+        [propput] HRESULT ApplicationName([in] HSTRING value);
+        [propget] HRESULT ApplicationListingUri([out, retval] Windows.Foundation.Uri **value);
+        [propput] HRESULT ApplicationListingUri([in] Windows.Foundation.Uri *value);
+    }
+
+    [contract(Windows.Foundation.UniversalApiContract, 1.0), exclusiveto(Windows.ApplicationModel.DataTransfer.DataPackagePropertySet), uuid(eb505d4a-9800-46aa-b181-7b6f0f2b919a)]
+    interface IDataPackagePropertySet2 : IInspectable
+    {
+        [propget] HRESULT ContentSourceWebLink([out, retval] Windows.Foundation.Uri **value);
+        [propput] HRESULT ContentSourceWebLink([in] Windows.Foundation.Uri *value);
+        [propget] HRESULT ContentSourceApplicationLink([out, retval] Windows.Foundation.Uri **value);
+        [propput] HRESULT ContentSourceApplicationLink([in] Windows.Foundation.Uri *value);
+        [propget] HRESULT PackageFamilyName([out, retval] HSTRING *value);
+        [propput] HRESULT PackageFamilyName([in] HSTRING value);
+        [propget] HRESULT Square30x30Logo([out, retval] Windows.Storage.Streams.IRandomAccessStreamReference **value);
+        [propput] HRESULT Square30x30Logo([in] Windows.Storage.Streams.IRandomAccessStreamReference *value);
+        [propget] HRESULT LogoBackgroundColor([out, retval] UINT32 *value);
+        [propput] HRESULT LogoBackgroundColor([in] UINT32 value);
+    }
+
+    [contract(Windows.Foundation.UniversalApiContract, 1.0), exclusiveto(Windows.ApplicationModel.DataTransfer.DataPackagePropertySet), uuid(9e87fd9b-5205-401b-874a-455653bd39e8)]
+    interface IDataPackagePropertySet3 : IInspectable
+    {
+        [propget] HRESULT EnterpriseId([out, retval] HSTRING *value);
+        [propput] HRESULT EnterpriseId([in] HSTRING value);
+    }
+
+    [contract(Windows.Foundation.UniversalApiContract, 6.0), exclusiveto(Windows.ApplicationModel.DataTransfer.DataPackagePropertySet), uuid(6390ebf5-1739-4c74-b22f-865fab5e8545)]
+    interface IDataPackagePropertySet4 : IInspectable
+    {
+        [propget] HRESULT ContentSourceUserActivityJson([out, retval] HSTRING *value);
+        [propput] HRESULT ContentSourceUserActivityJson([in] HSTRING value);
+    }
+
+    [contract(Windows.Foundation.UniversalApiContract, 1.0), exclusiveto(Windows.ApplicationModel.DataTransfer.DataPackagePropertySetView), uuid(b94cec01-0c1a-4c57-be55-75d01289735d)]
+    interface IDataPackagePropertySetView : IInspectable
+    {
+        [propget] HRESULT Title([out, retval] HSTRING *value);
+        [propget] HRESULT Description([out, retval] HSTRING *value);
+        [propget] HRESULT Thumbnail([out, retval] Windows.Storage.Streams.RandomAccessStreamReference **value);
+        [propget] HRESULT FileTypes([out, retval] Windows.Foundation.Collections.IVectorView<HSTRING> **value);
+        [propget] HRESULT ApplicationName([out, retval] HSTRING *value);
+        [propget] HRESULT ApplicationListingUri([out, retval] Windows.Foundation.Uri **value);
+    }
+
+    [contract(Windows.Foundation.UniversalApiContract, 1.0), exclusiveto(Windows.ApplicationModel.DataTransfer.DataPackagePropertySetView), uuid(6054509b-8ebe-4feb-9c1e-75e69de54b84)]
+    interface IDataPackagePropertySetView2 : IInspectable
+    {
+        [propget] HRESULT PackageFamilyName([out, retval] HSTRING *value);
+        [propget] HRESULT ContentSourceWebLink([out, retval] Windows.Foundation.Uri **value);
+        [propget] HRESULT ContentSourceApplicationLink([out, retval] Windows.Foundation.Uri **value);
+        [propget] HRESULT Square30x30Logo([out, retval] Windows.Storage.Streams.IRandomAccessStreamReference **value);
+        [propget] HRESULT LogoBackgroundColor([out, retval] UINT32 *value);
+    }
+
+    [contract(Windows.Foundation.UniversalApiContract, 1.0), exclusiveto(Windows.ApplicationModel.DataTransfer.DataPackagePropertySetView), uuid(db764ce5-d174-495c-84fc-1a51f6ab45d7)]
+    interface IDataPackagePropertySetView3 : IInspectable
+    {
+        [propget] HRESULT EnterpriseId([out, retval] HSTRING *value);
+    }
+
+    [contract(Windows.Foundation.UniversalApiContract, 6.0), exclusiveto(Windows.ApplicationModel.DataTransfer.DataPackagePropertySetView), uuid(4474c80d-d16f-40ae-9580-6f8562b94235)]
+    interface IDataPackagePropertySetView4 : IInspectable
+    {
+        [propget] HRESULT ContentSourceUserActivityJson([out, retval] HSTRING *value);
+    }
+
+    [contract(Windows.Foundation.UniversalApiContract, 7.0), exclusiveto(Windows.ApplicationModel.DataTransfer.DataPackagePropertySetView), uuid(6f0a9445-3760-50bb-8523-c4202ded7d78)]
+    interface IDataPackagePropertySetView5 : IInspectable
+    {
+        [propget] HRESULT IsFromRoamingClipboard([out, retval] boolean *value);
+    }
+
+    [contract(Windows.Foundation.UniversalApiContract, 1.0), exclusiveto(Windows.ApplicationModel.DataTransfer.DataPackageView), uuid(7b840471-5900-4d85-a90b-10cb85fe3552)]
+    interface IDataPackageView : IInspectable
+    {
+        [propget] HRESULT Properties([out, retval] Windows.ApplicationModel.DataTransfer.DataPackagePropertySetView **value);
+        [propget] HRESULT RequestedOperation([out, retval] Windows.ApplicationModel.DataTransfer.DataPackageOperation *value);
+        HRESULT ReportOperationCompleted([in] Windows.ApplicationModel.DataTransfer.DataPackageOperation value);
+        [propget] HRESULT AvailableFormats([out, retval] Windows.Foundation.Collections.IVectorView<HSTRING> **formatIds);
+        HRESULT Contains([in] HSTRING formatId, [out, retval] boolean *value);
+        HRESULT GetDataAsync([in] HSTRING formatId, [out, retval] Windows.Foundation.IAsyncOperation<IInspectable *> **operation);
+        [overload("GetTextAsync")] HRESULT GetTextAsync([out, retval] Windows.Foundation.IAsyncOperation<HSTRING> **operation);
+        [overload("GetTextAsync")] HRESULT GetCustomTextAsync([in] HSTRING formatId, [out, retval] Windows.Foundation.IAsyncOperation<HSTRING> **operation);
+        HRESULT GetUriAsync([out, retval] Windows.Foundation.IAsyncOperation<Windows.Foundation.Uri *> **operation);
+        HRESULT GetHtmlFormatAsync([out, retval] Windows.Foundation.IAsyncOperation<HSTRING> **operation);
+        HRESULT GetResourceMapAsync([out, retval] Windows.Foundation.IAsyncOperation<Windows.Foundation.Collections.IMapView<HSTRING, Windows.Storage.Streams.RandomAccessStreamReference *> *> **operation);
+        HRESULT GetRtfAsync([out, retval] Windows.Foundation.IAsyncOperation<HSTRING> **operation);
+        HRESULT GetBitmapAsync([out, retval] Windows.Foundation.IAsyncOperation<Windows.Storage.Streams.RandomAccessStreamReference *> **operation);
+        HRESULT GetStorageItemsAsync([out, retval] Windows.Foundation.IAsyncOperation<Windows.Foundation.Collections.IVectorView<Windows.Storage.IStorageItem *> *> **operation);
+    }
+
+    [contract(Windows.Foundation.UniversalApiContract, 1.0), exclusiveto(Windows.ApplicationModel.DataTransfer.DataPackageView), uuid(40ecba95-2450-4c1d-b6b4-ed45463dee9c)]
+    interface IDataPackageView2 : IInspectable
+    {
+        HRESULT GetApplicationLinkAsync([out, retval] Windows.Foundation.IAsyncOperation<Windows.Foundation.Uri *> **operation);
+        HRESULT GetWebLinkAsync([out, retval] Windows.Foundation.IAsyncOperation<Windows.Foundation.Uri *> **operation);
+    }
+
+    [contract(Windows.Foundation.UniversalApiContract, 1.0), exclusiveto(Windows.ApplicationModel.DataTransfer.DataPackageView), uuid(d37771a8-ddad-4288-8428-d1cae394128b)]
+    interface IDataPackageView3 : IInspectable
+    {
+        [overload("RequestAccessAsync")] HRESULT RequestAccessAsync([out, retval] Windows.Foundation.IAsyncOperation<Windows.Security.EnterpriseData.ProtectionPolicyEvaluationResult> **operation);
+        [overload("RequestAccessAsync")] HRESULT RequestAccessWithEnterpriseIdAsync([in] HSTRING enterpriseId,
+                                                                                    [out, retval] Windows.Foundation.IAsyncOperation<Windows.Security.EnterpriseData.ProtectionPolicyEvaluationResult> **operation);
+        HRESULT UnlockAndAssumeEnterpriseIdentity([out, retval] Windows.Security.EnterpriseData.ProtectionPolicyEvaluationResult *result);
+    }
+
+    [contract(Windows.Foundation.UniversalApiContract, 2.0), exclusiveto(Windows.ApplicationModel.DataTransfer.DataPackageView), uuid(dfe96f1f-e042-4433-a09f-26d6ffda8b85)]
+    interface IDataPackageView4 : IInspectable
+    {
+        HRESULT SetAcceptedFormatId([in] HSTRING formatId);
+    }
+
+    [contract(Windows.Foundation.UniversalApiContract, 1.0), exclusiveto(Windows.ApplicationModel.DataTransfer.DataProviderDeferral), uuid(c2cf2373-2d26-43d9-b69d-dcb86d03f6da)]
+    interface IDataProviderDeferral : IInspectable
+    {
+        HRESULT Complete();
+    }
+
+    [contract(Windows.Foundation.UniversalApiContract, 1.0), exclusiveto(Windows.ApplicationModel.DataTransfer.DataProviderRequest), uuid(ebbc7157-d3c8-47da-acde-f82388d5f716)]
+    interface IDataProviderRequest : IInspectable
+    {
+        [propget] HRESULT FormatId([out, retval] HSTRING *value);
+        [propget] HRESULT Deadline([out, retval] Windows.Foundation.DateTime *value);
+        HRESULT GetDeferral([out, retval] Windows.ApplicationModel.DataTransfer.DataProviderDeferral **value);
+        HRESULT SetData([in] IInspectable *value);
+    }
+
+    [contract(Windows.Foundation.UniversalApiContract, 1.0), exclusiveto(Windows.ApplicationModel.DataTransfer.HtmlFormatHelper), uuid(e22e7749-dd70-446f-aefc-61cee59f655e)]
+    interface IHtmlFormatHelperStatics : IInspectable
+    {
+        HRESULT GetStaticFragment([in] HSTRING htmlFormat, [out, retval] HSTRING *htmlFragment);
+        HRESULT CreateHtmlFormat([in] HSTRING htmlFragment, [out, retval] HSTRING *htmlFormat);
+    }
+
+    [contract(Windows.Foundation.UniversalApiContract, 1.0), exclusiveto(Windows.ApplicationModel.DataTransfer.OperationCompletedEventArgs), uuid(e7af329d-051d-4fab-b1a9-47fd77f70a41)]
+    interface IOperationCompletedEventArgs : IInspectable
+    {
+        [propget] HRESULT Operation([out, retval] Windows.ApplicationModel.DataTransfer.DataPackageOperation *value);
+    }
+
+    [contract(Windows.Foundation.UniversalApiContract, 2.0), exclusiveto(Windows.ApplicationModel.DataTransfer.OperationCompletedEventArgs), uuid(858fa073-1e19-4105-b2f7-c8478808d562)]
+    interface IOperationCompletedEventArgs2 : IInspectable
+    {
+        [propget] HRESULT AcceptedFormatId([out, retval] HSTRING *value);
+    }
+
+    /* ShareTarget is a ShareTargetInfo, which nothing here implements */
+    [contract(Windows.Foundation.UniversalApiContract, 4.0), exclusiveto(Windows.ApplicationModel.DataTransfer.ShareCompletedEventArgs), uuid(4574c442-f913-4f60-9df7-cc4060ab1916)]
+    interface IShareCompletedEventArgs : IInspectable
+    {
+        [propget] HRESULT ShareTarget([out, retval] IInspectable **value);
+    }
+
+    [contract(Windows.Foundation.UniversalApiContract, 1.0), exclusiveto(Windows.ApplicationModel.DataTransfer.StandardDataFormats), uuid(7ed681a1-a880-40c9-b4ed-0bee1e15f549)]
+    interface IStandardDataFormatsStatics : IInspectable
+    {
+        [propget] HRESULT Text([out, retval] HSTRING *value);
+        [propget] HRESULT Uri([out, retval] HSTRING *value);
+        [propget] HRESULT Html([out, retval] HSTRING *value);
+        [propget] HRESULT Rtf([out, retval] HSTRING *value);
+        [propget] HRESULT Bitmap([out, retval] HSTRING *value);
+        [propget] HRESULT StorageItems([out, retval] HSTRING *value);
+    }
+
+    [contract(Windows.Foundation.UniversalApiContract, 1.0), exclusiveto(Windows.ApplicationModel.DataTransfer.StandardDataFormats), uuid(42a254f4-9d76-42e8-861b-47c25dd0cf71)]
+    interface IStandardDataFormatsStatics2 : IInspectable
+    {
+        [propget] HRESULT WebLink([out, retval] HSTRING *value);
+        [propget] HRESULT ApplicationLink([out, retval] HSTRING *value);
+    }
+
+    [contract(Windows.Foundation.UniversalApiContract, 6.0), exclusiveto(Windows.ApplicationModel.DataTransfer.StandardDataFormats), uuid(3b57b069-01d4-474c-8b5f-bc8e27f38b21)]
+    interface IStandardDataFormatsStatics3 : IInspectable
+    {
+        [propget] HRESULT UserActivityJsonArray([out, retval] HSTRING *value);
+    }
+
+    [
+        contract(Windows.Foundation.UniversalApiContract, 1.0),
+        static(Windows.ApplicationModel.DataTransfer.IClipboardStatics, Windows.Foundation.UniversalApiContract, 1.0),
+        threading(both)
+    ]
+    runtimeclass Clipboard
+    {
+    }
+
+    [
+        activatable(Windows.Foundation.UniversalApiContract, 1.0),
+        contract(Windows.Foundation.UniversalApiContract, 1.0),
+        marshaling_behavior(agile),
+        threading(both)
+    ]
+    runtimeclass DataPackage
+    {
+        [default] interface Windows.ApplicationModel.DataTransfer.IDataPackage;
+        interface Windows.ApplicationModel.DataTransfer.IDataPackage2;
+        interface Windows.ApplicationModel.DataTransfer.IDataPackage3;
+        interface Windows.ApplicationModel.DataTransfer.IDataPackage4;
+    }
+
+    [contract(Windows.Foundation.UniversalApiContract, 1.0), marshaling_behavior(agile)]
+    runtimeclass DataPackagePropertySet
+    {
+        [default] interface Windows.ApplicationModel.DataTransfer.IDataPackagePropertySet;
+        interface Windows.Foundation.Collections.IMap<HSTRING, IInspectable *>;
+        interface Windows.Foundation.Collections.IIterable<Windows.Foundation.Collections.IKeyValuePair<HSTRING, IInspectable *> *>;
+        interface Windows.ApplicationModel.DataTransfer.IDataPackagePropertySet2;
+        interface Windows.ApplicationModel.DataTransfer.IDataPackagePropertySet3;
+        interface Windows.ApplicationModel.DataTransfer.IDataPackagePropertySet4;
+    }
+
+    [contract(Windows.Foundation.UniversalApiContract, 1.0), marshaling_behavior(agile)]
+    runtimeclass DataPackagePropertySetView
+    {
+        [default] interface Windows.ApplicationModel.DataTransfer.IDataPackagePropertySetView;
+        interface Windows.ApplicationModel.DataTransfer.IDataPackagePropertySetView2;
+        interface Windows.ApplicationModel.DataTransfer.IDataPackagePropertySetView3;
+        interface Windows.ApplicationModel.DataTransfer.IDataPackagePropertySetView4;
+        interface Windows.ApplicationModel.DataTransfer.IDataPackagePropertySetView5;
+        interface Windows.Foundation.Collections.IMapView<HSTRING, IInspectable *>;
+        interface Windows.Foundation.Collections.IIterable<Windows.Foundation.Collections.IKeyValuePair<HSTRING, IInspectable *> *>;
+    }
+
+    [contract(Windows.Foundation.UniversalApiContract, 1.0), marshaling_behavior(agile)]
+    runtimeclass DataPackageView
+    {
+        [default] interface Windows.ApplicationModel.DataTransfer.IDataPackageView;
+        interface Windows.ApplicationModel.DataTransfer.IDataPackageView2;
+        interface Windows.ApplicationModel.DataTransfer.IDataPackageView3;
+        interface Windows.ApplicationModel.DataTransfer.IDataPackageView4;
+    }
+
+    [contract(Windows.Foundation.UniversalApiContract, 1.0), marshaling_behavior(agile)]
+    runtimeclass DataProviderDeferral
+    {
+        [default] interface Windows.ApplicationModel.DataTransfer.IDataProviderDeferral;
+    }
+
+    [contract(Windows.Foundation.UniversalApiContract, 1.0), marshaling_behavior(agile)]
+    runtimeclass DataProviderRequest
+    {
+        [default] interface Windows.ApplicationModel.DataTransfer.IDataProviderRequest;
+    }
+
+    [
+        contract(Windows.Foundation.UniversalApiContract, 1.0),
+        marshaling_behavior(agile),
+        static(Windows.ApplicationModel.DataTransfer.IHtmlFormatHelperStatics, Windows.Foundation.UniversalApiContract, 1.0)
+    ]
+    runtimeclass HtmlFormatHelper
+    {
+    }
+
+    [contract(Windows.Foundation.UniversalApiContract, 1.0), marshaling_behavior(agile)]
+    runtimeclass OperationCompletedEventArgs
+    {
+        [default] interface Windows.ApplicationModel.DataTransfer.IOperationCompletedEventArgs;
+        interface Windows.ApplicationModel.DataTransfer.IOperationCompletedEventArgs2;
+    }
+
+    [contract(Windows.Foundation.UniversalApiContract, 4.0), marshaling_behavior(agile)]
+    runtimeclass ShareCompletedEventArgs
+    {
+        [default] interface Windows.ApplicationModel.DataTransfer.IShareCompletedEventArgs;
+    }
+
+    [
+        contract(Windows.Foundation.UniversalApiContract, 1.0),
+        marshaling_behavior(agile),
+        static(Windows.ApplicationModel.DataTransfer.IStandardDataFormatsStatics, Windows.Foundation.UniversalApiContract, 1.0),
+        static(Windows.ApplicationModel.DataTransfer.IStandardDataFormatsStatics2, Windows.Foundation.UniversalApiContract, 1.0),
+        static(Windows.ApplicationModel.DataTransfer.IStandardDataFormatsStatics3, Windows.Foundation.UniversalApiContract, 6.0)
+    ]
+    runtimeclass StandardDataFormats
+    {
+    }
+}

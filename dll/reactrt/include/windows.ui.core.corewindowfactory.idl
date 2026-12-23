@@ -1,0 +1,51 @@
+/*
+ * PROJECT:     ReactOS Runtime
+ * LICENSE:     MIT (https://spdx.org/licenses/MIT)
+ * PURPOSE:     Windows.UI.Core core window factories
+ * COPYRIGHT:   Copyright 2026 Justin Miller <justin.miller@reactos.org>
+ */
+
+#ifdef __WIDL__
+#pragma winrt ns_prefix
+#endif
+
+import "inspectable.idl";
+import "windows.foundation.idl";
+import "windows.ui.core.idl";
+
+namespace Windows.UI.Core {
+    interface ICoreWindowFactory;
+    runtimeclass HostedCoreWindowFactory;
+    runtimeclass ImmersiveCoreWindowFactory;
+    runtimeclass UAPCoreWindowFactory;
+
+    [contractversion(1.0)]
+    apicontract CoreWindowFactoryContract
+    {
+    }
+
+    [contract(Windows.UI.Core.CoreWindowFactoryContract, 1.0), uuid(cd292360-2763-4085-8a9f-74b224a29175)]
+    interface ICoreWindowFactory : IInspectable
+    {
+        HRESULT CreateCoreWindow([in] HSTRING windowTitle, [out, retval] Windows.UI.Core.CoreWindow **window);
+        [propget] HRESULT WindowReuseAllowed([out, retval] boolean *value);
+    }
+
+    [contract(Windows.UI.Core.CoreWindowFactoryContract, 1.0)]
+    runtimeclass HostedCoreWindowFactory
+    {
+        [default] interface Windows.UI.Core.ICoreWindowFactory;
+    }
+
+    [contract(Windows.UI.Core.CoreWindowFactoryContract, 1.0)]
+    runtimeclass ImmersiveCoreWindowFactory
+    {
+        [default] interface Windows.UI.Core.ICoreWindowFactory;
+    }
+
+    [contract(Windows.UI.Core.CoreWindowFactoryContract, 1.0)]
+    runtimeclass UAPCoreWindowFactory
+    {
+        [default] interface Windows.UI.Core.ICoreWindowFactory;
+    }
+}

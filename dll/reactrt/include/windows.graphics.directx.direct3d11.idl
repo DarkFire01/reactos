@@ -1,0 +1,78 @@
+/*
+ * PROJECT:     ReactOS Runtime
+ * LICENSE:     MIT (https://spdx.org/licenses/MIT)
+ * PURPOSE:     Windows.Graphics.DirectX.Direct3D11 types
+ * COPYRIGHT:   Copyright 2026 Justin Miller <justin.miller@reactos.org>
+ */
+
+#ifdef __WIDL__
+#pragma winrt ns_prefix
+#endif
+
+import "inspectable.idl";
+import "windows.foundation.idl";
+import "windows.graphics.directx.idl";
+
+namespace Windows.Graphics.DirectX.Direct3D11 {
+    typedef enum Direct3DBindings Direct3DBindings;
+    typedef enum Direct3DUsage Direct3DUsage;
+    typedef struct Direct3DMultisampleDescription Direct3DMultisampleDescription;
+    typedef struct Direct3DSurfaceDescription Direct3DSurfaceDescription;
+
+    interface IDirect3DDevice;
+    interface IDirect3DSurface;
+
+    [contract(Windows.Foundation.UniversalApiContract, 1.0), flags]
+    enum Direct3DBindings
+    {
+        VertexBuffer = 0x1,
+        IndexBuffer = 0x2,
+        ConstantBuffer = 0x4,
+        ShaderResource = 0x8,
+        StreamOutput = 0x10,
+        RenderTarget = 0x20,
+        DepthStencil = 0x40,
+        UnorderedAccess = 0x80,
+        Decoder = 0x200,
+        VideoEncoder = 0x400
+    };
+
+    [contract(Windows.Foundation.UniversalApiContract, 1.0)]
+    enum Direct3DUsage
+    {
+        Default = 0,
+        Immutable = 1,
+        Dynamic = 2,
+        Staging = 3
+    };
+
+    [contract(Windows.Foundation.UniversalApiContract, 1.0)]
+    struct Direct3DMultisampleDescription
+    {
+        INT32 Count;
+        INT32 Quality;
+    };
+
+    [contract(Windows.Foundation.UniversalApiContract, 1.0)]
+    struct Direct3DSurfaceDescription
+    {
+        INT32 Width;
+        INT32 Height;
+        Windows.Graphics.DirectX.DirectXPixelFormat Format;
+        Windows.Graphics.DirectX.Direct3D11.Direct3DMultisampleDescription MultisampleDescription;
+    };
+
+    [contract(Windows.Foundation.UniversalApiContract, 1.0), uuid(a37624ab-8d5f-4650-9d3e-9eae3d9bc670)]
+    interface IDirect3DDevice : IInspectable
+        requires Windows.Foundation.IClosable
+    {
+        HRESULT Trim();
+    }
+
+    [contract(Windows.Foundation.UniversalApiContract, 1.0), uuid(0bf4a146-13c1-4694-bee3-7abf15eaf586)]
+    interface IDirect3DSurface : IInspectable
+        requires Windows.Foundation.IClosable
+    {
+        [propget] HRESULT Description([out, retval] Windows.Graphics.DirectX.Direct3D11.Direct3DSurfaceDescription *value);
+    }
+}
