@@ -2639,8 +2639,8 @@ SpiGetSet(UINT uiAction, UINT uiParam, PVOID pvParam, FLONG fl)
             return SpiSetInt(&gspv.uiGridGranularity, uiParam, KEY_DESKTOP, VAL_GRID, fl);
 
         case SPI_GETDESKWALLPAPER:
-            uiParam = min(uiParam, gspv.ustrWallpaper.Length + 1UL);
-            return SpiGet(pvParam, gspv.awcWallpaper, uiParam, fl);
+            uiParam = min(uiParam, gspv.ustrWallpaper.Length / sizeof(WCHAR) + 1);
+            return SpiGet(pvParam, gspv.awcWallpaper, uiParam * sizeof(WCHAR), fl);
 
         case SPI_SETDESKWALLPAPER:
             return SpiSetWallpaper(pvParam, fl);
@@ -3765,7 +3765,7 @@ SpiGetSetProbeBuffer(UINT uiAction, UINT uiParam, PVOID pvParam)
             break;
 
         case SPI_GETDESKWALLPAPER:
-            cbSize = min(uiParam, gspv.ustrWallpaper.Length + 1UL);
+            cbSize = min(uiParam, gspv.ustrWallpaper.Length / sizeof(WCHAR) + 1) * sizeof(WCHAR);
             break;
 
         case SPI_GETICONTITLELOGFONT:
