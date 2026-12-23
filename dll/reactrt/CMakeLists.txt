@@ -9,6 +9,7 @@ add_subdirectory(appextension)
 #add_subdirectory(bcp47langs) # needs RtlIsMultiSessionSku
 add_subdirectory(coremessaging)
 add_subdirectory(coreuicomponents)
+add_subdirectory(cryptowinrt)
 #add_subdirectory(kernel.appcore) # needs NtQuerySecurityAttributesToken
 add_subdirectory(onecoreuapcommonproxystub)
 add_subdirectory(rometadata)
