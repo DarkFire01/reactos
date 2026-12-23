@@ -10,4 +10,5 @@ add_subdirectory(appextension)
 #add_subdirectory(kernel.appcore) # needs NtQuerySecurityAttributesToken
 add_subdirectory(onecoreuapcommonproxystub)
 add_subdirectory(rometadata)
+add_subdirectory(winlangdb)
 add_subdirectory(wintypes)
