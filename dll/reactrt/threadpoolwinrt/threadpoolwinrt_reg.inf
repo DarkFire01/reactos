@@ -1,0 +1,18 @@
+; threadpoolwinrt activatable classes
+[AddReg]
+HKLM,"SOFTWARE\Microsoft\WindowsRuntime\ActivatableClassId\Windows.System.Threading.Core.PreallocatedWorkItem","DllPath",0x00020000,"%SystemRoot%\system32\threadpoolwinrt.dll"
+HKLM,"SOFTWARE\Microsoft\WindowsRuntime\ActivatableClassId\Windows.System.Threading.Core.PreallocatedWorkItem","ActivationType",0x00010001,0x00000000
+HKLM,"SOFTWARE\Microsoft\WindowsRuntime\ActivatableClassId\Windows.System.Threading.Core.PreallocatedWorkItem","Threading",0x00010001,0x00000000
+HKLM,"SOFTWARE\Microsoft\WindowsRuntime\ActivatableClassId\Windows.System.Threading.Core.PreallocatedWorkItem","TrustLevel",0x00010001,0x00000000
+HKLM,"SOFTWARE\Microsoft\WindowsRuntime\ActivatableClassId\Windows.System.Threading.Core.SignalNotifier","DllPath",0x00020000,"%SystemRoot%\system32\threadpoolwinrt.dll"
+HKLM,"SOFTWARE\Microsoft\WindowsRuntime\ActivatableClassId\Windows.System.Threading.Core.SignalNotifier","ActivationType",0x00010001,0x00000000
+HKLM,"SOFTWARE\Microsoft\WindowsRuntime\ActivatableClassId\Windows.System.Threading.Core.SignalNotifier","Threading",0x00010001,0x00000000
+HKLM,"SOFTWARE\Microsoft\WindowsRuntime\ActivatableClassId\Windows.System.Threading.Core.SignalNotifier","TrustLevel",0x00010001,0x00000000
+HKLM,"SOFTWARE\Microsoft\WindowsRuntime\ActivatableClassId\Windows.System.Threading.ThreadPool","DllPath",0x00020000,"%SystemRoot%\system32\threadpoolwinrt.dll"
+HKLM,"SOFTWARE\Microsoft\WindowsRuntime\ActivatableClassId\Windows.System.Threading.ThreadPool","ActivationType",0x00010001,0x00000000
+HKLM,"SOFTWARE\Microsoft\WindowsRuntime\ActivatableClassId\Windows.System.Threading.ThreadPool","Threading",0x00010001,0x00000000
+HKLM,"SOFTWARE\Microsoft\WindowsRuntime\ActivatableClassId\Windows.System.Threading.ThreadPool","TrustLevel",0x00010001,0x00000000
+HKLM,"SOFTWARE\Microsoft\WindowsRuntime\ActivatableClassId\Windows.System.Threading.ThreadPoolTimer","DllPath",0x00020000,"%SystemRoot%\system32\threadpoolwinrt.dll"
+HKLM,"SOFTWARE\Microsoft\WindowsRuntime\ActivatableClassId\Windows.System.Threading.ThreadPoolTimer","ActivationType",0x00010001,0x00000000
+HKLM,"SOFTWARE\Microsoft\WindowsRuntime\ActivatableClassId\Windows.System.Threading.ThreadPoolTimer","Threading",0x00010001,0x00000000
+HKLM,"SOFTWARE\Microsoft\WindowsRuntime\ActivatableClassId\Windows.System.Threading.ThreadPoolTimer","TrustLevel",0x00010001,0x00000000
