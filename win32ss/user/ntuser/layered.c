@@ -52,7 +52,7 @@ IntDestroyLayeredWindow(
 
    UserRemoveProp(pWnd, AtomLayer, TRUE);
    if (pLrdProp->hbmLayer)
-      GreDeleteObject(pLrdProp->hbmLayer);
+      EngDeleteSurface((HSURF)pLrdProp->hbmLayer);
    ExFreePoolWithTag(pLrdProp, USERTAG_REDIRECT);
 }
 
@@ -210,7 +210,7 @@ IntCaptureLayer(
 
       GreSetObjectOwner(hbm, GDI_OBJ_HMGR_PUBLIC);
       if (pLrdProp->hbmLayer)
-         GreDeleteObject(pLrdProp->hbmLayer);
+         EngDeleteSurface((HSURF)pLrdProp->hbmLayer);
       pLrdProp->hbmLayer = hbm;
       pLrdProp->LayerSize.cx = cx;
       pLrdProp->LayerSize.cy = cy;

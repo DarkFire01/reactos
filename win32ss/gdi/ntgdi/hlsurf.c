@@ -69,7 +69,7 @@ GreCreateLogicalSurface(
     Surface->Dirty = IntSysCreateRectpRgn(0, 0, 0, 0);
     if (!Surface->Dirty)
     {
-        GreDeleteObject(Surface->hbm);
+        EngDeleteSurface((HSURF)Surface->hbm);
         EngFreeSectionMem(Surface->Section, NULL);
         goto Fail;
     }
@@ -116,7 +116,8 @@ GreDeleteLogicalSurface(
     EngReleaseSemaphore(ghsemLogicalSurfaces);
 
     REGION_Delete(Surface->Dirty);
-    GreDeleteObject(Surface->hbm);
+    /* The public bitmap owns the session view until its last DC lets go. */
+    EngDeleteSurface((HSURF)Surface->hbm);
     EngFreeSectionMem(Surface->Section, NULL);
     ExFreePoolWithTag(Surface, TAG_LSURF);
 }
