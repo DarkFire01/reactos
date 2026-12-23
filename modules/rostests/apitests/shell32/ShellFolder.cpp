@@ -201,6 +201,36 @@ TestControlPanelPaths(VOID)
     }
     hr = panel->GetPath(L"ReactOS.Tests.UnregisteredItem", path, ARRAYSIZE(path));
     ok(FAILED(hr), "Unexpected success for unknown canonical name\n");
+
+    static const struct
+    {
+        PCWSTR Name;
+        PCWSTR Id;
+    } pages[] =
+    {
+        { L"Microsoft.System", L"{BB06C0E4-D293-4F75-8A90-CB05B6477EEE}" },
+        { L"Microsoft.PowerOptions", L"{025A5937-A6BE-4686-A844-36FE4BEC8B6D}" },
+        { L"Microsoft.UserAccounts", L"{60632754-C523-4B62-B45C-4172DA012619}" },
+        { L"Microsoft.Personalization", L"{ED834ED6-4B5A-4BFE-8F11-A626DCB6A921}" },
+        { L"Microsoft.Display", L"{C555438B-3C23-4769-A71F-B6D3D9B6053A}" },
+        { L"Microsoft.NetworkAndSharingCenter", L"{8E908FC9-BECC-40F6-915B-F4CA0E70D03D}" }
+    };
+    for (UINT i = 0; i < ARRAYSIZE(pages); ++i)
+    {
+        hr = panel->GetPath(pages[i].Name, path, ARRAYSIZE(path));
+        if (FAILED(hr))
+        {
+            skip("Page %ls unavailable: %#lx\n", pages[i].Name, hr);
+            continue;
+        }
+        PCWSTR id = wcsrchr(path, L'{');
+        ok(id && !lstrcmpiW(id, pages[i].Id), "Unexpected path for %ls: %ls\n", pages[i].Name, path);
+        PIDLIST_ABSOLUTE pidl = NULL;
+        SFGAOF attributes = SFGAO_FOLDER;
+        hr = SHParseDisplayName(path, NULL, &pidl, SFGAO_FOLDER, &attributes);
+        ok(hr == S_OK && pidl && (attributes & SFGAO_FOLDER), "Cannot parse %ls: %#lx\n", path, hr);
+        ILFree(pidl);
+    }
 }
 
 START_TEST(ShellFolder)
