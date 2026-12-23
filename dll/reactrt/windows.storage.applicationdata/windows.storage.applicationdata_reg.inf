@@ -1,0 +1,10 @@
+; Windows.Storage.ApplicationData activatable classes; Windows registers them for the multithreaded apartment
+[AddReg]
+HKLM,"SOFTWARE\Microsoft\WindowsRuntime\ActivatableClassId\Windows.Storage.ApplicationData","DllPath",0x00020000,"%SystemRoot%\system32\Windows.Storage.ApplicationData.dll"
+HKLM,"SOFTWARE\Microsoft\WindowsRuntime\ActivatableClassId\Windows.Storage.ApplicationData","ActivationType",0x00010001,0x00000000
+HKLM,"SOFTWARE\Microsoft\WindowsRuntime\ActivatableClassId\Windows.Storage.ApplicationData","Threading",0x00010001,0x00000002
+HKLM,"SOFTWARE\Microsoft\WindowsRuntime\ActivatableClassId\Windows.Storage.ApplicationData","TrustLevel",0x00010001,0x00000000
+HKLM,"SOFTWARE\Microsoft\WindowsRuntime\ActivatableClassId\Windows.Storage.ApplicationDataCompositeValue","DllPath",0x00020000,"%SystemRoot%\system32\Windows.Storage.ApplicationData.dll"
+HKLM,"SOFTWARE\Microsoft\WindowsRuntime\ActivatableClassId\Windows.Storage.ApplicationDataCompositeValue","ActivationType",0x00010001,0x00000000
+HKLM,"SOFTWARE\Microsoft\WindowsRuntime\ActivatableClassId\Windows.Storage.ApplicationDataCompositeValue","Threading",0x00010001,0x00000002
+HKLM,"SOFTWARE\Microsoft\WindowsRuntime\ActivatableClassId\Windows.Storage.ApplicationDataCompositeValue","TrustLevel",0x00010001,0x00000000
