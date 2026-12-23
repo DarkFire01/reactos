@@ -17,6 +17,7 @@ extern void func_nostartup(void);
 extern void func_open_osfhandle(void);
 extern void func_recv(void);
 extern void func_send(void);
+extern void func_udp_queue(void);
 extern void func_WSAAsync(void);
 extern void func_WSAConnect(void);
 extern void func_WSAIoctl(void);
@@ -40,6 +41,7 @@ const struct test winetest_testlist[] =
     { "open_osfhandle", func_open_osfhandle },
     { "recv", func_recv },
     { "send", func_send },
+    { "udp_queue", func_udp_queue },
     { "WSAAsync", func_WSAAsync },
     { "WSAConnect", func_WSAConnect },
     { "WSAIoctl", func_WSAIoctl },

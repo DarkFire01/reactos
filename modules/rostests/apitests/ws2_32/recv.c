@@ -403,3 +403,110 @@ START_TEST(recv)
     Test_Overread();
 }
 
+static
+BOOL
+WaitForDatagram(
+    _In_ SOCKET Receiver,
+    _In_ LONG TimeoutMs)
+{
+    fd_set Readable;
+    struct timeval Timeout;
+    int Result;
+
+    Timeout.tv_sec = TimeoutMs / 1000;
+    Timeout.tv_usec = (TimeoutMs % 1000) * 1000;
+    FD_ZERO(&Readable);
+    FD_SET(Receiver, &Readable);
+    Result = select(0, &Readable, NULL, NULL, &Timeout);
+    ok(Result != SOCKET_ERROR, "select failed with %d\n", WSAGetLastError());
+    return Result == 1;
+}
+
+static
+VOID
+TestDatagramQueue(
+    _In_ INT Capacity)
+{
+    SOCKET Sender, Receiver;
+    struct sockaddr_in Address = {0};
+    INT Options[] = { SO_SNDBUF, SO_RCVBUF };
+    INT Size, Length, Result, Received;
+    CHAR Packet[512] = {0};
+    ULONG Index;
+
+    Receiver = socket(AF_INET, SOCK_DGRAM, IPPROTO_UDP);
+    Sender = socket(AF_INET, SOCK_DGRAM, IPPROTO_UDP);
+    ok(Receiver != INVALID_SOCKET && Sender != INVALID_SOCKET, "socket failed with %d\n", WSAGetLastError());
+    if (Receiver == INVALID_SOCKET || Sender == INVALID_SOCKET)
+        goto Cleanup;
+
+    Address.sin_family = AF_INET;
+    Address.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
+    Result = bind(Receiver, (SOCKADDR *)&Address, sizeof(Address));
+    ok(!Result, "bind failed with %d\n", WSAGetLastError());
+    if (Result)
+        goto Cleanup;
+    Length = sizeof(Address);
+    Result = getsockname(Receiver, (SOCKADDR *)&Address, &Length);
+    ok(!Result, "getsockname failed with %d\n", WSAGetLastError());
+    if (Result)
+        goto Cleanup;
+
+    for (Index = 0; Index < ARRAYSIZE(Options); Index++)
+    {
+        Size = Capacity;
+        Result = setsockopt(Receiver, SOL_SOCKET, Options[Index], (const char *)&Size, sizeof(Size));
+        ok(!Result, "setsockopt failed with %d\n", WSAGetLastError());
+        ok(Size == Capacity, "Option %d changed input to %d\n", Options[Index], Size);
+        Size = 0;
+        Length = sizeof(Size);
+        Result = getsockopt(Receiver, SOL_SOCKET, Options[Index], (char *)&Size, &Length);
+        ok(!Result, "getsockopt failed with %d\n", WSAGetLastError());
+        ok(Size == Capacity, "Option %d returned %d, expected %d\n", Options[Index], Size, Capacity);
+    }
+
+    /* Send 12 KiB before draining the socket so the smaller queue overflows. */
+    for (Index = 0; Index < 24; Index++)
+    {
+        Result = sendto(Sender, Packet, sizeof(Packet), 0, (SOCKADDR *)&Address, sizeof(Address));
+        ok(Result == sizeof(Packet), "sendto returned %d\n", Result);
+    }
+    Sleep(200);
+    Received = 0;
+    while (Received < 24 && WaitForDatagram(Receiver, 200))
+    {
+        Result = recv(Receiver, Packet, sizeof(Packet), 0);
+        ok(Result == sizeof(Packet), "recv returned %d\n", Result);
+        if (Result != sizeof(Packet))
+            break;
+        Received++;
+    }
+    ok(Received > 0 && (Capacity < 12288 || Received == 24),
+       "Received %d of 24 datagrams with capacity %d\n", Received, Capacity);
+
+    Result = sendto(Sender, "X", 1, 0, (SOCKADDR *)&Address, sizeof(Address));
+    ok(Result == 1, "Marker send failed with %d\n", WSAGetLastError());
+    Result = WaitForDatagram(Receiver, 1000) ? recv(Receiver, Packet, sizeof(Packet), 0) : 0;
+    ok(Result == 1 && Packet[0] == 'X', "No marker after draining a %d byte queue\n", Capacity);
+
+Cleanup:
+    if (Receiver != INVALID_SOCKET)
+        closesocket(Receiver);
+    if (Sender != INVALID_SOCKET)
+        closesocket(Sender);
+}
+
+START_TEST(udp_queue)
+{
+    WSADATA Data;
+    int Result = WSAStartup(MAKEWORD(2, 2), &Data);
+
+    ok(!Result, "WSAStartup returned %d\n", Result);
+    if (!Result)
+    {
+        TestDatagramQueue(65536);
+        TestDatagramQueue(8192);
+        WSACleanup();
+    }
+}
+
