@@ -23,5 +23,6 @@ add_subdirectory(onecoreuapcommonproxystub)
 add_subdirectory(rometadata)
 add_subdirectory(sihost)
 #add_subdirectory(textinputframework) # needs the RtlWnf functions
+add_subdirectory(textinputhost)
 add_subdirectory(winlangdb)
 add_subdirectory(wintypes)
