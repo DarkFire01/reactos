@@ -19,7 +19,7 @@
 #include <objbase.h>
 #include <shlobj.h>
 #include <shlwapi.h>
-#include <propsys.h>
+#include <reactos/shacct.h>
 #include <userenv.h>
 #undef WIN32_NO_STATUS
 #include <ntstatus.h>
@@ -32,51 +32,17 @@
 
 #include "resource.h"
 
-EXTERN_C const CLSID CLSID_LocalUserAccounts;
-EXTERN_C const IID IID_ILocalUserAccounts;
-
 EXTERN_C const PROPERTYKEY PKEY_SAM_Name;
 EXTERN_C const PROPERTYKEY PKEY_SAM_FullName;
 EXTERN_C const PROPERTYKEY PKEY_SAM_AdminComment;
 EXTERN_C const PROPERTYKEY PKEY_SAM_UserComment;
 EXTERN_C const PROPERTYKEY PKEY_SAM_SecurityID;
 EXTERN_C const PROPERTYKEY PKEY_SAM_UserAccountControl;
-EXTERN_C const PROPERTYKEY PKEY_SAM_UserPicture;
 EXTERN_C const PROPERTYKEY PKEY_SAM_Type;
 EXTERN_C const PROPERTYKEY PKEY_SAM_ResidualID;
 
 /* Value of PKEY_SAM_Type for user accounts */
 #define SAM_ACCOUNT_TYPE_USER   1
-
-/* Local user accounts of the account domain, then of the builtin domain */
-MIDL_INTERFACE("3C708557-C99D-4FA3-9231-56518418B4E4")
-ILocalUserAccounts : public IUnknown
-{
-    STDMETHOD(GetEnumerator)(
-        _COM_Outptr_ IUnknown **ppunkEnum) PURE;
-    STDMETHOD(GetCount)(
-        _Out_ UINT *pcAccounts) PURE;
-    STDMETHOD(GetAt)(
-        _In_ UINT iAccount,
-        _COM_Outptr_ IPropertyStore **ppps) PURE;
-    STDMETHOD(Reset)() PURE;
-    STDMETHOD(Create)(
-        _In_ PCWSTR pszUserName,
-        _COM_Outptr_ IPropertyStore **ppps) PURE;
-    STDMETHOD(Delete)(
-        _In_ IPropertyStore *pps) PURE;
-    STDMETHOD(FindByName)(
-        _In_ PCWSTR pszUserName,
-        _COM_Outptr_ IPropertyStore **ppps) PURE;
-    STDMETHOD(FindByRID)(
-        _In_ ULONG ulRid,
-        _COM_Outptr_ IPropertyStore **ppps) PURE;
-    STDMETHOD(Advise)(
-        _In_ IUnknown *punkNotify,
-        _Out_ DWORD *pdwCookie) PURE;
-    STDMETHOD(Unadvise)(
-        _In_ DWORD dwCookie) PURE;
-};
 
 /* samutil.cpp */
 HRESULT

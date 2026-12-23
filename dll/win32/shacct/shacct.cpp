@@ -9,11 +9,6 @@
 
 #define USER_PICTURES_FOLDER L"Microsoft\\User Account Pictures"
 
-EXTERN_C const CLSID CLSID_LocalUserAccounts =
-    { 0x4f6bcd94, 0xc2a5, 0x42ce, { 0x8d, 0xbc, 0x31, 0xe7, 0x94, 0xbe, 0x46, 0x30 } };
-EXTERN_C const IID IID_ILocalUserAccounts =
-    { 0x3c708557, 0xc99d, 0x4fa3, { 0x92, 0x31, 0x56, 0x51, 0x84, 0x18, 0xb4, 0xe4 } };
-
 #define SAM_FMTID { 0x705d8364, 0x7547, 0x468c, { 0x8c, 0x88, 0x84, 0x86, 0x0b, 0xcb, 0xed, 0x4c } }
 
 EXTERN_C const PROPERTYKEY PKEY_SAM_Name = { SAM_FMTID, 2 };
@@ -22,7 +17,6 @@ EXTERN_C const PROPERTYKEY PKEY_SAM_AdminComment = { SAM_FMTID, 14 };
 EXTERN_C const PROPERTYKEY PKEY_SAM_UserComment = { SAM_FMTID, 16 };
 EXTERN_C const PROPERTYKEY PKEY_SAM_SecurityID = { SAM_FMTID, 18 };
 EXTERN_C const PROPERTYKEY PKEY_SAM_UserAccountControl = { SAM_FMTID, 19 };
-EXTERN_C const PROPERTYKEY PKEY_SAM_UserPicture = { SAM_FMTID, 24 };
 EXTERN_C const PROPERTYKEY PKEY_SAM_Type = { SAM_FMTID, 32 };
 EXTERN_C const PROPERTYKEY PKEY_SAM_ResidualID = { SAM_FMTID, 103 };
 
