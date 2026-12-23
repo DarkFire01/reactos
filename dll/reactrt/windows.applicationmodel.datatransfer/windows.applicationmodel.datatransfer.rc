@@ -1,0 +1,28 @@
+#include <windef.h>
+#include <winuser.h>
+#include "resource.h"
+
+#define REACTOS_VERSION_DLL
+#define REACTOS_STR_FILE_DESCRIPTION  "Windows.ApplicationModel.DataTransfer clipboard and data packages"
+#define REACTOS_STR_INTERNAL_NAME     "windows.applicationmodel.datatransfer"
+#define REACTOS_STR_ORIGINAL_FILENAME "Windows.ApplicationModel.DataTransfer.dll"
+#include <reactos/version.rc>
+
+STRINGTABLE
+BEGIN
+    IDS_DT_BAD_URI "The ""UniformResourceLocatorW"" format provided by the source app cannot be converted into a Uri object."
+    IDS_DT_BAD_CF_BITMAP "The CF_BITMAP format provided by the source app cannot be converted into a stream object."
+    IDS_DT_BAD_HBITMAP "Unable to create HBITMAP from the bitmap stream."
+    IDS_DT_UNSUPPORTED_TYPE "DataPackage does not support the data type of the value."
+    IDS_DT_PROVIDER_TIMEOUT "The source app's delegate did not provide the data for the requested format within the allotted time."
+    IDS_DT_PROVIDER_NO_DATA "The source app's delegate did not provide the data for the requested format."
+    IDS_DT_NOT_TEXT "The content of the requested format provided by the source app cannot be converted to a string, most likely due to unsupported characters."
+    IDS_DT_BAD_ITEMS "Unable to create StorageItems from the passed in object."
+    IDS_DT_NO_FORMAT "DataPackage does not contain the specified format. Verify its presence using DataPackageView.Contains or DataPackageView.AvailableFormats."
+    IDS_DT_NO_MEDIUM "DataPackage does not support the type of storage medium provided by the source app."
+    IDS_DT_EMPTY_ITEMS "The collection is empty. Add at least one StorageItem object."
+    IDS_DT_BAD_FORMATETC "The source app does not provide data for the requested format in a configuration (FORMATETC) supported by DataPackage."
+    IDS_DT_TYPE_MISMATCH "Data type of the value does not match expected data type for the specified format."
+    IDS_DT_SET_AFTER_COMPLETE "DataProviderRequest.SetData() cannot be called after DataProviderDeferral.Complete() has been called."
+    IDS_DT_SET_WITHOUT_DEFERRAL "DataProviderRequest.SetData() cannot be called after DataProviderHandler delegate returned without acquiring deferral object. Use DataProviderRequest.GetDeferral() method before calling any asynchronous methods inside the delegate. Call Complete() method on the deferral object after the final call to SetData()."
+END

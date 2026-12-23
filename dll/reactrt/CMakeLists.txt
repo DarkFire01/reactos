@@ -30,5 +30,6 @@ add_subdirectory(threadpoolwinrt)
 #add_subdirectory(twinui) # needs the RtlWnf functions and GetApplicationUserModelId in kernel32
 #add_subdirectory(twinui.pcshell) # needs the RtlWnf functions and GetApplicationUserModelId in kernel32
 #add_subdirectory(windows.applicationmodel) # needs kernel.appcore and NtQuerySecurityAttributesToken
+add_subdirectory(windows.applicationmodel.datatransfer)
 add_subdirectory(winlangdb)
 add_subdirectory(wintypes)
