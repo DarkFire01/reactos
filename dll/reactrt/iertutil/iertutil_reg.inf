@@ -1,0 +1,10 @@
+; iertutil activatable classes
+[AddReg]
+HKLM,"SOFTWARE\Microsoft\WindowsRuntime\ActivatableClassId\Windows.Foundation.Uri","DllPath",0x00020000,"%SystemRoot%\system32\iertutil.dll"
+HKLM,"SOFTWARE\Microsoft\WindowsRuntime\ActivatableClassId\Windows.Foundation.Uri","ActivationType",0x00010001,0x00000000
+HKLM,"SOFTWARE\Microsoft\WindowsRuntime\ActivatableClassId\Windows.Foundation.Uri","Threading",0x00010001,0x00000000
+HKLM,"SOFTWARE\Microsoft\WindowsRuntime\ActivatableClassId\Windows.Foundation.Uri","TrustLevel",0x00010001,0x00000000
+HKLM,"SOFTWARE\Microsoft\WindowsRuntime\ActivatableClassId\Windows.Foundation.WwwFormUrlDecoder","DllPath",0x00020000,"%SystemRoot%\system32\iertutil.dll"
+HKLM,"SOFTWARE\Microsoft\WindowsRuntime\ActivatableClassId\Windows.Foundation.WwwFormUrlDecoder","ActivationType",0x00010001,0x00000000
+HKLM,"SOFTWARE\Microsoft\WindowsRuntime\ActivatableClassId\Windows.Foundation.WwwFormUrlDecoder","Threading",0x00010001,0x00000000
+HKLM,"SOFTWARE\Microsoft\WindowsRuntime\ActivatableClassId\Windows.Foundation.WwwFormUrlDecoder","TrustLevel",0x00010001,0x00000000
