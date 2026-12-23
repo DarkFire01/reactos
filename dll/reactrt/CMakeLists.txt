@@ -3,6 +3,7 @@
 add_subdirectory(ReactRTCPP)
 add_subdirectory(include)
 #add_subdirectory(activationmanager) # needs kernel.appcore
+#add_subdirectory(appexecutionalias) # needs kernel.appcore
 #add_subdirectory(appxdeploy) # needs kernel.appcore and AddMandatoryAce
 #add_subdirectory(kernel.appcore) # needs NtQuerySecurityAttributesToken
 add_subdirectory(onecoreuapcommonproxystub)
