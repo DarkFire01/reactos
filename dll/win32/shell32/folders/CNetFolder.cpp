@@ -22,6 +22,7 @@
  */
 
 #include <precomp.h>
+#include "PanelCatalog.h"
 
 WINE_DEFAULT_DEBUG_CHANNEL (shell);
 
@@ -216,7 +217,7 @@ static HRESULT CALLBACK CNetFolderBackgroundMenuCB(IShellFolder *psf, HWND hwnd,
     enum { IDC_PROPERTIES };
     if (uMsg == DFM_INVOKECOMMAND && wParam == IDC_PROPERTIES)
     {
-        return SHELL_ExecuteControlPanelCPL(hwnd, L"ncpa.cpl") ? S_OK : E_FAIL;
+        return Panel::Navigate(hwnd, NULL, Panel::NetworkCenter);
     }
     else if (uMsg == DFM_MERGECONTEXTMENU) // TODO: DFM_MERGECONTEXTMENU_BOTTOM
     {

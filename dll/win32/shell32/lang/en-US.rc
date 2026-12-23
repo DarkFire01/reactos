@@ -1,5 +1,73 @@
 LANGUAGE LANG_ENGLISH, SUBLANG_ENGLISH_US
 
+IDD_SAVE_DESKTOP DIALOGEX 0, 0, 221, 75
+STYLE DS_SETFONT | DS_CENTER | DS_MODALFRAME | WS_POPUP | WS_CAPTION | WS_SYSMENU
+CAPTION "Save theme"
+FONT 9, "Source Sans Pro"
+BEGIN
+    LTEXT "Theme name", -1, 9, 8, 200, 10
+    EDITTEXT IDC_DESKTOP_NAME, 9, 21, 203, 14, ES_AUTOHSCROLL
+    DEFPUSHBUTTON "&Save", IDOK, 92, 49, 58, 16
+    PUSHBUTTON "Cancel", IDCANCEL, 154, 49, 58, 16
+END
+
+IDD_NET_RENAME DIALOGEX 0, 0, 223, 73
+STYLE DS_SETFONT | DS_CENTER | DS_MODALFRAME | WS_POPUP | WS_CAPTION | WS_SYSMENU
+CAPTION "Rename connection"
+FONT 9, "Source Sans Pro"
+BEGIN
+    LTEXT "Connection name", -1, 9, 8, 204, 11
+    EDITTEXT IDC_NET_NAME, 9, 22, 204, 14, ES_AUTOHSCROLL
+    DEFPUSHBUTTON "OK", IDOK, 93, 47, 58, 16
+    PUSHBUTTON "Cancel", IDCANCEL, 155, 47, 58, 16
+END
+
+IDD_NET_STATUS DIALOGEX 0, 0, 267, 268
+STYLE DS_SETFONT | DS_CENTER | DS_MODALFRAME | WS_POPUP | WS_CAPTION | WS_SYSMENU
+CAPTION "Connection Status"
+FONT 9, "Source Sans Pro"
+BEGIN
+    ICON IDI_SHELL_NETWORK_CONNECTIONS, -1, 11, 9, 22, 22
+    LTEXT "", IDC_NET_NAME, 42, 8, 215, 12, SS_NOPREFIX | SS_ENDELLIPSIS
+    LTEXT "", IDC_NET_DEVICE, 42, 21, 215, 12, SS_NOPREFIX | SS_ENDELLIPSIS
+    GROUPBOX "Connection", -1, 9, 38, 249, 120
+    LTEXT "Status", -1, 19, 52, 84, 11
+    LTEXT "", IDC_NET_STATE, 108, 52, 144, 11, SS_NOPREFIX | SS_ENDELLIPSIS
+    LTEXT "Speed", -1, 19, 67, 84, 11
+    LTEXT "", IDC_NET_SPEED, 108, 67, 144, 11
+    LTEXT "IPv4 address", -1, 19, 82, 84, 11
+    LTEXT "", IDC_NET_IPV4, 108, 82, 144, 11
+    LTEXT "Subnet mask", -1, 19, 97, 84, 11
+    LTEXT "", IDC_NET_MASK, 108, 97, 144, 11
+    LTEXT "Default gateway", -1, 19, 112, 84, 11
+    LTEXT "", IDC_NET_GATEWAY, 108, 112, 144, 11
+    LTEXT "DNS server", -1, 19, 127, 84, 11
+    LTEXT "", IDC_NET_DNS, 108, 127, 144, 11
+    LTEXT "Physical address", -1, 19, 142, 84, 11
+    LTEXT "", IDC_NET_MAC, 108, 142, 144, 11
+    GROUPBOX "Activity", -1, 9, 162, 249, 38
+    LTEXT "Sent", -1, 19, 178, 30, 11
+    LTEXT "", IDC_NET_SENT, 51, 178, 70, 11
+    LTEXT "Received", -1, 135, 178, 41, 11
+    LTEXT "", IDC_NET_RECEIVED, 180, 178, 72, 11
+    PUSHBUTTON "&Properties", IDC_NET_PROPERTIES, 9, 208, 76, 17
+    PUSHBUTTON "&Disable", IDC_NET_TOGGLE, 95, 208, 76, 17
+    PUSHBUTTON "D&iagnose", IDC_NET_DIAGNOSE, 181, 208, 77, 17
+    DEFPUSHBUTTON "Close", IDOK, 195, 241, 63, 17
+END
+
+IDD_KEEP_DISPLAY DIALOGEX 0, 0, 243, 80
+STYLE DS_SETFONT | DS_CENTER | DS_MODALFRAME | WS_POPUP | WS_CAPTION | WS_SYSMENU
+EXSTYLE WS_EX_TOPMOST
+CAPTION "Display settings"
+FONT 9, "Source Sans Pro"
+BEGIN
+    LTEXT "Do you want to keep these display settings?", -1, 10, 10, 225, 13
+    LTEXT "", IDC_REVERT_TIME, 10, 28, 225, 15
+    PUSHBUTTON "&Keep changes", IDOK, 80, 54, 80, 16
+    DEFPUSHBUTTON "&Revert", IDCANCEL, 166, 54, 67, 16
+END
+
 MENU_001 MENUEX
 BEGIN
     MENUITEM "Lar&ge Icons", FCIDM_SHVIEW_BIGICON
@@ -824,7 +892,7 @@ BEGIN
     IDS_CP_POWER "Change power settings"
     IDS_CP_AUDIO "Manage audio devices"
     IDS_CP_MOUSE "Change mouse settings"
-    IDS_CP_USERS "Manage user accounts"
+    IDS_CP_USERS "Change your account settings"
     IDS_CP_EASE "Adjust accessibility settings"
     IDS_CP_INTERNET "Change Internet options"
     IDS_CP_INFO "View system information"
@@ -833,6 +901,166 @@ BEGIN
     IDS_CP_DISPLAY "Display"
     IDS_CP_PERSONAL "Personalization"
     IDS_CP_DOMAIN "User Accounts"
+    IDS_PAGE_BACKGROUND "Desktop Background"
+    IDS_PAGE_COLOR "Window Color"
+    IDS_PAGE_RESOLUTION "Screen Resolution"
+    IDS_PAGE_NETCENTER "Network and Sharing Center"
+    IDS_PAGE_CONNECTIONS "Network Connections"
+    IDS_PAGE_NETSETUP "Set up a new connection or network"
+    IDS_PAGE_DIAGNOSE "Network Diagnostics"
+    IDS_CP_NETSTATUS "View network status and tasks"
+    IDS_CP_DIAGNOSE "Troubleshoot network problems"
+    IDS_PAGE_SYSTEM "System"
+    IDS_SYS_HEADING "View basic information about your computer"
+    IDS_SYS_EDITION "ReactOS edition"
+    IDS_SYS_BUILD "Build %s"
+    IDS_SYS_LICENSE "View the ReactOS license"
+    IDS_SYS_PROCESSOR "Processor"
+    IDS_SYS_MODEL "Model"
+    IDS_SYS_RAM "Installed memory (RAM)"
+    IDS_SYS_USABLE "Usable memory (RAM)"
+    IDS_SYS_BOTH "%s (%s usable)"
+    IDS_SYS_TYPE "System type"
+    IDS_SYS_COMPUTER "Computer name, domain, and workgroup settings"
+    IDS_SYS_NAME "Computer name"
+    IDS_SYS_FULLNAME "Full computer name"
+    IDS_SYS_DESCRIPTION "Computer description"
+    IDS_SYS_DOMAIN "Domain"
+    IDS_SYS_WORKGROUP "Workgroup"
+    IDS_SYS_CHANGE "Change settings"
+    IDS_SYS_RENAME "Change computer name or workgroup"
+    IDS_SYS_ADVANCED "Advanced system settings"
+    IDS_SYS_DEVICE "Device Manager"
+    IDS_SYS_POWER "Power Options"
+    IDS_SYS_TOOLS "Advanced settings"
+    IDS_SYS_ENVIRONMENT "Environment variables"
+    IDS_SYS_PERFORMANCE "Performance options"
+    IDS_SYS_VIRTUAL "Virtual memory"
+    IDS_SYS_STARTUP "Startup and recovery"
+    IDS_SYS_UNAVAILABLE "Not available"
+    IDS_SYS_FAILED "ReactOS could not open this setting."
+    IDS_SYS_PLATFORM "%u-bit operating system, %s processor"
+    IDS_SYS_BITS "%u-bit operating system"
+    IDS_SYS_UNJOINED "Not joined"
+    IDS_SYS_CPU_64 "x64-based"
+    IDS_SYS_CPU_32 "x86-based"
+    IDS_SYS_CPU_ARM64 "ARM64-based"
+    IDS_SYS_CPU_ARM "ARM-based"
+    IDS_SYS_COPY "Copy system information"
+    IDS_SYS_COPY_FAILED "ReactOS could not copy the system information."
+    IDS_PWR_EDIT "Edit Plan Settings"
+    IDS_PWR_BUTTONS "System Settings"
+    IDS_PWR_CREATE "Create a power plan"
+    IDS_PWR_CHANGE "Change plan settings"
+    IDS_PWR_ACTIONS "Choose what the power buttons do"
+    IDS_PWR_CHOOSE "Choose a power plan"
+    IDS_PWR_INTRO "A power plan controls how your computer uses energy."
+    IDS_PWR_PREFERRED "Preferred plans"
+    IDS_PWR_MORE "Show additional plans"
+    IDS_PWR_LESS "Hide additional plans"
+    IDS_PWR_RECOMMENDED "%s (recommended)"
+    IDS_PWR_UNKNOWN "Unnamed plan"
+    IDS_PWR_SIDEBUTTONS "Power button settings"
+    IDS_PWR_SIDECREATE "Create a power plan"
+    IDS_PWR_SIDEEDIT "Edit the active plan"
+    IDS_PWR_LEGACY "Classic power settings"
+    IDS_PWR_FAIL "ReactOS could not read the power plans."
+    IDS_PWR_NOACCESS "ReactOS could not save the power settings. Check your permissions and try again."
+    IDS_PWR_SWITCHFAIL "ReactOS could not activate this power plan."
+    IDS_PWR_HEAD "Change settings for the plan: %s"
+    IDS_PWR_DETAIL "Choose when to turn off the display, stop the hard disk, or put the computer to sleep."
+    IDS_PWR_DC "On battery"
+    IDS_PWR_AC "Plugged in"
+    IDS_PWR_DISPLAY "Turn off the display"
+    IDS_PWR_DISK "Turn off the hard disk"
+    IDS_PWR_SLEEP "Put the computer to sleep"
+    IDS_PWR_SAVE "Save changes"
+    IDS_PWR_CANCEL "Cancel"
+    IDS_PWR_DEFAULTS "Restore default times for this plan"
+    IDS_PWR_DELETE "Delete this plan"
+    IDS_PWR_CONFIRM "Delete the power plan ""%s""?\n\nThis cannot be undone."
+    IDS_PWR_DELETEFAIL "ReactOS could not delete this power plan."
+    IDS_PWR_MINUTE "1 minute"
+    IDS_PWR_MINUTES "%u minutes"
+    IDS_PWR_HOUR "1 hour"
+    IDS_PWR_HOURS "%u hours"
+    IDS_PWR_SECONDS "%u seconds"
+    IDS_PWR_NEVER "Never"
+    IDS_PWR_NOTAVAILABLE "Unavailable"
+    IDS_PWR_OFF "Shut down"
+    IDS_PWR_HIBERNATE "Hibernate"
+    IDS_PWR_SUSPEND "Sleep"
+    IDS_PWR_NOTHING "Do nothing"
+    IDS_PWR_PRESSPOWER "When I press the power button"
+    IDS_PWR_PRESSSLEEP "When I press the sleep button"
+    IDS_PWR_CLOSELID "When I close the lid"
+    IDS_PWR_GLOBAL "These changes apply to all your power plans."
+    IDS_PWR_NOBUTTON "ReactOS did not detect any configurable power buttons or a lid."
+    IDS_PWR_TEMPLATE "Start with an existing plan. You can change the settings of your new plan later."
+    IDS_PWR_NAME "Plan name"
+    IDS_PWR_FROM "Copy settings from"
+    IDS_PWR_NEW "My custom plan %u"
+    IDS_PWR_MAKE "Create"
+    IDS_PWR_INVALID "Enter a unique name for your power plan."
+    IDS_PWR_DUPFAIL "ReactOS could not create this power plan."
+    IDS_PWR_AUTO "The new plan becomes active when you create it."
+    IDS_PWR_CUSTOM "Custom power plan"
+    IDS_PWR_STALE "These settings have changed. Refresh the page and try again."
+    IDS_PWR_OTHER "Current setting (%u)"
+    IDS_PWR_RESETFAIL "ReactOS could not load the default settings."
+    IDS_PWR_ROLLBACK "Some changes could not be undone. Refresh the page to check your power settings."
+    IDS_PWR_UNSUPPORTED "Sleep is unavailable on this computer."
+    IDS_PWR_RETURN "Back to Power Options"
+    IDS_ACCT_HOME "User Accounts"
+    IDS_ACCT_MANAGE "Manage Accounts"
+    IDS_ACCT_PICTURE "Change your picture"
+    IDS_ACCT_NAME "Change your account name"
+    IDS_ACCT_PASSWORD "Change your password"
+    IDS_ACCT_OTHERS "Manage another account"
+    IDS_ACCT_ADVANCED "Users and Groups"
+    IDS_ACCT_CREATE "Create a new account"
+    IDS_ACCT_TITLE "Make changes to your user account"
+    IDS_ACCT_CHOOSE "Choose the account you would like to change"
+    IDS_ACCT_LOCAL "Local accounts on this computer"
+    IDS_ACCT_ADMIN "Administrator"
+    IDS_ACCT_STANDARD "Standard user"
+    IDS_ACCT_GUEST "Guest"
+    IDS_ACCT_DISABLED "Account disabled"
+    IDS_ACCT_CURRENT "Current user"
+    IDS_ACCT_SESSION "This session has no local user account."
+    IDS_ACCT_ERROR "ReactOS could not read the local accounts."
+    IDS_ACCT_EMPTY "There are no local accounts on this computer."
+    IDS_ACCT_PROPS "Edit account properties"
+    IDS_ACCT_PIC_TITLE "Choose a new picture for your account"
+    IDS_ACCT_PIC_DESC "This picture appears on the Start menu and the sign-in screen."
+    IDS_ACCT_BROWSE "Browse for more pictures..."
+    IDS_ACCT_DEFAULT "Default picture"
+    IDS_ACCT_CUSTOM "Your picture"
+    IDS_ACCT_FILTER "Picture files"
+    IDS_ACCT_PIC_BAD "Choose a local bitmap, JPEG or GIF image."
+    IDS_ACCT_PIC_ERROR "ReactOS could not save the account picture."
+    IDS_ACCT_POLICY "Your administrator manages account pictures."
+    IDS_ACCT_SAVE_PIC "Change picture"
+    IDS_ACCT_SAVE_NAME "Change name"
+    IDS_ACCT_SAVE_PASS "Change password"
+    IDS_ACCT_CANCEL "Cancel"
+    IDS_ACCT_NAME_TITLE "Type a new name for your account"
+    IDS_ACCT_NAME_DESC "This changes your display name. Your sign-in name stays the same."
+    IDS_ACCT_NEW_NAME "New display name"
+    IDS_ACCT_MISSING "Enter a display name."
+    IDS_ACCT_NAME_ERROR "ReactOS could not change your display name."
+    IDS_ACCT_OLD "Current password"
+    IDS_ACCT_NEW "New password"
+    IDS_ACCT_CONFIRM "Confirm new password"
+    IDS_ACCT_MISMATCH "Enter a new password and type it again to confirm it."
+    IDS_ACCT_PASS_ERROR "ReactOS could not change your password. Check your current password and the password requirements."
+    IDS_ACCT_DENIED "You do not have permission to make this change."
+    IDS_ACCT_CPL_ERROR "ReactOS could not open Users and Groups."
+    IDS_ACCT_PASS_TITLE "Change your account password"
+    IDS_ACCT_PASS_DENIED "Your administrator manages your password."
+    IDS_ACCT_OTHERS_DESC "Select a user to view account properties and group memberships."
+    IDS_ACCT_PIC_PREVIEW "Preview account pictures"
+    IDS_ACCT_PICTURES "Pictures can only be saved for a local user account."
     IDS_ADMINISTRATIVETOOLS "Administrative Tools"
 
     /* special folders descriptions */

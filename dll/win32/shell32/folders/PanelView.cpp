@@ -16,15 +16,31 @@ struct Task
 
 static const Task Tasks[] =
 {
-    {5, IDS_CP_INFO, L"Microsoft.System", NULL, L"computer memory processor", true},
-    {5, IDS_CP_POWER, L"Microsoft.PowerOptions", NULL, L"energy battery sleep", true},
-    {3, IDS_CP_CONNECT, L"{7007ACC7-3202-11D1-AAD2-00805FC1270E}", NULL, L"adapter ethernet TCP/IP", true},
+    {5, IDS_CP_INFO, SystemName, NULL, L"computer RAM memory processor version build architecture", true},
+    {5, IDS_SYS_RENAME, SystemName, L"ComputerName", L"rename domain workgroup", false},
+    {5, IDS_SYS_ADVANCED, SystemName, L"Advanced", L"advanced performance startup recovery profiles", false},
+    {5, IDS_SYS_ENVIRONMENT, SystemName, L"EnvironmentVariables", L"path environment variables", false},
+    {5, IDS_SYS_PERFORMANCE, SystemName, L"Performance", L"visual effects processor scheduling", false},
+    {5, IDS_SYS_VIRTUAL, SystemName, L"VirtualMemory", L"paging file pagefile swap", false},
+    {5, IDS_SYS_STARTUP, SystemName, L"StartupAndRecovery", L"boot crash dump debugging", false},
+    {5, IDS_CP_POWER, PowerName, NULL, L"energy battery sleep power plans", true},
+    {5, IDS_PWR_CHANGE, PowerName, L"pagePlanSettings", L"sleep display monitor timeout disk", false},
+    {5, IDS_PWR_ACTIONS, PowerName, L"pageGlobalSettings", L"buttons lid shut down power", false},
+    {5, IDS_PWR_CREATE, PowerName, L"CreatePlan", L"new power plan", false},
+    {3, IDS_CP_NETSTATUS, CenterName, NULL, L"network sharing status internet access wireless Wi-Fi", true},
+    {3, IDS_PAGE_NETSETUP, CenterName, L"SetUp", L"connect wireless Wi-Fi Ethernet", false},
+    {3, IDS_CP_DIAGNOSE, CenterName, L"Diagnose", L"troubleshoot network connection repair", false},
+    {3, IDS_CP_CONNECT, ConnectionsName, NULL, L"adapter ethernet TCP/IP IPv4 DNS properties", false},
     {3, IDS_CP_INTERNET, L"Microsoft.InternetOptions", NULL, L"browser proxy", true},
     {2, IDS_CP_AUDIO, L"Microsoft.Sound", NULL, L"volume speaker microphone playback", true},
     {2, IDS_CP_MOUSE, L"Microsoft.Mouse", NULL, L"buttons pointers cursor", true},
     {2, IDS_CP_KEYBOARD, L"Microsoft.Keyboard", NULL, L"repeat typing", false},
     {8, IDS_CP_PROGRAM, L"Microsoft.ProgramsAndFeatures", NULL, L"software remove application", true},
-    {9, IDS_CP_USERS, L"Microsoft.UserAccounts", NULL, L"password groups", true},
+    {9, IDS_CP_USERS, AccountsName, NULL, L"sign in profile", true},
+    {9, IDS_ACCT_OTHERS, AccountsName, L"ManageAccounts", L"users groups create account", true},
+    {9, IDS_ACCT_PICTURE, AccountsName, L"ChangePicture", L"photo avatar", false},
+    {9, IDS_ACCT_NAME, AccountsName, L"ChangeName", L"display name", false},
+    {9, IDS_ACCT_PASSWORD, AccountsName, L"ChangePassword", L"password", false},
     {1, IDS_CP_WALLPAPER, L"Microsoft.Personalization", L"pageWallpaper", L"wallpaper picture", true},
     {1, IDS_CP_COLOR, L"Microsoft.Personalization", L"pageColorization", L"appearance theme colors", true},
     {1, IDS_CP_RESOLUTION, L"Microsoft.Display", L"Settings", L"display monitor pixels", true},
@@ -71,10 +87,12 @@ class CPanelView :
     CComPtr<IShellBrowser> m_Browser;
     CComPtr<IShellFolder2> m_Folder;
     HWND m_Window;
+    HWND m_Page;
     Entry *m_Items;
     Link *m_Links;
     HFONT m_Font, m_Heading, m_Underline, m_Title;
     int m_Group, m_Dpi, m_Header, m_Side, m_Scroll, m_Limit;
+    GUID m_Scheme;
     bool m_Compact, m_Layout, m_Contrast;
     WCHAR m_Query[MAX_PATH];
     WCHAR m_Caption[128];
@@ -98,11 +116,11 @@ class CPanelView :
     static LRESULT CALLBACK LinkProc(HWND, UINT, WPARAM, LPARAM, UINT_PTR, DWORD_PTR);
 
 public:
-    CPanelView() : m_Window(NULL), m_Items(NULL), m_Links(NULL), m_Font(NULL), m_Heading(NULL),
+    CPanelView() : m_Window(NULL), m_Page(NULL), m_Items(NULL), m_Links(NULL), m_Font(NULL), m_Heading(NULL),
         m_Underline(NULL), m_Title(NULL), m_Group(Home), m_Dpi(96), m_Header(0), m_Side(0),
         m_Scroll(0), m_Limit(0), m_Compact(false), m_Layout(false), m_Contrast(false)
     {
-        m_Query[0] = 0;
+        m_Query[0] = m_Caption[0] = 0;
     }
 
     ~CPanelView()
@@ -114,9 +132,10 @@ public:
         DeleteObject(m_Title);
     }
 
-    HRESULT Initialize(_In_ int Group)
+    HRESULT Initialize(_In_ const PageTarget &Target)
     {
-        m_Group = Group;
+        m_Group = Target.Id;
+        m_Scheme = Target.Scheme;
         m_Compact = SmallIcons();
         return S_OK;
     }
@@ -154,13 +173,13 @@ public:
 
 HRESULT
 CreateView(
-    _In_ int Id,
+    _In_ const PageTarget &Target,
     _In_ REFIID Riid,
     _COM_Outptr_ void **Result)
 {
     if (SHRestricted(REST_NOCONTROLPANEL))
         return E_ACCESSDENIED;
-    return ShellObjectCreatorInit<CPanelView>(Id, Riid, Result);
+    return ShellObjectCreatorInit<CPanelView>(Target, Riid, Result);
 }
 
 void
@@ -267,6 +286,14 @@ CPanelView::Refresh()
         return E_FAIL;
     ClearItems();
     m_Folder.Release();
+    if (IsPage(m_Group) && !*m_Query)
+    {
+        if (m_Page)
+            DestroyWindow(m_Page);
+        ShowScrollBar(m_Window, SB_VERT, FALSE);
+        m_Page = CreateSettingsPage(m_Window, m_Browser, m_Group, m_Scheme);
+        return m_Page ? S_OK : E_FAIL;
+    }
     CComHeapPtr<ITEMIDLIST> root;
     HRESULT hr = SHGetSpecialFolderLocation(m_Window, CSIDL_CONTROLS, &root);
     if (SUCCEEDED(hr))
@@ -280,6 +307,25 @@ CPanelView::Refresh()
         ULONG fetched;
         while (items->Next(1, &child, &fetched) == S_OK)
             Insert(child, root);
+        Item center;
+        WCHAR name[MAX_PATH];
+        if (SUCCEEDED(Resolve(CenterName, center)) &&
+            LoadStringW(shell32_hInstance, IDS_PAGE_NETCENTER, name, ARRAYSIZE(name)) &&
+            Allowed(center, name))
+        {
+            Entry **at = &m_Items;
+            while (*at && lstrcmpiW((*at)->Label, name) < 0)
+                at = &(*at)->Next;
+            Entry *item = new Entry();
+            if (item)
+            {
+                item->App = center;
+                item->Icon = CopyIcon(LoadIconW(shell32_hInstance, MAKEINTRESOURCEW(IDI_SHELL_NETWORK_CONNECTIONS)));
+                StringCchCopyW(item->Label, ARRAYSIZE(item->Label), name);
+                item->Next = *at;
+                *at = item;
+            }
+        }
     }
     Layout();
     return hr;
@@ -297,6 +343,13 @@ CPanelView::FilterByText(
         StringCchCopyW(m_Query, ARRAYSIZE(m_Query), Query);
         StrTrimW(m_Query, L" \t");
         m_Scroll = 0;
+        if (IsPage(m_Group) && (m_Page || !*m_Query))
+        {
+            if (m_Page)
+                DestroyWindow(m_Page);
+            m_Page = NULL;
+            return Refresh();
+        }
         Layout();
     }
     return S_OK;
@@ -751,12 +804,13 @@ CPanelView::Activate(
         Item destination;
         hr = Resolve(Target.Extension->Target, destination);
         if (SUCCEEDED(hr))
-            hr = Allowed(destination, NULL) ? Launch(m_Window, destination, Target.Extension->Page) : E_ACCESSDENIED;
+            hr = Allowed(destination, NULL) ? Launch(m_Window, destination, Target.Extension->Page, m_Browser) : E_ACCESSDENIED;
     }
-    else if (item->App.File[0] && item->App.Name[0])
+    else if ((item->App.File[0] && item->App.Name[0]) ||
+             !lstrcmpiW(item->App.Name, CenterName) || !lstrcmpiW(item->App.Name, ConnectionsName))
     {
         PCWSTR page = Target.Action ? Target.Action->Page : NULL;
-        hr = Launch(m_Window, item->App, page);
+        hr = Launch(m_Window, item->App, page, m_Browser);
     }
     else
     {
@@ -842,7 +896,9 @@ CPanelView::WindowProc(
     switch (Msg)
     {
         case WM_SIZE:
-            if (view->m_Folder)
+            if (view->m_Page)
+                MoveWindow(view->m_Page, 0, 0, LOWORD(LParam), HIWORD(LParam), TRUE);
+            else if (view->m_Folder)
                 view->Layout();
             return 0;
         case WM_PAINT:
@@ -899,6 +955,7 @@ CPanelView::WindowProc(
         }
         case WM_NCDESTROY:
             view->m_Window = NULL;
+            view->m_Page = NULL;
             SetWindowLongPtrW(Window, GWLP_USERDATA, 0);
             break;
     }
@@ -1017,6 +1074,8 @@ CPanelView::TranslateAccelerator(
 {
     if (!m_Window || Message->message != WM_KEYDOWN || !IsChild(m_Window, Message->hwnd))
         return S_FALSE;
+    if (m_Page && Message->wParam != VK_F5)
+        return IsDialogMessageW(m_Page, Message) ? S_OK : S_FALSE;
     if (Message->wParam == VK_TAB)
         SetFocus(GetNextDlgTabItem(m_Window, Message->hwnd, GetKeyState(VK_SHIFT) < 0));
     else if (Message->wParam == VK_RETURN)

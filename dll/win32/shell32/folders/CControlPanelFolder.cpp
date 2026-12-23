@@ -25,17 +25,37 @@ static int
 ReadGroup(
     _In_ LPCITEMIDLIST Child)
 {
-    if (!Child || Child->mkid.cb != 6 || Child->mkid.abID[0] != 0x72 ||
+    if (!Child || (Child->mkid.cb != 6 && Child->mkid.cb != 6 + sizeof(GUID)) ||
+        Child->mkid.abID[0] != 0x72 ||
         Child->mkid.abID[1] != 'C' || Child->mkid.abID[2] != 'P')
         return Panel::Legacy;
-    return Panel::Normalize(Child->mkid.abID[3]);
+    int id = Child->mkid.abID[3];
+    if (Child->mkid.cb != 6 && id != Panel::PowerPlan)
+        return Panel::Legacy;
+    return Panel::IsPage(id) ? id : Panel::Normalize(id);
+}
+
+static GUID
+ReadScheme(
+    _In_ LPCITEMIDLIST Child)
+{
+    GUID scheme = {};
+    if (ReadGroup(Child) == Panel::PowerPlan && Child->mkid.cb == 6 + sizeof(scheme))
+        CopyMemory(&scheme, Child->mkid.abID + 4, sizeof(scheme));
+    return scheme;
 }
 
 static LPITEMIDLIST
 MakeGroup(
-    _In_ int Id)
+    _In_ int Id,
+    _In_opt_ const GUID *Scheme = NULL)
 {
-    const BYTE bytes[] = {6, 0, 0x72, 'C', 'P', (BYTE)Id, 0, 0};
+    BYTE bytes[8 + sizeof(GUID)] = {6, 0, 0x72, 'C', 'P', (BYTE)Id};
+    if (Scheme)
+    {
+        bytes[0] += sizeof(*Scheme);
+        CopyMemory(bytes + 6, Scheme, sizeof(*Scheme));
+    }
     return ILClone((LPCITEMIDLIST)bytes);
 }
 
@@ -329,6 +349,33 @@ HRESULT WINAPI CControlPanelFolder::ParseDisplayName(
     *ppidl = NULL;
     if (m_Category == Panel::Home)
     {
+        for (int page = Panel::Personalize; page < Panel::PageEnd; ++page)
+        {
+            PCWSTR path = Panel::PagePath(page);
+            GUID scheme;
+            bool specific = lstrcmpiW(lpszDisplayName, path) != 0;
+            if (specific)
+            {
+                int len = lstrlenW(path);
+                if (page != Panel::PowerPlan || _wcsnicmp(lpszDisplayName, path, len) ||
+                    lpszDisplayName[len] != L'\\')
+                    continue;
+                PWSTR suffix = lpszDisplayName + len + 1;
+                if (*suffix != L'{' || lstrlenW(suffix) != 38 ||
+                    FAILED(CLSIDFromString(suffix, &scheme)) || IsEqualGUID(scheme, GUID_NULL))
+                    return E_INVALIDARG;
+            }
+            if (!Panel::PageAllowed(page))
+                return E_ACCESSDENIED;
+            *ppidl = MakeGroup(page, specific ? &scheme : NULL);
+            if (!*ppidl)
+                return E_OUTOFMEMORY;
+            if (pchEaten)
+                *pchEaten = lstrlenW(lpszDisplayName);
+            if (pdwAttributes && *pdwAttributes)
+                GetAttributesOf(1, (PCUITEMID_CHILD_ARRAY)ppidl, pdwAttributes);
+            return S_OK;
+        }
         PWSTR end;
         LONG number = wcstol(lpszDisplayName, &end, 10);
         int id = Panel::Normalize(number);
@@ -454,7 +501,15 @@ HRESULT WINAPI CControlPanelFolder::BindToStorage(
 HRESULT WINAPI CControlPanelFolder::CompareIDs(LPARAM lParam, PCUIDLIST_RELATIVE pidl1, PCUIDLIST_RELATIVE pidl2)
 {
     if (m_Category == Panel::Home)
-        return MAKE_COMPARE_HRESULT(ReadGroup(pidl1) - ReadGroup(pidl2));
+    {
+        int result = ReadGroup(pidl1) - ReadGroup(pidl2);
+        if (!result && ReadGroup(pidl1) == Panel::PowerPlan)
+        {
+            GUID first = ReadScheme(pidl1), second = ReadScheme(pidl2);
+            result = memcmp(&first, &second, sizeof(first));
+        }
+        return MAKE_COMPARE_HRESULT(result);
+    }
     /* Dont use SHELL32_CompareGuidItems because it would cause guid items to come first */
     if (_ILIsSpecialFolder(pidl1) || _ILIsSpecialFolder(pidl2))
     {
@@ -504,7 +559,10 @@ HRESULT WINAPI CControlPanelFolder::CreateViewObject(HWND hwndOwner, REFIID riid
             hr = E_NOTIMPL;
         } else if (IsEqualIID(riid, IID_IShellView)) {
             if (m_Category != Panel::Legacy)
-                return Panel::CreateView(m_Category, riid, ppvOut);
+            {
+                Panel::PageTarget target = {m_Category, ReadScheme(ILFindLastID(pidlRoot))};
+                return Panel::CreateView(target, riid, ppvOut);
+            }
             SFV_CREATE sfvparams = { sizeof(SFV_CREATE), this , NULL, this };
             hr = SHCreateShellFolderView(&sfvparams, (IShellView**)ppvOut);
         }
@@ -632,10 +690,23 @@ HRESULT WINAPI CControlPanelFolder::GetDisplayNameOf(PCUITEMID_CHILD pidl, DWORD
     {
         if (ILGetNext(pidl)->mkid.cb)
             return SHELL32_GetDisplayNameOfChild(this, pidl, dwFlags, strRet);
-        WCHAR label[128];
+        WCHAR label[MAX_PATH];
         int id = ReadGroup(pidl);
         if (!(dwFlags & SHGDN_FORPARSING))
             LoadStringW(shell32_hInstance, Panel::Title(id), label, ARRAYSIZE(label));
+        else if (Panel::IsPage(id))
+        {
+            StringCchPrintfW(label, ARRAYSIZE(label), L"%s%s%s", dwFlags & SHGDN_INFOLDER ? L"" : Panel::Root,
+                             dwFlags & SHGDN_INFOLDER ? L"" : L"\\", Panel::PagePath(id));
+            GUID scheme = ReadScheme(pidl);
+            if (!IsEqualGUID(scheme, GUID_NULL))
+            {
+                WCHAR guid[39];
+                StringFromGUID2(scheme, guid, ARRAYSIZE(guid));
+                StringCchCatW(label, ARRAYSIZE(label), L"\\");
+                StringCchCatW(label, ARRAYSIZE(label), guid);
+            }
+        }
         else if (dwFlags & SHGDN_INFOLDER)
             StringCchPrintfW(label, ARRAYSIZE(label), L"%d", id);
         else
@@ -976,7 +1047,10 @@ COpenControlPanel::Open(
             return hr;
         if (!Panel::Allowed(entry, NULL))
             return E_ACCESSDENIED;
-        return Panel::Launch(owner, entry, pszPage);
+        CComPtr<IShellBrowser> site;
+        if (punkSite)
+            IUnknown_QueryService(punkSite, SID_STopLevelBrowser, IID_PPV_ARG(IShellBrowser, &site));
+        return Panel::Launch(owner, entry, pszPage, site);
     }
 
     WCHAR path[MAX_PATH];

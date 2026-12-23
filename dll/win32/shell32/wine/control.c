@@ -52,7 +52,10 @@ void Control_UnloadApplet(CPlApplet* applet)
 
     if (applet->proc) applet->proc(applet->hWnd, CPL_EXIT, 0L, 0L);
     FreeLibrary(applet->hModule);
-#ifndef __REACTOS__
+#ifdef __REACTOS__
+    if (applet->hActCtx && applet->hActCtx != INVALID_HANDLE_VALUE)
+        ReleaseActCtx(applet->hActCtx);
+#else
     list_remove( &applet->entry );
 #endif
     HeapFree(GetProcessHeap(), 0, applet->cmd);
@@ -64,7 +67,7 @@ CPlApplet*	Control_LoadApplet(HWND hWnd, LPCWSTR cmd, CPanel* panel)
 #ifdef __REACTOS__
     ACTCTXW ActCtx = {sizeof(ACTCTX), ACTCTX_FLAG_RESOURCE_NAME_VALID};
     ULONG_PTR cookie;
-    BOOL bActivated;
+    BOOL bActivated = FALSE;
     WCHAR fileBuffer[MAX_PATH];
 #endif
     CPlApplet*	applet;
@@ -122,8 +125,14 @@ CPlApplet*	Control_LoadApplet(HWND hWnd, LPCWSTR cmd, CPanel* panel)
 	goto theError;
     }
 
-    applet = HeapReAlloc(GetProcessHeap(), HEAP_ZERO_MEMORY, applet,
-                         FIELD_OFFSET( CPlApplet, info[applet->count] ));
+    CPlApplet *resized = HeapReAlloc(GetProcessHeap(), HEAP_ZERO_MEMORY, applet,
+                                     FIELD_OFFSET(CPlApplet, info[applet->count]));
+    if (!resized)
+    {
+        applet->proc(applet->hWnd, CPL_EXIT, 0, 0);
+        goto theError;
+    }
+    applet = resized;
 
     for (i = 0; i < applet->count; i++) {
        ZeroMemory(&newinfo, sizeof(newinfo));
@@ -207,7 +216,17 @@ CPlApplet*	Control_LoadApplet(HWND hWnd, LPCWSTR cmd, CPanel* panel)
     return applet;
 
  theError:
-    FreeLibrary(applet->hModule);
+    if (applet->hModule)
+        FreeLibrary(applet->hModule);
+#ifdef __REACTOS__
+    if (bActivated)
+    {
+        WARN("Deactivating failed applet %s\n", debugstr_w(applet->cmd));
+        DeactivateActCtx(0, cookie);
+    }
+    if (applet->hActCtx && applet->hActCtx != INVALID_HANDLE_VALUE)
+        ReleaseActCtx(applet->hActCtx);
+#endif
     HeapFree(GetProcessHeap(), 0, applet->cmd);
     HeapFree(GetProcessHeap(), 0, applet);
     return NULL;

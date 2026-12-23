@@ -45,14 +45,83 @@ The [command line entry point](https://learn.microsoft.com/en-us/windows/win32/s
 
 The amd64 LiveCD contains 21 System32 CPL files. `main.cpl` contains Mouse and Keyboard. Network Connections already has a namespace folder, and `console.dll` registers via Cpls. `CControlPanelFolder.cpp` enumerates those two provider types. Its original registry reader used a character count as a byte count. Five shell class registrations already carry the older numeric category property. The original `control.exe` parsed a page argument that `IOpenControlPanel::Open` discarded. The original view always reported classic. Explorer's Computer tile, Start delegate, tray and account badge take different paths to that interface.
 
-[Personalization and Display](https://learn.microsoft.com/en-us/windows/win32/shell/controlpanel-canonical-names) are separate destinations. Windows 7 exposes `Microsoft.Personalization` with `pageWallpaper` and `pageColorization`, and `Microsoft.Display` with `Settings`. Shell32 line 247589 has an alternate wallpaper route for systems lacking the full experience. DWM being off alone does not establish that condition. The local reference set lacks the two page implementations. ReactOS can initially dispatch to the named Desktop, Appearance and Settings pages in `dll/cpl/desk/desk.c` while retaining the existing replacement hooks. Full galleries, monitor arrangement and mode confirmation are separate work.
+[Personalization and Display](https://learn.microsoft.com/en-us/windows/win32/shell/controlpanel-canonical-names) are separate destinations. Windows 7 exposes `Microsoft.Personalization` with `pageWallpaper` and `pageColorization`, and `Microsoft.Display` with `Settings`. Shell32 line 247589 has an alternate wallpaper route for systems lacking the full experience. DWM being off alone does not establish that condition. The local reference set lacks the two page implementations. Shell32 lines 183494 and 215819 also describe desktop slideshow settings.
 
 ## First implementation
 
 * `PanelCatalog.cpp` holds category definitions, policy and initial view selection, canonical names, registration lookup and page routing. `control.exe` goes through the same COM class as shell callers. The default folder can still open through the old path if the new class is unavailable.
 * `CControlPanelFolder.cpp` provides the Home namespace, numeric child folders, bindings and the classic provider enumerator. `PanelView.cpp` implements the native shell view with keyboard focus, scrolling, category links and icon views. ExplorerFrame owns the travel buttons, address field and live text filter. The view uses stock ReactOS icons and system colors in high contrast mode.
 * `PanelTasks.cpp` reads a local file or data resource using XmlLite with DTD processing prohibited. The initial subset supports matching application IDs, task IDs, category references, names, repeated keywords and named Control Panel destinations with optional pages. The source is limited to 1 MiB and 512 task definitions per item. The application definition must precede its category references. Unsupported task types are omitted.
-* Remaining work includes slow provider isolation and caching, command tasks, elevation, conditions, category specific title overrides, domain variants, more localized resources, and complete applet pages. The existing Display property sheet still provides both Display and Personalization content. This is a shell foundation with 16 built in links, not the complete Windows catalog.
+* Remaining work includes slow provider isolation and caching, command tasks, elevation, conditions, category specific title overrides, domain variants, more localized resources, and the remaining applet pages.
+
+## Desktop settings
+
+The two desktop context menu commands, the category links and `control.exe /name` open the same Explorer destinations. The shell view owns a child page for each destination and the frame handles search and navigation history. Existing callers can still open `desk.cpl` directly. Advanced settings, sounds and the screen saver use the existing property sheets.
+
+* Personalization reads installed visual styles and user [theme files](https://learn.microsoft.com/en-us/windows/win32/controls/themesfileformat-overview) under `%LOCALAPPDATA%\ReactOS\Themes`. Orbit Basic and Glass share the visual style. Composition determines which variant is active. Save theme records style, composition, tint, wallpaper position and the selected pictures. The sound scheme and screen saver remain independent. A read only profile can use volatile session storage after confirmation.
+* Desktop Background accepts up to 64 local BMP or JPEG pictures. JPEG conversion requires a writable profile. The Explorer tray owns the slideshow timer. It checks the current wallpaper before changing pictures so choosing a different background elsewhere stops playback.
+* Window Color previews tint while DWM is running. Leaving the page without saving restores the previous tint. Basic keeps its solid frames.
+* Screen Resolution reads display devices and the modes reported by the driver. It uses [ChangeDisplaySettingsExW](https://learn.microsoft.com/en-us/windows/win32/api/winuser/nf-winuser-changedisplaysettingsexw) to test, temporarily switch and verify the requested modes. Choosing Keep changes saves the settings. Revert, Escape and the 15 second timeout restore the previous arrangement. The driver must support the requested orientation, refresh rate and display topology.
+
+## System
+
+Windows 7 Shell32 lines 600606 to 600621 open `Microsoft.System` from Computer Properties using the current browser site. Line 354929 checks the Computer Properties policy. Windows 7 Explorer line 62284 routes Win+Pause through `control.exe system`.
+
+The ReactOS shell resolves System under category 5. The overview uses the ReactOS build identity, the hardware description registry, memory status and workstation join information. Installed memory requires a valid firmware total. Copy system information places the displayed values on the clipboard. The named settings links use the existing System Properties dialogs in `sysdm.cpl`.
+
+### System regression checks
+
+1. Open System from Computer Properties, the Explorer command bar, Win+Pause, `control system` and `control /name Microsoft.System`. Check Back and Forward in the same Explorer window.
+2. Verify the computer name and group against System Properties. Check the memory label with and without a firmware total. Copy the values into Notepad.
+3. Open Device Manager and the advanced dialogs. Cancel without changing settings. Check `control /name Microsoft.System /page Advanced` and the legacy commands `control sysdm.cpl`, `control sysdm.cpl,,3` and `control sysdm.cpl,,-1`.
+4. Resize the window below sidebar width and check the links at the bottom. Verify both Orbit Basic and Orbit Glass.
+
+## Power Options
+
+Windows 7 Shell32 line 35506 identifies the Power Options class. The [Control Panel page names](https://learn.microsoft.com/en-us/windows/win32/shell/controlpanel-canonical-names#power-options) are `pagePlanSettings` and `pageGlobalSettings`. ReactOS also accepts `CreatePlan`. A specific plan's GUID travels in its folder ID so editing an inactive plan leaves the current plan alone.
+
+Power Options reads and updates the schemes exposed by PowrProf. Changing a radio button activates a plan immediately. The editor stages its changes until Save. Button actions apply across the listed plans. Timers only affect the selected plan. The classic `powercfg.cpl` uses the older numbered schemes and remains available separately.
+
+### Power regression checks
+
+1. From System, open Power Options, expand the extra plans, and activate a plan. Check the active selection in a second window.
+2. Edit an inactive plan. Cancel a change, reopen it, then save a different time. Reopen the page and check both the saved time and the active plan.
+3. Create a copy with a unique name, switch back to the original, and delete only the test copy. Verify that deletion needs confirmation.
+4. Open both named pages with `control /name Microsoft.PowerOptions /page` followed by the page name. Check which controls are offered for the reported battery, lid and sleep capabilities.
+
+## User Accounts
+
+The Start menu picture requests [Microsoft.UserAccounts](https://learn.microsoft.com/en-us/windows/win32/shell/controlpanel-canonical-names#user-accounts). The Windows 7 Explorer listing shows this at lines 22365 to 22372. The Shell32 listing identifies the account folder at line 35504, uses the local account service at lines 708636 and 708715 and notifies the shell of a profile change at line 489670. The layout and the four subpage names below are ReactOS choices.
+
+Category 9, the account picture and `control userpasswords` open the same page. The shell resolves `usrmgr.cpl` for policy checks. The applet still owns account creation, group membership, profile settings and the advanced list. Its parameterized entry points accept `Create` and `User:` followed by a local sign-in name. Explorer passes the parameter directly to the applet.
+
+The personal pages compare the process user SID to the local account SID. A system session or an unmatched identity can preview pictures. Only the signed-in local user can commit personal changes from these pages. The name editor changes the full name and keeps the sign-in name and profile directory. The picture picker stores a square bitmap in the account property store. Choosing the default picture removes the override.
+
+### User Accounts regression checks
+
+On a disposable installation open `control /name Microsoft.UserAccounts` through Run and compare it with the Start menu picture. Repeat with `/page ManageAccounts`, `/page ChangePicture`, `/page ChangeName` and `/page ChangePassword`. Check Back, Forward, keyboard focus, a narrow window and a maximized window in Basic and Glass.
+
+* Change the picture and display name. Open Start immediately and again after signing back in. Confirm the profile entry still opens the same folder.
+* Check a disabled account and cancel its properties. Open the new user dialog, cancel, and verify the list. Check that a new local account appears after creation.
+* With a standard account check the available actions and cancellation. Try an empty new password and ensure no change occurs. With the default picture policy enabled, verify the picker cannot save.
+* On the LiveCD, verify that the account list includes the built-in users and contains no empty list notice. Preview a picture and confirm that no save button appears for SYSTEM.
+
+## Network and Sharing Center
+
+Windows 7 Shell32 lines 658170 to 658186 open the center through the Control Panel site. Line 35518 identifies its class. The [canonical item name](https://learn.microsoft.com/en-us/windows/win32/shell/controlpanel-canonical-names#network-and-sharing-center) and category 3 resolve to the Explorer page. The ReactOS subpages use the names `SetUp` and `Diagnose`. Network Connections keeps its original class and shell folder. Its Control Panel path, `ncpa.cpl` and `control netconnections` open the adapter view.
+
+The page reads the interface table, address configuration and wireless association on a worker. The map uses the reported link and default gateway. It sends no traffic to an Internet test site. The diagnostic page reports local configuration problems and leaves Internet reachability unverified. Connection properties use the protocol pages supplied by NetShell.
+
+NetShell enumerates present network devices by NetCfgInstanceId, including adapters without an active IP interface. Its connection manager supplies the identity used for rename, properties, disable and enable. The tray and both views use the same connection methods. A disconnected cable alone does not disable the adapter.
+
+### Network regression checks
+
+1. Open `control.exe /name Microsoft.NetworkAndSharingCenter`, the Network and Internet category and the network notification icon menu. Verify the title, Back and Forward, and the search term `adapter`.
+2. Boot with no adapter, then with a virtual Ethernet adapter. Compare the name, address and gateway with `ipconfig /all`. Disconnect the virtual cable and wait for the next refresh. Reconnect it and check the active row and status dialog.
+3. On a disposable guest, open Change adapter settings. Rename the connection, open its properties and cancel. Disable that adapter and verify it is still listed. Enable it again and check its address and the tray. Verify the same pair of operations through the original Network Connections folder.
+4. On a system with a wireless adapter, open Connect to a network. Check that the selected adapter and network match the wireless flyout, then open the center from the flyout.
+5. Keep Network Connections open. Disable the test adapter in that window, then enable it from the tray. Choose Diagnose from the tray menu while DHCP is running. Verify that both windows show the assigned address without a manual refresh.
+6. From Diagnostics, go to Control Panel Home, Network and Internet, then Set up a new connection or network. Close that window. The original window should still respond. Open a second copy with `ncpa.cpl` and compare the two adapter icons.
 
 ## Adding a searchable task
 
@@ -81,4 +150,6 @@ The application ID selects System as the provider. The category references the t
 
 Use a disposable profile. Open Control Panel from Start, from the Computer toolbar and with `control.exe`. Navigate from Appearance to System, then use Back and Forward. In All Items switch between icon sizes, close, and reopen. Verify that returning to Category also changes the next landing page. The classic folder should still list unclassified items and both applets in `main.cpl`.
 
-For page routing, try `control.exe /name Microsoft.Personalization /page pageColorization` and `control.exe /name Microsoft.Display /page Settings`. Cancel each dialog. Search for wallpaper from the Explorer field. Test an external task by registering `System.Software.TasksFileUrl` for the system applet with its matching application ID. Give it a unique keyword and a target of Display with page Settings. Verify that the keyword finds the task, that the link opens the requested page and that the link disappears after removing the registration and refreshing. Keep the test XML off distribution media.
+For page routing, try `control.exe /name Microsoft.Personalization /page pageColorization` and `control.exe /name Microsoft.Display /page Settings`. Cancel each page. Check the display map and the gaps between the buttons on first paint and after resizing. On a disposable guest, change resolution and let the countdown expire. Compare the mode and wallpaper with the initial desktop. Repeat and keep the change. Select two wallpapers at a ten second interval, close the page and verify the desktop changes twice. Save a theme and reopen it from a fresh window.
+
+Search for wallpaper from the Explorer field. Test an external task by registering `System.Software.TasksFileUrl` for the system applet with its matching application ID. Give it a unique keyword and a target of Display with page Settings. Verify that the keyword finds the task, that the link opens the requested page and that the link disappears after removing the registration and refreshing. Keep the test XML off distribution media.

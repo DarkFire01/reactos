@@ -22,6 +22,7 @@
  */
 
 #include <precomp.h>
+#include "PanelCatalog.h"
 
 WINE_DEFAULT_DEBUG_CHANNEL (shell);
 
@@ -935,7 +936,11 @@ static HRESULT CALLBACK RegFolderContextMenuCallback(IShellFolder *psf, HWND hwn
     const CLSID* pCLSID;
     CRegFolder *pRegFolder = static_cast<CRegFolder*>(psf);
     const REQUIREDREGITEM* pRequired = pRegFolder->IsRequiredItem(apidl[0]);
-    if (pRequired && pRequired->pszCpl)
+    if (pRequired && IsEqualCLSID(pRequired->clsid, CLSID_MyComputer))
+        hr = Panel::Navigate(hwnd, NULL, Panel::SystemInfo);
+    else if (pRequired && IsEqualCLSID(pRequired->clsid, CLSID_NetworkPlaces))
+        hr = Panel::Navigate(hwnd, NULL, Panel::NetworkCenter);
+    else if (pRequired && pRequired->pszCpl)
     {
         WCHAR buf[MAX_PATH];
         wsprintfW(buf, L"%hs", const_cast<LPCSTR>(pRequired->pszCpl));

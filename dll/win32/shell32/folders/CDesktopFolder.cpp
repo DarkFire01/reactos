@@ -23,6 +23,7 @@
 #include <precomp.h>
 #include "CFSFolder.h" // Only for CFSFolder::*FSColumn* helpers!
 #include "CSearchFolder.h"
+#include "PanelCatalog.h"
 #include "../menubitmap.h"
 
 WINE_DEFAULT_DEBUG_CHANNEL(shell);
@@ -1066,7 +1067,7 @@ CDesktopFolder::CallBack(
     }
 
     if (!pdtobj && uMsg == DFM_INVOKECOMMAND && wParam == IDC_RESOLUTION)
-        return SHELL_ExecuteControlPanelCPL(hwndOwner, L"desk.cpl,,@Settings") ? S_OK : E_FAIL;
+        return Panel::Navigate(hwndOwner, NULL, Panel::Resolution);
 
     if (uMsg == DFM_INVOKECOMMAND && wParam == (pdtobj ? DFM_CMD_PROPERTIES : IDC_PROPERTIES))
     {
@@ -1078,7 +1079,7 @@ CDesktopFolder::CallBack(
             if (!bIsSelf)
                 return SHELL32_ShowPropertiesDialog(pdtobj); // File selection
         }
-        return SHELL_ExecuteControlPanelCPL(hwndOwner, L"desk.cpl") ? S_OK : E_FAIL; // Background
+        return Panel::Navigate(hwndOwner, NULL, Panel::Personalize);
     }
     else if (uMsg == DFM_MERGECONTEXTMENU && !pdtobj)
     {

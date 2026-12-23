@@ -22,6 +22,7 @@
  */
 
 #include <precomp.h>
+#include "PanelCatalog.h"
 #include <process.h>
 
 WINE_DEFAULT_DEBUG_CHANNEL(shell);
@@ -1449,11 +1450,12 @@ HRESULT WINAPI CDrivesFolder::CallBack(IShellFolder *psf, HWND hwndOwner, IDataO
     {
         if (uMsg == DFM_INVOKECOMMAND && wParam == IDC_PROPERTIES)
         {
-            // "System" properties
-            return SHELL_ExecuteControlPanelCPL(hwndOwner, L"sysdm.cpl") ? S_OK : E_FAIL;
+            return Panel::Navigate(hwndOwner, NULL, Panel::SystemInfo);
         }
         else if (uMsg == DFM_MERGECONTEXTMENU) // TODO: DFM_MERGECONTEXTMENU_BOTTOM
         {
+            if (!Panel::PageAllowed(Panel::SystemInfo))
+                return S_OK;
             QCMINFO *pqcminfo = (QCMINFO *)lParam;
             HMENU hpopup = CreatePopupMenu();
             _InsertMenuItemW(hpopup, 0, TRUE, IDC_PROPERTIES, MFT_STRING, MAKEINTRESOURCEW(IDS_PROPERTIES), MFS_ENABLED);

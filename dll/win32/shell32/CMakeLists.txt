@@ -73,6 +73,14 @@ list(APPEND SOURCE
     folders/PanelCatalog.cpp
     folders/PanelTasks.cpp
     folders/PanelView.cpp
+    folders/DesktopPages.cpp
+    folders/NetworkPage.cpp
+    folders/NetworkAdapters.cpp
+    folders/SystemPage.cpp
+    folders/PowerPage.cpp
+    folders/AccountsPage.cpp
+    folders/Personalization.cpp
+    folders/ScreenResolution.cpp
     folders/CRecycleBin.cpp
     folders/CRecycleBinFolderViewCB.cpp
     folders/CRegFolder.cpp
@@ -179,7 +187,8 @@ list(APPEND PCH_SKIP_SOURCE
     ${CMAKE_CURRENT_BINARY_DIR}/shell32_stubs.c)
 
 file(GLOB_RECURSE shell32_rc_deps res/*.* duiframe/res/*.* shellui/*.rc dialogs/orbitfile.rc dialogs/orbitfile_res.h dialogs/orbitprop.rc dialogs/orbitprop_res.h dialogs/orbitopen.rc dialogs/orbitopen_res.h)
-list(APPEND shell32_rc_deps ${CMAKE_CURRENT_BINARY_DIR}/shell32_shldisp.tlb)
+list(APPEND shell32_rc_deps ${CMAKE_CURRENT_BINARY_DIR}/shell32_shldisp.tlb
+    ${CMAKE_CURRENT_SOURCE_DIR}/../../../DarkFiresReactOSModules/themes/Orbit/Orbit.ico)
 add_rc_deps(shell32.rc ${shell32_rc_deps})
 
 add_library(shell32 MODULE
@@ -205,7 +214,7 @@ target_link_libraries(shell32 shellmenu shelldesktop shellui wine uuid recyclebi
 if(DLL_EXPORT_VERSION GREATER_EQUAL 0x600)
     target_link_libraries(shell32 evalcmd)
 endif()
-add_delay_importlibs(shell32 powrprof shdocvw devmgr winspool.drv winmm mpr uxtheme ole32 oleaut32 userenv version fmifs netapi32 secur32 propsys rpcrt4 xmllite)
+add_delay_importlibs(shell32 powrprof shdocvw devmgr winspool.drv winmm mpr uxtheme ole32 oleaut32 userenv version fmifs netapi32 secur32 propsys rpcrt4 xmllite iphlpapi wlanapi netshell)
 add_importlibs(shell32 advapi32 gdi32 user32 comctl32 comdlg32 shlwapi shcore msvcrt kernel32 ntdll)
 add_dependencies(shell32 stdole2) # shell32_shldisp.tlb needs stdole2.tlb
 add_pch(shell32 precomp.h "${PCH_SKIP_SOURCE}")
