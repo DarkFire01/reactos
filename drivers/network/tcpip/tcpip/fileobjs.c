@@ -25,6 +25,29 @@ KSPIN_LOCK AddressFileListLock;
 LIST_ENTRY ConnectionEndpointListHead;
 KSPIN_LOCK ConnectionEndpointListLock;
 
+/* The last close clears Sharers under AddressFileListLock before dropping the open reference. */
+static
+PLIST_ENTRY
+AddrReferenceSearchEntry(
+    _In_ PLIST_ENTRY Entry)
+{
+    PADDRESS_FILE AddrFile;
+
+    while (Entry != &AddressFileListHead)
+    {
+        AddrFile = CONTAINING_RECORD(Entry, ADDRESS_FILE, ListEntry);
+        if (AddrFile->Sharers != 0)
+        {
+            ReferenceObject(AddrFile);
+            break;
+        }
+
+        Entry = Entry->Flink;
+    }
+
+    return Entry;
+}
+
 /*
  * FUNCTION: Searches through address file entries to find the first match
  * ARGUMENTS:
@@ -49,10 +72,7 @@ PADDRESS_FILE AddrSearchFirst(
 
     TcpipAcquireSpinLock(&AddressFileListLock, &OldIrql);
 
-    SearchContext->Next = AddressFileListHead.Flink;
-
-    if (!IsListEmpty(&AddressFileListHead))
-        ReferenceObject(CONTAINING_RECORD(SearchContext->Next, ADDRESS_FILE, ListEntry));
+    SearchContext->Next = AddrReferenceSearchEntry(AddressFileListHead.Flink);
 
     TcpipReleaseSpinLock(&AddressFileListLock, OldIrql);
 
@@ -203,12 +223,11 @@ PADDRESS_FILE AddrFindShared(
         Current = CONTAINING_RECORD(CurrentEntry, ADDRESS_FILE, ListEntry);
 
         /* See if this address matches the search criteria */
-        if ((Current->Port == Port) &&
+        if ((Current->Sharers != 0) &&
+            (Current->Port == Port) &&
             (Current->Protocol == Protocol))
         {
-            /* Increase the sharer count */
-            ASSERT(Current->Sharers != 0);
-            InterlockedIncrement(&Current->Sharers);
+            Current->Sharers++;
             break;
         }
 
@@ -264,8 +283,9 @@ PADDRESS_FILE AddrSearchNext(
             SearchContext->Protocol,
             A2S(SearchContext->Address)));
 
-        /* See if this address matches the search criteria */
-        if ((Current->Port    == SearchContext->Port) &&
+        /* A pinned cursor can outlive the last open handle. */
+        if ((Current->Sharers != 0) &&
+            (Current->Port    == SearchContext->Port) &&
             (Current->Protocol == SearchContext->Protocol) &&
             (AddrReceiveMatch(IPAddress, SearchContext->Address))) {
             /* We've found a match */
@@ -277,20 +297,17 @@ PADDRESS_FILE AddrSearchNext(
 
     if (Found)
     {
-        SearchContext->Next = CurrentEntry->Flink;
-
-        if (SearchContext->Next != &AddressFileListHead)
-        {
-            /* Reference the next address file to prevent the link from disappearing behind our back */
-            ReferenceObject(CONTAINING_RECORD(SearchContext->Next, ADDRESS_FILE, ListEntry));
-        }
+        SearchContext->Next = AddrReferenceSearchEntry(CurrentEntry->Flink);
 
         /* Reference the returned address file before dereferencing the starting
          * address file because it may be that Current == StartingAddrFile */
         ReferenceObject(Current);
     }
     else
+    {
+        SearchContext->Next = &AddressFileListHead;
         Current = NULL;
+    }
 
     TcpipReleaseSpinLock(&AddressFileListLock, OldIrql);
 
@@ -317,6 +334,7 @@ VOID AddrFileFree(
 
   /* We should not be associated with a connection here */
   ASSERT(!AddrFile->Connection);
+  ASSERT(AddrFile->Sharers == 0);
 
   /* Remove address file from the global list */
   TcpipAcquireSpinLock(&AddressFileListLock, &OldIrql);
@@ -593,12 +611,20 @@ NTSTATUS FileCloseAddress(
 {
   PADDRESS_FILE AddrFile = Request->Handle.AddressHandle;
   PCONNECTION_ENDPOINT Listener;
+  KIRQL OldIrql;
+  LONG Remaining;
 
   if (!Request->Handle.AddressHandle) return STATUS_INVALID_PARAMETER;
 
   LockObject(AddrFile);
 
-  if (InterlockedDecrement(&AddrFile->Sharers) != 0)
+  TcpipAcquireSpinLock(&AddressFileListLock, &OldIrql);
+  ASSERT(AddrFile->Sharers > 0);
+  AddrFile->Sharers -= 1;
+  Remaining = AddrFile->Sharers;
+  TcpipReleaseSpinLock(&AddressFileListLock, OldIrql);
+
+  if (Remaining != 0)
   {
       /* Still other guys have open handles to this, so keep it around */
       UnlockObject(AddrFile);
