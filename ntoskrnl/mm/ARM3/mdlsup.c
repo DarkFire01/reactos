@@ -1158,9 +1158,6 @@ MmProbeAndLockPages(IN PMDL Mdl,
     TotalPages = LockPages;
     StartAddress = Address;
 
-    /* Large pages not supported */
-    ASSERT(!MI_IS_PHYSICAL_ADDRESS(Address));
-
     //
     // Now probe them
     //
@@ -1323,6 +1320,9 @@ MmProbeAndLockPages(IN PMDL Mdl,
         UsePfnLock = FALSE;
         OldIrql = MM_NOIRQL;
     }
+
+    /* Reading a missing directory through the self map would fault it into existence. */
+    ASSERT(!MmIsAddressValid(PointerPde) || !MI_IS_PHYSICAL_ADDRESS(StartAddress));
 
     //
     // Get the last PTE
