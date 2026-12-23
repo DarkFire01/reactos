@@ -2,6 +2,7 @@
 
 add_subdirectory(ReactRTCPP)
 add_subdirectory(include)
+#add_subdirectory(activationmanager) # needs kernel.appcore
 #add_subdirectory(kernel.appcore) # needs NtQuerySecurityAttributesToken
 add_subdirectory(onecoreuapcommonproxystub)
 add_subdirectory(rometadata)

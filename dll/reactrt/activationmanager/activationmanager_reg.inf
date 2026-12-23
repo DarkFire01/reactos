@@ -1,0 +1,10 @@
+; Application activation manager
+[AddReg]
+HKCR,"CLSID\{45BA127D-10A8-46EA-8AB7-56EA9078943C}","",0x00000000,"Application Activation Manager"
+HKCR,"CLSID\{45BA127D-10A8-46EA-8AB7-56EA9078943C}\InProcServer32","",0x00020000,"%SystemRoot%\system32\ActivationManager.dll"
+HKCR,"CLSID\{45BA127D-10A8-46EA-8AB7-56EA9078943C}\InProcServer32","ThreadingModel",0x00000000,"Both"
+
+; Activation broker manager, a sihost service component
+HKCR,"CLSID\{3B17FD9C-F7CF-4736-AF6B-616C2D1ED854}","",0x00000000,"Activation Broker Manager"
+HKCR,"CLSID\{3B17FD9C-F7CF-4736-AF6B-616C2D1ED854}\InProcServer32","",0x00020000,"%SystemRoot%\system32\ActivationManager.dll"
+HKCR,"CLSID\{3B17FD9C-F7CF-4736-AF6B-616C2D1ED854}\InProcServer32","ThreadingModel",0x00000000,"Both"
