@@ -347,6 +347,7 @@ extern POBJECT_TYPE NTSYSAPI PsJobType;
 #define PSF_VDM_ALLOWED_BIT                     0x1000000
 #define PSF_SWAP_ALLOWED_BIT                    0x2000000
 #define PSF_CREATE_FAILED_BIT                   0x4000000
+#define PSF_PROCESS_INSERTED_BIT                0x4000000
 #define PSF_DEFAULT_IO_PRIORITY_BIT             0x8000000
 
 //

@@ -157,8 +157,10 @@ PsGetNextProcessEx(_In_opt_ PEPROCESS OldProcess, _In_ BOOLEAN Reverse)
         /* Get the process */
         FoundProcess = CONTAINING_RECORD(Entry, EPROCESS, ActiveProcessLinks);
 
-        /* Reference the process */
-        if (ObReferenceObjectSafe(FoundProcess)) break;
+        /* The list also holds processes whose initial handle is being created. */
+        if ((ReadULongAcquire(&FoundProcess->Flags) & PSF_PROCESS_INSERTED_BIT) &&
+            ObReferenceObjectSafe(FoundProcess))
+            break;
 
         /* Nothing found, keep trying */
         FoundProcess = NULL;
@@ -929,6 +931,9 @@ PspCreateProcessCore(
     /* Set the Creation Time */
     KeQuerySystemTime(&Process->CreateTime);
 
+    /* Publish the process before callbacks can look it up, after the first handle and access mask exist. */
+    PspSetProcessFlag(Process, PSF_PROCESS_INSERTED_BIT);
+
     /* Run the Notification Routines, any of which may refuse the process */
     NotifyStatus = PspRunCreateProcessNotifyRoutines(Process, TRUE);
     if (!NT_SUCCESS(NotifyStatus))
@@ -1161,8 +1166,9 @@ PsLookupProcessByProcessId(IN HANDLE ProcessId,
         /* Get the Process */
         FoundProcess = CidEntry->Object;
 
-        /* Make sure it's really a process */
-        if (FoundProcess->Pcb.Header.Type == ProcessObject)
+        /* A reserved PID alone does not make the process available for opens. */
+        if (FoundProcess->Pcb.Header.Type == ProcessObject &&
+            (ReadULongAcquire(&FoundProcess->Flags) & PSF_PROCESS_INSERTED_BIT))
         {
             /* Safe Reference and return it */
             if (ObReferenceObjectSafe(FoundProcess))
