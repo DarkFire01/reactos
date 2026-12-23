@@ -1,0 +1,39 @@
+; Windows.System dispatcher queue classes, as Windows registers them
+[AddReg]
+HKLM,"SOFTWARE\Microsoft\WindowsRuntime\ActivatableClassId\Windows.System.DispatcherQueue","DllPath",0x00020000,"%SystemRoot%\system32\CoreMessaging.dll"
+HKLM,"SOFTWARE\Microsoft\WindowsRuntime\ActivatableClassId\Windows.System.DispatcherQueue","ActivationType",0x00010001,0x00000000
+HKLM,"SOFTWARE\Microsoft\WindowsRuntime\ActivatableClassId\Windows.System.DispatcherQueue","Threading",0x00010001,0x00000000
+HKLM,"SOFTWARE\Microsoft\WindowsRuntime\ActivatableClassId\Windows.System.DispatcherQueue","TrustLevel",0x00010001,0x00000000
+HKLM,"SOFTWARE\Microsoft\WindowsRuntime\ActivatableClassId\Windows.System.DispatcherQueue","CLSID",0x00000000,"{A2BCF28F-2C7C-4785-8B25-B269115E6937}"
+HKLM,"SOFTWARE\Microsoft\WindowsRuntime\ActivatableClassId\Windows.System.DispatcherQueueController","DllPath",0x00020000,"%SystemRoot%\system32\CoreMessaging.dll"
+HKLM,"SOFTWARE\Microsoft\WindowsRuntime\ActivatableClassId\Windows.System.DispatcherQueueController","ActivationType",0x00010001,0x00000000
+HKLM,"SOFTWARE\Microsoft\WindowsRuntime\ActivatableClassId\Windows.System.DispatcherQueueController","Threading",0x00010001,0x00000000
+HKLM,"SOFTWARE\Microsoft\WindowsRuntime\ActivatableClassId\Windows.System.DispatcherQueueController","TrustLevel",0x00010001,0x00000000
+HKLM,"SOFTWARE\Microsoft\WindowsRuntime\ActivatableClassId\Windows.System.DispatcherQueueController","CLSID",0x00000000,"{622D8E54-C715-45F4-B26B-000A8A7CBF03}"
+
+; CoreMessaging registrar service, hosted in the LocalServiceNoNetwork svchost group
+HKLM,"SYSTEM\CurrentControlSet\Services\CoreMessagingRegistrar","DisplayName",0x00000000,"@%SystemRoot%\system32\coremessaging.dll,-1"
+HKLM,"SYSTEM\CurrentControlSet\Services\CoreMessagingRegistrar","Description",0x00000000,"@%SystemRoot%\system32\coremessaging.dll,-2"
+HKLM,"SYSTEM\CurrentControlSet\Services\CoreMessagingRegistrar","DependOnService",0x00010000,"rpcss"
+HKLM,"SYSTEM\CurrentControlSet\Services\CoreMessagingRegistrar","ErrorControl",0x00010001,0x00000001
+HKLM,"SYSTEM\CurrentControlSet\Services\CoreMessagingRegistrar","FailureActions",0x00000001, \
+    00,00,00,00,00,00,00,00,00,00,00,00,01,00,00,00,14,00,00,00,02,00,00,00,30,75,00,00
+HKLM,"SYSTEM\CurrentControlSet\Services\CoreMessagingRegistrar","FailureActionsOnNonCrashFailures",0x00010001,0x00000001
+HKLM,"SYSTEM\CurrentControlSet\Services\CoreMessagingRegistrar","ImagePath",0x00020000,"%SystemRoot%\system32\svchost.exe -k LocalServiceNoNetwork -p"
+HKLM,"SYSTEM\CurrentControlSet\Services\CoreMessagingRegistrar","ObjectName",0x00000000,"NT AUTHORITY\LocalService"
+HKLM,"SYSTEM\CurrentControlSet\Services\CoreMessagingRegistrar","ServiceSidType",0x00010001,0x00000003
+HKLM,"SYSTEM\CurrentControlSet\Services\CoreMessagingRegistrar","Start",0x00010001,0x00000002
+HKLM,"SYSTEM\CurrentControlSet\Services\CoreMessagingRegistrar","Type",0x00010001,0x00000020
+HKLM,"SYSTEM\CurrentControlSet\Services\CoreMessagingRegistrar\Parameters","ServiceDll",0x00020000,"%SystemRoot%\system32\coremessaging.dll"
+; Query, start and interrogate for SYSTEM, administrators, services, interactive users and app containers
+HKLM,"SYSTEM\CurrentControlSet\Services\CoreMessagingRegistrar\Security","Security",0x00000001, \
+    01,00,04,80,88,00,00,00,94,00,00,00,00,00,00,00,14,00,00,00,02,00,74,00,05,00,00,00, \
+    00,00,14,00,fd,01,02,00,01,01,00,00,00,00,00,05,12,00,00,00,00,00,18,00,fd,01,02,00, \
+    01,02,00,00,00,00,00,05,20,00,00,00,20,02,00,00,00,00,14,00,9d,01,02,00,01,01,00,00, \
+    00,00,00,05,06,00,00,00,00,00,14,00,9d,01,02,00,01,01,00,00,00,00,00,05,04,00,00,00, \
+    00,00,18,00,9d,01,02,00,01,02,00,00,00,00,00,0f,02,00,00,00,01,00,00,00,01,01,00,00, \
+    00,00,00,05,12,00,00,00,01,01,00,00,00,00,00,05,12,00,00,00
+; Written whole: setup skips multi-string appends, and no other service uses this group yet
+HKLM,"SOFTWARE\Microsoft\Windows NT\CurrentVersion\SvcHost","LocalServiceNoNetwork",0x00010000,"CoreMessagingRegistrar"
+HKLM,"SOFTWARE\Microsoft\Windows NT\CurrentVersion\SvcHost\LocalServiceNoNetwork","CoInitializeSecurityParam",0x00010001,0x00000001
+HKLM,"SOFTWARE\Microsoft\Windows NT\CurrentVersion\SvcHost\LocalServiceNoNetwork","COM_UnmarshalingPolicy",0x00010001,0x00000001
