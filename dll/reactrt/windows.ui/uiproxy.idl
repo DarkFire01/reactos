@@ -1,0 +1,63 @@
+/*
+ * PROJECT:     ReactOS Windows.UI
+ * LICENSE:     MIT (https://spdx.org/licenses/MIT)
+ * PURPOSE:     Wire definitions of the settings event handlers Windows.UI.dll marshals
+ * COPYRIGHT:   Copyright 2026 Justin Miller <justin.miller@reactos.org>
+ */
+
+/*
+ * Windows registers these handlers to the PSFactoryBuffer inside Windows.UI.dll.
+ * Senders and arguments are free threaded objects, so they only need their IIDs here.
+ */
+
+import "inspectable.idl";
+
+[local, object, uuid(85361600-1c63-4627-bcb1-3a89e0bc9c55)]
+interface IUISettings_Wire : IInspectable {}
+
+[local, object, uuid(fe0e8147-c4c0-4562-b962-1327b52ad5b9)]
+interface IAccessibilitySettings_Wire : IInspectable {}
+
+[local, object, uuid(87afd4b2-9146-5f02-8f6b-06d454174c0f)]
+interface IUISettingsAutoHideScrollBarsChangedEventArgs_Wire : IInspectable {}
+
+[local, object, uuid(0c7b4b3d-2ea1-533e-894d-415bc5243c29)]
+interface IUISettingsAnimationsEnabledChangedEventArgs_Wire : IInspectable {}
+
+[local, object, uuid(338aad52-4a5d-5b59-8002-d930f608fd6e)]
+interface IUISettingsMessageDurationChangedEventArgs_Wire : IInspectable {}
+
+/* TypedEventHandler<UISettings *, IInspectable *> */
+[object, uuid(2dbdba9d-20da-519d-9078-09f835bc5bc7), pointer_default(unique)]
+interface ITypedEventHandler_UISettings_IInspectable : IUnknown
+{
+    HRESULT Invoke([in] IUISettings_Wire *sender, [in] IInspectable *args);
+}
+
+/* TypedEventHandler<UISettings *, UISettingsAutoHideScrollBarsChangedEventArgs *> */
+[object, uuid(808aef30-2660-51b0-9c11-f75dd42006b4), pointer_default(unique)]
+interface ITypedEventHandler_UISettings_AutoHideScrollBarsChangedEventArgs : IUnknown
+{
+    HRESULT Invoke([in] IUISettings_Wire *sender, [in] IUISettingsAutoHideScrollBarsChangedEventArgs_Wire *args);
+}
+
+/* TypedEventHandler<UISettings *, UISettingsAnimationsEnabledChangedEventArgs *> */
+[object, uuid(deff0f90-59e1-5859-a245-3d275081c2ad), pointer_default(unique)]
+interface ITypedEventHandler_UISettings_AnimationsEnabledChangedEventArgs : IUnknown
+{
+    HRESULT Invoke([in] IUISettings_Wire *sender, [in] IUISettingsAnimationsEnabledChangedEventArgs_Wire *args);
+}
+
+/* TypedEventHandler<UISettings *, UISettingsMessageDurationChangedEventArgs *> */
+[object, uuid(ec807b08-1ac6-5b37-9af7-1aaf1c93577e), pointer_default(unique)]
+interface ITypedEventHandler_UISettings_MessageDurationChangedEventArgs : IUnknown
+{
+    HRESULT Invoke([in] IUISettings_Wire *sender, [in] IUISettingsMessageDurationChangedEventArgs_Wire *args);
+}
+
+/* TypedEventHandler<AccessibilitySettings *, IInspectable *> */
+[object, uuid(f5917e6f-5abf-5e65-b5b4-1b9c8d94e788), pointer_default(unique)]
+interface ITypedEventHandler_AccessibilitySettings_IInspectable : IUnknown
+{
+    HRESULT Invoke([in] IAccessibilitySettings_Wire *sender, [in] IInspectable *args);
+}

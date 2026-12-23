@@ -40,5 +40,6 @@ add_subdirectory(windows.graphics)
 add_subdirectory(windows.storage)
 #add_subdirectory(windows.storage.applicationdata) # needs kernel.appcore
 add_subdirectory(windows.system.launcher)
+add_subdirectory(windows.ui)
 add_subdirectory(winlangdb)
 add_subdirectory(wintypes)
