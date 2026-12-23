@@ -2060,9 +2060,70 @@ Test_Truncate(VOID)
     ok(Success == TRUE, "DeleteFileW failed with %lu\n", GetLastError());
 }
 
+static
+VOID
+Test_SharedViewAliases(VOID)
+{
+    LARGE_INTEGER Size;
+    HANDLE Section;
+    NTSTATUS Status;
+    PVOID Views[2] = {NULL, NULL};
+    SIZE_T Offset, ViewSize;
+    ULONG Pass;
+
+    Size.QuadPart = 1024 * PAGE_SIZE;
+    Status = NtCreateSection(&Section, SECTION_ALL_ACCESS, NULL, &Size,
+                             PAGE_READWRITE, SEC_COMMIT, NULL);
+    ok_ntstatus(Status, STATUS_SUCCESS);
+    if (!NT_SUCCESS(Status))
+        return;
+
+    /* Keep one view live while the older mapping is removed and its slots reused. */
+    for (Pass = 0; Pass < 4; Pass++)
+    {
+        ULONG Current = Pass & 1;
+        ULONG Previous = Current ^ 1;
+        PUCHAR Bytes;
+
+        ViewSize = 0;
+        Status = NtMapViewOfSection(Section, NtCurrentProcess(), &Views[Current], 0,
+                                    0, NULL, &ViewSize, ViewUnmap, 0, PAGE_READWRITE);
+        ok_ntstatus(Status, STATUS_SUCCESS);
+        if (!NT_SUCCESS(Status))
+            break;
+
+        Bytes = Views[Current];
+        for (Offset = 0; Offset < ViewSize; Offset += PAGE_SIZE)
+        {
+            UCHAR Value = (UCHAR)(Offset / PAGE_SIZE + Pass);
+            if (Pass)
+                ok_eq_uint(Bytes[Offset], (UCHAR)(Value - 1));
+            Bytes[Offset] = Value;
+        }
+
+        if (Pass)
+        {
+            Status = NtUnmapViewOfSection(NtCurrentProcess(), Views[Previous]);
+            ok_ntstatus(Status, STATUS_SUCCESS);
+            Views[Previous] = NULL;
+        }
+    }
+
+    for (Pass = 0; Pass < ARRAYSIZE(Views); Pass++)
+    {
+        if (Views[Pass])
+        {
+            Status = NtUnmapViewOfSection(NtCurrentProcess(), Views[Pass]);
+            ok_ntstatus(Status, STATUS_SUCCESS);
+        }
+    }
+    NtClose(Section);
+}
+
 START_TEST(NtMapViewOfSection)
 {
     Test_PageFileSection();
+    Test_SharedViewAliases();
     Test_ImageSection();
     Test_BasedSection();
     Test_SectionContents(FALSE);
