@@ -1,0 +1,8 @@
+2601 stdcall -noname ControllerNavigationEnable(long long long long long long long)
+2604 stdcall -noname ControllerNavigationSetOnCrossedBoundsCallback(ptr ptr)
+2605 stdcall -noname ControllerNavigationDisable()
+2608 stdcall -noname ControllerNavigationEnableVisualReference(long long long long long long long int64)
+2625 stdcall CreateInputSystemClientConnection(ptr ptr)
+2628 stdcall -private DllCanUnloadNow()
+2629 stdcall DllGetActivationFactory(ptr ptr)
+2630 stdcall -private DllGetClassObject(ptr ptr ptr)
