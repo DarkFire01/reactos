@@ -1,0 +1,10 @@
+; windows.data.xml.dom activatable classes
+[AddReg]
+HKLM,"SOFTWARE\Microsoft\WindowsRuntime\ActivatableClassId\Windows.Data.Xml.Dom.XmlDocument","DllPath",0x00020000,"%SystemRoot%\system32\windows.data.xml.dom.dll"
+HKLM,"SOFTWARE\Microsoft\WindowsRuntime\ActivatableClassId\Windows.Data.Xml.Dom.XmlDocument","ActivationType",0x00010001,0x00000000
+HKLM,"SOFTWARE\Microsoft\WindowsRuntime\ActivatableClassId\Windows.Data.Xml.Dom.XmlDocument","Threading",0x00010001,0x00000000
+HKLM,"SOFTWARE\Microsoft\WindowsRuntime\ActivatableClassId\Windows.Data.Xml.Dom.XmlDocument","TrustLevel",0x00010001,0x00000000
+HKLM,"SOFTWARE\Microsoft\WindowsRuntime\ActivatableClassId\Windows.Data.Xml.Dom.XmlLoadSettings","DllPath",0x00020000,"%SystemRoot%\system32\windows.data.xml.dom.dll"
+HKLM,"SOFTWARE\Microsoft\WindowsRuntime\ActivatableClassId\Windows.Data.Xml.Dom.XmlLoadSettings","ActivationType",0x00010001,0x00000000
+HKLM,"SOFTWARE\Microsoft\WindowsRuntime\ActivatableClassId\Windows.Data.Xml.Dom.XmlLoadSettings","Threading",0x00010001,0x00000000
+HKLM,"SOFTWARE\Microsoft\WindowsRuntime\ActivatableClassId\Windows.Data.Xml.Dom.XmlLoadSettings","TrustLevel",0x00010001,0x00000000
