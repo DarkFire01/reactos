@@ -1,0 +1,16 @@
+#include <windef.h>
+#include "resource.h"
+
+#define REACTOS_VERSION_DLL
+#define REACTOS_STR_FILE_DESCRIPTION  "Windows.System.Launcher runtime classes"
+#define REACTOS_STR_INTERNAL_NAME     "windows.system.launcher"
+#define REACTOS_STR_ORIGINAL_FILENAME "Windows.System.Launcher.dll"
+#include <reactos/version.rc>
+
+STRINGTABLE
+BEGIN
+    IDS_SCHEME_NOT_LAUNCHABLE "The provided URI scheme can't be launched."
+    IDS_GUEST_USER "Cannot launch as guest user."
+    IDS_SWITCH_APPS_TITLE "Did you mean to switch apps?"
+    IDS_SWITCH_APPS_TEXT "An app is trying to open:\n\n%s\n\nDo you want to continue?"
+END
