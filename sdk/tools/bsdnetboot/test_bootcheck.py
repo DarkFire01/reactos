@@ -10,6 +10,7 @@ import unittest
 from unittest.mock import patch
 
 import build
+import lab_audio
 import run
 
 ID = "0123456789ab"
@@ -17,6 +18,22 @@ DEVICE = "001122334455"
 INFO = f"id={DEVICE}\nos=uefi\ncap=liveiso1\n"
 TRACE = ["started", "debugger-connected", "media-matched", "menu-livenet",
          "setup-files-match", "probe-passed", "requesting-restart"]
+
+
+class LabAudioTests(unittest.TestCase):
+    def test_copy_from_setup_root(self):
+        sif = '[WinntDirectories]\n2 = system32\n[SourceDisksFiles.amd64]\n"glprobe.exe" = 1,,,,,,,2,,,,1,2\n'
+        answer = "ComputerName = ROS-LAB\nDestinationDiskNumber = SingleMarkedInternal\n[GuiRunOnce]\n"
+        files, first_boot = lab_audio.configure(sif, answer)
+        self.assertEqual((files, first_boot), lab_audio.configure(files, first_boot))
+        entry, = (line for line in files.splitlines() if "LabAudio.exe" in line)
+        name, fields = entry.split(" = ")
+        columns = fields.split(",")
+        self.assertEqual(columns[7], "2")
+        self.assertEqual(columns[1], "")
+        self.assertLess(len(columns), 13)
+        self.assertEqual(lab_audio.PAYLOAD, "amd64/" + name.strip('"'))
+        self.assertEqual(first_boot.splitlines().count(lab_audio.FIRST_LOGON), 1)
 
 
 def trace(events, token=ID):

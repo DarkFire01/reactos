@@ -54,6 +54,19 @@ registry, Setup executable, Setup library and EFI loader. A pass does not prove
 the entire USB contents match or authorize an install. Inspect any reported
 mismatch before deciding whether to restage.
 
+## RTX lab microphone
+
+For the paired ROS-LAB installer, call `lab_audio.stage(setup, directory)` in
+the x64 Visual Studio developer shell after preparing the lab answer file
+and before hashing the setup files. Use a separate staging directory.
+The helper requires the SingleMarkedInternal target and runs once at first
+sign-in for the lab Administrator account.
+
+It enables desktop microphone access only when the account has no choice
+and no policy or parent setting blocks the change. It selects a single
+active QuadCast for calls when there is no saved voice choice. Browser
+site permissions remain separate. Keep this step out of public images.
+
 ## Recovery limits
 
 The stick chooses the first boot's debug transport before the ISO starts.
