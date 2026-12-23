@@ -1302,7 +1302,8 @@ DlDwmShutdown(VOID)
 #endif
 #if DXGKRNL_TARGET >= DXGKRNL_TARGET_19041
     if (gDxgkInterface.pfnDxgkNeedToEnableCddPrimary != NULL)
-        PDEVOBJ_vEnableCddPrimaries(gDxgkInterface.pfnDxgkNeedToEnableCddPrimary);
+        PDEVOBJ_vEnableCddPrimaries(gDxgkInterface.pfnDxgkNeedToEnableCddPrimary,
+                                   gDxgkInterface.pfnDxgkDisplayOnOff);
 #endif
 }
 

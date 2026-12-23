@@ -309,11 +309,15 @@ PDEVOBJ_bGetSourcePosition(
  *
  * @param[in] pfnNeedCddPrimary
  * dxgkrnl's answer for one adapter and video present source.
+ *
+ * @param[in] pfnDisplayOnOff
+ * Enables the output before the display driver resumes presenting.
  */
 VOID
 NTAPI
 PDEVOBJ_vEnableCddPrimaries(
-    _In_ PFN_PDEV_NEED_CDD_PRIMARY pfnNeedCddPrimary)
+    _In_ PFN_PDEV_NEED_CDD_PRIMARY pfnNeedCddPrimary,
+    _In_opt_ PFN_PDEV_DISPLAY_ON_OFF pfnDisplayOnOff)
 {
     PPDEVOBJ ppdev;
 
@@ -324,16 +328,23 @@ PDEVOBJ_vEnableCddPrimaries(
         if ((ppdev->flFlags & (PDEV_META_DEVICE | PDEV_DISABLED)) != 0)
             continue;
 
-        if (ppdev->pGraphicsDevice == NULL || ppdev->pGraphicsDevice->DxgAdapter == NULL)
+        PGRAPHICS_DEVICE Device = ppdev->pGraphicsDevice;
+        if (!Device || !Device->DxgAdapter || !ppdev->pfn.AssertMode)
             continue;
 
-        if (ppdev->pfn.AssertMode == NULL ||
-            !pfnNeedCddPrimary(ppdev->pGraphicsDevice->DxgAdapter, ppdev->pGraphicsDevice->VidPnSourceId))
+        EngAcquireSemaphore(ppdev->hsemDevLock);
+        if (pfnNeedCddPrimary(Device->DxgAdapter, Device->VidPnSourceId))
         {
-            continue;
+            if (pfnDisplayOnOff)
+            {
+                NTSTATUS Status = pfnDisplayOnOff(&Device->DxgAdapterLuid, Device->VidPnSourceId, TRUE, FALSE);
+                if (!NT_SUCCESS(Status))
+                    DPRINT1("Could not enable display source %lu (0x%lx)\n", Device->VidPnSourceId, Status);
+            }
+            PDEVOBJ_vResetGdiOutput(ppdev);
+            DPRINT1("CDD resumed display source %lu after composition\n", Device->VidPnSourceId);
         }
-
-        ppdev->pfn.AssertMode(ppdev->dhpdev, TRUE);
+        EngReleaseSemaphore(ppdev->hsemDevLock);
     }
 
     EngReleaseSemaphore(ghsemPDEV);
