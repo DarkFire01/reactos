@@ -460,21 +460,16 @@ PsReferencePrimaryToken(PEPROCESS Process)
  */
 NTSTATUS
 NTAPI
-PsOpenTokenOfProcess(IN HANDLE ProcessHandle,
-                     OUT PACCESS_TOKEN* Token)
+PsOpenTokenOfProcess(
+    _In_ HANDLE ProcessHandle,
+    _Out_ PACCESS_TOKEN *Token)
 {
     PEPROCESS Process;
     NTSTATUS Status;
     PAGED_CODE();
     PSTRACE(PS_SECURITY_DEBUG, "Process: %p\n", ProcessHandle);
 
-    /* Get the Token */
-    Status = ObReferenceObjectByHandle(ProcessHandle,
-                                       PROCESS_QUERY_INFORMATION,
-                                       PsProcessType,
-                                       ExGetPreviousMode(),
-                                       (PVOID*)&Process,
-                                       NULL);
+    Status = PspReferenceProcessForQuery(ProcessHandle, ExGetPreviousMode(), &Process);
     if (NT_SUCCESS(Status))
     {
         /* Reference the token and dereference the process */

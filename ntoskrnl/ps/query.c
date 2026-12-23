@@ -271,8 +271,8 @@ PspCollectHandleValue(
  * PROCESS_QUERY_LIMITED_INFORMATION before asking it for its times, and takes
  * the refusal as impossible - it dies on the spot.
  */
-static
 NTSTATUS
+NTAPI
 PspReferenceProcessForQuery(
     _In_ HANDLE ProcessHandle,
     _In_ KPROCESSOR_MODE PreviousMode,

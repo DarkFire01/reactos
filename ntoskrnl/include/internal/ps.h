@@ -539,6 +539,13 @@ PspQueryDescriptorThread(
 );
 #endif
 
+NTSTATUS
+NTAPI
+PspReferenceProcessForQuery(
+    _In_ HANDLE ProcessHandle,
+    _In_ KPROCESSOR_MODE PreviousMode,
+    _Out_ PEPROCESS *Process);
+
 //
 // Job Routines
 //
