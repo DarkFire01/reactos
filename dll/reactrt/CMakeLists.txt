@@ -35,5 +35,6 @@ add_subdirectory(windows.data.xml.dom)
 #add_subdirectory(windows.energy) # needs PowerCreateRequest and GetCurrentPackageFamilyName in kernel32
 add_subdirectory(windows.gaming.input)
 add_subdirectory(windows.globalization)
+add_subdirectory(windows.graphics)
 add_subdirectory(winlangdb)
 add_subdirectory(wintypes)
