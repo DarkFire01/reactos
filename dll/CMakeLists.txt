@@ -13,5 +13,6 @@ add_subdirectory(shellext)
 add_subdirectory(win32)
 
 if(DLL_EXPORT_VERSION GREATER_EQUAL 0xA00)
+    add_subdirectory(reactrt)
     add_subdirectory(reactui)
 endif()

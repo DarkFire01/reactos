@@ -1,0 +1,3 @@
+# Windows Runtime components, one directory per DLL. The commented ones wait for functions the tree lacks
+
+add_subdirectory(ReactRTCPP)
