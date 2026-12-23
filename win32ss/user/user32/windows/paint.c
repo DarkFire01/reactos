@@ -183,44 +183,49 @@ ScrollDC(
                           lprcUpdate);
 }
 
+int
+WINAPI
+UserApplyWindowRegion(
+    _In_ HWND hWnd,
+    _In_opt_ HRGN hRgn,
+    _In_ BOOL bRedraw)
+{
+    int Result = NtUserSetWindowRgn(hWnd, hRgn, bRedraw);
+
+    /* Win32k stores a copy. Both the theme hook and direct calls transfer ownership here. */
+    if (Result && hRgn)
+        DeleteObject(hRgn);
+
+    return Result;
+}
+
 /*
  * @implemented
  */
 int
 WINAPI
 SetWindowRgn(
-  HWND hWnd,
-  HRGN hRgn,
-  BOOL bRedraw)
+    _In_ HWND hWnd,
+    _In_opt_ HRGN hRgn,
+    _In_ BOOL bRedraw)
 {
-   BOOL Hook;
-   int Ret = 0;
+    int Ret = 0;
 
-   LoadUserApiHook();
+    LoadUserApiHook();
+    if (!BeginIfHookedUserApiHook())
+        return UserApplyWindowRegion(hWnd, hRgn, bRedraw);
 
-   Hook = BeginIfHookedUserApiHook();
+    _SEH2_TRY
+    {
+        Ret = guah.SetWindowRgn(hWnd, hRgn, bRedraw);
+    }
+    _SEH2_EXCEPT(EXCEPTION_EXECUTE_HANDLER)
+    {
+    }
+    _SEH2_END;
 
-   /* Bypass SEH and go direct. */
-   if (!Hook)
-   {
-      Ret = NtUserSetWindowRgn(hWnd, hRgn, bRedraw);
-      if (Ret)
-          DeleteObject(hRgn);
-      return Ret;
-   }
-
-   _SEH2_TRY
-   {
-      Ret = guah.SetWindowRgn(hWnd, hRgn, bRedraw);
-   }
-   _SEH2_EXCEPT(EXCEPTION_EXECUTE_HANDLER)
-   {
-   }
-   _SEH2_END;
-
-   EndUserApiHook();
-
-   return Ret;
+    EndUserApiHook();
+    return Ret;
 }
 
 /*

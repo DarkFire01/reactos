@@ -22,6 +22,7 @@ LRESULT WINAPI RealDefWindowProcW(HWND,UINT,WPARAM,LPARAM);
 BOOL WINAPI RealDrawFrameControl(HDC,LPRECT,UINT,UINT);
 BOOL WINAPI RealGetScrollInfo(HWND,INT,LPSCROLLINFO);
 int WINAPI RealGetSystemMetrics(int);
+int WINAPI UserApplyWindowRegion(_In_ HWND hWnd, _In_opt_ HRGN hRgn, _In_ BOOL bRedraw);
 BOOL WINAPI RealMDIRedrawFrame(HWND,DWORD);
 INT WINAPI RealSetScrollInfo(HWND,int,LPCSCROLLINFO,BOOL);
 BOOL WINAPI RealSystemParametersInfoA(UINT,UINT,PVOID,UINT);
@@ -140,7 +141,7 @@ ResetUserApiHook(PUSERAPIHOOK puah)
   puah->SetScrollInfo = RealSetScrollInfo;
   puah->EnableScrollBar = NtUserEnableScrollBar;
   puah->AdjustWindowRectEx = RealAdjustWindowRectEx;
-  puah->SetWindowRgn = NtUserSetWindowRgn;
+  puah->SetWindowRgn = UserApplyWindowRegion;
   puah->PreWndProc = DefaultOWP;
   puah->PostWndProc = DefaultOWP;
   puah->WndProcArray.MsgBitArray = NULL;
@@ -351,7 +352,7 @@ USERAPIHOOK guah =
   RealSetScrollInfo,
   NtUserEnableScrollBar,
   RealAdjustWindowRectEx,
-  NtUserSetWindowRgn,
+  UserApplyWindowRegion,
   DefaultOWP,
   DefaultOWP,
   {NULL, 0},

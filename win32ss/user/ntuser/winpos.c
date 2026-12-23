@@ -3725,17 +3725,20 @@ NtUserSetWindowRgn(
       goto Exit; // Return 0
    }
 
-   if (hRgn) // The region will be deleted in user32.
+   if (hRgn)
    {
-      if (GreIsHandleValid(hRgn))
+      if (!GDI_HANDLE_IS_TYPE(hRgn, GDI_OBJECT_TYPE_REGION) || !GreIsHandleValid(hRgn))
+         goto Exit;
+
+      hrgnCopy = NtGdiCreateRectRgn(0, 0, 0, 0);
+      if (!hrgnCopy)
+         goto Exit;
+
+      if (NtGdiCombineRgn(hrgnCopy, hRgn, NULL, RGN_COPY) == ERROR)
       {
-         hrgnCopy = NtGdiCreateRectRgn(0, 0, 0, 0);
-      /* The coordinates of a window's window region are relative to the
-         upper-left corner of the window, not the client area of the window. */
-         NtGdiCombineRgn( hrgnCopy, hRgn, 0, RGN_COPY);
+         GreDeleteObject(hrgnCopy);
+         goto Exit;
       }
-      else
-         goto Exit; // Return 0
    }
 
    //// HACK 1 : Work around the lack of supporting DeferWindowPos.
