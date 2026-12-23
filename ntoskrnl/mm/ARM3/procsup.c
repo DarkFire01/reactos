@@ -1337,64 +1337,63 @@ MmCreateProcessAddressSpace(IN ULONG MinWs,
 
 #if (_MI_PAGING_LEVELS == 4)
 /**
- * @brief
- * Reports user page tables still present once every VAD of the current process is gone.
- * Each one keeps its parent tables, and in the end the top level page, alive.
+ * @brief Release empty branches that never acquired a leaf mapping.
+ * The caller owns the working set exclusively and has removed all user views.
  */
 static
 VOID
-MiReportLeftoverPageTables(VOID)
+MiDeleteEmptyUserTable(
+    _In_ PEPROCESS Process,
+    _Inout_ PMMPTE Entry,
+    _In_ ULONG Level,
+    _Inout_ PULONG Reported)
 {
-    ULONG_PTR Address = 0;
-    PMMPTE PointerPxe, PointerPpe, PointerPde, PointerPte;
-    MMPTE FirstPte;
-    ULONG Used, Shown = 0;
-    ULONG i;
+    PMMPTE Table;
+    PMMPFN Pfn;
+    ULONG Index;
+    KIRQL OldIrql;
 
-    while ((Address <= (ULONG_PTR)MmHighestUserAddress) && (Shown < 16))
+    ASSERT(Process->VmDeleted);
+    ASSERT(Process == PsGetCurrentProcess());
+    ASSERT(MM_ANY_WS_LOCK_HELD_EXCLUSIVE(PsGetCurrentThread()));
+    ASSERT(Level >= 1 && Level < _MI_PAGING_LEVELS);
+
+    if (!Entry->u.Hard.Valid || MI_IS_PAGE_LARGE(Entry))
+        return;
+
+    Table = MiPteToAddress(Entry);
+    for (Index = 0; Index < PTE_PER_PAGE; Index++)
     {
-        PointerPxe = MiAddressToPxe((PVOID)Address);
-        if (!PointerPxe->u.Hard.Valid)
-        {
-            Address = (ULONG_PTR)MiPxeToAddress(PointerPxe + 1);
+        if (Table[Index].u.Long == 0)
             continue;
-        }
 
-        PointerPpe = MiAddressToPpe((PVOID)Address);
-        if (!PointerPpe->u.Hard.Valid)
+        if (Level > 1)
+            MiDeleteEmptyUserTable(Process, &Table[Index], Level - 1, Reported);
+
+        if (Table[Index].u.Long != 0)
         {
-            Address = (ULONG_PTR)MiPpeToAddress(PointerPpe + 1);
-            continue;
+            if (*Reported < 16)
+            {
+                DPRINT1("User table at level %lu still maps entry %p (%I64x)\n",
+                        Level, &Table[Index], (ULONGLONG)Table[Index].u.Long);
+                (*Reported)++;
+            }
+            return;
         }
-
-        PointerPde = MiAddressToPde((PVOID)Address);
-        if (!PointerPde->u.Hard.Valid)
-        {
-            Address = (ULONG_PTR)MiPdeToAddress(PointerPde + 1);
-            continue;
-        }
-
-        /* A page table survived, say what it still maps */
-        PointerPte = MiAddressToPte((PVOID)Address);
-        FirstPte.u.Long = 0;
-        Used = 0;
-        for (i = 0; i < PTE_PER_PAGE; i++)
-        {
-            if (PointerPte[i].u.Long == 0)
-                continue;
-
-            if (Used++ == 0)
-                FirstPte = PointerPte[i];
-        }
-
-        DPRINT1("Leftover page table for %p, %lu entries in use, first PTE %I64x\n",
-                (PVOID)Address,
-                Used,
-                (ULONGLONG)FirstPte.u.Long);
-        Shown++;
-
-        Address = (ULONG_PTR)MiPdeToAddress(PointerPde + 1);
     }
+
+    OldIrql = MiAcquirePfnLock();
+    Pfn = MiGetPfnEntry(PFN_FROM_PTE(Entry));
+    if ((Pfn->OriginalPte.u.Soft.UsedPageTableEntries == 0) &&
+        (Pfn->u2.ShareCount == 1) && !Pfn->u3.e1.PrototypePte)
+    {
+        MiDeletePte(Entry, Table, Process, NULL);
+
+        /* The process root does not track a used entry count. */
+        if (Level < _MI_PAGING_LEVELS - 1)
+            MiDecrementPageTableReferences(Table);
+    }
+    MiReleasePfnLock(OldIrql);
 }
 #endif
 
@@ -1494,9 +1493,17 @@ MmCleanProcessAddressSpace(IN PEPROCESS Process)
     MiDeleteVirtualAddresses(USER_SHARED_DATA, USER_SHARED_DATA, NULL);
 
 #if (_MI_PAGING_LEVELS == 4)
-    /* Nothing of user space should be mapped any more */
     if (Process == PsGetCurrentProcess())
-        MiReportLeftoverPageTables();
+    {
+        PMMPTE PointerPxe;
+        ULONG Reported = 0;
+
+        for (PointerPxe = MiAddressToPxe(NULL); MiIsUserPxe(PointerPxe); PointerPxe++)
+        {
+            if (PointerPxe->u.Hard.Valid)
+                MiDeleteEmptyUserTable(Process, PointerPxe, _MI_PAGING_LEVELS - 1, &Reported);
+        }
+    }
 #endif
 
     /* Give back the working set list pages grown in hyperspace */
