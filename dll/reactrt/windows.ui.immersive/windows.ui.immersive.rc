@@ -1,0 +1,24 @@
+#include <windef.h>
+#include <winuser.h>
+#include "resource.h"
+
+#define REACTOS_VERSION_DLL
+#define REACTOS_STR_FILE_DESCRIPTION  "Windows.UI.Popups message dialogs and context menus"
+#define REACTOS_STR_INTERNAL_NAME     "windows.ui.immersive"
+#define REACTOS_STR_ORIGINAL_FILENAME "Windows.UI.Immersive.dll"
+#include <reactos/version.rc>
+
+#include <reactos/manifest_dll.rc>
+
+STRINGTABLE
+BEGIN
+    IDS_POP_MENU_FAILED "Display of the context menu failed."
+    IDS_POP_MENU_FULL "Too many menu items have been added to the context menu."
+    IDS_POP_MENU_NO_WINDOW "Application window not available to show context menu."
+    IDS_POP_MENU_BUSY "A context menu is already being shown."
+    IDS_POP_MENU_CANCEL_FAILED "Cancellation of context menu failed."
+    IDS_POP_CLOSE "&Close"
+    IDS_POP_NO_WINDOW "This API must be called from a thread with a CoreWindow or a window must have been set explicitly."
+    IDS_POP_ONE_DIALOG "Only one dialog may be open at a time."
+    IDS_POP_BAD_OPTIONS "Invalid Options flag set."
+END
