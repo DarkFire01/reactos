@@ -188,6 +188,30 @@ typedef enum _THREAD_INFORMATION_CLASS
     ThreadInformationClassMax
 } THREAD_INFORMATION_CLASS;
 
+typedef struct _APP_MEMORY_INFORMATION
+{
+    ULONG64 AvailableCommit;
+    ULONG64 PrivateCommitUsage;
+    ULONG64 PeakPrivateCommitUsage;
+    ULONG64 TotalCommitUsage;
+} APP_MEMORY_INFORMATION, *PAPP_MEMORY_INFORMATION;
+
+BOOL
+WINAPI
+GetProcessInformation(
+  _In_ HANDLE hProcess,
+  _In_ PROCESS_INFORMATION_CLASS ProcessInformationClass,
+  _Out_writes_bytes_(ProcessInformationSize) LPVOID ProcessInformation,
+  _In_ DWORD ProcessInformationSize);
+
+BOOL
+WINAPI
+SetProcessInformation(
+  _In_ HANDLE hProcess,
+  _In_ PROCESS_INFORMATION_CLASS ProcessInformationClass,
+  _In_reads_bytes_(ProcessInformationSize) LPVOID ProcessInformation,
+  _In_ DWORD ProcessInformationSize);
+
 #ifdef __cplusplus
 } // extern "C"
 #endif
