@@ -1,0 +1,7 @@
+1500 stdcall -noname PrivateCreateTextInputProducer(ptr ptr)
+1501 stdcall -noname PrivateCreateTextInputProducerSite(long ptr)
+1502 stdcall -noname PrivateCreateInputMethodContext(ptr long ptr)
+1503 stdcall -noname PrivateCreateImeClient(ptr)
+1504 stdcall -private DllCanUnloadNow()
+1505 stdcall DllGetActivationFactory(ptr ptr)
+1506 stdcall -private DllGetClassObject(ptr ptr ptr)
