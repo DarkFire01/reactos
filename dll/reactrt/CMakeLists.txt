@@ -16,6 +16,7 @@ add_subdirectory(immersiveshell)
 #add_subdirectory(inputhost) # needs NtCreateCompositionInputSink
 add_subdirectory(inputservice)
 #add_subdirectory(kernel.appcore) # needs NtQuerySecurityAttributesToken
+add_subdirectory(mrmcorer)
 add_subdirectory(onecoreuapcommonproxystub)
 add_subdirectory(rometadata)
 add_subdirectory(winlangdb)
