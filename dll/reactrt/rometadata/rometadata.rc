@@ -1,0 +1,5 @@
+#define REACTOS_VERSION_DLL
+#define REACTOS_STR_FILE_DESCRIPTION  "Runtime metadata reader"
+#define REACTOS_STR_INTERNAL_NAME     "rometadata"
+#define REACTOS_STR_ORIGINAL_FILENAME "RoMetadata.dll"
+#include <reactos/version.rc>

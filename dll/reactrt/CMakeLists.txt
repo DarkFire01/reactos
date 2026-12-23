@@ -2,3 +2,4 @@
 
 add_subdirectory(ReactRTCPP)
 add_subdirectory(include)
+add_subdirectory(rometadata)
