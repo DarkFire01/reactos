@@ -1,5 +1,6 @@
 
 list(APPEND SOURCE
+    CertCreateCertificateChainEngine.c
     CertEnumSystemStoreLocation.c
     CngPrivateKey.c
     testlist.c)
