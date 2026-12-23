@@ -47,6 +47,162 @@ static ULONG GetEntriesPerPage()
     return PAGE_SIZE / sizeof(MMWSLE);
 }
 
+/* Shared PFNs can name several mappings, each with its own working set entry. */
+static
+ULONG
+WsleHashSlot(
+    _In_ PVOID Address,
+    _In_ ULONG Mask)
+{
+    ULONG_PTR Page = reinterpret_cast<ULONG_PTR>(Address) >> PAGE_SHIFT;
+    ULONG Hash = static_cast<ULONG>(Page ^ (Page >> 16));
+    Hash *= 0x9e3779b9u;
+    return (Hash ^ (Hash >> 16)) & Mask;
+}
+
+static
+PMMWSLE_HASH
+FindWsleSlot(
+    _In_ PMMWSL WsList,
+    _In_ PVOID Address)
+{
+    ULONG Mask = WsList->HashTableSize - 1;
+    ULONG Slot = WsleHashSlot(Address, Mask);
+    PMMWSLE_HASH Table = WsList->HashTable;
+
+    while (Table[Slot].Index != ULONG_MAX && Table[Slot].Key != Address)
+        Slot = (Slot + 1) & Mask;
+
+    return &Table[Slot];
+}
+
+static
+VOID
+IndexSharedWsle(
+    _Inout_ PMMWSL WsList,
+    _In_ ULONG Index)
+{
+    MMWSLE& Entry = WsList->Wsle[Index];
+    PVOID Address = PAGE_ALIGN(Entry.u1.VirtualAddress);
+    PMMWSLE_HASH Slot = FindWsleSlot(WsList, Address);
+    ASSERT(Slot->Index == ULONG_MAX);
+    Slot->Key = Address;
+    Slot->Index = Index;
+    Entry.u1.e1.Hashed = 1;
+}
+
+/* Grow only on insertion, before taking the PFN lock. */
+static
+VOID
+GrowWsleHash(
+    _Inout_ PMMWSL WsList)
+{
+    PMMWSLE_HASH OldTable = WsList->HashTable;
+    ULONG OldSize = WsList->HashTableSize;
+    ULONG Size = OldSize ? OldSize : PAGE_SIZE / sizeof(*OldTable);
+
+    while (WsList->NonDirectCount >= Size - Size / 4)
+    {
+        if (Size > ULONG_MAX / (2 * sizeof(*OldTable)))
+            return;
+        Size *= 2;
+    }
+
+    SIZE_T Bytes = Size * sizeof(*OldTable);
+    PMMWSLE_HASH Table = static_cast<PMMWSLE_HASH>(ExAllocatePoolWithTag(NonPagedPool, Bytes, 'hWsM'));
+    if (!Table)
+        return;
+
+    RtlFillMemory(Table, Bytes, 0xff);
+    WsList->HashTable = Table;
+    WsList->HashTableSize = Size;
+
+    if (OldTable)
+    {
+        for (ULONG Slot = 0; Slot < OldSize; Slot++)
+        {
+            if (OldTable[Slot].Index != ULONG_MAX)
+                IndexSharedWsle(WsList, OldTable[Slot].Index);
+        }
+        ExFreePoolWithTag(OldTable, 'hWsM');
+    }
+    else if (WsList->NonDirectCount)
+    {
+        for (ULONG Index = WsList->FirstDynamic; Index < WsList->LastEntry; Index++)
+        {
+            const MMWSLENTRY& Entry = WsList->Wsle[Index].u1.e1;
+            if (Entry.Valid && !Entry.Direct)
+                IndexSharedWsle(WsList, Index);
+        }
+    }
+}
+
+static
+VOID
+RemoveSharedWsle(
+    _Inout_ PMMWSL WsList,
+    _In_ ULONG Index)
+{
+    ASSERT(WsList->NonDirectCount != 0);
+    WsList->NonDirectCount -= 1;
+    PMMWSLE_HASH Table = WsList->HashTable;
+    if (!Table)
+        return;
+
+    PVOID Address = PAGE_ALIGN(WsList->Wsle[Index].u1.VirtualAddress);
+    PMMWSLE_HASH Slot = FindWsleSlot(WsList, Address);
+    ASSERT(Slot->Index == Index);
+
+    /* Close the gap so a lookup can still stop at the first empty slot. */
+    ULONG Mask = WsList->HashTableSize - 1;
+    ULONG Gap = static_cast<ULONG>(Slot - Table);
+    ULONG Next = (Gap + 1) & Mask;
+    while (Table[Next].Index != ULONG_MAX)
+    {
+        ULONG Start = WsleHashSlot(Table[Next].Key, Mask);
+        if (((Gap - Start) & Mask) < ((Next - Start) & Mask))
+        {
+            Table[Gap] = Table[Next];
+            Gap = Next;
+        }
+        Next = (Next + 1) & Mask;
+    }
+    Table[Gap].Index = ULONG_MAX;
+}
+
+static
+VOID
+PrepareWsleHash(
+    _Inout_ PMMWSL WsList)
+{
+    ULONG Size = WsList->HashTableSize;
+    if (!Size)
+    {
+        /* Throttle retries under memory pressure. */
+        if ((WsList->NonDirectCount % 256) == 0)
+            GrowWsleHash(WsList);
+        return;
+    }
+
+    if (WsList->NonDirectCount < Size - Size / 4)
+        return;
+
+    GrowWsleHash(WsList);
+    if (WsList->HashTableSize != Size)
+        return;
+
+    /* Keep a complete index or fall back to the list. */
+    for (ULONG Slot = 0; Slot < Size; Slot++)
+    {
+        ULONG Index = WsList->HashTable[Slot].Index;
+        if (Index != ULONG_MAX)
+            WsList->Wsle[Index].u1.e1.Hashed = 0;
+    }
+    ExFreePoolWithTag(WsList->HashTable, 'hWsM');
+    WsList->HashTable = NULL;
+    WsList->HashTableSize = 0;
+}
+
 /**
  * @brief Pushes an entry on the free chain.
  */
@@ -54,6 +210,10 @@ static void FreeWsleIndex(PMMWSL WsList, ULONG Index)
 {
     ASSERT(Index >= WsList->FirstDynamic);
     ASSERT(Index < WsList->LastEntry);
+
+    const MMWSLENTRY& Entry = WsList->Wsle[Index].u1.e1;
+    if (Entry.Valid && !Entry.Direct)
+        RemoveSharedWsle(WsList, Index);
 
     ULONG Next = (WsList->FirstFree == ULONG_MAX) ? MI_WSLE_FREE_END : WsList->FirstFree;
     WsList->Wsle[Index].u1.Long = (ULONG_PTR)Next << 1;
@@ -232,6 +392,14 @@ FindWsleIndex(
     ULONG Hint = Pfn->u1.WsIndex;
     if (WsleMatches(WsList, Hint, Address, Direct))
         return Hint;
+
+    if (!Direct)
+    {
+        if (!WsList->NonDirectCount)
+            return ULONG_MAX;
+        if (WsList->HashTable)
+            return FindWsleSlot(WsList, PAGE_ALIGN(Address))->Index;
+    }
 
     for (ULONG Index = WsList->FirstDynamic; Index < WsList->LastEntry; Index++)
     {
@@ -517,14 +685,18 @@ MiAddValidPageToWorkingSet(
         PMMWSL WsList = Process->Vm.VmWorkingSetList;
 
         /* Without the protection of the mapping it could not be trimmed */
-        if ((Protection == MM_ZERO_ACCESS) || WsleMatches(WsList, Pfn1->u1.WsIndex, Address, false))
+        if ((Protection == MM_ZERO_ACCESS) ||
+            (FindWsleIndex(WsList, Address, Pfn1, false) != ULONG_MAX))
             return;
 
         ULONG Index = GetFreeWsleIndex(WsList);
         if (Index != ULONG_MAX)
         {
+            PrepareWsleHash(WsList);
             SetWsle(&Process->Vm, Index, PAGE_ALIGN(Address), Protection, false);
-            Pfn1->u1.WsIndex = Index;
+            if (WsList->HashTable)
+                IndexSharedWsle(WsList, Index);
+            WsList->NonDirectCount++;
         }
         return;
     }
@@ -590,6 +762,9 @@ MiInitializeWorkingSetList(_Inout_ PMMSUPPORT WorkingSet)
     WsList->Wsle = reinterpret_cast<PMMWSLE>(WsList + 1);
     WsList->LastEntry = 0;
     WsList->FirstDynamic = 0;
+    WsList->NonDirectCount = 0;
+    WsList->HashTable = NULL;
+    WsList->HashTableSize = 0;
     /* The first page is already allocated */
     WsList->LastInitializedWsle = (PAGE_SIZE - sizeof(*WsList)) / sizeof(MMWSLE);
 
@@ -640,6 +815,12 @@ MiShrinkWorkingSetList(
     /* Teardown retires private and shared entries after the address space is gone. */
     if (MI_IS_PROCESS_WORKING_SET(WorkingSet) && CONTAINING_RECORD(WorkingSet, EPROCESS, Vm)->VmDeleted)
     {
+        if (WsList->HashTable)
+            ExFreePoolWithTag(WsList->HashTable, 'hWsM');
+        WsList->HashTable = NULL;
+        WsList->HashTableSize = 0;
+        WsList->NonDirectCount = 0;
+
         for (ULONG Index = WsList->FirstDynamic; Index < WsList->LastEntry; Index++)
         {
             if (WsList->Wsle[Index].u1.e1.Valid)
