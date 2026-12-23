@@ -1,0 +1,13 @@
+#include <windef.h>
+#include "resource.h"
+
+#define REACTOS_VERSION_DLL
+#define REACTOS_STR_FILE_DESCRIPTION  "Windows.System.Power and Windows.System.Display runtime classes"
+#define REACTOS_STR_INTERNAL_NAME     "windows.energy"
+#define REACTOS_STR_ORIGINAL_FILENAME "Windows.Energy.dll"
+#include <reactos/version.rc>
+
+STRINGTABLE
+BEGIN
+    IDS_DISPLAY_REQUEST_REASON "Windows Runtime Package: %1"
+END
