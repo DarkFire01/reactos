@@ -876,10 +876,10 @@ KiRemoveEntryTimer(IN PKTIMER Timer)
     PKTIMER_TABLE_ENTRY TableEntry;
 
     /* Remove the timer from the timer list and check if it's empty */
-    Hand = Timer->Header.Hand;
     if (RemoveEntryList(&Timer->TimerListEntry))
     {
-        /* Get the respective timer table entry */
+        /* The header stores only the low eight bits of a 512-slot index. */
+        Hand = KiComputeTimerTableIndex(Timer->DueTime.QuadPart);
         TableEntry = &KiTimerTableListHead[Hand];
         if (&TableEntry->Entry == TableEntry->Entry.Flink)
         {
@@ -984,7 +984,7 @@ FORCEINLINE
 VOID
 KxRemoveTreeTimer(IN PKTIMER Timer)
 {
-    ULONG Hand = Timer->Header.Hand;
+    ULONG Hand = KiComputeTimerTableIndex(Timer->DueTime.QuadPart);
     PKSPIN_LOCK_QUEUE LockQueue;
     PKTIMER_TABLE_ENTRY TimerEntry;
 

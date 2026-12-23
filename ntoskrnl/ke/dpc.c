@@ -83,7 +83,8 @@ KiTimerExpiration(IN PKDPC Dpc,
 {
     ULARGE_INTEGER SystemTime, InterruptTime;
     LARGE_INTEGER Interval;
-    LONG Limit, Index, i;
+    ULONG Limit, Index;
+    LONG i;
     ULONG Timers, ActiveTimers, DpcCalls;
     PLIST_ENTRY ListHead, NextEntry;
     KIRQL OldIrql;
@@ -105,17 +106,10 @@ KiTimerExpiration(IN PKDPC Dpc,
     /* Bring interrupts back */
     _enable();
 
-    /* Get the index of the timer and normalize it */
-    Index = PtrToLong(SystemArgument1);
-    if ((Limit - Index) >= TIMER_TABLE_SIZE)
-    {
-        /* Normalize it */
-        Limit = Index + TIMER_TABLE_SIZE - 1;
-    }
-
-    /* Setup index and actual limit */
-    Index--;
-    Limit &= (TIMER_TABLE_SIZE - 1);
+    /* Count elapsed ticks before wrapping either end to a table slot. */
+    Index = PtrToUlong(SystemArgument1);
+    Limit = (Index + min(Limit - Index, TIMER_TABLE_SIZE - 1UL)) & (TIMER_TABLE_SIZE - 1);
+    Index = (Index - 1) & (TIMER_TABLE_SIZE - 1);
 
     /* Setup accounting data */
     DpcCalls = 0;

@@ -27,10 +27,10 @@ KiCheckForTimerExpiration(
     PKTRAP_FRAME TrapFrame,
     LARGE_INTEGER InterruptTime)
 {
-    ULONG Hand;
+    ULONG Tick = KeTickCount.LowPart;
+    ULONG Hand = Tick & (TIMER_TABLE_SIZE - 1);
 
     /* Check for timer expiration */
-    Hand = KeTickCount.LowPart & (TIMER_TABLE_SIZE - 1);
     if (KiTimerTableListHead[Hand].Time.QuadPart <= (ULONG64)InterruptTime.QuadPart)
     {
         /* Check if we are already doing expiration */
@@ -38,7 +38,8 @@ KiCheckForTimerExpiration(
         {
             /* Request a DPC to handle this */
             Prcb->TimerRequest = (ULONG_PTR)TrapFrame;
-            Prcb->TimerHand = Hand;
+            /* Expiration needs the elapsed ticks, even across a table wrap. */
+            Prcb->TimerHand = Tick;
             HalRequestSoftwareInterrupt(DISPATCH_LEVEL);
         }
     }
