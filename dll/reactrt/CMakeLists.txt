@@ -8,6 +8,7 @@ add_subdirectory(appextension)
 #add_subdirectory(appxdeploy) # needs kernel.appcore and AddMandatoryAce
 #add_subdirectory(bcp47langs) # needs RtlIsMultiSessionSku
 add_subdirectory(coremessaging)
+add_subdirectory(coreuicomponents)
 #add_subdirectory(kernel.appcore) # needs NtQuerySecurityAttributesToken
 add_subdirectory(onecoreuapcommonproxystub)
 add_subdirectory(rometadata)
