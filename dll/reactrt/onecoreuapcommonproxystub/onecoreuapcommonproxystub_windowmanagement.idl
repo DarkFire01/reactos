@@ -1,0 +1,60 @@
+/*
+ * PROJECT:     ReactOS Runtime
+ * LICENSE:     MIT (https://spdx.org/licenses/MIT)
+ * PURPOSE:     Proxy/stubs of the component UI broker the shell infrastructure host serves
+ * COPYRIGHT:   Copyright 2026 Justin Miller <justin.miller@reactos.org>
+ */
+
+/*
+ * Names are our own, IIDs, method order and parameters are Windows'. Enums travel as 32-bit integers.
+ * Windows returns the view events as system handles; neither widl nor rpcrt4 has those yet, so sihost
+ * copies each event into the calling process and the raw value travels.
+ */
+
+import "inspectable.idl";
+import "windows.foundation.idl";
+
+/* Windows.Foundation.EventHandler<Boolean>; Windows marshals it through WinTypes' metadata proxy */
+[object, uuid(6ea71ff9-100d-54c3-bb4a-6922523cf9a9), pointer_default(unique)]
+interface IEventHandler_Boolean : IUnknown
+{
+    HRESULT Invoke([in] IInspectable *sender, [in] boolean args);
+}
+
+[object, uuid(1f79f7de-20bf-4591-930a-d490b78fb09f), pointer_default(unique)]
+interface IComponentViewBroker : IInspectable
+{
+    HRESULT ShowComponent([in] UINT32 viewId);
+    HRESULT HideComponent([in] UINT32 viewId);
+    HRESULT CloseComponent([in] UINT32 viewId);
+    HRESULT SetBoundsComponent([in] UINT32 viewId, [in] FLOAT width, [in] FLOAT height);
+    HRESULT SetScreenBoundsComponent([in] UINT32 viewId, [in] Windows.Foundation.Rect bounds);
+    HRESULT RequestActivation([in] UINT32 viewId);
+    HRESULT RequestBackNavigation([in] UINT32 viewId, [in] IEventHandler_Boolean *handler);
+    HRESULT SetComponentViewStateToSuspendable([in] UINT32 viewId, [in] boolean suspendable);
+    HRESULT GetHostViewInstanceId([in] UINT32 viewId, [out] UINT32 *hostViewId);
+    HRESULT SetComponentPointerActivationPolicy([in] UINT32 viewId, [in] INT32 policy);
+    HRESULT RemoveComponent([in] UINT32 viewId);
+    HRESULT RegisterComponentForHost([in] UINT32 viewId, [in] UINT32 hostViewId, [in] UINT32 hostProcessId);
+    HRESULT SetIsModalDialogEnabled([in] UINT32 viewId, [in] boolean enabled);
+    HRESULT ConfigureHostRightsForComponent([in] UINT32 viewId, [in] UINT32 granted, [in] UINT32 revoked);
+    HRESULT TakeFocusFromComponent([in] UINT32 viewId);
+    HRESULT TakeHostActivity([in] UINT32 processId);
+    HRESULT ReleaseHostActivity([in] UINT32 processId);
+    HRESULT TakeHostActivityByViewId([in] UINT32 viewId);
+    HRESULT ReleaseHostActivityByViewId([in] UINT32 viewId);
+}
+
+[object, uuid(a0f8891c-f94b-47eb-8435-f2c9fbe28535), pointer_default(unique)]
+interface IComponentViewIslands : IInspectable
+{
+    HRESULT GetIslandTransformsMode([in] UINT32 viewId, [out] INT32 *mode);
+}
+
+[object, uuid(c627f5bc-391f-403b-9af5-7f749012fddb), pointer_default(unique)]
+interface IComponentViewEvents : IUnknown
+{
+    HRESULT GetViewEventHandle([in] UINT32 viewId, [in] INT32 kind, [out] ULONG_PTR *viewEvent);
+    HRESULT Unused([in] UINT32 value);
+    HRESULT GetComponentEventHandles([in] UINT32 viewId, [in] ULONG count, [out, size_is(count)] ULONG_PTR *viewEvents);
+}

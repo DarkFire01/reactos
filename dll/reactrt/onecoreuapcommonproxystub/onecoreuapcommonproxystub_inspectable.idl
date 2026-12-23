@@ -1,0 +1,13 @@
+/*
+ * PROJECT:     ReactOS Runtime
+ * LICENSE:     MIT (https://spdx.org/licenses/MIT)
+ * PURPOSE:     IInspectable and IActivationFactory proxy/stubs
+ * COPYRIGHT:   Copyright 2026 Justin Miller <justin.miller@reactos.org>
+ */
+
+/* Windows serves these from combase; ReactOS combase has no proxy/stub for them yet */
+
+#include "inspectable.idl"
+
+#define DO_NO_IMPORTS
+#include "activation.idl"
