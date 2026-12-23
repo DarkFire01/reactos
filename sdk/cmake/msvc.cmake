@@ -5,6 +5,16 @@ if(CMAKE_BUILD_TYPE STREQUAL "Release")
     if(CMAKE_C_COMPILER_ID STREQUAL "MSVC")
         add_compile_options(/GT)
     endif()
+elseif(CMAKE_BUILD_TYPE STREQUAL "RelWithDebInfo")
+    add_compile_options(/O2 /Ob1 /Ot /Oy-)
+    if(CMAKE_C_COMPILER_ID STREQUAL "MSVC")
+        add_compile_options(/GT)
+    endif()
+elseif(CMAKE_BUILD_TYPE STREQUAL "MinSizeRel")
+    add_compile_options(/O1 /Os /Ob1 /Oy)
+    if(CMAKE_C_COMPILER_ID STREQUAL "MSVC")
+        add_compile_options(/GT)
+    endif()
 elseif(OPTIMIZE STREQUAL "1")
     add_compile_options(/O1)
 elseif(OPTIMIZE STREQUAL "2")
@@ -182,9 +192,9 @@ endif()
 
 # Debugging
 if(NOT (_PREFAST_ OR _VS_ANALYZE_))
-    add_compile_options($<$<CONFIG:Debug>:/Zi>)
+    add_compile_options($<$<OR:$<CONFIG:Debug>,$<CONFIG:RelWithDebInfo>>:/Zi>)
 endif()
-add_compile_definitions($<$<CONFIG:Release>:NDEBUG=>)
+add_compile_definitions($<$<OR:$<CONFIG:Release>,$<CONFIG:MinSizeRel>>:NDEBUG=>)
 
 # Hotpatchable images
 if(ARCH STREQUAL "i386")
@@ -456,19 +466,6 @@ endmacro()
 
 # PSEH workaround
 set(PSEH_LIB "pseh")
-
-# Setup MASM/ML for compiling 16-bit x86 ASM code on x86 or non-x86 ports.
-if(NOT ARCH STREQUAL "i386")
-    if((MSVC_VERSION LESS_EQUAL 1900) AND (DEFINED ENV{VCINSTALLDIR}))
-        set(CMAKE_ASM16_COMPILER $ENV{VCINSTALLDIR}/bin/ml.exe)
-    elseif(DEFINED ENV{VCToolsInstallDir})
-        set(CMAKE_ASM16_COMPILER $ENV{VCToolsInstallDir}/bin/Host$ENV{VSCMD_ARG_HOST_ARCH}/x86/ml.exe)
-    else()
-        set(CMAKE_ASM16_COMPILER ml.exe)
-    endif()
-else()
-    set(CMAKE_ASM16_COMPILER ml.exe)
-endif()
 
 function(CreateBootSectorTarget _target_name _asm_file _binary_file _base_address)
     set(_object_file ${_binary_file}.obj)

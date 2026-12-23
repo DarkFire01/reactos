@@ -68,7 +68,7 @@ set(GDB FALSE CACHE BOOL
 Mainly used for cloud-based ReactOS development using Gitpod and Docker.
 If you don't use GDB, don't enable this.")
 
-if(CMAKE_BUILD_TYPE STREQUAL "Release")
+if(CMAKE_BUILD_TYPE STREQUAL "Release" OR CMAKE_BUILD_TYPE STREQUAL "MinSizeRel")
     set(DBG FALSE CACHE BOOL
 "Whether to compile for debugging.")
 else()
@@ -79,13 +79,13 @@ endif()
 if(MSVC)
     set(KDBG FALSE CACHE BOOL
 "Whether to compile in the integrated kernel debugger.")
-    if(CMAKE_BUILD_TYPE STREQUAL "Release")
+    if(CMAKE_BUILD_TYPE STREQUAL "Release" OR CMAKE_BUILD_TYPE STREQUAL "MinSizeRel")
         set(_WINKD_ FALSE CACHE BOOL "Whether to compile with the KD protocol.")
     else()
         set(_WINKD_ TRUE CACHE BOOL "Whether to compile with the KD protocol.")
     endif()
 else()
-    if(CMAKE_BUILD_TYPE STREQUAL "Release")
+    if(CMAKE_BUILD_TYPE STREQUAL "Release" OR CMAKE_BUILD_TYPE STREQUAL "MinSizeRel")
         set(KDBG FALSE CACHE BOOL "Whether to compile in the integrated kernel debugger.")
     else()
         set(KDBG TRUE CACHE BOOL "Whether to compile in the integrated kernel debugger.")
