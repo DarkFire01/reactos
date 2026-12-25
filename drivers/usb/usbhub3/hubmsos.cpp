@@ -395,6 +395,7 @@ DeviceMachine::ExtPropertiesHeaderValid()
     }
 
     if (Header->dwLength >= sizeof(*Header) &&
+        Header->dwLength <= (ULONG)MSOS_EXT_PROPERTIES_MAX &&
         Header->bcdVersion == MSOS_EXT_PROPERTIES_VERSION &&
         Header->wIndex == MSOS_EXT_PROPERTIES_INDEX &&
         Header->wCount != 0)
@@ -406,20 +407,28 @@ DeviceMachine::ExtPropertiesHeaderValid()
     return FALSE;
 }
 
-/* Sized from the header before the 4 KB cap is checked */
 BOOLEAN
 DeviceMachine::AllocateExtPropertiesBuffer()
 {
     HubChild* Child = m_Device;
+    ULONG Length = HubExtPropHeader(Child)->dwLength;
+
+    if (Length < sizeof(HubMsOsExtPropHeader) || Length > (ULONG)MSOS_EXT_PROPERTIES_MAX)
+    {
+        DPRINT1("Device %p extended properties length %lu out of range\n", Child, Length);
+        return FALSE;
+    }
 
     if (Child->m_ExtProperties != NULL)
+    {
         ExFreePoolWithTag(Child->m_ExtProperties, HUB_TAG_DEVICE);
+        Child->m_ExtProperties = NULL;
+    }
 
-    Child->m_ExtProperties = ExAllocatePoolWithTag(NonPagedPool, HubExtPropHeader(Child)->dwLength, HUB_TAG_DEVICE);
+    Child->m_ExtProperties = ExAllocatePoolZero(NonPagedPool, Length, HUB_TAG_DEVICE);
     if (Child->m_ExtProperties == NULL)
     {
-        DPRINT1("Device %p extended properties of %lu bytes could not be allocated\n",
-                Child, HubExtPropHeader(Child)->dwLength);
+        DPRINT1("Device %p extended properties of %lu bytes could not be allocated\n", Child, Length);
         return FALSE;
     }
 
