@@ -538,7 +538,7 @@ retry:
     CurrentBit = HintIndex;
 
     /* Loop until something is found or the end is reached */
-    while (CurrentBit + NumberToFind < Margin)
+    while (CurrentBit <= Margin - NumberToFind)
     {
         /* Search for the next clear run, by skipping a set run */
         CurrentBit += RtlpGetLengthOfRunSet(BitMapHeader,
@@ -564,7 +564,10 @@ retry:
     if (HintIndex)
     {
         /* Retry at the start */
-        Margin = min(HintIndex + NumberToFind, BitMapHeader->SizeOfBitMap);
+        if (BitMapHeader->SizeOfBitMap - HintIndex < NumberToFind)
+            Margin = BitMapHeader->SizeOfBitMap;
+        else
+            Margin = HintIndex + NumberToFind;
         HintIndex = 0;
         goto retry;
     }
@@ -606,7 +609,7 @@ retry:
     CurrentBit = HintIndex;
 
     /* Loop until something is found or the end is reached */
-    while (CurrentBit + NumberToFind <= Margin)
+    while (CurrentBit <= Margin - NumberToFind)
     {
         /* Search for the next set run, by skipping a clear run */
         CurrentBit += RtlpGetLengthOfRunClear(BitMapHeader,
@@ -632,7 +635,10 @@ retry:
     if (HintIndex)
     {
         /* Retry at the start */
-        Margin = min(HintIndex + NumberToFind, BitMapHeader->SizeOfBitMap);
+        if (BitMapHeader->SizeOfBitMap - HintIndex < NumberToFind)
+            Margin = BitMapHeader->SizeOfBitMap;
+        else
+            Margin = HintIndex + NumberToFind;
         HintIndex = 0;
         goto retry;
     }
