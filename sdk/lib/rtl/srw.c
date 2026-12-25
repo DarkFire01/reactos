@@ -80,6 +80,29 @@ typedef struct _RTLP_SRWLOCK_WAITBLOCK
 } volatile RTLP_SRWLOCK_WAITBLOCK, *PRTLP_SRWLOCK_WAITBLOCK;
 
 
+FORCEINLINE
+VOID
+RtlpSRWLockAcquireBarrier(VOID)
+{
+#if defined(_M_IX86) || defined(_M_AMD64)
+    /* x86/x64 TSO enforces load-acquire in hardware; compiler barrier suffices */
+    _ReadWriteBarrier();
+#elif defined(_M_ARM) && (defined(__GNUC__) || defined(__clang__))
+    /* mingw32/intrin_arm.h defines _ReadWriteBarrier() as __sync_synchronize() */
+    _ReadWriteBarrier();
+#elif defined(_M_ARM)
+    __dmb(_ARM_BARRIER_ISH);
+    _ReadWriteBarrier();
+#elif defined(_M_ARM64)
+    __dmb(_ARM64_BARRIER_ISH);
+    _ReadWriteBarrier();
+#else
+    _ReadWriteBarrier();
+    MemoryBarrier();
+#endif
+}
+
+
 static VOID
 NTAPI
 RtlpReleaseWaitBlockLockExclusive(IN OUT PRTL_SRWLOCK SRWLock,
@@ -141,7 +164,7 @@ RtlpReleaseWaitBlockLockExclusive(IN OUT PRTL_SRWLOCK SRWLock,
         {
             NextWake = WakeChain->Next;
 
-            (void)InterlockedOr((PLONG)&WakeChain->Wake,
+            (void)InterlockedOr(&WakeChain->Wake,
                                 TRUE);
 
             WakeChain = NextWake;
@@ -229,86 +252,27 @@ RtlpAcquireWaitBlockLock(IN OUT PRTL_SRWLOCK SRWLock)
 
 static VOID
 NTAPI
-RtlpAcquireSRWLockExclusiveWait(IN OUT PRTL_SRWLOCK SRWLock,
-                                IN PRTLP_SRWLOCK_WAITBLOCK WaitBlock)
+RtlpAcquireSRWLockExclusiveWait(IN PRTLP_SRWLOCK_WAITBLOCK WaitBlock)
 {
-    LONG_PTR CurrentValue;
-
-    while (1)
+    while (WaitBlock->Wake == 0)
     {
-        CurrentValue = *(volatile LONG_PTR *)&SRWLock->Ptr;
-        if (!(CurrentValue & RTL_SRWLOCK_SHARED))
-        {
-            if (CurrentValue & RTL_SRWLOCK_CONTENDED)
-            {
-                if (WaitBlock->Wake != 0)
-                {
-                    /* Our wait block became the first one
-                       in the chain, we own the lock now! */
-                    break;
-                }
-            }
-            else
-            {
-                /* The last wait block was removed and/or we're
-                   finally a simple exclusive lock. This means we
-                   don't need to wait anymore, we acquired the lock! */
-                break;
-            }
-        }
-
         YieldProcessor();
     }
+
+    RtlpSRWLockAcquireBarrier();
 }
 
 
 static VOID
 NTAPI
-RtlpAcquireSRWLockSharedWait(IN OUT PRTL_SRWLOCK SRWLock,
-                             IN OUT PRTLP_SRWLOCK_WAITBLOCK FirstWait  OPTIONAL,
-                             IN OUT PRTLP_SRWLOCK_SHARED_WAKE WakeChain)
+RtlpAcquireSRWLockSharedWait(IN PRTLP_SRWLOCK_SHARED_WAKE WakeChain)
 {
-    if (FirstWait != NULL)
+    while (WakeChain->Wake == 0)
     {
-        while (WakeChain->Wake == 0)
-        {
-            YieldProcessor();
-        }
+        YieldProcessor();
     }
-    else
-    {
-        LONG_PTR CurrentValue;
 
-        while (1)
-        {
-            CurrentValue = *(volatile LONG_PTR *)&SRWLock->Ptr;
-            if (CurrentValue & RTL_SRWLOCK_SHARED)
-            {
-                /* The RTL_SRWLOCK_OWNED bit always needs to be set when
-                   RTL_SRWLOCK_SHARED is set! */
-                ASSERT(CurrentValue & RTL_SRWLOCK_OWNED);
-
-                if (CurrentValue & RTL_SRWLOCK_CONTENDED)
-                {
-                    if (WakeChain->Wake != 0)
-                    {
-                        /* Our wait block became the first one
-                           in the chain, we own the lock now! */
-                        break;
-                    }
-                }
-                else
-                {
-                    /* The last wait block was removed and/or we're
-                       finally a simple shared lock. This means we
-                       don't need to wait anymore, we acquired the lock! */
-                    break;
-                }
-            }
-
-            YieldProcessor();
-        }
-    }
+    RtlpSRWLockAcquireBarrier();
 }
 
 
@@ -327,7 +291,7 @@ RtlAcquireSRWLockShared(IN OUT PRTL_SRWLOCK SRWLock)
     __ALIGNED(16) RTLP_SRWLOCK_WAITBLOCK StackWaitBlock;
     RTLP_SRWLOCK_SHARED_WAKE SharedWake;
     LONG_PTR CurrentValue, NewValue;
-    PRTLP_SRWLOCK_WAITBLOCK First, Shared, FirstWait;
+    PRTLP_SRWLOCK_WAITBLOCK First, Shared;
 
     while (1)
     {
@@ -344,8 +308,6 @@ RtlAcquireSRWLockShared(IN OUT PRTL_SRWLOCK SRWLock)
                 First = RtlpAcquireWaitBlockLock(SRWLock);
                 if (First != NULL)
                 {
-                    FirstWait = NULL;
-
                     if (First->Exclusive)
                     {
                         /* We need to setup a new wait block! Although
@@ -366,7 +328,6 @@ RtlAcquireSRWLockShared(IN OUT PRTL_SRWLOCK SRWLock)
                             First->Last = &StackWaitBlock;
 
                             Shared = &StackWaitBlock;
-                            FirstWait = &StackWaitBlock;
                         }
                         else
                         {
@@ -388,9 +349,7 @@ RtlAcquireSRWLockShared(IN OUT PRTL_SRWLOCK SRWLock)
 
                     RtlpReleaseWaitBlockLock(SRWLock);
 
-                    RtlpAcquireSRWLockSharedWait(SRWLock,
-                                                 FirstWait,
-                                                 &SharedWake);
+                    RtlpAcquireSRWLockSharedWait(&SharedWake);
 
                     /* Successfully incremented the shared count, we acquired the lock */
                     break;
@@ -448,11 +407,9 @@ RtlAcquireSRWLockShared(IN OUT PRTL_SRWLOCK SRWLock)
                             First->Last = &StackWaitBlock;
 
                             Shared = &StackWaitBlock;
-                            FirstWait = &StackWaitBlock;
                         }
                         else
                         {
-                            FirstWait = NULL;
                             Shared->LastSharedWake->Next = &SharedWake;
                         }
 
@@ -461,9 +418,7 @@ RtlAcquireSRWLockShared(IN OUT PRTL_SRWLOCK SRWLock)
 
                         RtlpReleaseWaitBlockLock(SRWLock);
 
-                        RtlpAcquireSRWLockSharedWait(SRWLock,
-                                                     FirstWait,
-                                                     &SharedWake);
+                        RtlpAcquireSRWLockSharedWait(&SharedWake);
 
                         /* Successfully incremented the shared count, we acquired the lock */
                         break;
@@ -488,9 +443,7 @@ RtlAcquireSRWLockShared(IN OUT PRTL_SRWLOCK SRWLock)
                                                                     (PVOID)NewValue,
                                                                     (PVOID)CurrentValue) == CurrentValue)
                     {
-                        RtlpAcquireSRWLockSharedWait(SRWLock,
-                                                     &StackWaitBlock,
-                                                     &SharedWake);
+                        RtlpAcquireSRWLockSharedWait(&SharedWake);
 
                         /* Successfully set the shared count, we acquired the lock */
                         break;
@@ -626,8 +579,7 @@ RtlAcquireSRWLockExclusive(IN OUT PRTL_SRWLOCK SRWLock)
                                                                     (PVOID)NewValue,
                                                                     (PVOID)CurrentValue) == CurrentValue)
                     {
-                        RtlpAcquireSRWLockExclusiveWait(SRWLock,
-                                                        &StackWaitBlock);
+                        RtlpAcquireSRWLockExclusiveWait(&StackWaitBlock);
 
                         /* Successfully acquired the exclusive lock */
                         break;
@@ -658,8 +610,7 @@ AddWaitBlock:
 
                             RtlpReleaseWaitBlockLock(SRWLock);
 
-                            RtlpAcquireSRWLockExclusiveWait(SRWLock,
-                                                            &StackWaitBlock);
+                            RtlpAcquireSRWLockExclusiveWait(&StackWaitBlock);
 
                             /* Successfully acquired the exclusive lock */
                             break;
@@ -680,8 +631,7 @@ AddWaitBlock:
                                                                         (PVOID)NewValue,
                                                                         (PVOID)CurrentValue) == CurrentValue)
                         {
-                            RtlpAcquireSRWLockExclusiveWait(SRWLock,
-                                                            &StackWaitBlock);
+                            RtlpAcquireSRWLockExclusiveWait(&StackWaitBlock);
 
                             /* Successfully acquired the exclusive lock */
                             break;
