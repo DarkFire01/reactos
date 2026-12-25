@@ -760,8 +760,12 @@ RtlFindLastBackwardRunClear(
     BITMAP_INDEX Value, InvValue, BitPos;
     PBITMAP_BUFFER Buffer;
 
-    /* Make sure we don't go past the end */
-    FromIndex = min(FromIndex, BitMapHeader->SizeOfBitMap - 1);
+    /* Nothing to search past the end, this also covers an empty bitmap */
+    if (FromIndex >= BitMapHeader->SizeOfBitMap)
+    {
+        *StartingRunIndex = FromIndex;
+        return 0;
+    }
 
     /* Calculate positions */
     Buffer = BitMapHeader->Buffer + FromIndex / _BITCOUNT;
@@ -777,6 +781,7 @@ RtlFindLastBackwardRunClear(
         if (Buffer < BitMapHeader->Buffer)
         {
             /* Yes, nothing found */
+            *StartingRunIndex = 0;
             return 0;
         }
 
@@ -812,7 +817,7 @@ RtlFindLastBackwardRunClear(
     }
 
     /* Return length of the run */
-    return (FromIndex - *StartingRunIndex);
+    return (FromIndex - *StartingRunIndex) + 1;
 }
 
 
