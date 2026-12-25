@@ -21,7 +21,7 @@ static RTL_CRITICAL_SECTION RtlCriticalSectionLock;
 static LIST_ENTRY RtlCriticalSectionList = {&RtlCriticalSectionList, &RtlCriticalSectionList};
 static BOOLEAN RtlpCritSectInitialized = FALSE;
 static RTL_CRITICAL_SECTION_DEBUG RtlpStaticDebugInfo[MAX_STATIC_CS_DEBUG_OBJECTS];
-static BOOLEAN RtlpDebugInfoFreeList[MAX_STATIC_CS_DEBUG_OBJECTS];
+static volatile LONG RtlpDebugInfoFreeList[MAX_STATIC_CS_DEBUG_OBJECTS];
 
 LARGE_INTEGER RtlpTimeout;
 BOOLEAN RtlpTimeoutDisable;
@@ -305,12 +305,10 @@ RtlpAllocateDebugInfo(VOID)
     /* Try to allocate from our buffer first */
     for (i = 0; i < MAX_STATIC_CS_DEBUG_OBJECTS; i++)
     {
-        /* Check if Entry is free */
-        if (!RtlpDebugInfoFreeList[i])
+        /* Atomically claim a free entry */
+        if (InterlockedCompareExchange(&RtlpDebugInfoFreeList[i], 1, 0) == 0)
         {
-            /* Mark entry in use */
             DPRINT("Using entry: %lu. Buffer: %p\n", i, &RtlpStaticDebugInfo[i]);
-            RtlpDebugInfoFreeList[i] = TRUE;
 
             /* Use free entry found */
             return &RtlpStaticDebugInfo[i];
@@ -349,16 +347,16 @@ RtlpFreeDebugInfo(PRTL_CRITICAL_SECTION_DEBUG DebugInfo)
     if ((DebugInfo >= RtlpStaticDebugInfo) &&
         (DebugInfo <= &RtlpStaticDebugInfo[MAX_STATIC_CS_DEBUG_OBJECTS-1]))
     {
-        /* Yes. zero it out */
+        /* Yes. Zero it out BEFORE releasing the slot */
         RtlZeroMemory(DebugInfo, sizeof(RTL_CRITICAL_SECTION_DEBUG));
 
-        /* Mark as free */
+        /* Mark as free with release semantics */
         EntryId = (DebugInfo - RtlpStaticDebugInfo);
         DPRINT("Freeing from Buffer: %p. Entry: %Iu inside Process: %p\n",
                DebugInfo,
                EntryId,
                NtCurrentTeb()->ClientId.UniqueProcess);
-        RtlpDebugInfoFreeList[EntryId] = FALSE;
+        InterlockedExchange(&RtlpDebugInfoFreeList[EntryId], 0);
 
     }
     else if (!DebugInfo->Flags)
@@ -402,8 +400,9 @@ RtlDeleteCriticalSection(PRTL_CRITICAL_SECTION CriticalSection)
 
     DPRINT("Deleting Critical Section: %p\n", CriticalSection);
 
-    /* Close the Event Object Handle if it exists */
-    if (CriticalSection->LockSemaphore)
+    /* Close the Event Object Handle if it exists (skip keyed-event sentinel) */
+    if ((CriticalSection->LockSemaphore != NULL) &&
+        (CriticalSection->LockSemaphore != INVALID_HANDLE_VALUE))
     {
         /* In case NtClose fails, return the status */
         Status = NtClose(CriticalSection->LockSemaphore);
