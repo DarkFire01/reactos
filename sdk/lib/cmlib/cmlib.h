@@ -44,6 +44,10 @@
     #define _In_range_(x, y)
     #endif
 
+    #ifndef _Out_writes_to_
+    #define _Out_writes_to_(size, count)
+    #endif
+
     #define __drv_aliasesMem
 
     #ifndef min

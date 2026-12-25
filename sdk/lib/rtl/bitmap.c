@@ -825,12 +825,15 @@ ULONG
 NTAPI
 RtlFindClearRuns(
     _In_ PRTL_BITMAP BitMapHeader,
-    _In_ PRTL_BITMAP_RUN RunArray,
-    _In_ ULONG SizeOfRunArray,
+    _Out_writes_to_(SizeOfRunArray, return) PRTL_BITMAP_RUN RunArray,
+    _In_range_(>, 0) ULONG SizeOfRunArray,
     _In_ BOOLEAN LocateLongestRuns)
 {
-    BITMAP_INDEX StartingIndex, NumberOfBits, FromIndex = 0, SmallestRun = 0;
-    ULONG Run;
+    BITMAP_INDEX StartingIndex, NumberOfBits, FromIndex = 0;
+    ULONG Run, SmallestRun = 0;
+
+    if (SizeOfRunArray == 0)
+        return 0;
 
     /* Loop the runs */
     for (Run = 0; Run < SizeOfRunArray; Run++)
@@ -884,8 +887,8 @@ RtlFindClearRuns(
             /* Loop all runs */
             for (Run = 0; Run < SizeOfRunArray; Run++)
             {
-                /*Is this the new smallest run? */
-                if (NumberOfBits < RunArray[SmallestRun].NumberOfBits)
+                /* Is this the new smallest run? */
+                if (RunArray[Run].NumberOfBits < RunArray[SmallestRun].NumberOfBits)
                 {
                     /* Set it as new smallest run */
                     SmallestRun = Run;
@@ -894,7 +897,7 @@ RtlFindClearRuns(
         }
 
         /* Advance bits */
-        FromIndex += NumberOfBits;
+        FromIndex = StartingIndex + NumberOfBits;
     }
 
     return Run;
@@ -903,10 +906,12 @@ RtlFindClearRuns(
 BITMAP_INDEX
 NTAPI
 RtlFindLongestRunClear(
-    IN PRTL_BITMAP BitMapHeader,
-    IN PBITMAP_INDEX StartingIndex)
+    _In_ PRTL_BITMAP BitMapHeader,
+    _Out_ PBITMAP_INDEX StartingIndex)
 {
     BITMAP_INDEX NumberOfBits, Index, MaxNumberOfBits = 0, FromIndex = 0;
+
+    *StartingIndex = 0;
 
     while (1)
     {
@@ -927,7 +932,7 @@ RtlFindLongestRunClear(
         }
 
         /* Advance bits */
-        FromIndex += NumberOfBits;
+        FromIndex = Index + NumberOfBits;
     }
 
     return MaxNumberOfBits;
@@ -936,10 +941,12 @@ RtlFindLongestRunClear(
 BITMAP_INDEX
 NTAPI
 RtlFindLongestRunSet(
-    IN PRTL_BITMAP BitMapHeader,
-    IN PBITMAP_INDEX StartingIndex)
+    _In_ PRTL_BITMAP BitMapHeader,
+    _Out_ PBITMAP_INDEX StartingIndex)
 {
     BITMAP_INDEX NumberOfBits, Index, MaxNumberOfBits = 0, FromIndex = 0;
+
+    *StartingIndex = 0;
 
     while (1)
     {
@@ -960,7 +967,7 @@ RtlFindLongestRunSet(
         }
 
         /* Advance bits */
-        FromIndex += NumberOfBits;
+        FromIndex = Index + NumberOfBits;
     }
 
     return MaxNumberOfBits;
