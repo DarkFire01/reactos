@@ -33,7 +33,7 @@ ComputeUnicodeNameLength(IN PUNICODE_STRING UnicodeName)
     ULONG i, NamesFound = 1;
 
     /* Loop the string */
-    for (i = 0; i < (Chars - 1); i++)
+    for (i = 0; i + 1 < Chars; i++)
     {
         /* Check if we found a backslash, meaning another name */
         if (UnicodeName->Buffer[i] == '\\') NamesFound++;
@@ -53,7 +53,7 @@ CompareUnicodeStrings(IN PUNICODE_STRING Prefix,
     ULONG PrefixLength = Prefix->Length / sizeof(WCHAR);
     ULONG ScanLength = min(StringLength, PrefixLength);
     ULONG i;
-    WCHAR FoundPrefix, FoundString;
+    WCHAR FoundPrefix = 0, FoundString = 0;
     PWCHAR p, p1;
 
     /* Handle case noticed in npfs when Prefix = '\' and name starts with '\' */
@@ -73,20 +73,18 @@ CompareUnicodeStrings(IN PUNICODE_STRING Prefix,
     for (i = 0; i < CaseCheckChar; i++)
     {
         /* Compare the two characters */
-        if (Prefix->Buffer[i] != String->Buffer[i]) break;
+        FoundPrefix = Prefix->Buffer[i];
+        FoundString = String->Buffer[i];
+        if (FoundPrefix != FoundString) break;
     }
 
-    /* Save the characters we found */
-    FoundPrefix = Prefix->Buffer[i];
-    FoundString = String->Buffer[i];
-
     /* Check if we exausted the search above */
-    if (i == CaseCheckChar)
+    if ((i == CaseCheckChar) && (i < ScanLength))
     {
         /* Do a case-insensitive search */
         p = &Prefix->Buffer[i];
         p1 = &String->Buffer[i];
-        do
+        while (i < ScanLength)
         {
             /* Move to the next character */
             FoundPrefix = *p++;
@@ -105,7 +103,7 @@ CompareUnicodeStrings(IN PUNICODE_STRING Prefix,
 
             /* Move to the next char */
             i++;
-        } while (i < ScanLength);
+        }
     }
 
     /* Check if we weren't able to find a match in the loops */
@@ -504,7 +502,7 @@ RtlNextUnicodePrefix(PUNICODE_PREFIX_TABLE PrefixTable,
         if (!SplayLinks)
         {
             /* Didn't find one, we'll have to search the tree */
-            SplayLinks = &PrefixTable->LastNextEntry->Links;
+            SplayLinks = &CaseMatchEntry->Links;
 
             /* Get the topmost node (root) */
             while (!RtlIsRoot(SplayLinks)) SplayLinks = RtlParent(SplayLinks);
@@ -517,6 +515,7 @@ RtlNextUnicodePrefix(PUNICODE_PREFIX_TABLE PrefixTable,
             if (Entry->NameLength <= 0) return NULL;
 
             /* Select these new links and find the first node */
+            SplayLinks = &Entry->Links;
             while (RtlLeftChild(SplayLinks)) SplayLinks = RtlLeftChild(SplayLinks);
         }
 
@@ -588,7 +587,7 @@ RtlRemoveUnicodePrefix(PUNICODE_PREFIX_TABLE PrefixTable,
 
                 /* Find the entry referencing us */
                 RefEntry = Entry->NextPrefixTree;
-                while (RefEntry->NextPrefixTree != Entry)
+                while (RefEntry->NextPrefixTree != PrefixTableEntry)
                 {
                     /* Not this one, move to the next entry */
                     RefEntry = RefEntry->NextPrefixTree;
