@@ -2211,7 +2211,6 @@ HubPdoRouteUrb(
     }
 }
 
-/* Information may exceed the output buffer when the name does not fit */
 static
 NTSTATUS
 NTAPI
@@ -2231,18 +2230,20 @@ HubPdoGetHubName(
     if (HubName == NULL)
     {
         DPRINT1("Port %u hub name request has no buffer\n", Pdo->m_PortNumber);
+        Irp->IoStatus.Information = 0;
         return HubPdoCompleteIrp(Irp, STATUS_INVALID_PARAMETER);
     }
 
     if (OutputLength < sizeof(*HubName))
     {
         DPRINT1("Port %u hub name buffer of %lu bytes too small\n", Pdo->m_PortNumber, OutputLength);
+        Irp->IoStatus.Information = 0;
         return HubPdoCompleteIrp(Irp, STATUS_BUFFER_TOO_SMALL);
     }
 
     if (!Pdo->m_Child->HasProperty(ChildProperty::IsHub))
     {
-        HubName->ActualLength = sizeof(*HubName);
+        HubName->ActualLength = (ULONG)sizeof(*HubName);
         HubName->HubName[0] = UNICODE_NULL;
         Irp->IoStatus.Information = sizeof(*HubName);
         return HubPdoCompleteIrp(Irp, STATUS_SUCCESS);
@@ -2266,11 +2267,21 @@ HubPdoGetHubName(
         }
     }
 
-    if (NameBytes != 0 && OutputLength >= NameBytes + sizeof(*HubName))
-        RtlCopyMemory(HubName->HubName, Name, NameBytes);
+    HubName->ActualLength = NameBytes + (ULONG)sizeof(*HubName);
 
-    HubName->ActualLength = NameBytes + sizeof(*HubName);
-    Irp->IoStatus.Information = HubName->ActualLength;
+    if (OutputLength >= HubName->ActualLength)
+    {
+        if (NameBytes != 0)
+            RtlCopyMemory(HubName->HubName, Name, NameBytes);
+
+        Irp->IoStatus.Information = HubName->ActualLength;
+    }
+    else
+    {
+        HubName->HubName[0] = UNICODE_NULL;
+        Irp->IoStatus.Information = sizeof(*HubName);
+    }
+
     return HubPdoCompleteIrp(Irp, STATUS_SUCCESS);
 }
 
