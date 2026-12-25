@@ -478,11 +478,12 @@ NTAPI
 USBPORT_CancelPendingTransferIrp(IN PDEVICE_OBJECT DeviceObject,
                                  IN PIRP Irp)
 {
+    PUSBPORT_RHDEVICE_EXTENSION PdoExtension;
+    PDEVICE_OBJECT FdoDevice;
+    PUSBPORT_DEVICE_EXTENSION FdoExtension;
     PURB Urb;
     PUSBPORT_TRANSFER Transfer;
     PUSBPORT_ENDPOINT Endpoint;
-    PDEVICE_OBJECT FdoDevice;
-    PUSBPORT_DEVICE_EXTENSION FdoExtension;
     KIRQL OldIrql;
     PIRP irp;
 
@@ -490,12 +491,9 @@ USBPORT_CancelPendingTransferIrp(IN PDEVICE_OBJECT DeviceObject,
                 DeviceObject,
                 Irp);
 
-    Urb = URB_FROM_IRP(Irp);
-    Transfer = Urb->UrbControlTransfer.hca.Reserved8[0];
-    Endpoint = Transfer->Endpoint;
-
-    FdoDevice = Endpoint->FdoDevice;
-    FdoExtension = DeviceObject->DeviceExtension;
+    PdoExtension = DeviceObject->DeviceExtension;
+    FdoDevice = PdoExtension->FdoDevice;
+    FdoExtension = FdoDevice->DeviceExtension;
 
     IoReleaseCancelSpinLock(Irp->CancelIrql);
 
@@ -509,6 +507,10 @@ USBPORT_CancelPendingTransferIrp(IN PDEVICE_OBJECT DeviceObject,
                           OldIrql);
         return;
     }
+
+    Urb = URB_FROM_IRP(irp);
+    Transfer = Urb->UrbControlTransfer.hca.Reserved8[0];
+    Endpoint = Transfer->Endpoint;
 
     KeAcquireSpinLockAtDpcLevel(&Endpoint->EndpointSpinLock);
 
@@ -971,6 +973,7 @@ USBPORT_QueuePendingUrbToEndpoint(IN PUSBPORT_ENDPOINT Endpoint,
                                   IN PURB Urb)
 {
     PUSBPORT_TRANSFER Transfer;
+    KIRQL OldIrql;
 
     DPRINT_CORE("USBPORT_QueuePendingUrbToEndpoint: Endpoint - %p, Urb - %p\n",
                 Endpoint,
@@ -978,8 +981,11 @@ USBPORT_QueuePendingUrbToEndpoint(IN PUSBPORT_ENDPOINT Endpoint,
 
     Transfer = Urb->UrbControlTransfer.hca.Reserved8[0];
     //FIXME USBPORT_ResetEndpointIdle();
+
+    KeAcquireSpinLock(&Endpoint->EndpointSpinLock, &OldIrql);
     InsertTailList(&Endpoint->PendingTransferList, &Transfer->TransferLink);
     Urb->UrbHeader.Status = USBD_STATUS_PENDING;
+    KeReleaseSpinLock(&Endpoint->EndpointSpinLock, OldIrql);
 }
 
 BOOLEAN
@@ -1052,6 +1058,7 @@ USBPORT_QueuePendingTransferIrp(IN PIRP Irp)
     PUSBPORT_ENDPOINT Endpoint;
     PDEVICE_OBJECT FdoDevice;
     PUSBPORT_DEVICE_EXTENSION FdoExtension;
+    KIRQL OldIrql;
 
     DPRINT_CORE("USBPORT_QueuePendingTransferIrp: Irp - %p\n", Irp);
 
@@ -1066,16 +1073,20 @@ USBPORT_QueuePendingTransferIrp(IN PIRP Irp)
     Irp->IoStatus.Status = STATUS_PENDING;
     IoMarkIrpPending(Irp);
 
+    KeAcquireSpinLock(&FdoExtension->FlushPendingTransferSpinLock, &OldIrql);
+
     IoSetCancelRoutine(Irp, USBPORT_CancelPendingTransferIrp);
 
     if (Irp->Cancel && IoSetCancelRoutine(Irp, NULL))
     {
+        KeReleaseSpinLock(&FdoExtension->FlushPendingTransferSpinLock, OldIrql);
         USBPORT_CompleteTransfer(Urb, USBD_STATUS_CANCELED);
     }
     else
     {
         USBPORT_InsertIrpInTable(FdoExtension->PendingIrpTable, Irp);
         USBPORT_QueuePendingUrbToEndpoint(Endpoint, Urb);
+        KeReleaseSpinLock(&FdoExtension->FlushPendingTransferSpinLock, OldIrql);
     }
 }
 
