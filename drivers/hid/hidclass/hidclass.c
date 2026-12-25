@@ -972,6 +972,11 @@ HidClass_DeviceControl(
     PHIDCLASS_PDO_DEVICE_EXTENSION PDODeviceExtension;
 
     //
+    // initialize information field
+    //
+    Irp->IoStatus.Information = 0;
+
+    //
     // get device extension
     //
     CommonDeviceExtension = DeviceObject->DeviceExtension;
@@ -1035,6 +1040,7 @@ HidClass_DeviceControl(
             //
             // init result buffer
             //
+            RtlZeroMemory(CollectionInformation, sizeof(HID_COLLECTION_INFORMATION));
             CollectionInformation->DescriptorSize = CollectionDescription->PreparsedDataLength;
             CollectionInformation->Polled = CommonDeviceExtension->DriverExtension->DevicesArePolled;
             CollectionInformation->VendorID = CommonDeviceExtension->Attributes.VendorID;
@@ -1051,6 +1057,8 @@ HidClass_DeviceControl(
         }
         case IOCTL_HID_GET_COLLECTION_DESCRIPTOR:
         {
+            NTSTATUS _SEH2_VOLATILE Status = STATUS_SUCCESS;
+
             //
             // get collection description
             //
@@ -1072,18 +1080,50 @@ HidClass_DeviceControl(
             }
 
             //
+            // validate output buffer pointer
+            //
+            if (!Irp->UserBuffer)
+            {
+                Irp->IoStatus.Status = STATUS_INVALID_BUFFER_SIZE;
+                IoCompleteRequest(Irp, IO_NO_INCREMENT);
+                return STATUS_INVALID_BUFFER_SIZE;
+            }
+
+            //
             // copy result
             //
-            ASSERT(Irp->UserBuffer);
-            RtlCopyMemory(Irp->UserBuffer, CollectionDescription->PreparsedData, CollectionDescription->PreparsedDataLength);
+            if (Irp->RequestorMode != KernelMode)
+            {
+                _SEH2_TRY
+                {
+                    ProbeForWrite(Irp->UserBuffer,
+                                  CollectionDescription->PreparsedDataLength,
+                                  sizeof(UCHAR));
+                    RtlCopyMemory(Irp->UserBuffer,
+                                  CollectionDescription->PreparsedData,
+                                  CollectionDescription->PreparsedDataLength);
+                }
+                _SEH2_EXCEPT(EXCEPTION_EXECUTE_HANDLER)
+                {
+                    Status = _SEH2_GetExceptionCode();
+                }
+                _SEH2_END;
+            }
+            else
+            {
+                RtlCopyMemory(Irp->UserBuffer,
+                              CollectionDescription->PreparsedData,
+                              CollectionDescription->PreparsedDataLength);
+            }
 
             //
             // complete request
             //
-            Irp->IoStatus.Information = CollectionDescription->PreparsedDataLength;
-            Irp->IoStatus.Status = STATUS_SUCCESS;
+            Irp->IoStatus.Information = NT_SUCCESS(Status) ?
+                                        CollectionDescription->PreparsedDataLength : 0;
+            Irp->IoStatus.Status = Status;
             IoCompleteRequest(Irp, IO_NO_INCREMENT);
-            return STATUS_SUCCESS;
+            return Status;
         }
         case IOCTL_HID_GET_FEATURE:
         {
@@ -1093,25 +1133,28 @@ HidClass_DeviceControl(
             HID_XFER_PACKET XferPacket;
             NTSTATUS Status;
             PHIDP_REPORT_IDS ReportDescription;
+            ULONG OutputLength;
+            ULONG MdlByteCount;
 
-            if (IoStack->Parameters.DeviceIoControl.InputBufferLength < 1)
+            OutputLength = IoStack->Parameters.DeviceIoControl.OutputBufferLength;
+            if (OutputLength < 1 || Irp->MdlAddress == NULL)
             {
-                Irp->IoStatus.Status = STATUS_INVALID_PARAMETER;
+                Irp->IoStatus.Status = STATUS_INVALID_USER_BUFFER;
                 IoCompleteRequest(Irp, IO_NO_INCREMENT);
-                return STATUS_INVALID_PARAMETER;
+                return STATUS_INVALID_USER_BUFFER;
             }
-            ReportDescription = HidClassPDO_GetReportDescriptionByReportID(&PDODeviceExtension->Common.DeviceDescription, ((PUCHAR)Irp->AssociatedIrp.SystemBuffer)[0]);
-            if (!ReportDescription || IoStack->Parameters.DeviceIoControl.OutputBufferLength < ReportDescription->FeatureLength)
+
+            MdlByteCount = MmGetMdlByteCount(Irp->MdlAddress);
+            if (MdlByteCount < 1)
             {
-                Irp->IoStatus.Status = STATUS_INVALID_PARAMETER;
+                Irp->IoStatus.Status = STATUS_INVALID_USER_BUFFER;
                 IoCompleteRequest(Irp, IO_NO_INCREMENT);
-                return STATUS_INVALID_PARAMETER;
+                return STATUS_INVALID_USER_BUFFER;
             }
 
             RtlZeroMemory(&XferPacket, sizeof(XferPacket));
-            XferPacket.reportBufferLen = ReportDescription->FeatureLength;
-            XferPacket.reportBuffer = MmGetSystemAddressForMdlSafe(Irp->MdlAddress, NormalPagePriority);
-            XferPacket.reportId = ((PUCHAR)Irp->AssociatedIrp.SystemBuffer)[0];
+            XferPacket.reportBuffer = MmGetSystemAddressForMdlSafe(Irp->MdlAddress,
+                                                                   NormalPagePriority);
             if (!XferPacket.reportBuffer)
             {
                 Irp->IoStatus.Status = STATUS_INSUFFICIENT_RESOURCES;
@@ -1119,6 +1162,23 @@ HidClass_DeviceControl(
                 return STATUS_INSUFFICIENT_RESOURCES;
             }
 
+            XferPacket.reportId = XferPacket.reportBuffer[0];
+            ReportDescription = HidClassPDO_GetReportDescriptionByReportID(
+                &PDODeviceExtension->Common.DeviceDescription,
+                XferPacket.reportId);
+            if (!ReportDescription ||
+                ReportDescription->FeatureLength == 0 ||
+                OutputLength < ReportDescription->FeatureLength ||
+                MdlByteCount < ReportDescription->FeatureLength)
+            {
+                Irp->IoStatus.Status = STATUS_INVALID_PARAMETER;
+                IoCompleteRequest(Irp, IO_NO_INCREMENT);
+                return STATUS_INVALID_PARAMETER;
+            }
+
+            XferPacket.reportBufferLen = ReportDescription->FeatureLength;
+
+            RtlZeroMemory(&IoStatusBlock, sizeof(IoStatusBlock));
             SubIrp = IoBuildDeviceIoControlRequest(
                 IOCTL_HID_GET_FEATURE,
                 CommonDeviceExtension->HidDeviceExtension.NextDeviceObject,
@@ -1129,18 +1189,20 @@ HidClass_DeviceControl(
                 &IoStatusBlock);
             if (!SubIrp)
             {
-                Irp->IoStatus.Status = STATUS_NO_MEMORY;
+                Irp->IoStatus.Status = STATUS_INSUFFICIENT_RESOURCES;
                 IoCompleteRequest(Irp, IO_NO_INCREMENT);
-                return STATUS_NOT_IMPLEMENTED;
+                return STATUS_INSUFFICIENT_RESOURCES;
             }
             SubIrp->UserBuffer = &XferPacket;
             KeInitializeEvent(&Event, SynchronizationEvent, FALSE);
-            Status = IoCallDriver(CommonDeviceExtension->HidDeviceExtension.NextDeviceObject, SubIrp);
+            Status = IoCallDriver(CommonDeviceExtension->HidDeviceExtension.NextDeviceObject,
+                                  SubIrp);
             if (Status == STATUS_PENDING)
             {
                 KeWaitForSingleObject(&Event, Executive, KernelMode, FALSE, NULL);
                 Status = IoStatusBlock.Status;
             }
+            Irp->IoStatus.Information = NT_SUCCESS(Status) ? IoStatusBlock.Information : 0;
             Irp->IoStatus.Status = Status;
             IoCompleteRequest(Irp, IO_NO_INCREMENT);
             return Status;
@@ -1153,26 +1215,35 @@ HidClass_DeviceControl(
             HID_XFER_PACKET XferPacket;
             NTSTATUS Status;
             PHIDP_REPORT_IDS ReportDescription;
+            ULONG InputLength;
 
-            if (IoStack->Parameters.DeviceIoControl.InputBufferLength < 1)
+            InputLength = IoStack->Parameters.DeviceIoControl.InputBufferLength;
+            if (InputLength < 1 || Irp->AssociatedIrp.SystemBuffer == NULL)
             {
-                Irp->IoStatus.Status = STATUS_INVALID_PARAMETER;
+                Irp->IoStatus.Status = STATUS_INVALID_USER_BUFFER;
                 IoCompleteRequest(Irp, IO_NO_INCREMENT);
-                return STATUS_INVALID_PARAMETER;
-            }
-            ReportDescription = HidClassPDO_GetReportDescriptionByReportID(&PDODeviceExtension->Common.DeviceDescription, ((PUCHAR)Irp->AssociatedIrp.SystemBuffer)[0]);
-            if (!ReportDescription || IoStack->Parameters.DeviceIoControl.InputBufferLength < ReportDescription->FeatureLength)
-            {
-                Irp->IoStatus.Status = STATUS_INVALID_PARAMETER;
-                IoCompleteRequest(Irp, IO_NO_INCREMENT);
-                return STATUS_INVALID_PARAMETER;
+                return STATUS_INVALID_USER_BUFFER;
             }
 
             RtlZeroMemory(&XferPacket, sizeof(XferPacket));
-            XferPacket.reportBufferLen = ReportDescription->FeatureLength;
             XferPacket.reportBuffer = Irp->AssociatedIrp.SystemBuffer;
             XferPacket.reportId = XferPacket.reportBuffer[0];
 
+            ReportDescription = HidClassPDO_GetReportDescriptionByReportID(
+                &PDODeviceExtension->Common.DeviceDescription,
+                XferPacket.reportId);
+            if (!ReportDescription ||
+                ReportDescription->FeatureLength == 0 ||
+                InputLength < ReportDescription->FeatureLength)
+            {
+                Irp->IoStatus.Status = STATUS_INVALID_PARAMETER;
+                IoCompleteRequest(Irp, IO_NO_INCREMENT);
+                return STATUS_INVALID_PARAMETER;
+            }
+
+            XferPacket.reportBufferLen = ReportDescription->FeatureLength;
+
+            RtlZeroMemory(&IoStatusBlock, sizeof(IoStatusBlock));
             SubIrp = IoBuildDeviceIoControlRequest(
                 IOCTL_HID_SET_FEATURE,
                 CommonDeviceExtension->HidDeviceExtension.NextDeviceObject,
@@ -1183,18 +1254,20 @@ HidClass_DeviceControl(
                 &IoStatusBlock);
             if (!SubIrp)
             {
-                Irp->IoStatus.Status = STATUS_NO_MEMORY;
+                Irp->IoStatus.Status = STATUS_INSUFFICIENT_RESOURCES;
                 IoCompleteRequest(Irp, IO_NO_INCREMENT);
-                return STATUS_NOT_IMPLEMENTED;
+                return STATUS_INSUFFICIENT_RESOURCES;
             }
             SubIrp->UserBuffer = &XferPacket;
             KeInitializeEvent(&Event, SynchronizationEvent, FALSE);
-            Status = IoCallDriver(CommonDeviceExtension->HidDeviceExtension.NextDeviceObject, SubIrp);
+            Status = IoCallDriver(CommonDeviceExtension->HidDeviceExtension.NextDeviceObject,
+                                  SubIrp);
             if (Status == STATUS_PENDING)
             {
                 KeWaitForSingleObject(&Event, Executive, KernelMode, FALSE, NULL);
                 Status = IoStatusBlock.Status;
             }
+            Irp->IoStatus.Information = NT_SUCCESS(Status) ? IoStatusBlock.Information : 0;
             Irp->IoStatus.Status = Status;
             IoCompleteRequest(Irp, IO_NO_INCREMENT);
             return Status;
