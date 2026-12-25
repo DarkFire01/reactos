@@ -755,6 +755,10 @@ HubIoGetDescriptor(
         return;
     }
 
+    /* A short request leaves the rest of the setup packet unset */
+    if (InputLength < HUB_IO_DESCRIPTOR_HEADER)
+        RtlZeroMemory((PUCHAR)Descriptor + InputLength, HUB_IO_DESCRIPTOR_HEADER - InputLength);
+
     DataLength = (ULONG)(OutputLength - HUB_IO_DESCRIPTOR_HEADER);
     RtlZeroMemory(Descriptor->Data, DataLength);
 
