@@ -498,7 +498,6 @@ DeviceMachine::AltQueryRegistry()
                    &DeviceMachine::AltConfigHeaderRead);
 }
 
-/* Unlike the first read, a short alternate configuration is validated as is */
 SM_RESULT
 DeviceMachine::AltConfigHeaderRead(
     _In_ DsmEvent Event)
@@ -506,7 +505,7 @@ DeviceMachine::AltConfigHeaderRead(
     switch (Event)
     {
         case DsmEvent::TransferDone:
-            if (ConfigLongerThanRead())
+            if (!ConfigLongerThanRead())
                 return AltValidateConfig();
 
             return Request(&RequestingYielding, &DeviceMachine::ReadFullConfigDescriptor,

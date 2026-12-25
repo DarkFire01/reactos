@@ -131,9 +131,11 @@ BOOLEAN
 DeviceMachine::ConfigLongerThanRead()
 {
     PUSB_CONFIGURATION_DESCRIPTOR Header = (PUSB_CONFIGURATION_DESCRIPTOR)m_Device->m_ScratchBuffer;
+    ULONG Bytes = HubDeviceBytesReturned(m_Device);
 
-    return Header->bDescriptorType == USB_CONFIGURATION_DESCRIPTOR_TYPE &&
-           HubDeviceBytesReturned(m_Device) < Header->wTotalLength;
+    return Bytes >= sizeof(*Header) &&
+           Header->bDescriptorType == USB_CONFIGURATION_DESCRIPTOR_TYPE &&
+           Bytes < (ULONG)Header->wTotalLength;
 }
 
 static
