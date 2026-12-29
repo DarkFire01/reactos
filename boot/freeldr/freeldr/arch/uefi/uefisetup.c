@@ -56,4 +56,7 @@ MachInit(const char *CmdLine)
     {
         ERR("Failed to setup GOP\n");
     }
+
+    /* Starting drivers needs free memory, so do it before the memory manager takes it all */
+    UefiConnectDiskControllers();
 }

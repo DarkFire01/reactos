@@ -20,6 +20,17 @@ DBG_DEFAULT_CHANNEL(DISK);
 /* Maximum block size we support (8KB) - filters out flash devices */
 #define MAX_SUPPORTED_BLOCK_SIZE 8192
 
+/* Must hold at least one block of the largest supported size */
+#define DISK_READ_BUFFER_SIZE (64 * 1024)
+C_ASSERT(DISK_READ_BUFFER_SIZE >= MAX_SUPPORTED_BLOCK_SIZE);
+
+/* The ARC disk table has 32 entries, and the boot CD-ROM uses a second one */
+#define MAX_UEFI_DISKS 31
+
+/* Translated geometry, UEFI only reports the number of blocks */
+#define DISK_HEADS              255
+#define DISK_SECTORS_PER_TRACK  63
+
 #include "disk/part_gpt.h"
 
 typedef struct tagDISKCONTEXT
@@ -43,8 +54,8 @@ typedef struct _INTERNAL_UEFI_DISK
     EFI_HANDLE Handle;
     ULONG UefiHandleIndex;
     UEFI_DISK_CLASS DiskClass;
+    EFI_DEVICE_PATH_PROTOCOL *DevicePath;
     ULONG IoAlign;
-    UCHAR ArcDriveNumber;
     CHAR DiskIdentifier[20];
 } INTERNAL_UEFI_DISK, *PINTERNAL_UEFI_DISK;
 
@@ -163,6 +174,45 @@ UefiEnsureDiskReadBufferAligned(
     }
 
     return TRUE;
+}
+
+/**
+ * @brief
+ * Returns the Block I/O protocol of a drive, or NULL if it has no usable media.
+ */
+static
+EFI_BLOCK_IO*
+UefiGetDriveBlockIo(
+    _In_ UCHAR DriveNumber)
+{
+    ULONG ArcDriveIndex = DriveNumber - FIRST_BIOS_DISK;
+    EFI_BLOCK_IO* BlockIo;
+    EFI_STATUS Status;
+
+    if (DriveNumber < FIRST_BIOS_DISK || ArcDriveIndex >= PcBiosDiskCount)
+    {
+        ERR("Invalid drive number 0x%02X\n", DriveNumber);
+        return NULL;
+    }
+
+    Status = GlobalSystemTable->BootServices->HandleProtocol(
+        InternalUefiDisk[ArcDriveIndex].Handle,
+        &BlockIoGuid,
+        (VOID**)&BlockIo);
+
+    if (EFI_ERROR(Status) || BlockIo == NULL)
+    {
+        ERR("Failed to get Block I/O protocol for drive 0x%02X\n", DriveNumber);
+        return NULL;
+    }
+
+    if (!BlockIo->Media->MediaPresent)
+    {
+        ERR("Media not present for drive 0x%02X\n", DriveNumber);
+        return NULL;
+    }
+
+    return BlockIo;
 }
 
 /* GPT Support Functions *****************************************************/
@@ -431,9 +481,7 @@ UefiDiskOpen(CHAR *Path, OPENMODE OpenMode, ULONG *FileId)
     ULONG DrivePartition, SectorSize;
     ULONGLONG SectorOffset;
     ULONGLONG SectorCount;
-    ULONG ArcDriveIndex;
     EFI_BLOCK_IO* BlockIo;
-    EFI_STATUS Status;
 
     TRACE("UefiDiskOpen: File ID: %p, Path: %s\n", FileId, Path);
 
@@ -449,31 +497,9 @@ UefiDiskOpen(CHAR *Path, OPENMODE OpenMode, ULONG *FileId)
 
     TRACE("Opening disk: DriveNumber: %d, DrivePartition: %d\n", DriveNumber, DrivePartition);
 
-    if (DriveNumber < FIRST_BIOS_DISK)
-        return EINVAL;
-
-    ArcDriveIndex = DriveNumber - FIRST_BIOS_DISK;
-    if (ArcDriveIndex >= PcBiosDiskCount || InternalUefiDisk == NULL)
-        return EINVAL;
-
-    /* Get Block I/O protocol for this drive */
-    Status = GlobalSystemTable->BootServices->HandleProtocol(
-        InternalUefiDisk[ArcDriveIndex].Handle,
-        &BlockIoGuid,
-        (VOID**)&BlockIo);
-
-    if (EFI_ERROR(Status) || BlockIo == NULL)
-    {
-        ERR("Failed to get Block I/O protocol for drive %d\n", DriveNumber);
-        return EINVAL;
-    }
-
-    /* Check media is present */
-    if (!BlockIo->Media->MediaPresent)
-    {
-        ERR("Media not present for drive %d\n", DriveNumber);
+    BlockIo = UefiGetDriveBlockIo(DriveNumber);
+    if (!BlockIo)
         return ENXIO;
-    }
 
 #if 0
     GEOMETRY Geometry;
@@ -522,7 +548,6 @@ UefiDiskRead(ULONG FileId, VOID *Buffer, ULONG N, ULONG *Count)
     BOOLEAN ret;
     EFI_BLOCK_IO* BlockIo;
     EFI_STATUS Status;
-    ULONG ArcDriveIndex;
 
     ASSERT(DiskReadBufferSize > 0);
 
@@ -539,23 +564,9 @@ UefiDiskRead(ULONG FileId, VOID *Buffer, ULONG N, ULONG *Count)
         return EIO;
     }
 
-    ArcDriveIndex = Context->DriveNumber - FIRST_BIOS_DISK;
-    if (ArcDriveIndex >= PcBiosDiskCount || InternalUefiDisk == NULL)
+    BlockIo = UefiGetDriveBlockIo(Context->DriveNumber);
+    if (!BlockIo)
     {
-        ERR("Invalid drive number %d\n", Context->DriveNumber);
-        *Count = 0;
-        return EINVAL;
-    }
-
-    /* Get Block I/O protocol */
-    Status = GlobalSystemTable->BootServices->HandleProtocol(
-        InternalUefiDisk[ArcDriveIndex].Handle,
-        &BlockIoGuid,
-        (VOID**)&BlockIo);
-
-    if (EFI_ERROR(Status) || BlockIo == NULL)
-    {
-        ERR("Failed to get Block I/O protocol\n");
         *Count = 0;
         return EIO;
     }
@@ -657,9 +668,6 @@ GetHarddiskInformation(
     ASSERT(InternalUefiDisk);
 
     ArcDriveIndex = DriveNumber - FIRST_BIOS_DISK;
-    if (ArcDriveIndex >= 32)
-        return;
-
     Identifier = InternalUefiDisk[ArcDriveIndex].DiskIdentifier;
 
     RtlStringCbPrintfA(DiskName, sizeof(DiskName),
@@ -704,7 +712,7 @@ GetHarddiskInformation(
 
 /**
  * @brief
- * Checks that Child is a hard drive partition directly below Parent.
+ * Checks that Child is a partition or an El Torito image directly below Parent.
  */
 static
 BOOLEAN
@@ -732,36 +740,157 @@ UefiIsPartitionOfDevice(
     }
 
     return (DevicePathType(Child) == MEDIA_DEVICE_PATH &&
-            DevicePathSubType(Child) == MEDIA_HARDDRIVE_DP);
+            (DevicePathSubType(Child) == MEDIA_HARDDRIVE_DP ||
+             DevicePathSubType(Child) == MEDIA_CDROM_DP));
 }
 
 /**
  * @brief
- * Finds the ARC disk that holds the boot partition by its device path.
+ * Returns the device path of a handle, or NULL if it has none.
+ */
+static
+EFI_DEVICE_PATH_PROTOCOL*
+UefiGetDevicePath(
+    _In_ EFI_HANDLE Handle)
+{
+    EFI_GUID DevicePathGuid = EFI_DEVICE_PATH_PROTOCOL_GUID;
+    EFI_DEVICE_PATH_PROTOCOL *DevicePath;
+    EFI_STATUS Status;
+
+    Status = GlobalSystemTable->BootServices->HandleProtocol(Handle,
+                                                             &DevicePathGuid,
+                                                             (VOID**)&DevicePath);
+    return (EFI_ERROR(Status) ? NULL : DevicePath);
+}
+
+/**
+ * @brief
+ * Returns the size of the integers that make up the address in a device path node.
+ */
+static
+ULONG
+UefiGetNodeFieldSize(
+    _In_ EFI_DEVICE_PATH_PROTOCOL *Node)
+{
+    switch (DevicePathType(Node))
+    {
+        case ACPI_DEVICE_PATH:
+            return sizeof(UINT32);
+
+        case HARDWARE_DEVICE_PATH:
+            /* Read as one integer, the device number outranks the function */
+            if (DevicePathSubType(Node) == HW_PCI_DP)
+                return sizeof(UINT16);
+            break;
+
+        case MESSAGING_DEVICE_PATH:
+            if (DevicePathSubType(Node) == MSG_SCSI_DP ||
+                DevicePathSubType(Node) == MSG_SATA_DP)
+            {
+                return sizeof(UINT16);
+            }
+            break;
+    }
+
+    return sizeof(UINT8);
+}
+
+/**
+ * @brief
+ * Orders two device paths by hardware location.
+ *
+ * @return
+ * Negative if Path1 comes first, positive if Path2 does, zero if they are equal.
+ */
+static
+LONG
+UefiCompareDevicePaths(
+    _In_opt_ EFI_DEVICE_PATH_PROTOCOL *Path1,
+    _In_opt_ EFI_DEVICE_PATH_PROTOCOL *Path2)
+{
+    ULONG Length1, Length2, FieldSize, Offset, i;
+    PUCHAR Node1, Node2;
+
+    /* Disks without a path go last */
+    if (!Path1 || !Path2)
+        return (Path1 ? -1 : (Path2 ? 1 : 0));
+
+    while (!IsDevicePathEnd(Path1) && !IsDevicePathEnd(Path2))
+    {
+        if (DevicePathType(Path1) != DevicePathType(Path2))
+            return (LONG)DevicePathType(Path1) - (LONG)DevicePathType(Path2);
+        if (DevicePathSubType(Path1) != DevicePathSubType(Path2))
+            return (LONG)DevicePathSubType(Path1) - (LONG)DevicePathSubType(Path2);
+
+        Length1 = (ULONG)DevicePathNodeLength(Path1);
+        Length2 = (ULONG)DevicePathNodeLength(Path2);
+        if (Length1 != Length2)
+            return (LONG)Length1 - (LONG)Length2;
+        if (Length1 < sizeof(*Path1))
+            return 0; /* Malformed path */
+
+        Node1 = (PUCHAR)Path1;
+        Node2 = (PUCHAR)Path2;
+        FieldSize = UefiGetNodeFieldSize(Path1);
+        for (Offset = sizeof(*Path1); Offset < Length1; Offset += FieldSize)
+        {
+            /* The fields are little endian, start from the high byte */
+            for (i = min(FieldSize, Length1 - Offset); i > 0; i--)
+            {
+                if (Node1[Offset + i - 1] != Node2[Offset + i - 1])
+                    return (LONG)Node1[Offset + i - 1] - (LONG)Node2[Offset + i - 1];
+            }
+        }
+
+        Path1 = NextDevicePathNode(Path1);
+        Path2 = NextDevicePathNode(Path2);
+    }
+
+    /* A parent goes before its children */
+    return (LONG)IsDevicePathEnd(Path2) - (LONG)IsDevicePathEnd(Path1);
+}
+
+/**
+ * @brief
+ * Tells whether Disk1 gets a lower ARC number than Disk2.
  */
 static
 BOOLEAN
-UefiFindBootPartitionDisk(
+UefiIsDiskBefore(
+    _In_ PINTERNAL_UEFI_DISK Disk1,
+    _In_ PINTERNAL_UEFI_DISK Disk2)
+{
+    if (Disk1->DiskClass != Disk2->DiskClass)
+        return (Disk1->DiskClass < Disk2->DiskClass);
+
+    return (UefiCompareDevicePaths(Disk1->DevicePath, Disk2->DevicePath) < 0);
+}
+
+/**
+ * @brief
+ * Finds the ARC disk we booted from, or that holds the boot partition.
+ */
+static
+BOOLEAN
+UefiFindBootDisk(
     _In_ ULONG DiskCount,
     _Out_ PULONG ArcDriveIndex)
 {
-    EFI_GUID DevicePathGuid = EFI_DEVICE_PATH_PROTOCOL_GUID;
     EFI_DEVICE_PATH_PROTOCOL *BootPath, *DiskPath;
-    EFI_STATUS Status;
     ULONG i;
 
-    Status = GlobalSystemTable->BootServices->HandleProtocol(handles[UefiBootRootIndex],
-                                                             &DevicePathGuid,
-                                                             (VOID**)&BootPath);
-    if (EFI_ERROR(Status) || !BootPath)
-        return FALSE;
+    BootPath = UefiGetDevicePath(handles[UefiBootRootIndex]);
 
     for (i = 0; i < DiskCount; i++)
     {
-        Status = GlobalSystemTable->BootServices->HandleProtocol(InternalUefiDisk[i].Handle,
-                                                                 &DevicePathGuid,
-                                                                 (VOID**)&DiskPath);
-        if (EFI_ERROR(Status) || !DiskPath)
+        if (InternalUefiDisk[i].Handle == PublicBootHandle)
+        {
+            *ArcDriveIndex = i;
+            return TRUE;
+        }
+
+        DiskPath = InternalUefiDisk[i].DevicePath;
+        if (!BootPath || !DiskPath)
             continue;
 
         if (UefiIsPartitionOfDevice(DiskPath, BootPath))
@@ -779,6 +908,70 @@ ULONG
 UefiGetDiskLoadFlags(
     _In_ EFI_HANDLE Handle);
 
+/**
+ * @brief
+ * Tells whether a PCI device is a storage, USB or SD host controller.
+ */
+static
+BOOLEAN
+UefiIsDiskController(
+    _In_ EFI_PCI_IO_PROTOCOL *PciIo)
+{
+    UCHAR ClassCode[3]; /* ProgIf, SubClass, BaseClass */
+    EFI_STATUS Status;
+
+    Status = PciIo->Pci.Read(PciIo,
+                             EfiPciIoWidthUint8,
+                             FIELD_OFFSET(PCI_COMMON_CONFIG, ProgIf),
+                             sizeof(ClassCode),
+                             ClassCode);
+    if (EFI_ERROR(Status))
+        return FALSE;
+
+    switch (ClassCode[2])
+    {
+        case PCI_CLASS_MASS_STORAGE_CTLR:
+            return TRUE;
+
+        case PCI_CLASS_SERIAL_BUS_CTLR:
+            return (ClassCode[1] == PCI_SUBCLASS_SB_USB);
+
+        case PCI_CLASS_BASE_SYSTEM_DEV:
+            return (ClassCode[1] == PCI_SUBCLASS_SYS_SDIO_CTRL);
+    }
+
+    return FALSE;
+}
+
+/**
+ * @brief
+ * Starts the firmware drivers of all the disk controllers. The firmware may have
+ * only started the one it booted from, which would hide the other disks.
+ */
+VOID
+UefiConnectDiskControllers(VOID)
+{
+    EFI_GUID PciIoGuid = EFI_PCI_IO_PROTOCOL_GUID;
+    EFI_BOOT_SERVICES *BootServices = GlobalSystemTable->BootServices;
+    EFI_PCI_IO_PROTOCOL *PciIo;
+    EFI_HANDLE *PciHandles;
+    UINTN Count, i;
+    EFI_STATUS Status;
+
+    Status = BootServices->LocateHandleBuffer(ByProtocol, &PciIoGuid, NULL, &Count, &PciHandles);
+    if (EFI_ERROR(Status))
+        return;
+
+    for (i = 0; i < Count; i++)
+    {
+        Status = BootServices->HandleProtocol(PciHandles[i], &PciIoGuid, (VOID**)&PciIo);
+        if (!EFI_ERROR(Status) && UefiIsDiskController(PciIo))
+            BootServices->ConnectController(PciHandles[i], NULL, NULL, TRUE);
+    }
+
+    BootServices->FreePool(PciHandles);
+}
+
 static
 VOID
 UefiSetupBlockDevices(VOID)
@@ -787,7 +980,8 @@ UefiSetupBlockDevices(VOID)
     ULONG SystemHandleCount;
     EFI_STATUS Status;
     ULONG i, Slot;
-    UEFI_DISK_CLASS DiskClass;
+    ULONG IoAlign = 1;
+    INTERNAL_UEFI_DISK NewDisk;
     PINTERNAL_UEFI_DISK Disk;
     UINTN HandleSize = 0;
     EFI_BLOCK_IO* BlockIo;
@@ -881,7 +1075,7 @@ UefiSetupBlockDevices(VOID)
         }
     }
 
-    /* Keep firmware order within each class, with fixed disks ahead of the installer. */
+    /* The firmware handle order can change on each boot, so sort by class and location */
     BlockDeviceIndex = 0;
     for (i = 0; i < SystemHandleCount; i++)
     {
@@ -931,51 +1125,59 @@ UefiSetupBlockDevices(VOID)
             continue;
         }
 
+        RtlZeroMemory(&NewDisk, sizeof(NewDisk));
+        NewDisk.Handle = handles[i];
+        NewDisk.UefiHandleIndex = i;
+        NewDisk.DevicePath = UefiGetDevicePath(handles[i]);
+        NewDisk.IoAlign = BlockIo->Media->IoAlign;
+
         /* A USB device may report fixed media. */
         if (BlockIo->Media->RemovableMedia && BlockIo->Media->BlockSize == 2048)
-            DiskClass = UefiOpticalDisk;
+            NewDisk.DiskClass = UefiOpticalDisk;
         else if (BlockIo->Media->RemovableMedia ||
                  (UefiGetDiskLoadFlags(handles[i]) & CM_SERVICE_USB_DISK_BOOT_LOAD))
-            DiskClass = UefiExternalDisk;
+            NewDisk.DiskClass = UefiExternalDisk;
         else
-            DiskClass = UefiFixedDisk;
+            NewDisk.DiskClass = UefiFixedDisk;
 
         Slot = BlockDeviceIndex;
-        while (Slot && InternalUefiDisk[Slot - 1].DiskClass > DiskClass)
+        while (Slot && UefiIsDiskBefore(&NewDisk, &InternalUefiDisk[Slot - 1]))
         {
             InternalUefiDisk[Slot] = InternalUefiDisk[Slot - 1];
             Slot -= 1;
         }
 
-        Disk = &InternalUefiDisk[Slot];
-        Disk->Handle = handles[i];
-        Disk->UefiHandleIndex = i;
-        Disk->DiskClass = DiskClass;
-        Disk->IoAlign = BlockIo->Media->IoAlign;
+        InternalUefiDisk[Slot] = NewDisk;
+        IoAlign = max(IoAlign, NewDisk.IoAlign);
         BlockDeviceIndex++;
     }
 
-    /* Register ARC paths only after each disk has its final number. */
-    if (BlockDeviceIndex > MAXUCHAR - FIRST_BIOS_DISK + 1)
+    if (BlockDeviceIndex > MAX_UEFI_DISKS)
     {
-        ERR("Too many UEFI disks: %lu\n", BlockDeviceIndex);
+        ERR("Too many UEFI disks (%lu), using the first %lu\n", BlockDeviceIndex, MAX_UEFI_DISKS);
+
+        /* Never drop the boot disk */
+        if (UefiFindBootDisk(BlockDeviceIndex, &i) && i >= MAX_UEFI_DISKS)
+            InternalUefiDisk[MAX_UEFI_DISKS - 1] = InternalUefiDisk[i];
+
+        BlockDeviceIndex = MAX_UEFI_DISKS;
+    }
+
+    /* Use one buffer that suits every disk, so it never moves during a read */
+    if (!UefiEnsureDiskReadBufferAligned(IoAlign))
+    {
+        ERR("Failed to align disk read buffer\n");
         return;
     }
 
+    /* Register ARC paths only after each disk has its final number. */
+    PcBiosDiskCount = (UCHAR)BlockDeviceIndex;
     for (i = 0; i < BlockDeviceIndex; i++)
     {
         Disk = &InternalUefiDisk[i];
-        Disk->ArcDriveNumber = (UCHAR)i;
         if (Disk->Handle == PublicBootHandle)
             PublicBootArcDisk = i;
 
-        if (!UefiEnsureDiskReadBufferAligned(Disk->IoAlign))
-        {
-            ERR("Failed to align disk read buffer for drive %lu\n", i + FIRST_BIOS_DISK);
-            return;
-        }
-
-        PcBiosDiskCount = (UCHAR)(i + 1);
         TRACE("ARC disk %lu: UEFI handle %lu, class %u\n", i, Disk->UefiHandleIndex, Disk->DiskClass);
         GetHarddiskInformation((UCHAR)(i + FIRST_BIOS_DISK));
     }
@@ -1001,7 +1203,7 @@ UefiSetupBlockDevices(VOID)
             BOOLEAN FoundBootDevice = FALSE;
 
             /* Disks with several LUNs share a block size, so match the device path first */
-            if (UefiFindBootPartitionDisk(BlockDeviceIndex, &i))
+            if (UefiFindBootDisk(BlockDeviceIndex, &i))
             {
                 PublicBootArcDisk = i;
                 FoundBootDevice = TRUE;
@@ -1154,6 +1356,7 @@ UefiSetBootpath(VOID)
             }
         }
 
+        FrldrBootPartition = BootPartition;
         RtlStringCbPrintfA(FrLdrBootPath, sizeof(FrLdrBootPath),
                            "multi(0)disk(0)rdisk(%u)partition(%lu)",
                            ArcDriveIndex, BootPartition);
@@ -1212,7 +1415,7 @@ UefiInitializeBootDevices(VOID)
     EFI_STATUS Status;
     ULONG ArcDriveIndex;
 
-    DiskReadBufferSize = EFI_PAGE_SIZE;
+    DiskReadBufferSize = DISK_READ_BUFFER_SIZE;
     DiskReadBuffer = NULL;
     DiskReadBufferRaw = NULL;
     DiskReadBufferAlignment = 1;
@@ -1276,6 +1479,29 @@ UefiInitializeBootDevices(VOID)
     return TRUE;
 }
 
+/**
+ * @brief
+ * Returns the number of hard disks. They are numbered before the optical drives.
+ */
+ULONG
+UefiGetHarddiskCount(VOID)
+{
+    ULONG Count = 0;
+
+    while (Count < PcBiosDiskCount && InternalUefiDisk[Count].DiskClass != UefiOpticalDisk)
+        Count++;
+
+    return Count;
+}
+
+PCSTR
+UefiGetHarddiskIdentifier(
+    _In_ UCHAR DriveNumber)
+{
+    ASSERT(DriveNumber >= FIRST_BIOS_DISK && DriveNumber - FIRST_BIOS_DISK < PcBiosDiskCount);
+    return InternalUefiDisk[DriveNumber - FIRST_BIOS_DISK].DiskIdentifier;
+}
+
 UCHAR
 UefiGetFloppyCount(VOID)
 {
@@ -1290,54 +1516,14 @@ UefiDiskReadLogicalSectors(
     IN ULONG SectorCount,
     OUT PVOID Buffer)
 {
-    ULONG ArcDriveIndex;
     EFI_BLOCK_IO* BlockIo;
     EFI_STATUS Status;
     ULONG BlockSize;
     ULONG IoAlign;
 
-    if (DriveNumber < FIRST_BIOS_DISK)
+    BlockIo = UefiGetDriveBlockIo(DriveNumber);
+    if (!BlockIo)
         return FALSE;
-
-    ArcDriveIndex = DriveNumber - FIRST_BIOS_DISK;
-
-    if (InternalUefiDisk == NULL)
-    {
-        ERR("InternalUefiDisk not initialized\n");
-        return FALSE;
-    }
-
-    if (ArcDriveIndex >= 32)
-    {
-        ERR("Drive index out of bounds: %d (ArcDriveIndex=%lu)\n", DriveNumber, ArcDriveIndex);
-        return FALSE;
-    }
-
-    /* Allow access during initialization: check if handle is set up.
-     * During initialization, Handle is set before GetHarddiskInformation is called. */
-    if (InternalUefiDisk[ArcDriveIndex].Handle == NULL)
-    {
-        ERR("Invalid drive number: %d (ArcDriveIndex=%lu, PcBiosDiskCount=%lu, Handle=NULL)\n", 
-            DriveNumber, ArcDriveIndex, PcBiosDiskCount);
-        return FALSE;
-    }
-
-    Status = GlobalSystemTable->BootServices->HandleProtocol(
-        InternalUefiDisk[ArcDriveIndex].Handle,
-        &BlockIoGuid,
-        (VOID**)&BlockIo);
-
-    if (EFI_ERROR(Status) || BlockIo == NULL)
-    {
-        ERR("Failed to get Block I/O protocol for drive %d\n", DriveNumber);
-        return FALSE;
-    }
-
-    if (!BlockIo->Media->MediaPresent)
-    {
-        ERR("Media not present for drive %d\n", DriveNumber);
-        return FALSE;
-    }
 
     BlockSize = BlockIo->Media->BlockSize;
     IoAlign = BlockIo->Media->IoAlign;
@@ -1421,49 +1607,20 @@ UefiDiskReadLogicalSectors(
 BOOLEAN
 UefiDiskGetDriveGeometry(UCHAR DriveNumber, PGEOMETRY Geometry)
 {
-    ULONG ArcDriveIndex;
     EFI_BLOCK_IO* BlockIo;
-    EFI_STATUS Status;
+    ULONGLONG Cylinders;
 
-    if (DriveNumber < FIRST_BIOS_DISK)
+    BlockIo = UefiGetDriveBlockIo(DriveNumber);
+    if (!BlockIo)
         return FALSE;
 
-    ArcDriveIndex = DriveNumber - FIRST_BIOS_DISK;
-
-    if (InternalUefiDisk == NULL)
-    {
-        ERR("InternalUefiDisk not initialized\n");
-        return FALSE;
-    }
-
-    if (ArcDriveIndex >= 32 || InternalUefiDisk[ArcDriveIndex].Handle == NULL)
-    {
-        ERR("Invalid drive number: %d\n", DriveNumber);
-        return FALSE;
-    }
-
-    Status = GlobalSystemTable->BootServices->HandleProtocol(
-        InternalUefiDisk[ArcDriveIndex].Handle,
-        &BlockIoGuid,
-        (VOID**)&BlockIo);
-
-    if (EFI_ERROR(Status) || BlockIo == NULL)
-    {
-        ERR("Failed to get Block I/O protocol for drive %d\n", DriveNumber);
-        return FALSE;
-    }
-
-    if (!BlockIo->Media->MediaPresent)
-    {
-        ERR("Media not present for drive %d\n", DriveNumber);
-        return FALSE;
-    }
-
-    Geometry->Cylinders = 1; /* Not relevant for UEFI Block I/O protocol */
-    Geometry->Heads = 1;     /* Not relevant for UEFI Block I/O protocol */
-    Geometry->SectorsPerTrack = (ULONG)(BlockIo->Media->LastBlock + 1);
-    Geometry->BytesPerSector = BlockIo->Media->BlockSize;
     Geometry->Sectors = BlockIo->Media->LastBlock + 1;
+    Geometry->BytesPerSector = BlockIo->Media->BlockSize;
+    Geometry->SectorsPerTrack = DISK_SECTORS_PER_TRACK;
+    Geometry->Heads = DISK_HEADS;
+
+    Cylinders = Geometry->Sectors / (DISK_HEADS * DISK_SECTORS_PER_TRACK);
+    Geometry->Cylinders = (ULONG)min(max(Cylinders, 1), MAXULONG);
 
     return TRUE;
 }
@@ -1471,43 +1628,12 @@ UefiDiskGetDriveGeometry(UCHAR DriveNumber, PGEOMETRY Geometry)
 ULONG
 UefiDiskGetCacheableBlockCount(UCHAR DriveNumber)
 {
-    ULONG ArcDriveIndex;
     EFI_BLOCK_IO* BlockIo;
-    EFI_STATUS Status;
 
-    if (DriveNumber < FIRST_BIOS_DISK)
-        return 0;
+    BlockIo = UefiGetDriveBlockIo(DriveNumber);
+    if (!BlockIo)
+        return 1; // Unknown count.
 
-    ArcDriveIndex = DriveNumber - FIRST_BIOS_DISK;
-
-    if (InternalUefiDisk == NULL)
-    {
-        ERR("InternalUefiDisk not initialized\n");
-        return 0;
-    }
-
-    if (ArcDriveIndex >= 32 || InternalUefiDisk[ArcDriveIndex].Handle == NULL)
-    {
-        ERR("Invalid drive number: %d\n", DriveNumber);
-        return 0;
-    }
-
-    Status = GlobalSystemTable->BootServices->HandleProtocol(
-        InternalUefiDisk[ArcDriveIndex].Handle,
-        &BlockIoGuid,
-        (VOID**)&BlockIo);
-
-    if (EFI_ERROR(Status) || BlockIo == NULL)
-    {
-        ERR("Failed to get Block I/O protocol for drive %d\n", DriveNumber);
-        return 0;
-    }
-
-    if (!BlockIo->Media->MediaPresent)
-    {
-        ERR("Media not present for drive %d\n", DriveNumber);
-        return 0;
-    }
-
-    return (ULONG)(BlockIo->Media->LastBlock + 1);
+    /* A cache block is read through the disk read buffer */
+    return min(64, (ULONG)(DiskReadBufferSize / BlockIo->Media->BlockSize));
 }

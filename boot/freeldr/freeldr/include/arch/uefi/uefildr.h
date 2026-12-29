@@ -18,6 +18,7 @@
 #include <UgaDraw.h>
 #include <AppleGraphInfo.h>
 #include <BlockIo.h>
+#include <PciIo.h>
 #include <Acpi.h>
 #include <GlobalVariable.h>
 #include <debug.h>

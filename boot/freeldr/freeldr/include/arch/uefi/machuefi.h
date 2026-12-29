@@ -80,6 +80,16 @@ UefiGetExtendedBIOSData(PULONG ExtendedBIOSDataArea,
 UCHAR
 UefiGetFloppyCount(VOID);
 
+VOID
+UefiConnectDiskControllers(VOID);
+
+ULONG
+UefiGetHarddiskCount(VOID);
+
+PCSTR
+UefiGetHarddiskIdentifier(
+    _In_ UCHAR DriveNumber);
+
 BOOLEAN
 UefiDiskReadLogicalSectors(IN UCHAR DriveNumber,
                            IN ULONGLONG SectorNumber,

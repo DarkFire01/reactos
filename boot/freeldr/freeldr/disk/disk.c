@@ -102,7 +102,7 @@ DiskInitialize(
     TRACE("DiskInitialize(0x%02X, '%s', Type: %lu)\n", DriveNumber, DeviceName, DeviceType);
 
     if (!MachDiskGetDriveGeometry(DriveNumber, &Geometry))
-        return FALSE;
+        return EIO;
 
     IsCdRom = (DeviceType == CdromController);
     if (IsCdRom)

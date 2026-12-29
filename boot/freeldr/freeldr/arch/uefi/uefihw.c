@@ -285,6 +285,123 @@ DetectDisplayController(
     // We should use EDID data for it.
 }
 
+/**
+ * @brief
+ * Allocates a resource list holding one device-specific descriptor.
+ *
+ * @return
+ * The list, with zeroed data after its descriptor, or NULL if out of memory.
+ */
+static
+PCM_PARTIAL_RESOURCE_LIST
+UefiAllocateDeviceData(
+    _In_ ULONG DataSize,
+    _Out_ PULONG ListSize)
+{
+    PCM_PARTIAL_RESOURCE_LIST ResourceList;
+
+    *ListSize = FIELD_OFFSET(CM_PARTIAL_RESOURCE_LIST, PartialDescriptors[1]) + DataSize;
+    ResourceList = FrLdrHeapAlloc(*ListSize, TAG_HW_RESOURCE_LIST);
+    if (!ResourceList)
+    {
+        ERR("Failed to allocate resource descriptor\n");
+        return NULL;
+    }
+
+    RtlZeroMemory(ResourceList, *ListSize);
+    ResourceList->Version = 1;
+    ResourceList->Revision = 1;
+    ResourceList->Count = 1;
+    ResourceList->PartialDescriptors[0].Type = CmResourceTypeDeviceSpecific;
+    ResourceList->PartialDescriptors[0].u.DeviceSpecificData.DataSize = DataSize;
+
+    return ResourceList;
+}
+
+/**
+ * @brief
+ * Publishes the hard disks in ARC order, so the OS can match them to rdisk() numbers.
+ */
+static
+VOID
+UefiDetectDisks(
+    _In_ PCONFIGURATION_COMPONENT_DATA SystemKey,
+    _In_ PCONFIGURATION_COMPONENT_DATA BusKey)
+{
+    PCONFIGURATION_COMPONENT_DATA ControllerKey, DiskKey;
+    PCM_PARTIAL_RESOURCE_LIST ResourceList;
+    PCM_DISK_GEOMETRY_DEVICE_DATA DiskGeometry;
+    PCM_INT13_DRIVE_PARAMETER DriveParameters;
+    GEOMETRY Geometry;
+    ULONG DiskCount, Size, i;
+    UCHAR DriveNumber;
+
+    DiskCount = UefiGetHarddiskCount();
+    if (DiskCount == 0)
+        return;
+
+    /* The OS expects the drive parameters of all the disks in the System key */
+    ResourceList = UefiAllocateDeviceData(DiskCount * sizeof(*DriveParameters), &Size);
+    if (!ResourceList)
+        return;
+
+    DriveParameters = (PCM_INT13_DRIVE_PARAMETER)&ResourceList->PartialDescriptors[1];
+    for (i = 0; i < DiskCount; i++)
+    {
+        DriveNumber = (UCHAR)(0x80 + i);
+        DriveParameters[i].DriveSelect = DriveNumber;
+        DriveParameters[i].NumberDrives = (USHORT)DiskCount;
+
+        if (UefiDiskGetDriveGeometry(DriveNumber, &Geometry))
+        {
+            DriveParameters[i].MaxCylinders = Geometry.Cylinders - 1;
+            DriveParameters[i].SectorsPerTrack = (USHORT)Geometry.SectorsPerTrack;
+            DriveParameters[i].MaxHeads = (USHORT)(Geometry.Heads - 1);
+        }
+    }
+    FldrSetConfigurationData(SystemKey, ResourceList, Size);
+
+    FldrCreateComponentKey(BusKey,
+                           ControllerClass,
+                           DiskController,
+                           Output | Input,
+                           0,
+                           0xFFFFFFFF,
+                           NULL,
+                           NULL,
+                           0,
+                           &ControllerKey);
+
+    for (i = 0; i < DiskCount; i++)
+    {
+        DriveNumber = (UCHAR)(0x80 + i);
+
+        ResourceList = UefiAllocateDeviceData(sizeof(*DiskGeometry), &Size);
+        if (!ResourceList)
+            return;
+
+        if (UefiDiskGetDriveGeometry(DriveNumber, &Geometry))
+        {
+            DiskGeometry = (PCM_DISK_GEOMETRY_DEVICE_DATA)&ResourceList->PartialDescriptors[1];
+            DiskGeometry->BytesPerSector = Geometry.BytesPerSector;
+            DiskGeometry->NumberOfCylinders = Geometry.Cylinders;
+            DiskGeometry->SectorsPerTrack = Geometry.SectorsPerTrack;
+            DiskGeometry->NumberOfHeads = Geometry.Heads;
+        }
+
+        FldrCreateComponentKey(ControllerKey,
+                               PeripheralClass,
+                               DiskPeripheral,
+                               Output | Input,
+                               i,
+                               0xFFFFFFFF,
+                               UefiGetHarddiskIdentifier(DriveNumber),
+                               ResourceList,
+                               Size,
+                               &DiskKey);
+    }
+}
+
 static
 VOID
 DetectInternal(PCONFIGURATION_COMPONENT_DATA SystemKey, ULONG *BusNumber)
@@ -325,6 +442,7 @@ DetectInternal(PCONFIGURATION_COMPONENT_DATA SystemKey, ULONG *BusNumber)
 
     /* Detect devices that do not belong to "standard" buses */
     DetectDisplayController(BusKey);
+    UefiDetectDisks(SystemKey, BusKey);
 
     /* FIXME: Detect more devices */
 }
